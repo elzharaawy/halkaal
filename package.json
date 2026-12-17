@@ -1,0 +1,30 @@
+{
+  "name": "tably",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "turbo run test:e2e",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:up": "docker compose up -d postgres redis",
+    "db:down": "docker compose down",
+    "db:reset": "docker compose down -v && docker compose up -d --wait postgres redis && pnpm db:migrate && pnpm db:seed",
+    "db:generate": "pnpm --filter @tably/db db:generate",
+    "db:migrate": "pnpm --filter @tably/db db:migrate",
+    "db:seed": "pnpm --filter @tably/api db:seed"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "turbo": "^2.11.17",
+    "typescript": "~6.0.3"
+  }
+}

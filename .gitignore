@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+.turbo/
+.react-router/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+apps/relay/data/
+.DS_Store

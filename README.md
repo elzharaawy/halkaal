@@ -1,0 +1,85 @@
+# Tably
+
+Multi-tenant SaaS for restaurants, cafes and bars: an offline-capable POS with a double-entry ledger
+(UK, GBP). This repository is **phase 0, the foundation**: monorepo, tenancy with row-level security, auth,
+the ledger engine and the design system. Business features come next.
+
+See [CLAUDE.md](CLAUDE.md) for architecture, conventions and a folder map.
+
+## Prerequisites
+
+- **Node.js 22.18+** (24 LTS recommended; see `.nvmrc`)
+- **pnpm 12** (`npm install -g pnpm`)
+- **Docker** (for Postgres 18 and Redis)
+
+## Setup
+
+```bash
+pnpm install
+cp .env.example .env      # local-development values only
+pnpm db:up                # starts Postgres (localhost:5433) and Redis (localhost:6380)
+pnpm db:migrate           # creates the schema, RLS policies and ledger guards
+pnpm db:seed              # Harbour Hospitality Group > Nonna's Kitchen > Camden High St
+pnpm dev                  # starts every app
+```
+
+Ports 5433 and 6380 are used on the host so Tably doesn't clash with a Postgres or Redis you may already run.
+
+| App        | URL                                 |
+| ---------- | ----------------------------------- |
+| API + docs | http://localhost:4000/api/v1/docs   |
+| API health | http://localhost:4000/api/v1/health |
+| HQ         | http://localhost:5173               |
+| Storefront | http://localhost:5174               |
+| Terminal   | http://localhost:5175/terminal/     |
+| KDS        | http://localhost:5176/kds/          |
+| Relay      | http://localhost:4100/health        |
+
+Seed logins (development only):
+
+- HQ owner: `owner@harbour.test` / `tably-dev-password` (set `SEED_OWNER_PASSWORD` in `.env` to change it)
+- Staff PIN: Marco Rossi, `1234`, on the terminal registered with device token `dev-terminal-token`
+
+Try the API:
+
+```bash
+curl -X POST localhost:4000/api/v1/auth/login -H 'content-type: application/json' \
+  -d '{"email":"owner@harbour.test","password":"tably-dev-password"}'
+```
+
+## Everyday commands
+
+```bash
+pnpm build        # build everything
+pnpm lint         # ESLint
+pnpm typecheck    # tsc across all packages
+pnpm test         # Vitest (API tests need `pnpm db:up`)
+pnpm test:e2e     # Playwright (first time: pnpm --filter @tably/hq exec playwright install chromium)
+pnpm format       # Prettier
+pnpm db:reset     # wipe the dev database, migrate and re-seed
+```
+
+Work on one package with `pnpm --filter @tably/<name> <script>`, for example `pnpm --filter @tably/ledger test`.
+
+## Running the relay with the terminal and KDS
+
+The relay serves the built terminal and KDS apps on the venue LAN:
+
+```bash
+pnpm build
+pnpm --filter @tably/relay start     # http://localhost:4100/terminal/ and /kds/
+```
+
+It keeps working when the cloud API is unreachable (health shows `degraded`) and retries with backoff.
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs format check, lint, typecheck, build and tests against
+Postgres 18 and Redis service containers, plus the Playwright smoke test.
+
+## Troubleshooting
+
+- **`password authentication failed for user "tably_owner"`**: something else is on the port, or you have an old
+  volume. Run `pnpm db:reset`.
+- **API tests: "need Postgres"**: run `pnpm db:up` first.
+- **`ERR_PNPM_IGNORED_BUILDS`**: approve the package with `pnpm approve-builds`.

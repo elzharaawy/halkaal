@@ -1,0 +1,8 @@
+@import 'tailwindcss';
+@import '@tably/ui/styles.css';
+
+html,
+body {
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}

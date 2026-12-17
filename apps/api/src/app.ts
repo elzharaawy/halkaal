@@ -1,0 +1,120 @@
+import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import Fastify, { type FastifyError } from 'fastify';
+import {
+  hasZodFastifySchemaValidationErrors,
+  jsonSchemaTransform,
+  serializerCompiler,
+  validatorCompiler,
+  type ZodTypeProvider,
+} from 'fastify-type-provider-zod';
+import { AuthService } from './auth/service';
+import type { Config } from './config';
+import { createDb, type Db } from './db';
+import { AppError } from './errors';
+import { HealthChecker } from './health';
+import { LedgerService } from './ledger/ledger-service';
+import authPlugin from './plugins/auth';
+import { startQueues, type Queues } from './queues';
+import { authRoutes } from './routes/auth';
+import { healthRoutes } from './routes/health';
+import { meRoutes } from './routes/me';
+
+export const API_PREFIX = '/api/v1';
+
+export interface AppServices {
+  db: Db;
+  ledger: LedgerService;
+  queues: Queues | null;
+}
+
+export async function buildApp(config: Config) {
+  const app = Fastify({
+    logger:
+      config.LOG_LEVEL === 'silent'
+        ? false
+        : {
+            level: config.LOG_LEVEL,
+            redact: ['req.headers.authorization', 'req.headers["x-device-token"]'],
+          },
+  }).withTypeProvider<ZodTypeProvider>();
+
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  const { db, pool } = createDb(config.DATABASE_URL);
+  const health = new HealthChecker(db, config.REDIS_URL);
+  const ledger = new LedgerService(db);
+  const queues = config.QUEUES_ENABLED ? startQueues(config.REDIS_URL, ledger, app.log) : null;
+
+  app.setErrorHandler((error: FastifyError, req, reply) => {
+    if (hasZodFastifySchemaValidationErrors(error)) {
+      return reply.code(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Request is invalid',
+          details: error.validation,
+        },
+      });
+    }
+    if (error instanceof AppError) {
+      return reply
+        .code(error.statusCode)
+        .send({ error: { code: error.code, message: error.message, details: error.details } });
+    }
+    if (error.statusCode === 429) {
+      return reply.code(429).send({ error: { code: 'RATE_LIMITED', message: error.message } });
+    }
+    if (error.statusCode && error.statusCode < 500) {
+      return reply
+        .code(error.statusCode)
+        .send({ error: { code: error.code ?? 'BAD_REQUEST', message: error.message } });
+    }
+    req.log.error({ err: error }, 'unhandled error');
+    return reply.code(500).send({ error: { code: 'INTERNAL', message: 'Something went wrong' } });
+  });
+
+  app.setNotFoundHandler((req, reply) =>
+    reply
+      .code(404)
+      .send({ error: { code: 'NOT_FOUND', message: `Route ${req.method} ${req.url} not found` } }),
+  );
+
+  await app.register(cors, { origin: config.CORS_ORIGINS, credentials: true });
+  await app.register(rateLimit, { global: false });
+  await app.register(swagger, {
+    openapi: {
+      info: { title: 'Tably API', version: '0.0.0', description: 'Tably cloud API (phase 0)' },
+      components: {
+        securitySchemes: {
+          bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+          deviceToken: { type: 'apiKey', in: 'header', name: 'x-device-token' },
+        },
+      },
+    },
+    transform: jsonSchemaTransform,
+  });
+  await app.register(swaggerUi, { routePrefix: `${API_PREFIX}/docs` });
+  await app.register(authPlugin, { db, jwtSecret: config.JWT_SECRET });
+
+  const auth = new AuthService(app, db, config);
+  await app.register(
+    async (api) => {
+      await api.register(healthRoutes, { health });
+      await api.register(authRoutes, { auth });
+      await api.register(meRoutes, { db });
+    },
+    { prefix: API_PREFIX },
+  );
+
+  app.addHook('onClose', async () => {
+    await queues?.close();
+    await health.close();
+    await pool.end();
+  });
+
+  const services: AppServices = { db, ledger, queues };
+  return { app, services };
+}

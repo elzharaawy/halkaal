@@ -1,0 +1,40 @@
+import { existsSync } from 'node:fs';
+import { createDb } from '../src/db';
+import { DEMO_SEED_IDS, seedOrganisation } from '../src/seed/seed-organisation';
+
+for (const file of ['.env', '../../.env']) {
+  if (existsSync(file)) {
+    process.loadEnvFile(file);
+    break;
+  }
+}
+
+const url = process.env.DATABASE_OWNER_URL;
+if (!url) throw new Error('DATABASE_OWNER_URL is not set (the seed runs as the schema owner)');
+if (process.env.NODE_ENV === 'production')
+  throw new Error('Refusing to seed demo data in production');
+
+const ownerPassword = process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password';
+const deviceToken = process.env.SEED_DEVICE_TOKEN ?? 'dev-terminal-token';
+
+const { db, pool } = createDb(url);
+await seedOrganisation(db, {
+  ids: DEMO_SEED_IDS,
+  orgName: 'Harbour Hospitality Group',
+  orgSlug: 'harbour-hospitality',
+  businessName: "Nonna's Kitchen",
+  locationName: 'Camden High St',
+  ownerEmail: 'owner@harbour.test',
+  ownerName: 'Olivia Harbour',
+  ownerPassword,
+  staffName: 'Marco Rossi',
+  staffPin: '1234',
+  deviceName: 'Camden Terminal 1',
+  deviceToken,
+});
+await pool.end();
+
+console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High St
+  HQ login:      owner@harbour.test / ${ownerPassword}
+  Staff PIN:     Marco Rossi / 1234
+  Device token:  ${deviceToken}`);

@@ -1,0 +1,84 @@
+import { z } from 'zod';
+import { ACCOUNT_TYPES, SYSTEM_ROLES } from './enums';
+
+/** Zod schemas shared by the API (validation + OpenAPI) and the web apps (forms, clients). */
+
+export const uuidSchema = z.uuid();
+export const emailSchema = z
+  .email()
+  .max(254)
+  .transform((v) => v.toLowerCase());
+export const passwordSchema = z.string().min(10).max(200);
+export const pinSchema = z.string().regex(/^\d{4,6}$/, 'PIN must be 4 to 6 digits');
+export const minorUnitsSchema = z.number().int().refine(Number.isSafeInteger, 'Not a safe integer');
+export const accountTypeSchema = z.enum(ACCOUNT_TYPES);
+export const systemRoleSchema = z.enum(SYSTEM_ROLES);
+
+export const loginRequestSchema = z.object({
+  email: emailSchema,
+  password: z.string().min(1).max(200),
+  orgId: uuidSchema.optional(),
+});
+export type LoginRequest = z.infer<typeof loginRequestSchema>;
+
+export const refreshRequestSchema = z.object({ refreshToken: z.string().min(20) });
+export type RefreshRequest = z.infer<typeof refreshRequestSchema>;
+
+export const pinLoginRequestSchema = z.object({ membershipId: uuidSchema, pin: pinSchema });
+export type PinLoginRequest = z.infer<typeof pinLoginRequestSchema>;
+
+export const organisationSummarySchema = z.object({
+  orgId: uuidSchema,
+  orgName: z.string(),
+  role: z.string(),
+});
+
+export const authTokensSchema = z.object({
+  accessToken: z.string(),
+  accessTokenExpiresIn: z.number().int(),
+  refreshToken: z.string(),
+  orgId: uuidSchema,
+  organisations: z.array(organisationSummarySchema),
+});
+export type AuthTokens = z.infer<typeof authTokensSchema>;
+
+export const staffTokenSchema = z.object({
+  accessToken: z.string(),
+  accessTokenExpiresIn: z.number().int(),
+  membershipId: uuidSchema,
+  displayName: z.string(),
+});
+export type StaffToken = z.infer<typeof staffTokenSchema>;
+
+export const staffListItemSchema = z.object({
+  membershipId: uuidSchema,
+  displayName: z.string(),
+  role: z.string(),
+});
+export type StaffListItem = z.infer<typeof staffListItemSchema>;
+
+export const healthStatusSchema = z.enum(['ok', 'degraded', 'down']);
+export const healthResponseSchema = z.object({
+  status: healthStatusSchema,
+  service: z.string(),
+  version: z.string(),
+  uptimeSeconds: z.number(),
+  checks: z.record(
+    z.string(),
+    z.object({
+      status: healthStatusSchema,
+      latencyMs: z.number().optional(),
+      error: z.string().optional(),
+    }),
+  ),
+});
+export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
+export const errorResponseSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    details: z.unknown().optional(),
+  }),
+});
+export type ErrorResponse = z.infer<typeof errorResponseSchema>;

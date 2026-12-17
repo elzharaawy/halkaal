@@ -1,0 +1,280 @@
+import { schema } from '@tably/db/pg';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import type { Config } from '../config';
+import { withTenant, type Db } from '../db';
+import { AppError, forbidden, unauthorized } from '../errors';
+import type { AccessClaims } from './claims';
+import { burnVerifyTime, randomToken, sha256, verifySecret } from './crypto';
+
+const { memberships, roles, sessions, users } = schema;
+
+type MembershipRow = {
+  membership_id: string;
+  org_id: string;
+  org_name: string;
+  business_id: string | null;
+  location_id: string | null;
+  role_key: string;
+  role_name: string;
+  permissions: string[];
+};
+
+export class AuthService {
+  constructor(
+    private readonly app: FastifyInstance,
+    private readonly db: Db,
+    private readonly config: Config,
+  ) {}
+
+  /** All active memberships of a user, across organisations (SECURITY DEFINER lookup). */
+  private async membershipsOf(userId: string): Promise<MembershipRow[]> {
+    const result = await this.db.execute<MembershipRow>(
+      sql`select * from auth_user_memberships(${userId})`,
+    );
+    return result.rows;
+  }
+
+  private pickMembership(rows: MembershipRow[], orgId: string | undefined): MembershipRow {
+    if (rows.length === 0)
+      throw forbidden('This account has no active memberships', 'NO_MEMBERSHIP');
+    const inOrg = orgId
+      ? rows.filter((r) => r.org_id === orgId)
+      : rows.filter((r) => r.org_id === rows[0]!.org_id);
+    if (inOrg.length === 0) throw forbidden('Not a member of that organisation', 'NOT_A_MEMBER');
+    // Prefer the broadest scope: org-wide, then business-wide, then location.
+    const rank = (r: MembershipRow) =>
+      r.business_id === null ? 0 : r.location_id === null ? 1 : 2;
+    return [...inOrg].sort((a, b) => rank(a) - rank(b))[0]!;
+  }
+
+  private signAccess(claims: AccessClaims, ttlSeconds: number): string {
+    return this.app.jwt.sign(claims, { expiresIn: ttlSeconds });
+  }
+
+  private async issueUserTokens(
+    userId: string,
+    rows: MembershipRow[],
+    m: MembershipRow,
+    userAgent?: string,
+  ) {
+    const refreshToken = randomToken();
+    const expiresAt = new Date(Date.now() + this.config.refreshTokenTtlDays * 86_400_000);
+    const [session] = await this.db
+      .insert(sessions)
+      .values({
+        userId,
+        orgId: m.org_id,
+        refreshTokenHash: sha256(refreshToken),
+        expiresAt,
+        userAgent: userAgent?.slice(0, 500) ?? null,
+      })
+      .returning({ id: sessions.id });
+
+    const orgIds = [...new Set(rows.map((r) => r.org_id))];
+    const organisations = orgIds.map((id) => {
+      const best = this.pickMembership(rows, id);
+      return { orgId: id, orgName: best.org_name, role: best.role_key };
+    });
+
+    return {
+      sessionId: session!.id,
+      tokens: {
+        accessToken: this.signAccess(
+          {
+            sub: userId,
+            typ: 'user',
+            org: m.org_id,
+            mid: m.membership_id,
+            bid: m.business_id,
+            lid: m.location_id,
+            role: m.role_key,
+            perms: m.permissions,
+          },
+          this.config.accessTokenTtlSeconds,
+        ),
+        accessTokenExpiresIn: this.config.accessTokenTtlSeconds,
+        refreshToken,
+        orgId: m.org_id,
+        organisations,
+      },
+    };
+  }
+
+  async login(email: string, password: string, orgId: string | undefined, userAgent?: string) {
+    const [user] = await this.db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.email}) = ${email.toLowerCase()}`)
+      .limit(1);
+    if (!user || !user.passwordHash || !user.isActive) {
+      await burnVerifyTime();
+      throw unauthorized('Incorrect email or password', 'INVALID_CREDENTIALS');
+    }
+    if (!(await verifySecret(user.passwordHash, password))) {
+      throw unauthorized('Incorrect email or password', 'INVALID_CREDENTIALS');
+    }
+    const rows = await this.membershipsOf(user.id);
+    const m = this.pickMembership(rows, orgId);
+    return (await this.issueUserTokens(user.id, rows, m, userAgent)).tokens;
+  }
+
+  /** Rotate a refresh token. Reusing an already-rotated token revokes every session of that user. */
+  async refresh(refreshToken: string, userAgent?: string) {
+    const [session] = await this.db
+      .select()
+      .from(sessions)
+      .where(eq(sessions.refreshTokenHash, sha256(refreshToken)))
+      .limit(1);
+    if (!session) throw unauthorized('Invalid refresh token', 'INVALID_REFRESH_TOKEN');
+    if (session.revokedAt) {
+      await this.db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(sessions.userId, session.userId), isNull(sessions.revokedAt)));
+      throw unauthorized('Refresh token was already used', 'REFRESH_TOKEN_REUSED');
+    }
+    if (session.expiresAt.getTime() <= Date.now()) {
+      throw unauthorized('Refresh token expired', 'INVALID_REFRESH_TOKEN');
+    }
+
+    const [user] = await this.db.select().from(users).where(eq(users.id, session.userId)).limit(1);
+    if (!user?.isActive) throw unauthorized('Account disabled', 'INVALID_REFRESH_TOKEN');
+    const rows = await this.membershipsOf(user.id);
+    const m = this.pickMembership(rows, session.orgId);
+
+    const { sessionId, tokens } = await this.issueUserTokens(user.id, rows, m, userAgent);
+    const revoked = await this.db
+      .update(sessions)
+      .set({ revokedAt: new Date(), replacedById: sessionId })
+      .where(and(eq(sessions.id, session.id), isNull(sessions.revokedAt)))
+      .returning({ id: sessions.id });
+    if (revoked.length === 0) {
+      // Lost a race with a concurrent refresh of the same token: treat as reuse.
+      await this.db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(eq(sessions.id, sessionId));
+      throw unauthorized('Refresh token was already used', 'REFRESH_TOKEN_REUSED');
+    }
+    return tokens;
+  }
+
+  async logout(refreshToken: string): Promise<void> {
+    await this.db
+      .update(sessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(sessions.refreshTokenHash, sha256(refreshToken)), isNull(sessions.revokedAt)));
+  }
+
+  /** Staff who can sign in with a PIN on this device's location. */
+  async staffForDevice(device: { orgId: string; businessId: string; locationId: string }) {
+    return withTenant(this.db, device.orgId, (tx) =>
+      tx
+        .select({ membershipId: memberships.id, displayName: users.displayName, role: roles.key })
+        .from(memberships)
+        .innerJoin(users, eq(users.id, memberships.userId))
+        .innerJoin(roles, eq(roles.id, memberships.roleId))
+        .where(
+          and(
+            eq(memberships.isActive, true),
+            eq(users.isActive, true),
+            sql`${memberships.pinHash} is not null`,
+            scopeCovers(device),
+          ),
+        )
+        .orderBy(users.displayName),
+    );
+  }
+
+  async pinLogin(
+    device: { deviceId: string; orgId: string; businessId: string; locationId: string },
+    membershipId: string,
+    pin: string,
+  ) {
+    const outcome = await withTenant(this.db, device.orgId, async (tx) => {
+      const [row] = await tx
+        .select({
+          membership: memberships,
+          displayName: users.displayName,
+          userActive: users.isActive,
+          roleKey: roles.key,
+          permissions: roles.permissions,
+        })
+        .from(memberships)
+        .innerJoin(users, eq(users.id, memberships.userId))
+        .innerJoin(roles, eq(roles.id, memberships.roleId))
+        .where(and(eq(memberships.id, membershipId), scopeCovers(device)))
+        .for('update', { of: memberships })
+        .limit(1);
+
+      if (!row || !row.membership.pinHash || !row.membership.isActive || !row.userActive) {
+        await burnVerifyTime();
+        return { ok: false as const, error: unauthorized('Incorrect PIN', 'INVALID_PIN') };
+      }
+      const m = row.membership;
+      if (m.pinLockedUntil && m.pinLockedUntil.getTime() > Date.now()) {
+        return {
+          ok: false as const,
+          error: new AppError(
+            423,
+            'PIN_LOCKED',
+            'Too many attempts. Ask a manager or try again later.',
+            {
+              lockedUntil: m.pinLockedUntil.toISOString(),
+            },
+          ),
+        };
+      }
+      if (!(await verifySecret(m.pinHash!, pin))) {
+        const attempts = m.failedPinAttempts + 1;
+        const lock = attempts >= this.config.maxPinAttempts;
+        await tx
+          .update(memberships)
+          .set({
+            failedPinAttempts: lock ? 0 : attempts,
+            pinLockedUntil: lock
+              ? new Date(Date.now() + this.config.pinLockMinutes * 60_000)
+              : m.pinLockedUntil,
+          })
+          .where(eq(memberships.id, m.id));
+        return { ok: false as const, error: unauthorized('Incorrect PIN', 'INVALID_PIN') };
+      }
+      if (m.failedPinAttempts > 0 || m.pinLockedUntil) {
+        await tx
+          .update(memberships)
+          .set({ failedPinAttempts: 0, pinLockedUntil: null })
+          .where(eq(memberships.id, m.id));
+      }
+      return { ok: true as const, row };
+    });
+
+    if (!outcome.ok) throw outcome.error;
+    const { row } = outcome;
+    return {
+      accessToken: this.signAccess(
+        {
+          sub: row.membership.userId,
+          typ: 'staff',
+          org: device.orgId,
+          mid: row.membership.id,
+          bid: device.businessId,
+          lid: device.locationId,
+          role: row.roleKey,
+          perms: row.permissions,
+          did: device.deviceId,
+        },
+        this.config.staffTokenTtlSeconds,
+      ),
+      accessTokenExpiresIn: this.config.staffTokenTtlSeconds,
+      membershipId: row.membership.id,
+      displayName: row.displayName,
+    };
+  }
+}
+
+/** A membership applies at a location if it is for that location, its business, or the whole org. */
+function scopeCovers(device: { businessId: string; locationId: string }) {
+  return sql`(${memberships.locationId} = ${device.locationId}
+    or (${memberships.locationId} is null and (${memberships.businessId} is null or ${memberships.businessId} = ${device.businessId})))`;
+}

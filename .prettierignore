@@ -1,0 +1,8 @@
+pnpm-lock.yaml
+dist
+build
+.react-router
+.turbo
+coverage
+playwright-report
+packages/db/migrations/**/meta

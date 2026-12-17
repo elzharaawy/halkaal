@@ -1,0 +1,25 @@
+/** Shared enumerations. Postgres and SQLite schemas in @tably/db import these. */
+
+export const ACCOUNT_TYPES = ['asset', 'liability', 'equity', 'revenue', 'expense'] as const;
+export type AccountType = (typeof ACCOUNT_TYPES)[number];
+
+export const SYSTEM_ROLES = ['owner', 'manager', 'staff'] as const;
+export type SystemRole = (typeof SYSTEM_ROLES)[number];
+
+export const PERMISSIONS = [
+  'org:manage',
+  'business:manage',
+  'location:manage',
+  'staff:manage',
+  'ledger:read',
+  'ledger:post',
+  'pos:use',
+  'kds:use',
+] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+export const OUTBOX_STATUSES = ['pending', 'sending', 'sent', 'failed'] as const;
+export type OutboxStatus = (typeof OUTBOX_STATUSES)[number];
+
+export const TOKEN_TYPES = ['user', 'staff'] as const;
+export type TokenType = (typeof TOKEN_TYPES)[number];

@@ -1,0 +1,47 @@
+import { z } from 'zod';
+
+const bool = z.enum(['true', 'false']).transform((v) => v === 'true');
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  API_HOST: z.string().default('0.0.0.0'),
+  API_PORT: z.coerce.number().int().positive().default(4000),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  DATABASE_URL: z.string().min(1),
+  REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
+  JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
+  CORS_ORIGINS: z
+    .string()
+    .default('http://localhost:5173')
+    .transform((v) =>
+      v
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  QUEUES_ENABLED: bool.default(true),
+});
+
+export type Config = z.infer<typeof envSchema> & {
+  accessTokenTtlSeconds: number;
+  staffTokenTtlSeconds: number;
+  refreshTokenTtlDays: number;
+  maxPinAttempts: number;
+  pinLockMinutes: number;
+};
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
+    throw new Error(`Invalid API environment:\n${issues}`);
+  }
+  return {
+    ...parsed.data,
+    accessTokenTtlSeconds: 15 * 60,
+    staffTokenTtlSeconds: 30 * 60,
+    refreshTokenTtlDays: 30,
+    maxPinAttempts: 5,
+    pinLockMinutes: 15,
+  };
+}

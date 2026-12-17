@@ -1,0 +1,152 @@
+import { schema } from '@tably/db/pg';
+import { PERMISSIONS, type Permission, type SystemRole } from '@tably/domain';
+import { UK_HOSPITALITY_CHART } from '@tably/ledger';
+import { hashSecret, sha256 } from '../auth/crypto';
+import type { Db } from '../db';
+
+const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
+  owner: PERMISSIONS,
+  manager: ['location:manage', 'staff:manage', 'ledger:read', 'pos:use', 'kds:use'],
+  staff: ['pos:use', 'kds:use'],
+};
+
+export interface OrganisationSeed {
+  ids: {
+    org: string;
+    business: string;
+    location: string;
+    roles: Record<SystemRole, string>;
+    ownerUser: string;
+    ownerMembership: string;
+    staffUser: string;
+    staffMembership: string;
+    device: string;
+  };
+  orgName: string;
+  orgSlug: string;
+  businessName: string;
+  locationName: string;
+  ownerEmail: string;
+  ownerName: string;
+  ownerPassword: string;
+  staffName: string;
+  staffPin: string;
+  deviceName: string;
+  deviceToken: string;
+}
+
+/**
+ * Create (or leave in place) one organisation > business > location with roles, an owner,
+ * a PIN-only staff member, a registered terminal and the starter chart of accounts.
+ * Must run as the schema owner (bypasses RLS). Idempotent: existing rows are left untouched.
+ */
+export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<void> {
+  const { ids } = s;
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(schema.organisations)
+      .values({ id: ids.org, name: s.orgName, slug: s.orgSlug })
+      .onConflictDoNothing();
+    await tx
+      .insert(schema.businesses)
+      .values({
+        id: ids.business,
+        orgId: ids.org,
+        name: s.businessName,
+        countryCode: 'GB',
+        currency: 'GBP',
+      })
+      .onConflictDoNothing();
+    await tx
+      .insert(schema.locations)
+      .values({ id: ids.location, orgId: ids.org, businessId: ids.business, name: s.locationName })
+      .onConflictDoNothing();
+
+    for (const key of Object.keys(ROLE_PERMISSIONS) as SystemRole[]) {
+      await tx
+        .insert(schema.roles)
+        .values({
+          id: ids.roles[key],
+          orgId: ids.org,
+          key,
+          name: key[0]!.toUpperCase() + key.slice(1),
+          permissions: [...ROLE_PERMISSIONS[key]],
+          isSystem: true,
+        })
+        .onConflictDoNothing();
+    }
+
+    await tx
+      .insert(schema.users)
+      .values([
+        {
+          id: ids.ownerUser,
+          email: s.ownerEmail,
+          displayName: s.ownerName,
+          passwordHash: await hashSecret(s.ownerPassword),
+        },
+        { id: ids.staffUser, email: null, displayName: s.staffName },
+      ])
+      .onConflictDoNothing();
+
+    await tx
+      .insert(schema.memberships)
+      .values([
+        { id: ids.ownerMembership, orgId: ids.org, userId: ids.ownerUser, roleId: ids.roles.owner },
+        {
+          id: ids.staffMembership,
+          orgId: ids.org,
+          userId: ids.staffUser,
+          roleId: ids.roles.staff,
+          businessId: ids.business,
+          locationId: ids.location,
+          pinHash: await hashSecret(s.staffPin),
+        },
+      ])
+      .onConflictDoNothing();
+
+    await tx
+      .insert(schema.devices)
+      .values({
+        id: ids.device,
+        orgId: ids.org,
+        businessId: ids.business,
+        locationId: ids.location,
+        name: s.deviceName,
+        kind: 'terminal',
+        tokenHash: sha256(s.deviceToken),
+      })
+      .onConflictDoNothing();
+
+    await tx
+      .insert(schema.accounts)
+      .values(
+        UK_HOSPITALITY_CHART.map((a) => ({
+          orgId: ids.org,
+          businessId: ids.business,
+          code: a.code,
+          name: a.name,
+          type: a.type,
+          currency: 'GBP',
+        })),
+      )
+      .onConflictDoNothing();
+  });
+}
+
+/** The demo tenant used by `pnpm db:seed`. Fixed ids so re-running the seed is harmless. */
+export const DEMO_SEED_IDS: OrganisationSeed['ids'] = {
+  org: '019b2a00-0000-7000-8000-000000000001',
+  business: '019b2a00-0000-7000-8000-000000000002',
+  location: '019b2a00-0000-7000-8000-000000000003',
+  roles: {
+    owner: '019b2a00-0000-7000-8000-000000000011',
+    manager: '019b2a00-0000-7000-8000-000000000012',
+    staff: '019b2a00-0000-7000-8000-000000000013',
+  },
+  ownerUser: '019b2a00-0000-7000-8000-000000000021',
+  ownerMembership: '019b2a00-0000-7000-8000-000000000031',
+  staffUser: '019b2a00-0000-7000-8000-000000000022',
+  staffMembership: '019b2a00-0000-7000-8000-000000000032',
+  device: '019b2a00-0000-7000-8000-000000000041',
+};

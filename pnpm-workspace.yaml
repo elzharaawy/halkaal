@@ -1,0 +1,16 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+allowBuilds:
+  esbuild: true
+  msgpackr-extract: false
+minimumReleaseAgeExclude:
+  - '@turbo/darwin-64@2.11.17'
+  - '@turbo/darwin-arm64@2.11.17'
+  - '@turbo/linux-64@2.11.17'
+  - '@turbo/linux-arm64@2.11.17'
+  - '@turbo/windows-64@2.11.17'
+  - '@turbo/windows-arm64@2.11.17'
+  - fast-check@5.0.1
+  - lucide-react@1.94.0
+  - turbo@2.11.17

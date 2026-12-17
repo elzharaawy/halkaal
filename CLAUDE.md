@@ -1,0 +1,114 @@
+# Tably
+
+Multi-tenant SaaS for restaurants, cafes and bars. First release: an offline-capable restaurant POS with a
+double-entry ledger, one VAT country (UK), GBP. This repo is **phase 0 (foundation)**: scaffolding, tenancy,
+auth, the ledger engine and the design system. No business features (menus, orders, payments) yet.
+
+## Architecture
+
+```
+Browser / tablet            Venue PC (LAN)                         Cloud
+────────────────            ──────────────                         ─────
+terminal (POS PWA)  ──┐
+kds (kitchen PWA)   ──┼──►  relay (Node + SQLite outbox)  ──sync──►  api (Fastify + Postgres + Redis)
+                      │     serves terminal+kds builds                    ▲
+hq (web back office) ─┴───────────────────────────────────────────────────┤
+storefront (guest site) ──────────────────────────────────────────────────┘
+```
+
+- **Tenancy:** Organisation > Business > Location. Every tenant-owned row has `org_id` (NOT NULL) and, where it
+  applies, `business_id` / `location_id`. The business is the accounting entity (chart of accounts, VAT, currency).
+- **Isolation:** PostgreSQL row-level security on `org_id`. RLS is `ENABLE`d and `FORCE`d on every tenant table.
+  Business/location access is checked in the application layer (membership scope), not in the database.
+- **Offline:** the terminal talks to the Relay on the LAN; the Relay keeps working without internet and pushes its
+  outbox to the cloud API when it can. Terminal has its own IndexedDB (Dexie) outbox. Phase 0 has the plumbing
+  (empty outboxes, backoff worker) but no synced features yet.
+- **Ledger:** every sale, purchase and stock movement must post a balanced journal entry. Posted entries are
+  immutable; corrections are reversing entries.
+
+## Folder map
+
+| Path              | What it is                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| `apps/api`        | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ     |
+| `apps/hq`         | React Router 7 (framework mode, SSR) back office. Port 5173                          |
+| `apps/storefront` | React Router 7 guest website (placeholder). Port 5174                                |
+| `apps/terminal`   | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                |
+| `apps/kds`        | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                           |
+| `apps/relay`      | Venue service: SQLite (Drizzle), outbox, sync worker, serves terminal+kds. Port 4100 |
+| `packages/domain` | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                |
+| `packages/ledger` | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, UK chart template |
+| `packages/db`     | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations              |
+| `packages/ui`     | Design tokens + Tailwind theme + base components                                     |
+| `packages/config` | Shared tsconfig bases and ESLint flat config                                         |
+| `infra/postgres`  | `init.sql`: creates the `tably_app` role and the `tably_test` database               |
+
+## Commands
+
+```bash
+pnpm install
+pnpm db:up           # docker compose: Postgres 18 (host port 5433) + Redis (host port 6380)
+pnpm db:migrate      # apply Postgres migrations (as tably_owner)
+pnpm db:seed         # demo tenant: Harbour Hospitality Group > Nonna's Kitchen > Camden High St
+pnpm dev             # everything: api 4000, relay 4100, hq 5173, storefront 5174, terminal 5175, kds 5176
+pnpm build | lint | typecheck | test     # all via Turborepo
+pnpm format          # Prettier (CI runs format:check)
+pnpm test:e2e        # Playwright (HQ); first run: pnpm --filter @tably/hq exec playwright install chromium
+pnpm db:generate     # after editing packages/db/src/*/schema.ts: generate migrations
+pnpm db:reset        # wipe the dev database, migrate and re-seed
+```
+
+Run one package: `pnpm --filter @tably/ledger test`. API integration tests need `pnpm db:up` first; they use
+the `tably_test` database and apply migrations themselves.
+
+Dev logins (seed): `owner@harbour.test` / `tably-dev-password`; staff Marco Rossi, PIN `1234`;
+terminal device token `dev-terminal-token` (sent as `x-device-token`).
+
+## Conventions
+
+- **TypeScript everywhere**, `strict` + `noUncheckedIndexedAccess`. ESM only. Workspace packages export their
+  TypeScript source directly (no build step); apps bundle them (`tsup` `noExternal`, Vite).
+- **Money is integer minor units** (`amountMinor`, pence), never floats. Columns are `BIGINT` named `*_minor`.
+  Use `@tably/domain` helpers (`add`, `multiply` rounds half-even, `allocate` never loses a penny).
+- **Ids are UUIDv7.** Generate with `newId()`; Postgres defaults to `uuidv7()` (needs Postgres 18).
+- **Tenant data access goes through `withTenant(db, orgId, tx => ...)`** (`apps/api/src/db.ts`), which sets the
+  transaction-local `app.org_id` that RLS policies read. Never query tenant tables outside it. The runtime role
+  `tably_app` cannot bypass RLS; migrations/seed run as `tably_owner`.
+- **New tenant table checklist:** `org_id NOT NULL` (+ `business_id` / `location_id` if scoped); composite FKs
+  `(parent_id, org_id)` so rows can't reference another org; add it to the RLS list in a new SQL migration and
+  to `TENANT_TABLES` in `packages/db/src/pg/schema.ts` (a test fails if they drift).
+- **Global tables** (no RLS): `users`, `sessions`. A person can belong to several organisations through
+  `memberships`. Before the tenant is known (login, device lookup) use the `SECURITY DEFINER` functions
+  `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads.
+- **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
+  `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
+  entries and lines. Reverse with `reverse()`; never edit.
+- **Auth:** HQ = email + argon2id password, 15 min JWT + rotating refresh token (reuse revokes all sessions).
+  Terminals = registered device token + tap-your-name + PIN (hashed per membership, 5 failures locks 15 min).
+- **API:** routes are Fastify plugins typed with `fastify-type-provider-zod`; schemas live in `@tably/domain`
+  when shared. Errors are `{ error: { code, message, details? } }`; throw `AppError`.
+- **Drizzle:** pg-core and sqlite-core can't share table definitions, so `packages/db` keeps `pg/` and `sqlite/`
+  separately and shares only enums/conventions. Generated migrations live in `packages/db/migrations/*`;
+  hand-written SQL (RLS, grants, triggers) goes in a `--custom` migration. Never hand-edit an applied migration.
+- **UI:** 8px grid (Tailwind spacing step = 8px: `p-1` = 8px, `h-5` = 40px), 8px radius, Inter, primary `#0F766E`,
+  light + dark via CSS variables (`.dark` class). Tokens live in `packages/ui/src/tokens.ts` and mirror
+  `styles.css` (a test enforces it). Components are shadcn-style on Radix; Lucide for icons.
+- **Style:** Prettier (single quotes, 100 cols), ESLint flat config from `@tably/config/eslint`. Prefer
+  `import { type X }` inline type imports.
+- **Tests:** Vitest everywhere; fast-check for ledger/money properties; Playwright for HQ e2e.
+
+## Gotchas
+
+- This machine may already run a local Postgres on 5432 and Redis on 6379, so Compose maps the containers to
+  **5433 / 6380**. Connection strings in `.env` / `.env.example` use those ports.
+- `pnpm` is v12 with a supply-chain policy: new builds need approval in `pnpm-workspace.yaml` (`allowBuilds`).
+- TypeScript is pinned to 6.0 (typescript-eslint doesn't support 7 yet). Drizzle ORM is 0.45 (stable), not 1.0 beta.
+- Relay uses Node's built-in `node:sqlite` through Drizzle's `sqlite-proxy` driver (no native modules);
+  prints an ExperimentalWarning on Node < 26.
+- `fast-check` v5 has no default export: `import * as fc from 'fast-check'`.
+- Drizzle wraps Postgres errors as `Failed query: ...`; the real message is in `error.cause`.
+
+## Not built yet (phase 1+)
+
+HQ sign-in UI and real data, menu/orders/payments, VAT engine, posting sales/purchases/stock to the ledger,
+actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.

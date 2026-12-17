@@ -1,0 +1,24 @@
+import type { TokenType } from '@tably/domain';
+
+/** Claims carried in Tably access tokens (JWT). */
+export interface AccessClaims {
+  /** user id */
+  sub: string;
+  typ: TokenType;
+  org: string;
+  /** membership id */
+  mid: string;
+  bid: string | null;
+  lid: string | null;
+  role: string;
+  perms: string[];
+  /** device id, for staff tokens issued on a terminal */
+  did?: string;
+}
+
+declare module '@fastify/jwt' {
+  interface FastifyJWT {
+    payload: AccessClaims;
+    user: AccessClaims;
+  }
+}

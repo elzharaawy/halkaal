@@ -1,0 +1,8 @@
+{
+  "extends": "@tably/config/tsconfig/react.json",
+  "compilerOptions": {
+    "types": ["vite/client", "node"],
+    "rootDirs": [".", "./.react-router/types"]
+  },
+  "include": ["app", "*.config.ts", ".react-router/types/**/*"]
+}

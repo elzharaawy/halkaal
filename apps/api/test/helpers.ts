@@ -1,0 +1,82 @@
+import { sql } from 'drizzle-orm';
+import { buildApp } from '../src/app';
+import { loadConfig } from '../src/config';
+import { createDb } from '../src/db';
+import { seedOrganisation, type OrganisationSeed } from '../src/seed/seed-organisation';
+
+export const OWNER_PASSWORD = 'correct-horse-battery';
+export const STAFF_PIN = '2468';
+
+function seedFor(n: 1 | 2): OrganisationSeed {
+  const id = (suffix: string) => `019b2a00-000${n}-7000-8000-0000000000${suffix}`;
+  return {
+    ids: {
+      org: id('01'),
+      business: id('02'),
+      location: id('03'),
+      roles: { owner: id('11'), manager: id('12'), staff: id('13') },
+      ownerUser: id('21'),
+      ownerMembership: id('31'),
+      staffUser: id('22'),
+      staffMembership: id('32'),
+      device: id('41'),
+    },
+    orgName: n === 1 ? 'Alpha Group' : 'Bravo Group',
+    orgSlug: n === 1 ? 'alpha' : 'bravo',
+    businessName: n === 1 ? 'Alpha Bistro' : 'Bravo Bar',
+    locationName: n === 1 ? 'Alpha High St' : 'Bravo Quay',
+    ownerEmail: n === 1 ? 'owner@alpha.test' : 'owner@bravo.test',
+    ownerName: n === 1 ? 'Alice Alpha' : 'Bob Bravo',
+    ownerPassword: OWNER_PASSWORD,
+    staffName: n === 1 ? 'Sam Alpha' : 'Sky Bravo',
+    staffPin: STAFF_PIN,
+    deviceName: `Terminal ${n}`,
+    deviceToken: `device-token-for-org-${n}`,
+  };
+}
+
+export const ORG_A = seedFor(1);
+export const ORG_B = seedFor(2);
+
+/** Owner connection (bypasses RLS): used only to reset and seed fixtures. */
+export async function resetDatabase(): Promise<void> {
+  const { db, pool } = createDb(process.env.DATABASE_OWNER_URL!);
+  await db.execute(sql`
+    truncate table journal_lines, journal_entries, accounts, sessions, devices, memberships, roles,
+      locations, businesses, users, organisations restart identity cascade`);
+  await seedOrganisation(db, ORG_A);
+  await seedOrganisation(db, ORG_B);
+  await pool.end();
+}
+
+export async function createTestApp() {
+  return buildApp(loadConfig());
+}
+
+/** Message of a Postgres error, looking through Drizzle's "Failed query" wrapper. */
+export function pgMessage(error: unknown): string {
+  const parts: string[] = [];
+  for (
+    let e = error as { message?: string; cause?: unknown } | undefined;
+    e;
+    e = e.cause as typeof e
+  ) {
+    if (e.message) parts.push(e.message);
+  }
+  return parts.join(' | ');
+}
+
+/** Assert a promise rejects with a Postgres error whose message (or cause) matches. */
+export async function expectPgError(promise: Promise<unknown>, pattern: RegExp): Promise<void> {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  if (caught === undefined)
+    throw new Error(`Expected a database error matching ${pattern}, but nothing was thrown`);
+  const message = pgMessage(caught);
+  if (!pattern.test(message))
+    throw new Error(`Expected database error matching ${pattern}, got: ${message}`);
+}
