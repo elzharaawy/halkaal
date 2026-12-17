@@ -63,6 +63,7 @@ const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, permission: null },
   { to: '/locations', label: 'Locations', icon: MapPin, permission: 'location:manage' },
   { to: '/staff', label: 'Staff', icon: Users, permission: 'staff:manage' },
+  { to: '/menu', label: 'Menu', icon: UtensilsCrossed, permission: 'menu:manage' },
   { to: '/devices', label: 'Devices', icon: Smartphone, permission: 'devices:manage' },
 ] as const;
 

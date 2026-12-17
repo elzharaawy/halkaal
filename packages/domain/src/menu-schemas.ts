@@ -1,0 +1,199 @@
+import { z } from 'zod';
+import { uuidSchema } from './schemas';
+
+/** Menu schemas. Prices are integer minor units (pence) and include VAT. */
+
+const MAX_PRICE_MINOR = 10_000_000; // £100,000: a sanity cap, not a business rule
+export const priceMinorSchema = z.number().int().min(0).max(MAX_PRICE_MINOR);
+const deltaMinorSchema = z.number().int().min(-MAX_PRICE_MINOR).max(MAX_PRICE_MINOR);
+const nameSchema = z.string().trim().min(1).max(120);
+const sortSchema = z.number().int().min(0).max(100_000);
+
+export const taxCategorySchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  rateBps: z.number().int(),
+  isActive: z.boolean(),
+});
+export type TaxCategory = z.infer<typeof taxCategorySchema>;
+export const taxCategoryInputSchema = z.object({
+  name: nameSchema,
+  rateBps: z.number().int().min(0).max(10_000),
+  isActive: z.boolean().optional(),
+});
+
+export const stationSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  sortOrder: z.number().int(),
+  isActive: z.boolean(),
+});
+export type Station = z.infer<typeof stationSchema>;
+export const stationInputSchema = z.object({
+  name: nameSchema,
+  sortOrder: sortSchema.optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const menuCategorySchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  sortOrder: z.number().int(),
+  revenueAccountId: uuidSchema.nullable(),
+  isActive: z.boolean(),
+});
+export type MenuCategory = z.infer<typeof menuCategorySchema>;
+export const menuCategoryInputSchema = z.object({
+  name: nameSchema,
+  sortOrder: sortSchema.optional(),
+  revenueAccountId: uuidSchema.nullish(),
+  isActive: z.boolean().optional(),
+});
+
+export const modifierOptionSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  priceDeltaMinor: z.number().int(),
+  sortOrder: z.number().int(),
+  isActive: z.boolean(),
+});
+export type ModifierOption = z.infer<typeof modifierOptionSchema>;
+
+export const modifierGroupSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  minSelect: z.number().int(),
+  maxSelect: z.number().int(),
+  isActive: z.boolean(),
+  options: z.array(modifierOptionSchema),
+});
+export type ModifierGroup = z.infer<typeof modifierGroupSchema>;
+
+export const modifierGroupInputSchema = z
+  .object({
+    name: nameSchema,
+    minSelect: z.number().int().min(0).max(50),
+    maxSelect: z.number().int().min(1).max(50),
+    isActive: z.boolean().optional(),
+    /** Full list: existing options keep their id; options left out are removed. */
+    options: z
+      .array(
+        z.object({
+          id: uuidSchema.optional(),
+          name: nameSchema,
+          priceDeltaMinor: deltaMinorSchema,
+          isActive: z.boolean().optional(),
+        }),
+      )
+      .max(100),
+  })
+  .refine((v) => v.minSelect <= v.maxSelect, {
+    message: 'Minimum cannot exceed maximum',
+    path: ['minSelect'],
+  })
+  .refine(
+    (v) => v.options.length >= v.maxSelect || v.minSelect === 0 || v.options.length >= v.minSelect,
+    {
+      message: 'Not enough options to meet the minimum',
+      path: ['options'],
+    },
+  )
+  .refine((v) => new Set(v.options.map((o) => o.name.toLowerCase())).size === v.options.length, {
+    message: 'Option names must be different',
+    path: ['options'],
+  });
+export type ModifierGroupInput = z.infer<typeof modifierGroupInputSchema>;
+
+export const itemOverrideSchema = z.object({
+  locationId: uuidSchema,
+  priceMinor: z.number().int().nullable(),
+  isAvailable: z.boolean(),
+});
+export type ItemOverride = z.infer<typeof itemOverrideSchema>;
+export const itemOverrideInputSchema = z.object({
+  priceMinor: priceMinorSchema.nullable(),
+  isAvailable: z.boolean(),
+});
+
+export const menuItemSchema = z.object({
+  id: uuidSchema,
+  categoryId: uuidSchema,
+  taxCategoryId: uuidSchema,
+  stationId: uuidSchema.nullable(),
+  name: z.string(),
+  description: z.string().nullable(),
+  basePriceMinor: z.number().int(),
+  sortOrder: z.number().int(),
+  isActive: z.boolean(),
+  modifierGroupIds: z.array(uuidSchema),
+  overrides: z.array(itemOverrideSchema),
+});
+export type MenuItem = z.infer<typeof menuItemSchema>;
+export const menuItemInputSchema = z.object({
+  categoryId: uuidSchema,
+  taxCategoryId: uuidSchema,
+  stationId: uuidSchema.nullish(),
+  name: nameSchema,
+  description: z.string().trim().max(500).nullish(),
+  basePriceMinor: priceMinorSchema,
+  sortOrder: sortSchema.optional(),
+  isActive: z.boolean().optional(),
+  /** In display order. */
+  modifierGroupIds: z.array(uuidSchema).max(20).default([]),
+});
+export type MenuItemInput = z.infer<typeof menuItemInputSchema>;
+
+/** Everything HQ's menu builder needs for one business. */
+export const businessMenuSchema = z.object({
+  businessId: uuidSchema,
+  taxCategories: z.array(taxCategorySchema),
+  stations: z.array(stationSchema),
+  categories: z.array(menuCategorySchema),
+  items: z.array(menuItemSchema),
+  modifierGroups: z.array(modifierGroupSchema),
+});
+export type BusinessMenu = z.infer<typeof businessMenuSchema>;
+
+export const accountSummarySchema = z.object({
+  id: uuidSchema,
+  code: z.string(),
+  name: z.string(),
+  type: z.string(),
+});
+
+/** The menu as a location sells it: prices resolved, unavailable things removed. For POS devices. */
+export const posMenuSchema = z.object({
+  locationId: uuidSchema,
+  businessId: uuidSchema,
+  currency: z.string(),
+  taxCategories: z.array(z.object({ id: uuidSchema, name: z.string(), rateBps: z.number().int() })),
+  stations: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  categories: z.array(
+    z.object({
+      id: uuidSchema,
+      name: z.string(),
+      items: z.array(
+        z.object({
+          id: uuidSchema,
+          name: z.string(),
+          description: z.string().nullable(),
+          priceMinor: z.number().int(),
+          taxCategoryId: uuidSchema,
+          stationId: uuidSchema.nullable(),
+          modifierGroups: z.array(
+            z.object({
+              id: uuidSchema,
+              name: z.string(),
+              minSelect: z.number().int(),
+              maxSelect: z.number().int(),
+              options: z.array(
+                z.object({ id: uuidSchema, name: z.string(), priceDeltaMinor: z.number().int() }),
+              ),
+            }),
+          ),
+        }),
+      ),
+    }),
+  ),
+});
+export type PosMenu = z.infer<typeof posMenuSchema>;

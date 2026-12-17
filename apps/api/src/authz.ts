@@ -59,3 +59,10 @@ export function isUniqueViolation(err: unknown): boolean {
 }
 
 export const conflict = (message: string, code = 'CONFLICT') => new AppError(409, code, message);
+
+/** Menu and other business-level settings need business-wide access: not limited to one location. */
+export function assertBusinessWide(c: AccessClaims, businessId: string): void {
+  if (c.lid || (c.bid && c.bid !== businessId)) {
+    throw forbidden('That needs access to the whole business', 'OUT_OF_SCOPE');
+  }
+}

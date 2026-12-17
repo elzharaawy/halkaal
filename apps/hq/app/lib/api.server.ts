@@ -14,7 +14,7 @@ interface AuthHolder {
   dirty: boolean;
 }
 const authContext = createContext<AuthHolder>();
-type Ctx = Readonly<RouterContextProvider>;
+export type Ctx = Readonly<RouterContextProvider>;
 
 export const authFromTokens = (t: AuthTokens): AuthState => ({
   accessToken: t.accessToken,
@@ -105,7 +105,7 @@ export interface ApiResult<T> {
 }
 
 interface ApiInit {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   query?: Record<string, string | null | undefined>;
 }

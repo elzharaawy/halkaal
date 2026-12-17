@@ -1,5 +1,6 @@
 import { Input, Label } from '@tably/ui';
 import { useState, type ComponentProps, type ReactNode } from 'react';
+import { NavLink } from 'react-router';
 
 export function PageHeader({
   title,
@@ -79,4 +80,33 @@ export function useDialogState(result: ActionResult | undefined) {
     if (result?.ok) setOpen(false);
   }
   return [open, setOpen] as const;
+}
+
+/** Sub-navigation shared by the menu builder screens. */
+export function MenuTabs() {
+  const tabs = [
+    { to: '/menu', label: 'Items', end: true },
+    { to: '/menu/modifiers', label: 'Modifiers', end: false },
+    { to: '/menu/setup', label: 'Categories & tax', end: false },
+  ];
+  return (
+    <nav aria-label="Menu sections" className="flex gap-1 border-b">
+      {tabs.map((t) => (
+        <NavLink
+          key={t.to}
+          to={t.to}
+          end={t.end}
+          className={({ isActive }) =>
+            `-mb-px border-b-2 px-1.5 py-1 text-sm font-medium ${
+              isActive
+                ? 'border-primary text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            }`
+          }
+        >
+          {t.label}
+        </NavLink>
+      ))}
+    </nav>
+  );
 }

@@ -24,6 +24,7 @@ import { locationRoutes } from './routes/locations';
 import { staffRoutes } from './routes/staff';
 import { healthRoutes } from './routes/health';
 import { meRoutes } from './routes/me';
+import { menuRoutes } from './routes/menu';
 
 export const API_PREFIX = '/api/v1';
 
@@ -111,6 +112,7 @@ export async function buildApp(config: Config) {
       await api.register(locationRoutes, { db });
       await api.register(staffRoutes, { db });
       await api.register(deviceRoutes, { db });
+      await api.register(menuRoutes, { db });
     },
     { prefix: API_PREFIX },
   );

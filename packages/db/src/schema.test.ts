@@ -12,21 +12,8 @@ const byName = new Map(tables.map((t) => [getTableConfig(t).name, getTableConfig
 const GLOBAL_TABLES = new Set(['users', 'sessions', 'organisations']);
 
 describe('tenancy conventions', () => {
-  it('finds the expected tables', () => {
-    expect([...byName.keys()].sort()).toEqual([
-      'accounts',
-      'businesses',
-      'device_pairing_codes',
-      'devices',
-      'journal_entries',
-      'journal_lines',
-      'locations',
-      'memberships',
-      'organisations',
-      'roles',
-      'sessions',
-      'users',
-    ]);
+  it('every table is either global or listed in TENANT_TABLES', () => {
+    expect([...byName.keys()].sort()).toEqual([...GLOBAL_TABLES, ...TENANT_TABLES].sort());
   });
 
   it('every tenant-owned table has a NOT NULL org_id', () => {

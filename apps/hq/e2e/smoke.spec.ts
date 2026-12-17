@@ -134,3 +134,52 @@ test('pair a device with a one-time code, then revoke it', async ({ page, reques
   });
   expect(after.status()).toBe(401);
 });
+
+test('build a menu item with a modifier group, then see it on the POS menu', async ({
+  page,
+  request,
+}) => {
+  await signIn(page);
+  const group = unique('Sauce');
+  const item = unique('Steak');
+
+  await page.goto('/menu/modifiers');
+  await page.getByRole('button', { name: 'Add group' }).click();
+  await page.getByLabel('Group name').fill(group);
+  await page.getByLabel('Option 1 name').fill('Pepper');
+  await page.getByLabel('Option 1 price change').fill('1.50');
+  await page.getByRole('button', { name: 'Add option' }).click();
+  await page.getByLabel('Option 2 name').fill('Béarnaise');
+  await page.getByLabel('Option 2 price change').fill('2.00');
+  await page.getByRole('button', { name: 'Add group', exact: true }).last().click();
+  await expect(page.getByRole('row', { name: new RegExp(group) })).toContainText('Pepper £1.50');
+
+  await page.goto('/menu');
+  await page.getByRole('button', { name: 'Add item' }).click();
+  await page.getByLabel('Name', { exact: true }).fill(item);
+  await page.getByLabel('Price (£, incl. VAT)').fill('abc');
+  await page.getByRole('button', { name: 'Add item' }).last().click();
+  await expect(page.getByRole('alert')).toHaveText('Enter a price like 12.50');
+  await page.getByLabel('Price (£, incl. VAT)').fill('21.50');
+  await page.getByLabel(group).check();
+  await page.getByRole('button', { name: 'Add item' }).last().click();
+  const row = page.getByRole('row', { name: new RegExp(item) });
+  await expect(row).toContainText('£21.50');
+  await expect(row).toContainText('1 modifier group');
+
+  // The POS menu served to the terminal has the resolved price and options.
+  const login = await request.post(`${API}/api/v1/auth/login`, { data: OWNER });
+  const headers = { authorization: `Bearer ${(await login.json()).accessToken}` };
+  const { locations } = await (await request.get(`${API}/api/v1/locations`, { headers })).json();
+  const pos = await (
+    await request.get(`${API}/api/v1/locations/${locations[0].id}/menu`, { headers })
+  ).json();
+  const served = pos.categories
+    .flatMap((c: { items: { name: string }[] }) => c.items)
+    .find((i: { name: string }) => i.name === item);
+  expect(served.priceMinor).toBe(2150);
+  expect(served.modifierGroups[0].options.map((o: { name: string }) => o.name)).toEqual([
+    'Pepper',
+    'Béarnaise',
+  ]);
+});

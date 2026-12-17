@@ -49,7 +49,7 @@ storefront (guest site) ──────────────────�
 pnpm install
 pnpm db:up           # docker compose: Postgres 18 (host port 5433) + Redis (host port 6380)
 pnpm db:migrate      # apply Postgres migrations (as tably_owner)
-pnpm db:seed         # demo tenant: Harbour Hospitality Group > Nonna's Kitchen > Camden High St
+pnpm db:seed         # demo tenant: Harbour Hospitality Group > Nonna's Kitchen > Camden High St (+ demo menu)
 pnpm dev             # everything: api 4000, relay 4100, hq 5173, storefront 5174, terminal 5175, kds 5176
 pnpm build | lint | typecheck | test     # all via Turborepo
 pnpm format          # Prettier (CI runs format:check)
@@ -110,6 +110,15 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 - Role permissions are (re)written by the seed (`seedOrganisation` upserts system roles). After adding a permission,
   re-run `pnpm db:seed` on dev databases.
 
+## Menu
+
+- Menu data is **per business** (tax categories, kitchen stations, categories, items, modifier groups); a location
+  can override an item's price or availability (`item_location_overrides`). Prices are integer pence and **include VAT**.
+- Managing the menu needs `menu:manage` **business-wide** (location-scoped managers get 403). POS devices read the
+  resolved menu from `GET /locations/:id/menu` (archived and unavailable things removed).
+- HQ builder: `/menu` (items), `/menu/modifiers`, `/menu/setup` (categories, tax, stations). It edits the business of
+  the selected location. `seedDemoMenu` only seeds a business that has no categories yet.
+
 ## Gotchas
 
 - This machine may already run a local Postgres on 5432 and Redis on 6379, so Compose maps the containers to
@@ -123,5 +132,5 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 
 ## Not built yet (phase 1+)
 
-HQ sign-in UI and real data, menu/orders/payments, VAT engine, posting sales/purchases/stock to the ledger,
+Orders/payments, VAT engine, posting sales/purchases/stock to the ledger,
 actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.

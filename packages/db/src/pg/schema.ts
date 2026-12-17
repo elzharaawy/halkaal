@@ -1,6 +1,7 @@
 import { ACCOUNT_TYPES } from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -10,6 +11,7 @@ import {
   integer,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -364,6 +366,230 @@ export const journalLines = pgTable(
   ],
 );
 
+// ─── Menu ───────────────────────────────────────────────────────────────────
+// The menu belongs to a business (all its locations share it); locations can override price and
+// availability per item. Order lines snapshot names, prices and VAT rates, so editing the menu
+// never rewrites past orders.
+
+const businessFk = (name: string, t: { businessId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.businessId, t.orgId],
+    foreignColumns: [businesses.id, businesses.orgId],
+  });
+
+/** VAT rates (basis points: 2000 = 20%) a business sells under. */
+export const taxCategories = pgTable(
+  'tax_categories',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    rateBps: integer('rate_bps').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('tax_categories_business_name_unique').on(t.businessId, t.name),
+    unique('tax_categories_id_org_unique').on(t.id, t.orgId),
+    businessFk('tax_categories_business_fk', t),
+    check('tax_categories_rate_range', sql`${t.rateBps} between 0 and 10000`),
+  ],
+);
+
+/** Where tickets are prepared (Kitchen, Grill, Bar...). KDS screens show one station. */
+export const kitchenStations = pgTable(
+  'kitchen_stations',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('kitchen_stations_business_name_unique').on(t.businessId, t.name),
+    unique('kitchen_stations_id_org_unique').on(t.id, t.orgId),
+    businessFk('kitchen_stations_business_fk', t),
+  ],
+);
+
+export const menuCategories = pgTable(
+  'menu_categories',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    /** Ledger revenue account that sales in this category post to. */
+    revenueAccountId: uuid('revenue_account_id'),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('menu_categories_business_name_unique').on(t.businessId, t.name),
+    unique('menu_categories_id_org_unique').on(t.id, t.orgId),
+    businessFk('menu_categories_business_fk', t),
+    foreignKey({
+      name: 'menu_categories_revenue_account_fk',
+      columns: [t.revenueAccountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+  ],
+);
+
+export const menuItems = pgTable(
+  'menu_items',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    categoryId: uuid('category_id').notNull(),
+    taxCategoryId: uuid('tax_category_id').notNull(),
+    stationId: uuid('station_id'),
+    name: text('name').notNull(),
+    description: text('description'),
+    /** Price including VAT, in minor units (pence). */
+    basePriceMinor: minor('base_price_minor').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('menu_items_category_name_unique').on(t.categoryId, t.name),
+    unique('menu_items_id_org_unique').on(t.id, t.orgId),
+    businessFk('menu_items_business_fk', t),
+    foreignKey({
+      name: 'menu_items_category_fk',
+      columns: [t.categoryId, t.orgId],
+      foreignColumns: [menuCategories.id, menuCategories.orgId],
+    }),
+    foreignKey({
+      name: 'menu_items_tax_category_fk',
+      columns: [t.taxCategoryId, t.orgId],
+      foreignColumns: [taxCategories.id, taxCategories.orgId],
+    }),
+    foreignKey({
+      name: 'menu_items_station_fk',
+      columns: [t.stationId, t.orgId],
+      foreignColumns: [kitchenStations.id, kitchenStations.orgId],
+    }),
+    check('menu_items_price_non_negative', sql`${t.basePriceMinor} >= 0`),
+    index('menu_items_business_idx').on(t.businessId),
+  ],
+);
+
+/** A location can sell an item at a different price, or not at all. */
+export const itemLocationOverrides = pgTable(
+  'item_location_overrides',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    itemId: uuid('item_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    priceMinor: minor('price_minor'),
+    isAvailable: boolean('is_available').notNull().default(true),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('item_overrides_item_location_unique').on(t.itemId, t.locationId),
+    businessFk('item_overrides_business_fk', t),
+    foreignKey({
+      name: 'item_overrides_item_fk',
+      columns: [t.itemId, t.orgId],
+      foreignColumns: [menuItems.id, menuItems.orgId],
+    }),
+    foreignKey({
+      name: 'item_overrides_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check(
+      'item_overrides_price_non_negative',
+      sql`${t.priceMinor} is null or ${t.priceMinor} >= 0`,
+    ),
+  ],
+);
+
+/** e.g. "Cooking" (choose 1), "Extras" (choose up to 3). min_select > 0 makes it required. */
+export const modifierGroups = pgTable(
+  'modifier_groups',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    minSelect: integer('min_select').notNull().default(0),
+    maxSelect: integer('max_select').notNull().default(1),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('modifier_groups_business_name_unique').on(t.businessId, t.name),
+    unique('modifier_groups_id_org_unique').on(t.id, t.orgId),
+    businessFk('modifier_groups_business_fk', t),
+    check(
+      'modifier_groups_select_range',
+      sql`${t.minSelect} >= 0 and ${t.maxSelect} >= 1 and ${t.minSelect} <= ${t.maxSelect}`,
+    ),
+  ],
+);
+
+export const modifierOptions = pgTable(
+  'modifier_options',
+  {
+    id: id(),
+    orgId: orgId(),
+    groupId: uuid('group_id').notNull(),
+    name: text('name').notNull(),
+    /** Added to the item price (may be negative, e.g. "no cheese"). Includes VAT. */
+    priceDeltaMinor: minor('price_delta_minor').notNull().default(0),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+  },
+  (t) => [
+    unique('modifier_options_group_name_unique').on(t.groupId, t.name),
+    foreignKey({
+      name: 'modifier_options_group_fk',
+      columns: [t.groupId, t.orgId],
+      foreignColumns: [modifierGroups.id, modifierGroups.orgId],
+    }),
+  ],
+);
+
+export const itemModifierGroups = pgTable(
+  'item_modifier_groups',
+  {
+    orgId: orgId(),
+    itemId: uuid('item_id').notNull(),
+    groupId: uuid('group_id').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ name: 'item_modifier_groups_pk', columns: [t.itemId, t.groupId] }),
+    foreignKey({
+      name: 'item_modifier_groups_item_fk',
+      columns: [t.itemId, t.orgId],
+      foreignColumns: [menuItems.id, menuItems.orgId],
+    }),
+    foreignKey({
+      name: 'item_modifier_groups_group_fk',
+      columns: [t.groupId, t.orgId],
+      foreignColumns: [modifierGroups.id, modifierGroups.orgId],
+    }),
+  ],
+);
+
 /** Tables protected by org_id row-level security (organisations itself is matched on id). */
 export const TENANT_TABLES = [
   'businesses',
@@ -373,6 +599,14 @@ export const TENANT_TABLES = [
   'devices',
   'device_pairing_codes',
   'accounts',
+  'tax_categories',
+  'kitchen_stations',
+  'menu_categories',
+  'menu_items',
+  'item_location_overrides',
+  'modifier_groups',
+  'modifier_options',
+  'item_modifier_groups',
   'journal_entries',
   'journal_lines',
 ] as const;

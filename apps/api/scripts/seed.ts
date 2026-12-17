@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { createDb } from '../src/db';
+import { seedDemoMenu } from '../src/seed/seed-menu';
 import { DEMO_SEED_IDS, seedOrganisation } from '../src/seed/seed-organisation';
 
 for (const file of ['.env', '../../.env']) {
@@ -32,9 +33,11 @@ await seedOrganisation(db, {
   deviceName: 'Camden Terminal 1',
   deviceToken,
 });
+const menuCreated = await seedDemoMenu(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
 await pool.end();
 
 console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High St
   HQ login:      owner@harbour.test / ${ownerPassword}
   Staff PIN:     Marco Rossi / 1234
-  Device token:  ${deviceToken}`);
+  Device token:  ${deviceToken}
+  Menu:          ${menuCreated ? 'demo menu created' : 'already has a menu (left as is)'}`);
