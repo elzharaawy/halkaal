@@ -9,6 +9,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -166,6 +167,7 @@ export const memberships = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    unique('memberships_id_org_unique').on(t.id, t.orgId),
     unique('memberships_scope_unique')
       .on(t.orgId, t.userId, t.businessId, t.locationId)
       .nullsNotDistinct(),
@@ -590,6 +592,205 @@ export const itemModifierGroups = pgTable(
   ],
 );
 
+// ─── Floor plan & orders ────────────────────────────────────────────────────
+
+/** A table on a location's floor plan. posX/posY are percentages (0-100) of the floor area. */
+export const diningTables = pgTable(
+  'dining_tables',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    name: text('name').notNull(),
+    area: text('area').notNull().default('Main'),
+    seats: integer('seats').notNull().default(2),
+    posX: integer('pos_x').notNull().default(0),
+    posY: integer('pos_y').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('dining_tables_location_name_unique').on(t.locationId, t.name),
+    unique('dining_tables_id_org_unique').on(t.id, t.orgId),
+    businessFk('dining_tables_business_fk', t),
+    foreignKey({
+      name: 'dining_tables_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check('dining_tables_seats_check', sql`${t.seats} between 1 and 50`),
+  ],
+);
+
+/** Last order number handed out for a location's trading day (numbers restart each day). */
+export const orderCounters = pgTable(
+  'order_counters',
+  {
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    lastNumber: integer('last_number').notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ name: 'order_counters_pk', columns: [t.locationId, t.tradingDay] }),
+    foreignKey({
+      name: 'order_counters_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+  ],
+);
+
+export const orders = pgTable(
+  'orders',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    type: text('type').notNull().default('dine_in'),
+    status: text('status').notNull().default('open'),
+    tableId: uuid('table_id'),
+    covers: integer('covers').notNull().default(1),
+    note: text('note'),
+    /** Bumped on every change; clients send it back so concurrent edits are detected. */
+    version: integer('version').notNull().default(1),
+    openedByMembershipId: uuid('opened_by_membership_id').notNull(),
+    openedByName: text('opened_by_name').notNull(),
+    openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('orders_number_unique').on(t.locationId, t.tradingDay, t.orderNumber),
+    unique('orders_id_org_unique').on(t.id, t.orgId),
+    // one open order per table
+    uniqueIndex('orders_open_table_unique')
+      .on(t.tableId)
+      .where(sql`${t.status} = 'open' and ${t.tableId} is not null`),
+    businessFk('orders_business_fk', t),
+    foreignKey({
+      name: 'orders_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'orders_table_fk',
+      columns: [t.tableId, t.orgId],
+      foreignColumns: [diningTables.id, diningTables.orgId],
+    }),
+    foreignKey({
+      name: 'orders_opened_by_fk',
+      columns: [t.openedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('orders_type_check', sql`${t.type} in ('dine_in', 'takeaway')`),
+    check('orders_status_check', sql`${t.status} in ('open', 'paid', 'void')`),
+    index('orders_location_status_idx').on(t.locationId, t.status),
+    index('orders_location_day_idx').on(t.locationId, t.tradingDay),
+  ],
+);
+
+/** A batch of lines sent to one kitchen station at once: what a KDS screen shows. */
+export const kitchenTickets = pgTable(
+  'kitchen_tickets',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    stationId: uuid('station_id'),
+    status: text('status').notNull().default('new'),
+    sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('kitchen_tickets_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'kitchen_tickets_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'kitchen_tickets_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'kitchen_tickets_station_fk',
+      columns: [t.stationId, t.orgId],
+      foreignColumns: [kitchenStations.id, kitchenStations.orgId],
+    }),
+    check('kitchen_tickets_status_check', sql`${t.status} in ('new', 'done')`),
+    index('kitchen_tickets_open_idx').on(t.locationId, t.stationId, t.status),
+  ],
+);
+
+/** What was ordered. Name, price, VAT rate and modifiers are snapshots: menu edits never rewrite history. */
+export const orderLines = pgTable(
+  'order_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    orderId: uuid('order_id').notNull(),
+    menuItemId: uuid('menu_item_id'),
+    name: text('name').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    /** Per unit, modifiers included, VAT included. */
+    unitPriceMinor: minor('unit_price_minor').notNull(),
+    vatRateBps: integer('vat_rate_bps').notNull(),
+    /** Revenue account for the ledger, copied from the category when the line was added. */
+    revenueAccountId: uuid('revenue_account_id'),
+    seat: integer('seat'),
+    course: integer('course').notNull().default(1),
+    note: text('note'),
+    modifiers: jsonb('modifiers')
+      .$type<{ optionId: string; groupName: string; name: string; priceDeltaMinor: number }[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    status: text('status').notNull().default('pending'),
+    stationId: uuid('station_id'),
+    ticketId: uuid('ticket_id'),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    voidReason: text('void_reason'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('order_lines_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'order_lines_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'order_lines_item_fk',
+      columns: [t.menuItemId, t.orgId],
+      foreignColumns: [menuItems.id, menuItems.orgId],
+    }),
+    foreignKey({
+      name: 'order_lines_station_fk',
+      columns: [t.stationId, t.orgId],
+      foreignColumns: [kitchenStations.id, kitchenStations.orgId],
+    }),
+    foreignKey({
+      name: 'order_lines_ticket_fk',
+      columns: [t.ticketId, t.orgId],
+      foreignColumns: [kitchenTickets.id, kitchenTickets.orgId],
+    }),
+    check('order_lines_quantity_check', sql`${t.quantity} > 0`),
+    check('order_lines_price_check', sql`${t.unitPriceMinor} >= 0`),
+    check('order_lines_status_check', sql`${t.status} in ('pending', 'sent', 'void')`),
+    index('order_lines_order_idx').on(t.orderId),
+    index('order_lines_ticket_idx').on(t.ticketId),
+  ],
+);
+
 /** Tables protected by org_id row-level security (organisations itself is matched on id). */
 export const TENANT_TABLES = [
   'businesses',
@@ -607,6 +808,11 @@ export const TENANT_TABLES = [
   'modifier_groups',
   'modifier_options',
   'item_modifier_groups',
+  'dining_tables',
+  'order_counters',
+  'orders',
+  'kitchen_tickets',
+  'order_lines',
   'journal_entries',
   'journal_lines',
 ] as const;

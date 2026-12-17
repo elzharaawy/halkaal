@@ -2,6 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 const HQ_PORT = 4173;
 const API_PORT = 4000;
+const TERMINAL_PORT = 5175;
 
 // End-to-end tests run against the real API and the seeded Postgres (`pnpm db:up && pnpm db:migrate
 // && pnpm db:seed`). Tests create their own uniquely named records so they can be re-run.
@@ -32,6 +33,14 @@ export default defineConfig({
       },
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
+    },
+    {
+      // The staff terminal (Vite dev server; it proxies /api to the API above).
+      command: `pnpm --filter @tably/terminal exec vite --port ${TERMINAL_PORT}`,
+      url: `http://localhost:${TERMINAL_PORT}/terminal/`,
+      env: { VITE_API_PROXY: `http://localhost:${API_PORT}` },
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
     },
   ],
 });

@@ -31,7 +31,12 @@ export default defineConfig({
       },
     }),
   ],
-  server: { port: 5175, strictPort: true },
+  server: {
+    port: 5175,
+    strictPort: true,
+    // Phase 1: the terminal calls the cloud API directly; phase 2 goes through the Relay.
+    proxy: { '/api': process.env.VITE_API_PROXY ?? 'http://localhost:4000' },
+  },
   test: {
     environment: 'happy-dom',
     setupFiles: ['fake-indexeddb/auto'],

@@ -119,6 +119,20 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 - HQ builder: `/menu` (items), `/menu/modifiers`, `/menu/setup` (categories, tax, stations). It edits the business of
   the selected location. `seedDemoMenu` only seeds a business that has no categories yet.
 
+## Orders & terminal (phase 1)
+
+- Tables: `dining_tables` per location (`posX/posY` are 0-100 % of the floor area). Orders: `orders` (one open per table,
+  enforced by a partial unique index), `order_lines` (name, price, VAT rate, modifiers are **snapshots**),
+  `kitchen_tickets` (one per station per send), `order_counters` (numbers restart each trading day).
+- The server prices every line from the location's POS menu and validates modifier min/max; clients never send prices.
+- `orders.version` bumps on every change; clients send it back and get 409 `VERSION_CONFLICT` when stale.
+- Pending lines are freely editable/removable; sent lines can only be voided (`orders:void` + reason) and stay on record.
+- VAT: prices include VAT; `splitVat()` (`@tably/domain`) extracts it per line, half-even. `tradingDay()` maps a time to the
+  location's trading day (`dayRolloverHour`).
+- Terminal (`apps/terminal`): pairs with a device token (dev builds default to the seeded `dev-terminal-token`), PIN
+  sign-in, floor plan, order screen. It calls the API directly (Vite proxies `/api` to :4000, `VITE_API_PROXY`); the Relay
+  joins in phase 2. Staff tokens last 15 min, then the PIN screen returns.
+
 ## Gotchas
 
 - This machine may already run a local Postgres on 5432 and Redis on 6379, so Compose maps the containers to
@@ -132,5 +146,5 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 
 ## Not built yet (phase 1+)
 
-Orders/payments, VAT engine, posting sales/purchases/stock to the ledger,
+Payments, VAT engine, posting sales/purchases/stock to the ledger,
 actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.

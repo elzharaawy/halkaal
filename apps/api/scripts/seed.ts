@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { createDb } from '../src/db';
+import { seedDemoFloor } from '../src/seed/seed-floor';
 import { seedDemoMenu } from '../src/seed/seed-menu';
 import { DEMO_SEED_IDS, seedOrganisation } from '../src/seed/seed-organisation';
 
@@ -34,10 +35,16 @@ await seedOrganisation(db, {
   deviceToken,
 });
 const menuCreated = await seedDemoMenu(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
+const floorCreated = await seedDemoFloor(db, {
+  orgId: DEMO_SEED_IDS.org,
+  businessId: DEMO_SEED_IDS.business,
+  locationId: DEMO_SEED_IDS.location,
+});
 await pool.end();
 
 console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High St
   HQ login:      owner@harbour.test / ${ownerPassword}
   Staff PIN:     Marco Rossi / 1234
   Device token:  ${deviceToken}
-  Menu:          ${menuCreated ? 'demo menu created' : 'already has a menu (left as is)'}`);
+  Menu:          ${menuCreated ? 'demo menu created' : 'already has a menu (left as is)'}
+  Floor plan:    ${floorCreated ? '13 demo tables created' : 'already has tables (left as is)'}`);
