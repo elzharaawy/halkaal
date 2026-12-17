@@ -97,6 +97,19 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
   `import { type X }` inline type imports.
 - **Tests:** Vitest everywhere; fast-check for ledger/money properties; Playwright for HQ e2e.
 
+## HQ (apps/hq) specifics
+
+- HQ never exposes API tokens to the browser. Sign-in happens in a route action; tokens live in an AES-GCM
+  encrypted httpOnly cookie (`tably_session`, key from `SESSION_SECRET`, required in production).
+- `requireSignIn` (route middleware in `lib/api.server.ts`) loads the session for every signed-in page and refreshes
+  tokens ~60s before expiry. Concurrent requests share one refresh: the API treats a reused refresh token as theft.
+- Loaders/actions call the API with `api()` / `apiOrThrow()`. The selected location is a plain cookie
+  (`tably_location`) set by the `/switch` action.
+- Dialog forms use `useFetcher` + `useDialogState` (closes on success, no setState-in-effect).
+- e2e (`pnpm test:e2e`) starts the real API and HQ; it needs `pnpm db:up && pnpm db:migrate && pnpm db:seed`.
+- Role permissions are (re)written by the seed (`seedOrganisation` upserts system roles). After adding a permission,
+  re-run `pnpm db:seed` on dev databases.
+
 ## Gotchas
 
 - This machine may already run a local Postgres on 5432 and Redis on 6379, so Compose maps the containers to

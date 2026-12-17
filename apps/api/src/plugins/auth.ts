@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 import '../auth/claims';
+import type { Permission } from '@tably/domain';
 import { sha256 } from '../auth/crypto';
 import type { Db } from '../db';
 import { forbidden, unauthorized } from '../errors';
@@ -26,6 +27,8 @@ declare module 'fastify' {
     requireUser: (req: FastifyRequest) => Promise<void>;
     /** preHandler: a registered device (x-device-token header). */
     requireDevice: (req: FastifyRequest) => Promise<void>;
+    /** preHandler factory: an HQ user whose role grants the permission. */
+    requirePermission: (permission: Permission) => (req: FastifyRequest) => Promise<void>;
   }
 }
 
@@ -45,6 +48,12 @@ async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: strin
   app.decorate('requireUser', async (req: FastifyRequest) => {
     await app.requireAuth(req);
     if (req.user.typ !== 'user') throw forbidden('This endpoint needs an HQ user session');
+  });
+
+  app.decorate('requirePermission', (permission: Permission) => async (req: FastifyRequest) => {
+    await app.requireUser(req);
+    if (!req.user.perms.includes(permission))
+      throw forbidden(`Missing permission ${permission}`, 'MISSING_PERMISSION');
   });
 
   app.decorate('requireDevice', async (req: FastifyRequest) => {

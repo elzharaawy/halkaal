@@ -86,6 +86,8 @@ export const locations = pgTable(
     city: text('city'),
     postcode: text('postcode'),
     timezone: text('timezone').notNull().default('Europe/London'),
+    /** Trading day rolls over at this local hour (0-12): 04 means 03:59 still belongs to yesterday. */
+    dayRolloverHour: integer('day_rollover_hour').notNull().default(4),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -208,6 +210,30 @@ export const devices = pgTable(
       foreignColumns: [locations.id, locations.orgId],
     }),
     index('devices_location_idx').on(t.locationId),
+  ],
+);
+
+/** One-time codes an admin generates in HQ so a terminal or KDS can pair itself as a device. */
+export const devicePairingCodes = pgTable(
+  'device_pairing_codes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind').notNull().default('terminal'),
+    codeHash: text('code_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'pairing_codes_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
   ],
 );
 
@@ -345,6 +371,7 @@ export const TENANT_TABLES = [
   'roles',
   'memberships',
   'devices',
+  'device_pairing_codes',
   'accounts',
   'journal_entries',
   'journal_lines',

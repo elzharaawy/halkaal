@@ -6,8 +6,20 @@ import type { Db } from '../db';
 
 const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
   owner: PERMISSIONS,
-  manager: ['location:manage', 'staff:manage', 'ledger:read', 'pos:use', 'kds:use'],
-  staff: ['pos:use', 'kds:use'],
+  manager: [
+    'location:manage',
+    'staff:manage',
+    'devices:manage',
+    'menu:manage',
+    'ledger:read',
+    'orders:void',
+    'payments:take',
+    'shifts:manage',
+    'reports:read',
+    'pos:use',
+    'kds:use',
+  ],
+  staff: ['pos:use', 'kds:use', 'payments:take'],
 };
 
 export interface OrganisationSeed {
@@ -73,7 +85,10 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
           permissions: [...ROLE_PERMISSIONS[key]],
           isSystem: true,
         })
-        .onConflictDoNothing();
+        .onConflictDoUpdate({
+          target: [schema.roles.orgId, schema.roles.key],
+          set: { permissions: [...ROLE_PERMISSIONS[key]] },
+        });
     }
 
     await tx

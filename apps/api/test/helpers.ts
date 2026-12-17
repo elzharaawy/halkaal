@@ -80,3 +80,21 @@ export async function expectPgError(promise: Promise<unknown>, pattern: RegExp):
   if (!pattern.test(message))
     throw new Error(`Expected database error matching ${pattern}, got: ${message}`);
 }
+
+type TestApp = Awaited<ReturnType<typeof createTestApp>>['app'];
+
+export async function loginAs(
+  app: TestApp,
+  email: string,
+  password: string = OWNER_PASSWORD,
+): Promise<string> {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/login',
+    payload: { email, password },
+  });
+  if (res.statusCode !== 200) throw new Error(`login failed for ${email}: ${res.body}`);
+  return res.json().accessToken as string;
+}
+
+export const bearer = (token: string) => ({ authorization: `Bearer ${token}` });

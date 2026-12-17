@@ -1,0 +1,192 @@
+import { schema } from '@tably/db/pg';
+import {
+  businessSchema,
+  createLocationSchema,
+  errorResponseSchema,
+  locationSchema,
+  updateLocationSchema,
+  uuidSchema,
+} from '@tably/domain';
+import { asc, eq } from 'drizzle-orm';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { and2, assertLocationAccess, locationScope } from '../authz';
+import { withTenant, type Db } from '../db';
+import { forbidden, notFound } from '../errors';
+
+const { businesses, locations } = schema;
+const errors = {
+  400: errorResponseSchema,
+  401: errorResponseSchema,
+  403: errorResponseSchema,
+  404: errorResponseSchema,
+};
+const bearer = [{ bearerAuth: [] }];
+
+const locationColumns = {
+  id: locations.id,
+  businessId: locations.businessId,
+  businessName: businesses.name,
+  name: locations.name,
+  addressLine1: locations.addressLine1,
+  city: locations.city,
+  postcode: locations.postcode,
+  timezone: locations.timezone,
+  dayRolloverHour: locations.dayRolloverHour,
+};
+
+function validTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-GB', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+  app.get(
+    '/businesses',
+    {
+      preHandler: app.requireUser,
+      schema: {
+        tags: ['locations'],
+        summary: 'Businesses the signed-in user can see',
+        security: bearer,
+        response: { 200: z.object({ businesses: z.array(businessSchema) }), ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      const rows = await withTenant(db, c.org, (tx) =>
+        tx
+          .select({
+            id: businesses.id,
+            name: businesses.name,
+            currency: businesses.currency,
+            countryCode: businesses.countryCode,
+          })
+          .from(businesses)
+          .orderBy(asc(businesses.name)),
+      );
+      return { businesses: rows.filter((b) => !c.bid || b.id === c.bid) };
+    },
+  );
+
+  app.get(
+    '/locations',
+    {
+      preHandler: app.requireUser,
+      schema: {
+        tags: ['locations'],
+        summary: 'Locations the signed-in user can see',
+        security: bearer,
+        response: { 200: z.object({ locations: z.array(locationSchema) }), ...errors },
+      },
+    },
+    async (req) => {
+      const rows = await withTenant(db, req.user.org, (tx) =>
+        tx
+          .select(locationColumns)
+          .from(locations)
+          .innerJoin(businesses, eq(businesses.id, locations.businessId))
+          .where(and2(locationScope(req.user)))
+          .orderBy(asc(businesses.name), asc(locations.name)),
+      );
+      return { locations: rows };
+    },
+  );
+
+  app.post(
+    '/locations',
+    {
+      preHandler: app.requirePermission('location:manage'),
+      schema: {
+        tags: ['locations'],
+        summary: 'Create a location',
+        security: bearer,
+        body: createLocationSchema,
+        response: { 201: locationSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const c = req.user;
+      const body = req.body;
+      if (c.lid || (c.bid && c.bid !== body.businessId))
+        throw forbidden('You cannot add locations to that business', 'OUT_OF_SCOPE');
+      if (!validTimezone(body.timezone)) {
+        return reply.code(400).send({
+          error: { code: 'VALIDATION_ERROR', message: `Unknown time zone ${body.timezone}` },
+        });
+      }
+      const created = await withTenant(db, c.org, async (tx) => {
+        const [biz] = await tx
+          .select({ id: businesses.id })
+          .from(businesses)
+          .where(eq(businesses.id, body.businessId));
+        if (!biz) throw notFound('Business not found');
+        const [row] = await tx
+          .insert(locations)
+          .values({
+            orgId: c.org,
+            businessId: body.businessId,
+            name: body.name,
+            addressLine1: body.addressLine1 ?? null,
+            city: body.city ?? null,
+            postcode: body.postcode ?? null,
+            timezone: body.timezone,
+            dayRolloverHour: body.dayRolloverHour,
+          })
+          .returning({ id: locations.id });
+        const [loc] = await tx
+          .select(locationColumns)
+          .from(locations)
+          .innerJoin(businesses, eq(businesses.id, locations.businessId))
+          .where(eq(locations.id, row!.id));
+        return loc!;
+      });
+      return reply.code(201).send(created);
+    },
+  );
+
+  app.patch(
+    '/locations/:locationId',
+    {
+      preHandler: app.requirePermission('location:manage'),
+      schema: {
+        tags: ['locations'],
+        summary: 'Update a location',
+        security: bearer,
+        params: z.object({ locationId: uuidSchema }),
+        body: updateLocationSchema,
+        response: { 200: locationSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const c = req.user;
+      const patch = req.body;
+      if (patch.timezone && !validTimezone(patch.timezone)) {
+        return reply.code(400).send({
+          error: { code: 'VALIDATION_ERROR', message: `Unknown time zone ${patch.timezone}` },
+        });
+      }
+      return withTenant(db, c.org, async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(locations)
+          .where(eq(locations.id, req.params.locationId));
+        if (!existing) throw notFound('Location not found');
+        assertLocationAccess(c, existing);
+        const set = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+        if (Object.keys(set).length > 0)
+          await tx.update(locations).set(set).where(eq(locations.id, existing.id));
+        const [loc] = await tx
+          .select(locationColumns)
+          .from(locations)
+          .innerJoin(businesses, eq(businesses.id, locations.businessId))
+          .where(eq(locations.id, existing.id));
+        return loc!;
+      });
+    },
+  );
+};

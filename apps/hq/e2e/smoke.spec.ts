@@ -1,25 +1,136 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-test('HQ home renders the design system shell', async ({ page }) => {
-  await page.goto('/');
-  await expect(page).toHaveTitle(/Tably HQ/);
-  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+const OWNER = {
+  email: 'owner@harbour.test',
+  password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
+};
+const API = process.env.API_URL ?? 'http://localhost:4000';
+const unique = (prefix: string) => `${prefix} ${Date.now().toString(36)}`;
+
+async function signIn(page: Page) {
+  await page.goto('/login');
+  await page.getByLabel('Email').fill(OWNER.email);
+  await page.getByLabel('Password').fill(OWNER.password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+}
+
+test('signed-out visitors are sent to the sign-in page, and bad passwords are refused', async ({
+  page,
+}) => {
+  await page.goto('/staff');
+  await expect(page).toHaveURL(/\/login\?next=%2Fstaff/);
+
+  await page.getByLabel('Email').fill(OWNER.email);
+  await page.getByLabel('Password').fill('not-the-password');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Incorrect email or password.');
+});
+
+test('sign in, see the design system, toggle dark mode, sign out', async ({ page }) => {
+  await page.goto('/login?next=/locations');
+  await page.getByLabel('Email').fill(OWNER.email);
+  await page.getByLabel('Password').fill(OWNER.password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  // returns to where the visitor was heading
   await expect(page.getByRole('heading', { name: 'Locations' })).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'Camden High St' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Camden High St', exact: true })).toBeVisible();
 
-  // Primary colour token reaches the primary button.
+  // The primary colour token reaches the primary button.
   const bg = await page
     .getByRole('button', { name: 'Add location' })
     .evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(bg).toBe('rgb(15, 118, 110)');
 
-  // Modal opens and closes.
-  await page.getByRole('button', { name: 'Add location' }).click();
-  await expect(page.getByRole('dialog', { name: 'Add location' })).toBeVisible();
-  await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('dialog')).toBeHidden();
-
-  // Dark mode toggle switches the theme class.
   await page.getByRole('button', { name: 'Toggle dark mode' }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login/);
+  await page.goto('/locations');
+  await expect(page).toHaveURL(/\/login/); // the session really ended
+});
+
+test('add and edit a location, then switch to it', async ({ page }) => {
+  await signIn(page);
+  const name = unique('Soho');
+
+  await page.goto('/locations');
+  await page.getByRole('button', { name: 'Add location' }).click();
+  await page.getByLabel('Name').fill(name);
+  await page.getByLabel('City').fill('London');
+  await page.getByRole('button', { name: 'Add location' }).last().click();
+  await expect(page.getByRole('cell', { name, exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: `Edit ${name}` }).click();
+  await page.getByRole('dialog').getByLabel('Postcode').fill('W1D 3QU');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Saved.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('row', { name: new RegExp(name) })).toContainText('W1D 3QU');
+
+  // Location switcher scopes the staff page to that venue.
+  await page.getByRole('combobox', { name: 'Location' }).click();
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+    page.getByRole('option', { name, exact: true }).click(),
+  ]);
+  await page.goto('/staff');
+  await expect(page.getByText(`People at ${name}.`)).toBeVisible();
+  await expect(page.getByText('No staff here yet.')).toBeVisible();
+
+  await page.getByRole('combobox', { name: 'Location' }).click();
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+    page.getByRole('option', { name: 'All locations' }).click(),
+  ]);
+  await expect(page.getByText('Everyone you manage, across all locations.')).toBeVisible();
+});
+
+test('add a staff member, reset their PIN', async ({ page }) => {
+  await signIn(page);
+  const name = unique('Waiter');
+
+  await page.goto('/staff');
+  await page.getByRole('button', { name: 'Add staff' }).click();
+  await page.getByLabel('Name').fill(name);
+  await page.getByLabel('Terminal PIN').fill('4821');
+  await page.getByRole('button', { name: 'Add staff' }).last().click();
+  await expect(page.getByRole('cell', { name, exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: `Manage ${name}` }).click();
+  await page.getByLabel('New terminal PIN').fill('9137');
+  await page.getByRole('button', { name: 'Set PIN' }).click();
+  await expect(page.getByText('PIN changed.')).toBeVisible();
+});
+
+test('pair a device with a one-time code, then revoke it', async ({ page, request }) => {
+  await signIn(page);
+  const name = unique('Bar tablet');
+
+  await page.goto('/devices');
+  await page.getByRole('button', { name: 'Pair a device' }).click();
+  await page.getByLabel('Device name').fill(name);
+  await page.getByRole('button', { name: 'Create code' }).click();
+  const code = (await page.getByLabel('Pairing code').textContent())?.trim() ?? '';
+  expect(code).toMatch(/^\d{6}$/);
+  await page.getByRole('button', { name: 'Done' }).click();
+
+  // The device side: exchange the code once.
+  const paired = await request.post(`${API}/api/v1/devices/pair`, { data: { code } });
+  expect(paired.ok()).toBe(true);
+  const { deviceToken } = await paired.json();
+  expect((await request.post(`${API}/api/v1/devices/pair`, { data: { code } })).status()).toBe(404);
+
+  await page.reload();
+  const row = page.getByRole('row', { name: new RegExp(name) });
+  await expect(row).toContainText('Paired');
+  page.once('dialog', (d) => d.accept());
+  await row.getByRole('button', { name: `Revoke ${name}` }).click();
+  await expect(row).toContainText('Revoked');
+
+  const after = await request.get(`${API}/api/v1/terminal/staff`, {
+    headers: { 'x-device-token': deviceToken },
+  });
+  expect(after.status()).toBe(401);
 });

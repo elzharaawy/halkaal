@@ -1,6 +1,6 @@
 import { is } from 'drizzle-orm';
 import { getTableConfig, PgTable } from 'drizzle-orm/pg-core';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { schema } from './pg';
 import { TENANT_TABLES } from './pg/schema';
@@ -16,6 +16,7 @@ describe('tenancy conventions', () => {
     expect([...byName.keys()].sort()).toEqual([
       'accounts',
       'businesses',
+      'device_pairing_codes',
       'devices',
       'journal_entries',
       'journal_lines',
@@ -43,12 +44,15 @@ describe('tenancy conventions', () => {
   });
 
   it('the RLS migration enables, forces and polices every tenant table', () => {
-    const sql = readFileSync(
-      new URL('../migrations/pg/0001_rls_and_ledger_guards.sql', import.meta.url),
-      'utf8',
-    );
+    const dir = new URL('../migrations/pg/', import.meta.url);
+    const sql = readdirSync(dir)
+      .filter((f) => f.endsWith('.sql'))
+      .map((f) => readFileSync(new URL(f, dir), 'utf8'))
+      .join('\n');
     for (const table of TENANT_TABLES) {
-      expect(sql, `${table} listed in the RLS loop`).toContain(`'${table}'`);
+      const covered =
+        sql.includes(`'${table}'`) || sql.includes(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+      expect(covered, `${table} has RLS enabled and forced`).toBe(true);
     }
     expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
     expect(sql).toContain('FORCE ROW LEVEL SECURITY');

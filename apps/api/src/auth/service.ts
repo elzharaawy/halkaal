@@ -101,6 +101,15 @@ export class AuthService {
     };
   }
 
+  /** Move a signed-in user to another organisation they belong to (new tokens, new session). */
+  async switchOrg(userId: string, orgId: string, userAgent?: string) {
+    const [user] = await this.db.select().from(users).where(eq(users.id, userId)).limit(1);
+    if (!user?.isActive) throw unauthorized('Account disabled', 'INVALID_CREDENTIALS');
+    const rows = await this.membershipsOf(user.id);
+    const m = this.pickMembership(rows, orgId);
+    return (await this.issueUserTokens(user.id, rows, m, userAgent)).tokens;
+  }
+
   async login(email: string, password: string, orgId: string | undefined, userAgent?: string) {
     const [user] = await this.db
       .select()

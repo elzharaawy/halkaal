@@ -11,6 +11,7 @@ export default defineConfig({
       NODE_ENV: 'test',
       LOG_LEVEL: 'silent',
       QUEUES_ENABLED: 'false',
+      RATE_LIMIT_ENABLED: 'false',
       JWT_SECRET: 'test-secret-test-secret-test-secret-123',
       DATABASE_URL:
         process.env.TEST_DATABASE_URL ?? 'postgres://tably_app:tably_app@localhost:5433/tably_test',

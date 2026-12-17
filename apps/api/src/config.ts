@@ -20,6 +20,7 @@ const envSchema = z.object({
         .filter(Boolean),
     ),
   QUEUES_ENABLED: bool.default(true),
+  RATE_LIMIT_ENABLED: bool.default(true),
 });
 
 export type Config = z.infer<typeof envSchema> & {

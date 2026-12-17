@@ -19,6 +19,9 @@ import { LedgerService } from './ledger/ledger-service';
 import authPlugin from './plugins/auth';
 import { startQueues, type Queues } from './queues';
 import { authRoutes } from './routes/auth';
+import { deviceRoutes } from './routes/devices';
+import { locationRoutes } from './routes/locations';
+import { staffRoutes } from './routes/staff';
 import { healthRoutes } from './routes/health';
 import { meRoutes } from './routes/me';
 
@@ -83,7 +86,7 @@ export async function buildApp(config: Config) {
   );
 
   await app.register(cors, { origin: config.CORS_ORIGINS, credentials: true });
-  await app.register(rateLimit, { global: false });
+  await app.register(rateLimit, { global: false, allowList: () => !config.RATE_LIMIT_ENABLED });
   await app.register(swagger, {
     openapi: {
       info: { title: 'Tably API', version: '0.0.0', description: 'Tably cloud API (phase 0)' },
@@ -105,6 +108,9 @@ export async function buildApp(config: Config) {
       await api.register(healthRoutes, { health });
       await api.register(authRoutes, { auth });
       await api.register(meRoutes, { db });
+      await api.register(locationRoutes, { db });
+      await api.register(staffRoutes, { db });
+      await api.register(deviceRoutes, { db });
     },
     { prefix: API_PREFIX },
   );

@@ -1,20 +1,37 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const PORT = 4173;
+const HQ_PORT = 4173;
+const API_PORT = 4000;
 
+// End-to-end tests run against the real API and the seeded Postgres (`pnpm db:up && pnpm db:migrate
+// && pnpm db:seed`). Tests create their own uniquely named records so they can be re-run.
 export default defineConfig({
   testDir: './e2e',
-  fullyParallel: true,
+  fullyParallel: false,
+  workers: 1,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? 'github' : 'list',
-  use: { baseURL: `http://localhost:${PORT}`, trace: 'on-first-retry' },
+  use: { baseURL: `http://localhost:${HQ_PORT}`, trace: 'on-first-retry' },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
-  webServer: {
-    command: `pnpm build && pnpm exec react-router-serve ./build/server/index.js`,
-    url: `http://localhost:${PORT}`,
-    env: { PORT: String(PORT) },
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
-  },
+  webServer: [
+    {
+      command: 'pnpm --filter @tably/api exec tsx src/main.ts',
+      url: `http://localhost:${API_PORT}/api/v1/health`,
+      env: { RATE_LIMIT_ENABLED: 'false', LOG_LEVEL: 'warn' },
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    },
+    {
+      command: 'pnpm build && pnpm exec react-router-serve ./build/server/index.js',
+      url: `http://localhost:${HQ_PORT}/login`,
+      env: {
+        PORT: String(HQ_PORT),
+        API_URL: `http://localhost:${API_PORT}`,
+        SESSION_SECRET: 'e2e-session-secret-e2e-session-secret-1234',
+      },
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+    },
+  ],
 });

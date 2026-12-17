@@ -11,8 +11,14 @@ export const PERMISSIONS = [
   'business:manage',
   'location:manage',
   'staff:manage',
+  'devices:manage',
+  'menu:manage',
   'ledger:read',
   'ledger:post',
+  'orders:void',
+  'payments:take',
+  'shifts:manage',
+  'reports:read',
   'pos:use',
   'kds:use',
 ] as const;
@@ -23,3 +29,6 @@ export type OutboxStatus = (typeof OUTBOX_STATUSES)[number];
 
 export const TOKEN_TYPES = ['user', 'staff'] as const;
 export type TokenType = (typeof TOKEN_TYPES)[number];
+
+export const DEVICE_KINDS = ['terminal', 'kds'] as const;
+export type DeviceKind = (typeof DEVICE_KINDS)[number];

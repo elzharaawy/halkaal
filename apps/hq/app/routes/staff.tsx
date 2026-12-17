@@ -1,0 +1,372 @@
+import type { Location, StaffMember } from '@tably/domain';
+import {
+  Badge,
+  Button,
+  Modal,
+  ModalClose,
+  ModalContent,
+  ModalFooter,
+  ModalTrigger,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Sheet,
+  SheetContent,
+  SheetTrigger,
+  StatusPill,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@tably/ui';
+import { KeyRound, Plus, Settings2, Unlock } from 'lucide-react';
+import { useFetcher } from 'react-router';
+import {
+  Field,
+  FormError,
+  PageHeader,
+  TextField,
+  fail,
+  useDialogState,
+  type ActionResult,
+} from '../components/bits';
+import { api, apiOrThrow } from '../lib/api.server';
+import { readLocationId } from '../lib/session.server';
+import type { Route } from './+types/staff';
+
+export const meta: Route.MetaFunction = () => [{ title: 'Staff · Tably HQ' }];
+
+const ROLES = [
+  { key: 'staff', label: 'Staff' },
+  { key: 'manager', label: 'Manager' },
+  { key: 'owner', label: 'Owner' },
+] as const;
+
+export async function loader({ request, context }: Route.LoaderArgs) {
+  const locs = await apiOrThrow<{ locations: Location[] }>(context, '/locations');
+  const saved = await readLocationId(request);
+  const currentLocationId =
+    locs.locations.length === 1
+      ? locs.locations[0]!.id
+      : locs.locations.some((l) => l.id === saved)
+        ? saved
+        : null;
+  const staff = await apiOrThrow<{ staff: StaffMember[] }>(context, '/staff', {
+    query: { locationId: currentLocationId },
+  });
+  return { staff: staff.staff, locations: locs.locations, currentLocationId };
+}
+
+const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
+
+export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
+  const form = await request.formData();
+  const intent = text(form, 'intent');
+  const id = text(form, 'id');
+  let result;
+  switch (intent) {
+    case 'create':
+      result = await api(context, '/staff', {
+        method: 'POST',
+        body: {
+          displayName: text(form, 'displayName'),
+          roleKey: text(form, 'roleKey'),
+          locationId: text(form, 'locationId') || null,
+          pin: text(form, 'pin') || undefined,
+          email: text(form, 'email') || undefined,
+          password: text(form, 'password') || undefined,
+        },
+      });
+      break;
+    case 'update':
+      result = await api(context, `/staff/${id}`, {
+        method: 'PATCH',
+        body: {
+          displayName: text(form, 'displayName'),
+          roleKey: text(form, 'roleKey'),
+          isActive: form.get('isActive') === 'on',
+        },
+      });
+      break;
+    case 'reset-pin':
+      result = await api(context, `/staff/${id}/reset-pin`, {
+        method: 'POST',
+        body: { pin: text(form, 'pin') },
+      });
+      break;
+    case 'unlock':
+      result = await api(context, `/staff/${id}/unlock`, { method: 'POST' });
+      break;
+    default:
+      return fail('Unknown action');
+  }
+  return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
+}
+
+function RoleSelect({ id, defaultValue }: { id: string; defaultValue: string }) {
+  return (
+    <Field label="Role" htmlFor={id}>
+      <Select name="roleKey" defaultValue={defaultValue}>
+        <SelectTrigger id={id}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ROLES.map((r) => (
+            <SelectItem key={r.key} value={r.key}>
+              {r.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
+}
+
+function AddStaff({
+  locations,
+  currentLocationId,
+}: {
+  locations: Location[];
+  currentLocationId: string | null;
+}) {
+  const fetcher = useFetcher<typeof action>({ key: 'add-staff' });
+  const [open, setOpen] = useDialogState(fetcher.data);
+  const busy = fetcher.state !== 'idle';
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button>
+          <Plus aria-hidden /> Add staff
+        </Button>
+      </ModalTrigger>
+      <ModalContent
+        title="Add staff member"
+        description="Give them a PIN for the terminal, an email and password for HQ, or both."
+      >
+        <fetcher.Form method="post" className="grid gap-2">
+          <input type="hidden" name="intent" value="create" />
+          <TextField id="add-name" name="displayName" label="Name" required />
+          <div className="grid grid-cols-2 gap-2">
+            <RoleSelect id="add-role" defaultValue="staff" />
+            <Field label="Location" htmlFor="add-location">
+              <Select name="locationId" defaultValue={currentLocationId ?? locations[0]?.id}>
+                <SelectTrigger id="add-location">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {locations.map((l) => (
+                    <SelectItem key={l.id} value={l.id}>
+                      {l.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+          <TextField
+            id="add-pin"
+            name="pin"
+            label="Terminal PIN"
+            hint="4 to 6 digits"
+            inputMode="numeric"
+            pattern="\d{4,6}"
+            autoComplete="off"
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <TextField
+              id="add-email"
+              name="email"
+              type="email"
+              label="HQ email (optional)"
+              autoComplete="off"
+            />
+            <TextField
+              id="add-password"
+              name="password"
+              type="password"
+              label="HQ password"
+              hint="At least 10 characters"
+              autoComplete="new-password"
+            />
+          </div>
+          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+          <ModalFooter>
+            <ModalClose asChild>
+              <Button variant="outline" type="button">
+                Cancel
+              </Button>
+            </ModalClose>
+            <Button type="submit" disabled={busy}>
+              {busy ? 'Adding…' : 'Add staff'}
+            </Button>
+          </ModalFooter>
+        </fetcher.Form>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+function ManageStaff({ member }: { member: StaffMember }) {
+  const details = useFetcher<typeof action>();
+  const pin = useFetcher<typeof action>();
+  const unlock = useFetcher<typeof action>();
+  return (
+    <div className="grid gap-3">
+      <details.Form method="post" className="grid gap-2">
+        <input type="hidden" name="intent" value="update" />
+        <input type="hidden" name="id" value={member.membershipId} />
+        <TextField
+          id={`n-${member.membershipId}`}
+          name="displayName"
+          label="Name"
+          defaultValue={member.displayName}
+          required
+        />
+        <RoleSelect id={`r-${member.membershipId}`} defaultValue={member.roleKey} />
+        <label className="flex items-center gap-1 text-sm">
+          <input
+            type="checkbox"
+            name="isActive"
+            defaultChecked={member.isActive}
+            className="size-2 accent-[var(--primary)]"
+          />{' '}
+          Active (can sign in)
+        </label>
+        <FormError message={details.data && !details.data.ok ? details.data.error : null} />
+        {details.data?.ok && details.state === 'idle' ? (
+          <p className="text-sm text-success">Saved.</p>
+        ) : null}
+        <Button type="submit" disabled={details.state !== 'idle'}>
+          Save changes
+        </Button>
+      </details.Form>
+
+      {member.locationId ? (
+        <pin.Form method="post" className="grid gap-2 border-t pt-2">
+          <input type="hidden" name="intent" value="reset-pin" />
+          <input type="hidden" name="id" value={member.membershipId} />
+          <TextField
+            id={`p-${member.membershipId}`}
+            name="pin"
+            label="New terminal PIN"
+            hint="4 to 6 digits. Also clears any lockout."
+            inputMode="numeric"
+            pattern="\d{4,6}"
+            autoComplete="off"
+            required
+          />
+          <FormError message={pin.data && !pin.data.ok ? pin.data.error : null} />
+          {pin.data?.ok && pin.state === 'idle' ? (
+            <p className="text-sm text-success">PIN changed.</p>
+          ) : null}
+          <Button type="submit" variant="outline" disabled={pin.state !== 'idle'}>
+            <KeyRound aria-hidden /> Set PIN
+          </Button>
+        </pin.Form>
+      ) : null}
+
+      {member.pinLockedUntil ? (
+        <unlock.Form method="post" className="grid gap-1 border-t pt-2">
+          <input type="hidden" name="intent" value="unlock" />
+          <input type="hidden" name="id" value={member.membershipId} />
+          <p className="text-sm text-warning">
+            Locked after too many wrong PINs until{' '}
+            {new Date(member.pinLockedUntil).toLocaleTimeString('en-GB', {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
+            .
+          </p>
+          <Button type="submit" variant="outline" disabled={unlock.state !== 'idle'}>
+            <Unlock aria-hidden /> Unlock PIN
+          </Button>
+        </unlock.Form>
+      ) : null}
+    </div>
+  );
+}
+
+export default function Staff({ loaderData }: Route.ComponentProps) {
+  const { staff, locations, currentLocationId } = loaderData;
+  const current = locations.find((l) => l.id === currentLocationId);
+  return (
+    <>
+      <PageHeader
+        title="Staff"
+        description={
+          current ? `People at ${current.name}.` : 'Everyone you manage, across all locations.'
+        }
+        actions={<AddStaff locations={locations} currentLocationId={currentLocationId} />}
+      />
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Name</TableHead>
+            <TableHead>Role</TableHead>
+            <TableHead>Location</TableHead>
+            <TableHead>Sign-in</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>
+              <span className="sr-only">Actions</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {staff.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={6} className="text-center text-muted-foreground">
+                No staff here yet.
+              </TableCell>
+            </TableRow>
+          ) : null}
+          {staff.map((m) => (
+            <TableRow key={m.membershipId}>
+              <TableCell className="font-medium">
+                {m.displayName}
+                {m.email ? (
+                  <div className="text-xs font-normal text-muted-foreground">{m.email}</div>
+                ) : null}
+              </TableCell>
+              <TableCell>
+                <Badge tone={m.roleKey === 'owner' ? 'primary' : 'neutral'}>{m.roleName}</Badge>
+              </TableCell>
+              <TableCell>{m.locationName ?? 'All locations'}</TableCell>
+              <TableCell className="flex h-6 items-center gap-0.5">
+                {m.hasPin ? <Badge>PIN</Badge> : null}
+                {m.hasPassword ? <Badge>HQ login</Badge> : null}
+              </TableCell>
+              <TableCell>
+                {!m.isActive ? (
+                  <StatusPill>Inactive</StatusPill>
+                ) : m.pinLockedUntil ? (
+                  <StatusPill tone="warning">Locked</StatusPill>
+                ) : (
+                  <StatusPill tone="success">Active</StatusPill>
+                )}
+              </TableCell>
+              <TableCell className="text-right">
+                <Sheet>
+                  <SheetTrigger asChild>
+                    <Button variant="ghost" size="sm" aria-label={`Manage ${m.displayName}`}>
+                      <Settings2 aria-hidden /> Manage
+                    </Button>
+                  </SheetTrigger>
+                  <SheetContent
+                    title={m.displayName}
+                    description={`${m.roleName} · ${m.locationName ?? 'All locations'}`}
+                  >
+                    <ManageStaff member={m} />
+                  </SheetContent>
+                </Sheet>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </>
+  );
+}

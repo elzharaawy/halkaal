@@ -1,0 +1,61 @@
+import { schema } from '@tably/db/pg';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
+import type { AccessClaims } from './auth/claims';
+import { AppError, forbidden } from './errors';
+
+/**
+ * Application-level scope checks. Row-level security isolates organisations; within an
+ * organisation a membership can be limited to one business or one location (claims.bid / claims.lid).
+ */
+export const isOrgWide = (c: AccessClaims): boolean => c.bid === null && c.lid === null;
+
+/** Can this principal act on the given location? */
+export function canAccessLocation(
+  c: AccessClaims,
+  loc: { id: string; businessId: string },
+): boolean {
+  if (c.lid) return c.lid === loc.id;
+  if (c.bid) return c.bid === loc.businessId;
+  return true;
+}
+
+export function assertLocationAccess(
+  c: AccessClaims,
+  loc: { id: string; businessId: string },
+): void {
+  if (!canAccessLocation(c, loc))
+    throw forbidden('That location is outside your access', 'OUT_OF_SCOPE');
+}
+
+/** SQL filter limiting `locations` rows to what the principal may see. */
+export function locationScope(c: AccessClaims): SQL | undefined {
+  const { locations } = schema;
+  if (c.lid) return eq(locations.id, c.lid);
+  if (c.bid) return eq(locations.businessId, c.bid);
+  return undefined;
+}
+
+/** SQL filter limiting `memberships` (left-joined to `locations`) to the principal's scope. */
+export function membershipScope(c: AccessClaims): SQL | undefined {
+  const { memberships, locations } = schema;
+  if (c.lid) return eq(memberships.locationId, c.lid);
+  if (c.bid) {
+    return sql`(${memberships.businessId} = ${c.bid} or ${locations.businessId} = ${c.bid})`;
+  }
+  return undefined;
+}
+
+export function and2(...parts: (SQL | undefined)[]): SQL | undefined {
+  const defined = parts.filter((p): p is SQL => p !== undefined);
+  return defined.length === 0 ? undefined : and(...defined);
+}
+
+/** Postgres unique-violation (23505), looking through Drizzle's error wrapper. */
+export function isUniqueViolation(err: unknown): boolean {
+  for (let e = err as { code?: string; cause?: unknown } | undefined; e; e = e.cause as typeof e) {
+    if (e.code === '23505') return true;
+  }
+  return false;
+}
+
+export const conflict = (message: string, code = 'CONFLICT') => new AppError(409, code, message);

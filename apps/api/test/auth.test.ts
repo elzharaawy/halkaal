@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app';
+import { loadConfig } from '../src/config';
 import { createTestApp, ORG_A, ORG_B, OWNER_PASSWORD, resetDatabase, STAFF_PIN } from './helpers';
 
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
@@ -165,5 +167,23 @@ describe('staff PIN on a registered terminal', () => {
     const locked = await pinLogin(STAFF_PIN);
     expect(locked.statusCode).toBe(423);
     expect(locked.json().error.code).toBe('PIN_LOCKED');
+  });
+});
+
+describe('rate limiting', () => {
+  it('throttles repeated sign-in attempts when enabled', async () => {
+    const limited = await buildApp(loadConfig({ ...process.env, RATE_LIMIT_ENABLED: 'true' }));
+    const codes: number[] = [];
+    for (let i = 0; i < 22; i++) {
+      const res = await limited.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        payload: { email: 'nobody@nowhere.test', password: 'x' },
+      });
+      codes.push(res.statusCode);
+    }
+    expect(codes.slice(0, 20).every((c) => c === 401)).toBe(true);
+    expect(codes.slice(20)).toEqual([429, 429]);
+    await limited.app.close();
   });
 });

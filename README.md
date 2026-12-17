@@ -47,6 +47,9 @@ curl -X POST localhost:4000/api/v1/auth/login -H 'content-type: application/json
   -d '{"email":"owner@harbour.test","password":"tably-dev-password"}'
 ```
 
+Sign in to HQ at http://localhost:5173 with the owner login, then add locations and staff, and pair a device
+from **Devices** (it shows a one-time code to enter on a terminal or kitchen display).
+
 ## Everyday commands
 
 ```bash
@@ -54,7 +57,8 @@ pnpm build        # build everything
 pnpm lint         # ESLint
 pnpm typecheck    # tsc across all packages
 pnpm test         # Vitest (API tests need `pnpm db:up`)
-pnpm test:e2e     # Playwright (first time: pnpm --filter @tably/hq exec playwright install chromium)
+pnpm test:e2e     # Playwright against the real API + HQ (needs db:up, db:migrate, db:seed;
+                  # first time: pnpm --filter @tably/hq exec playwright install chromium)
 pnpm format       # Prettier
 pnpm db:reset     # wipe the dev database, migrate and re-seed
 ```
