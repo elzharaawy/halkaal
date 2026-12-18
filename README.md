@@ -40,6 +40,7 @@ Seed logins (development only):
 
 - HQ owner: `owner@harbour.test` / `tably-dev-password` (set `SEED_OWNER_PASSWORD` in `.env` to change it)
 - Staff PIN: Marco Rossi, `1234`, on the terminal registered with device token `dev-terminal-token`
+- Kitchen display: device token `dev-kds-token` (the KDS dev server uses it automatically)
 
 Try the API:
 

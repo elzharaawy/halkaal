@@ -107,6 +107,14 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
       headers,
     });
   }
-  await request.post(`${API}/api/v1/orders/${orderId}/cancel`, { headers, data: {} });
+  const voided = await (await request.get(`${API}/api/v1/orders/${orderId}`, { headers })).json();
+  expect(
+    (
+      await request.post(`${API}/api/v1/orders/${orderId}/cancel`, {
+        headers,
+        data: { version: voided.version },
+      })
+    ).ok(),
+  ).toBe(true);
   await request.patch(`${API}/api/v1/tables/${table.id}`, { headers, data: { isActive: false } });
 });

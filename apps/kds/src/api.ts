@@ -1,0 +1,75 @@
+import type { KitchenBoard, KitchenItem, KitchenTicket, PairedDevice } from '@tably/domain';
+
+/**
+ * The kitchen display signs in as a paired device (no staff PIN). Phase 1 calls the cloud API
+ * directly (Vite proxies /api in development); phase 2 goes through the venue Relay.
+ */
+const BASE = `${import.meta.env.VITE_API_URL ?? ''}/api/v1`;
+const DEVICE_KEY = 'tably.kdsDeviceToken';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export const deviceToken = {
+  get: (): string | null => {
+    const stored = localStorage.getItem(DEVICE_KEY);
+    // An empty value means "unpaired on purpose" (revoked), so the dev default does not come back.
+    if (stored !== null) return stored || null;
+    // Development convenience: the seeded demo kitchen display. Never in production builds.
+    return import.meta.env.DEV ? 'dev-kds-token' : null;
+  },
+  set: (token: string) => localStorage.setItem(DEVICE_KEY, token),
+  clear: () => localStorage.setItem(DEVICE_KEY, ''),
+};
+
+async function request<T>(
+  path: string,
+  {
+    method = 'GET',
+    body,
+    device = true,
+  }: { method?: string; body?: unknown; device?: boolean } = {},
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (device) headers['x-device-token'] = deviceToken.get() ?? '';
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check the connection.');
+  }
+  const text = await res.text();
+  const json = text ? (JSON.parse(text) as unknown) : null;
+  if (!res.ok) {
+    const e = (json as { error?: { code?: string; message?: string } } | null)?.error;
+    throw new ApiError(res.status, e?.code ?? 'ERROR', e?.message ?? res.statusText);
+  }
+  return json as T;
+}
+
+export const api = {
+  pair: (code: string) =>
+    request<PairedDevice>('/devices/pair', { method: 'POST', body: { code }, device: false }),
+  board: () => request<KitchenBoard>('/kds/board'),
+  bump: (ticketId: string) =>
+    request<KitchenTicket>(`/kds/tickets/${ticketId}/bump`, { method: 'POST' }),
+  recall: () => request<KitchenTicket>('/kds/recall', { method: 'POST' }),
+  items: () => request<{ items: KitchenItem[] }>('/kds/items'),
+  setAvailable: (itemId: string, isAvailable: boolean) =>
+    request<KitchenItem>(`/kds/items/${itemId}/availability`, {
+      method: 'PUT',
+      body: { isAvailable },
+    }),
+};

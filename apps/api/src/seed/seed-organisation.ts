@@ -45,6 +45,8 @@ export interface OrganisationSeed {
   staffPin: string;
   deviceName: string;
   deviceToken: string;
+  /** Optionally, a kitchen display already paired to the location. */
+  kitchenDisplay?: { id: string; name: string; token: string };
 }
 
 /**
@@ -133,6 +135,20 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
       })
       .onConflictDoNothing();
 
+    if (s.kitchenDisplay)
+      await tx
+        .insert(schema.devices)
+        .values({
+          id: s.kitchenDisplay.id,
+          orgId: ids.org,
+          businessId: ids.business,
+          locationId: ids.location,
+          name: s.kitchenDisplay.name,
+          kind: 'kds',
+          tokenHash: sha256(s.kitchenDisplay.token),
+        })
+        .onConflictDoNothing();
+
     await tx
       .insert(schema.accounts)
       .values(
@@ -165,3 +181,6 @@ export const DEMO_SEED_IDS: OrganisationSeed['ids'] = {
   staffMembership: '019b2a00-0000-7000-8000-000000000032',
   device: '019b2a00-0000-7000-8000-000000000041',
 };
+
+/** The demo kitchen display (its id is outside `ids` so test organisations need not have one). */
+export const DEMO_KDS_ID = '019b2a00-0000-7000-8000-000000000042';

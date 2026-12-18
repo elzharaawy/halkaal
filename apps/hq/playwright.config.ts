@@ -4,6 +4,7 @@ const HQ_PORT = 4173;
 // Set E2E_API_PORT to run the tests against their own API when another one already uses :4000.
 const API_PORT = Number(process.env.E2E_API_PORT ?? 4000);
 const TERMINAL_PORT = 5175;
+const KDS_PORT = 5176;
 
 // End-to-end tests run against the real API and the seeded Postgres (`pnpm db:up && pnpm db:migrate
 // && pnpm db:seed`). Tests create their own uniquely named records so they can be re-run.
@@ -39,6 +40,14 @@ export default defineConfig({
       // The staff terminal (Vite dev server; it proxies /api to the API above).
       command: `pnpm --filter @tably/terminal exec vite --port ${TERMINAL_PORT}`,
       url: `http://localhost:${TERMINAL_PORT}/terminal/`,
+      env: { VITE_API_PROXY: `http://localhost:${API_PORT}` },
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    },
+    {
+      // The kitchen display (Vite dev server; signs in as the seeded dev-kds-token device).
+      command: `pnpm --filter @tably/kds exec vite --port ${KDS_PORT}`,
+      url: `http://localhost:${KDS_PORT}/kds/`,
       env: { VITE_API_PROXY: `http://localhost:${API_PORT}` },
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,

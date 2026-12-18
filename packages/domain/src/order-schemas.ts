@@ -162,3 +162,61 @@ export const floorSchema = z.object({
   takeaways: z.array(orderSchema),
 });
 export type Floor = z.infer<typeof floorSchema>;
+
+// ─── kitchen display ────────────────────────────────────────────────────────
+
+/** A line as the kitchen sees it: no prices, modifiers by name. */
+export const kitchenLineSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  quantity: z.number().int(),
+  course: z.number().int(),
+  seat: z.number().int().nullable(),
+  note: z.string().nullable(),
+  modifiers: z.array(z.string()),
+  /** `void` lines were cancelled after the ticket went out: show them struck through. */
+  status: z.enum(LINE_STATUSES),
+});
+export type KitchenLine = z.infer<typeof kitchenLineSchema>;
+
+/** One ticket: the lines of one send for one station. */
+export const kitchenTicketSchema = z.object({
+  id: uuidSchema,
+  orderId: uuidSchema,
+  orderNumber: z.number().int(),
+  orderType: z.enum(ORDER_TYPES),
+  tableName: z.string().nullable(),
+  serverName: z.string().nullable(),
+  stationId: uuidSchema.nullable(),
+  status: z.enum(TICKET_STATUSES),
+  sentAt: z.string(),
+  doneAt: z.string().nullable(),
+  lines: z.array(kitchenLineSchema),
+});
+export type KitchenTicket = z.infer<typeof kitchenTicketSchema>;
+
+/** Everything the kitchen display shows: open tickets oldest first, stations, today's pace. */
+export const kitchenBoardSchema = z.object({
+  location: z.object({ id: uuidSchema, name: z.string(), businessName: z.string() }),
+  stations: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  tickets: z.array(kitchenTicketSchema),
+  /** Tickets bumped this trading day, and their average time from send to bump in seconds. */
+  doneToday: z.number().int(),
+  averageTicketSeconds: z.number().int().nullable(),
+});
+export type KitchenBoard = z.infer<typeof kitchenBoardSchema>;
+
+/** A menu item the kitchen can mark sold out ("86") at its location. */
+export const kitchenItemSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  categoryName: z.string(),
+  isAvailable: z.boolean(),
+});
+export type KitchenItem = z.infer<typeof kitchenItemSchema>;
+
+export const kitchenItemAvailabilitySchema = z.object({ isAvailable: z.boolean() });
+
+/** Minutes after which a ticket is late (amber) and over target (red) on the kitchen display. */
+export const KITCHEN_WARN_MINUTES = 10;
+export const KITCHEN_LATE_MINUTES = 15;

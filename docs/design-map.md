@@ -174,3 +174,15 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 - Was a row of buttons per group. Fixed: wide modal with "description · price · Station" line, group
   headings with Required / Optional pills, 56px option tiles in three columns with a check and price
   change, "Note to kitchen", a boxed quantity stepper, Cancel and "Add to order · $19.50".
+
+**Kitchen display** (`kitchen-display.png`, built in slice 4)
+
+- Matches: dark board, header with brand, "Kitchen" and location, station chips with counts, 10/15 min legend,
+  Online pill and clock; tickets packed oldest first into columns, coloured by age (blue under 3 min, amber from
+  10, red from 15) with a matching Bump button; struck-through void lines; red "! NUT ALLERGY" style notes;
+  footer summary, "Recall last bumped" and "86 an item".
+- Differs: course headings say "Course 1" / "Course 2" (orders store a course number, not "Starters" / "Mains");
+  only allergy notes are red, other notes are muted; "Online" means the API answered (no Relay yet). Notes with
+  words like "allergy" are detected by text.
+- Later: "HOLD" courses and fire times, order-ahead collection times ("Web #A231"), bar tabs (phase 2+ and
+  storefront ordering), the Relay pushing tickets instead of polling (phase 2).

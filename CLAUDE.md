@@ -62,7 +62,7 @@ Run one package: `pnpm --filter @tably/ledger test`. API integration tests need 
 the `tably_test` database and apply migrations themselves.
 
 Dev logins (seed): `owner@harbour.test` / `tably-dev-password`; staff Marco Rossi, PIN `1234`;
-terminal device token `dev-terminal-token` (sent as `x-device-token`).
+terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token` (both sent as `x-device-token`).
 
 ## Conventions
 
@@ -152,6 +152,17 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 - Terminal (`apps/terminal`): pairs with a device token (dev builds default to the seeded `dev-terminal-token`), PIN
   sign-in, floor plan, order screen. It calls the API directly (Vite proxies `/api` to :4000, `VITE_API_PROXY`); the Relay
   joins in phase 2. Staff tokens last 15 min, then the PIN screen returns.
+
+## Kitchen display (slice 4)
+
+- `apps/kds` is a paired device of kind `kds` (no staff sign-in); dev builds default to the seeded `dev-kds-token`.
+  It is always dark and polls `GET /kds/board` every 5 s (the Relay will push in phase 2).
+- API (`apps/api/src/routes/kitchen.ts`, kds devices only, else 403 `NOT_A_KITCHEN_DISPLAY`): `GET /kds/board` (open
+  tickets of non-void orders, oldest first, plus today's bumped count and average ticket time), `POST
+/kds/tickets/:id/bump` (idempotent), `POST /kds/recall` (latest bumped ticket back to new), `GET /kds/items` and
+  `PUT /kds/items/:id/availability` (86 an item: a location override, so the POS menu drops it at once).
+- Timer colours: warning from `KITCHEN_WARN_MINUTES` (10), danger from `KITCHEN_LATE_MINUTES` (15); tickets under 3 min
+  are blue. Board helpers (filters, column packing, labels) live in `apps/kds/src/board.ts` with unit tests.
 
 ## Currency, tax and the chart of accounts
 
