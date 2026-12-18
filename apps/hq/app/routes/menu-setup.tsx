@@ -11,9 +11,12 @@ import {
 } from '../components/bits';
 import { api } from '../lib/api.server';
 import { loadMenuContext } from '../lib/menu.server';
+import type { PageHandle } from './app-layout';
 import type { Route } from './+types/menu-setup';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Categories & tax · Tably HQ' }];
+
+export const handle: PageHandle = { section: 'Menus', title: 'Categories & tax' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   return loadMenuContext(request, context);
@@ -80,7 +83,7 @@ function EditRow({
         name="name"
         defaultValue={name}
         required
-        className="h-5 min-w-0 flex-1 rounded-md border bg-background px-1.5 text-sm"
+        className="h-5 min-w-0 flex-1 rounded-md border bg-surface px-1.5 text-sm"
       />
       {percent !== undefined ? (
         <input
@@ -88,7 +91,7 @@ function EditRow({
           name="percent"
           defaultValue={percent}
           inputMode="decimal"
-          className="h-5 w-8 rounded-md border bg-background px-1.5 text-sm"
+          className="h-5 w-8 rounded-md border bg-surface px-1.5 text-sm"
         />
       ) : null}
       <label className="flex items-center gap-0.5 text-xs">
@@ -96,7 +99,7 @@ function EditRow({
           type="checkbox"
           name="isActive"
           defaultChecked={isActive}
-          className="size-2 accent-[var(--primary)]"
+          className="size-2 accent-primary"
         />
         Active
       </label>
@@ -161,7 +164,7 @@ export default function MenuSetup({ loaderData }: Route.ComponentProps) {
   const { menu, businessId, businessName } = loaderData;
   return (
     <>
-      <PageHeader title="Menu" description={`Setup for ${businessName}.`} />
+      <PageHeader description={`Setup for ${businessName}.`} />
       <MenuTabs />
       <div className="grid gap-2 lg:grid-cols-3">
         <Card>

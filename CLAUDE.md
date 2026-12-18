@@ -92,9 +92,25 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 - **Drizzle:** pg-core and sqlite-core can't share table definitions, so `packages/db` keeps `pg/` and `sqlite/`
   separately and shares only enums/conventions. Generated migrations live in `packages/db/migrations/*`;
   hand-written SQL (RLS, grants, triggers) goes in a `--custom` migration. Never hand-edit an applied migration.
-- **UI:** 8px grid (Tailwind spacing step = 8px: `p-1` = 8px, `h-5` = 40px), 8px radius, Inter, primary `#0F766E`,
-  light + dark via CSS variables (`.dark` class). Tokens live in `packages/ui/src/tokens.ts` and mirror
-  `styles.css` (a test enforces it). Components are shadcn-style on Radix; Lucide for icons.
+- **UI:** 8px grid with 4px half-steps (Tailwind spacing step = 8px: `p-0.5` = 4px, `h-4.5` = 36px, `h-5` = 40px),
+  radius 6/8/10/12 (`rounded-sm/md/lg/xl`), Inter, type scale `text-caption` ... `text-amount-lg`. Colours are the
+  design tokens as Tailwind colours: `bg-background` (page), `bg-surface` (cards, inputs, bars), `bg-muted`,
+  `border-border`, `text-foreground` / `text-muted-foreground` (tokens `text` / `text-muted`), `bg-primary`,
+  `bg-primary-soft`, `text-on-primary`, and `success|warning|danger|info` each with a `-soft` background.
+  Light + dark via `--tably-*` CSS variables (`.dark` class). `packages/ui/src/tokens.ts` mirrors
+  `docs/design/03 launch screens/tokens.json` and `styles.css` mirrors `tokens.ts` (`tokens.test.ts` enforces both).
+  Buttons: `md` 36px for HQ, `lg` 56px for touch. Components are shadcn-style on Radix; Lucide for icons.
+
+## Design source of truth
+
+- Designs live in `docs/design/` (`00 design system`, HQ Figma exports in `01`/`02`, launch screens with HTML source
+  and `tokens.json` in `03 launch screens`). `docs/design-map.md` maps every image to its app, route and status.
+- **Before building or changing any screen, open its image in `docs/design/` and check `docs/design-map.md`.**
+  Match layout, sizes and states; record deliberate differences and later work in the map.
+- Reuse `packages/ui` components (add one there when a pattern repeats, e.g. `StatusPill`, `StatTile`,
+  `ConnectionStatus`, `SegmentedControl`, `TabNav`, `Avatar`). **Never hard-code colours**: use the token classes
+  (no hex, `bg-white`, `text-black` or Tailwind palette colours like `bg-teal-700`).
+- The product is US dollars with tax added on top: where an image shows `£`, `GBP` or `VAT`, show `$` and `Tax`.
 - **Style:** Prettier (single quotes, 100 cols), ESLint flat config from `@tably/config/eslint`. Prefer
   `import { type X }` inline type imports.
 - **Tests:** Vitest everywhere; fast-check for ledger/money properties; Playwright for HQ e2e.

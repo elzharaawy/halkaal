@@ -1,5 +1,5 @@
 export { cn } from './lib/cn';
-export { tokens, type ThemeName } from './tokens';
+export { tokens, type ColorToken, type ThemeName, type TypeToken } from './tokens';
 export * from './components/button';
 export * from './components/input';
 export * from './components/select';
@@ -10,3 +10,7 @@ export * from './components/modal';
 export * from './components/sheet';
 export * from './components/sidebar';
 export * from './components/pin-pad';
+export * from './components/avatar';
+export * from './components/connection-status';
+export * from './components/tabs';
+export * from './components/stat-tile';

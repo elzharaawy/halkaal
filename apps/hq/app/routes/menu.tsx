@@ -1,26 +1,20 @@
 import type { MenuItem } from '@tably/domain';
 import {
-  Badge,
   Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Sheet,
-  SheetContent,
-  SheetTrigger,
   StatusPill,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from '@tably/ui';
-import { Pencil, Plus } from 'lucide-react';
+import { ImageIcon, Plus, X } from 'lucide-react';
 import { useState } from 'react';
-import { useFetcher } from 'react-router';
+import { Link, useFetcher } from 'react-router';
 import {
   Field,
   FormError,
@@ -33,9 +27,12 @@ import {
 import { api } from '../lib/api.server';
 import { loadMenuContext } from '../lib/menu.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
+import type { PageHandle } from './app-layout';
 import type { Route } from './+types/menu';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Menu · Tably HQ' }];
+
+export const handle: PageHandle = { section: 'Menus', title: 'Menu builder' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   return loadMenuContext(request, context);
@@ -75,11 +72,13 @@ function ItemForm({
   menu,
   businessId,
   item,
+  categoryId,
   onSaved,
 }: {
   menu: Menu;
   businessId: string;
   item?: MenuItem;
+  categoryId?: string;
   onSaved: () => void;
 }) {
   const fetcher = useFetcher<typeof action>();
@@ -111,7 +110,10 @@ function ItemForm({
           required
         />
         <Field label="Category" htmlFor={`cat-${key}`}>
-          <Select name="categoryId" defaultValue={item?.categoryId ?? menu.categories[0]?.id}>
+          <Select
+            name="categoryId"
+            defaultValue={item?.categoryId ?? categoryId ?? menu.categories[0]?.id}
+          >
             <SelectTrigger id={`cat-${key}`}>
               <SelectValue placeholder="Choose" />
             </SelectTrigger>
@@ -171,7 +173,7 @@ function ItemForm({
                 name="modifierGroupIds"
                 value={g.id}
                 defaultChecked={item?.modifierGroupIds.includes(g.id)}
-                className="size-2 accent-[var(--primary)]"
+                className="size-2 accent-primary"
               />
               {g.name}
             </label>
@@ -183,7 +185,7 @@ function ItemForm({
           type="checkbox"
           name="isActive"
           defaultChecked={item?.isActive ?? true}
-          className="size-2 accent-[var(--primary)]"
+          className="size-2 accent-primary"
         />
         On the menu (untick to archive)
       </label>
@@ -195,117 +197,166 @@ function ItemForm({
   );
 }
 
-function ItemSheet({
+function EditPanel({
   menu,
   businessId,
   item,
+  categoryId,
+  onClose,
 }: {
   menu: Menu;
   businessId: string;
   item?: MenuItem;
+  categoryId?: string;
+  onClose: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger asChild>
-        {item ? (
-          <Button variant="ghost" size="sm" aria-label={`Edit ${item.name}`}>
-            <Pencil aria-hidden /> Edit
-          </Button>
-        ) : (
-          <Button>
-            <Plus aria-hidden /> Add item
-          </Button>
-        )}
-      </SheetTrigger>
-      <SheetContent
-        title={item ? item.name : 'New menu item'}
-        description="Prices are before tax; sales tax is added at the till. Overrides per location are set separately."
-      >
-        <ItemForm menu={menu} businessId={businessId} item={item} onSaved={() => setOpen(false)} />
-      </SheetContent>
-    </Sheet>
+    <Card aria-label={item ? `Edit ${item.name}` : 'New item'} role="region">
+      <CardHeader className="flex-row items-center justify-between">
+        <CardTitle>{item ? 'Edit item' : 'New item'}</CardTitle>
+        <Button variant="ghost" size="icon" aria-label="Close" onClick={onClose}>
+          <X />
+        </Button>
+      </CardHeader>
+      <CardContent>
+        <ItemForm
+          key={item?.id ?? `new-${categoryId}`}
+          menu={menu}
+          businessId={businessId}
+          item={item}
+          categoryId={categoryId}
+          onSaved={onClose}
+        />
+      </CardContent>
+    </Card>
   );
 }
 
 export default function MenuItems({ loaderData }: Route.ComponentProps) {
   const { menu, businessId, businessName } = loaderData;
-  const taxName = new Map(menu.taxCategories.map((t) => [t.id, t.name]));
-  const stationName = new Map(menu.stations.map((s) => [s.id, s.name]));
   const canAdd = menu.categories.length > 0 && menu.taxCategories.length > 0;
+  const [categoryId, setCategoryId] = useState(menu.categories[0]?.id ?? null);
+  const [editing, setEditing] = useState<string | 'new' | null>(null);
+  const category = menu.categories.find((c) => c.id === categoryId) ?? menu.categories[0];
+  const items = menu.items.filter((i) => i.categoryId === category?.id);
+  const editItem = menu.items.find((i) => i.id === editing);
+  const stationName = new Map(menu.stations.map((s) => [s.id, s.name]));
   return (
     <>
       <PageHeader
-        title="Menu"
-        description={`Items sold by ${businessName}.`}
-        actions={canAdd ? <ItemSheet menu={menu} businessId={businessId} /> : null}
+        description={`Items sold by ${businessName}. Prices are before tax; sales tax is added at checkout.`}
       />
       <MenuTabs />
       {!canAdd ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-muted-foreground">
           Create at least one category and one tax rate under “Categories & tax” first.
         </p>
       ) : null}
-      {menu.categories.map((category) => {
-        const items = menu.items.filter((i) => i.categoryId === category.id);
-        return (
-          <section key={category.id} className="grid gap-1" aria-label={category.name}>
-            <h2 className="text-lg font-semibold">
-              {category.name}
-              {!category.isActive ? <Badge className="ml-1">Archived</Badge> : null}
+      <div className="grid items-start gap-3 lg:grid-cols-[224px_minmax(0,1fr)] xl:grid-cols-[224px_minmax(0,1fr)_400px]">
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-1">
+            <CardTitle className="text-body-lg">Categories</CardTitle>
+            <Button asChild variant="ghost" size="icon" aria-label="Manage categories">
+              <Link to="/menu/setup">
+                <Plus className="text-primary" />
+              </Link>
+            </Button>
+          </CardHeader>
+          <CardContent className="px-1.5">
+            <nav aria-label="Categories" className="grid gap-0.5">
+              {menu.categories.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-current={c.id === category?.id ? 'true' : undefined}
+                  onClick={() => setCategoryId(c.id)}
+                  className="flex h-4.5 items-center justify-between rounded-md px-1.5 text-left text-body transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-[current=true]:bg-primary-soft aria-[current=true]:font-medium aria-[current=true]:text-primary"
+                >
+                  <span className="truncate">
+                    {c.name}
+                    {!c.isActive ? (
+                      <span className="text-muted-foreground"> · archived</span>
+                    ) : null}
+                  </span>
+                  <span className="text-caption tabular-nums text-muted-foreground">
+                    {menu.items.filter((i) => i.categoryId === c.id).length}
+                  </span>
+                </button>
+              ))}
+            </nav>
+          </CardContent>
+        </Card>
+
+        <section aria-label={category?.name ?? 'Items'} className="grid gap-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-body-lg font-semibold">
+              {category?.name ?? 'Items'} · {items.length} item{items.length === 1 ? '' : 's'}
             </h2>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Item</TableHead>
-                  <TableHead>Price</TableHead>
-                  <TableHead>Tax</TableHead>
-                  <TableHead>Station</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center text-muted-foreground">
-                      No items in this category.
-                    </TableCell>
-                  </TableRow>
-                ) : null}
-                {items.map((i) => (
-                  <TableRow key={i.id}>
-                    <TableCell className="font-medium">
-                      {i.name}
-                      {i.modifierGroupIds.length > 0 ? (
-                        <div className="text-xs font-normal text-muted-foreground">
-                          {i.modifierGroupIds.length} modifier group
-                          {i.modifierGroupIds.length === 1 ? '' : 's'}
-                        </div>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>{formatMoney(i.basePriceMinor)}</TableCell>
-                    <TableCell>{taxName.get(i.taxCategoryId)}</TableCell>
-                    <TableCell>{i.stationId ? stationName.get(i.stationId) : '—'}</TableCell>
-                    <TableCell>
-                      {i.isActive ? (
-                        <StatusPill tone="success">On menu</StatusPill>
-                      ) : (
-                        <StatusPill>Archived</StatusPill>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <ItemSheet menu={menu} businessId={businessId} item={i} />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </section>
-        );
-      })}
+            {canAdd ? (
+              <Button variant="outline" onClick={() => setEditing('new')}>
+                <Plus aria-hidden /> Add item
+              </Button>
+            ) : null}
+          </div>
+          {items.length === 0 ? (
+            <p className="text-muted-foreground">No items in this category.</p>
+          ) : null}
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-1.5">
+            {items.map((i) => (
+              <button
+                key={i.id}
+                type="button"
+                aria-pressed={editing === i.id}
+                onClick={() => setEditing(i.id)}
+                className="flex flex-col overflow-hidden rounded-lg border bg-surface text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:border-2 aria-pressed:border-primary"
+              >
+                <span className="flex h-12 items-center justify-center bg-muted">
+                  <ImageIcon className="size-2.5 text-muted-foreground" aria-hidden />
+                </span>
+                <span className="grid gap-0.25 p-1.5">
+                  <span className="font-medium">{i.name}</span>
+                  <span className="flex items-center justify-between gap-1">
+                    <span className="font-medium tabular-nums">
+                      {formatMoney(i.basePriceMinor)}
+                    </span>
+                    {i.isActive ? (
+                      <span className="truncate text-caption text-muted-foreground">
+                        {i.stationId ? stationName.get(i.stationId) : 'No station'}
+                      </span>
+                    ) : (
+                      <StatusPill>Archived</StatusPill>
+                    )}
+                  </span>
+                  {i.modifierGroupIds.length > 0 ? (
+                    <span className="text-caption text-muted-foreground">
+                      {i.modifierGroupIds.length} modifier group
+                      {i.modifierGroupIds.length === 1 ? '' : 's'}
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <div className="lg:col-span-2 xl:col-span-1">
+          {editing ? (
+            <EditPanel
+              menu={menu}
+              businessId={businessId}
+              item={editItem}
+              categoryId={category?.id}
+              onClose={() => setEditing(null)}
+            />
+          ) : (
+            <Card>
+              <CardContent className="pt-3 text-muted-foreground">
+                Choose an item to edit it, or add a new one.
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </div>
     </>
   );
 }

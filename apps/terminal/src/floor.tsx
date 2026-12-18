@@ -1,63 +1,160 @@
-import type { Floor, FloorTable, PairedDevice } from '@tably/domain';
-import { Badge, Button, Modal, ModalContent, StatusPill } from '@tably/ui';
-import { Check, Plus, ShoppingBag } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Staff } from './App';
+import type { Floor, FloorTable, Order, PairedDevice } from '@tably/domain';
+import { Button, cn, Modal, ModalContent, SegmentedControl } from '@tably/ui';
+import { Plus, WifiOff } from 'lucide-react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { formatMoney } from './selection';
+import { ShellContext, TopBar, type Staff } from './shell';
 
 const POLL_MS = 8_000;
+/** Tables open longer than this are flagged (design: "Over 90 min"). */
+const LONG_MINUTES = 90;
 
 export const clock = (iso: string) =>
-  new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  new Date(iso).toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
 
-/** Minutes since an ISO time, for "42m" labels. */
-function since(iso: string, now: number) {
-  const m = Math.max(0, Math.round((now - new Date(iso).getTime()) / 60_000));
-  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+const minutesSince = (iso: string, now: number) =>
+  Math.max(0, Math.round((now - new Date(iso).getTime()) / 60_000));
+
+type TableState = 'available' | 'seated' | 'ordered' | 'long';
+
+/** Seated: open, nothing sent yet. Ordered: food is with the kitchen. Long: open over 90 min. */
+function tableState(table: FloorTable, now: number): TableState {
+  const o = table.order;
+  if (!o) return 'available';
+  if (minutesSince(o.openedAt, now) >= LONG_MINUTES) return 'long';
+  return o.allSent && o.totalMinor > 0 ? 'ordered' : 'seated';
 }
+
+const STATE_LOOK: Record<TableState, { label: string; box: string; swatch: string }> = {
+  available: { label: 'Available', box: 'border-border bg-surface', swatch: 'border-border' },
+  seated: { label: 'Seated', box: 'border-info bg-info-soft', swatch: 'border-info' },
+  ordered: { label: 'Ordered', box: 'border-primary bg-primary-soft', swatch: 'border-primary' },
+  long: {
+    label: `Over ${LONG_MINUTES} min`,
+    box: 'border-danger bg-danger-soft',
+    swatch: 'border-danger',
+  },
+};
 
 function TableButton({
   table,
   now,
+  selected,
   onClick,
 }: {
   table: FloorTable;
   now: number;
+  selected: boolean;
   onClick: () => void;
 }) {
   const o = table.order;
+  const state = tableState(table, now);
+  const round = table.seats <= 2;
+  const wide = table.seats >= 6;
   return (
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={selected}
       aria-label={
         o ? `Table ${table.name}, open order ${o.orderNumber}` : `Table ${table.name}, free`
       }
       style={{ left: `${table.posX}%`, top: `${table.posY}%` }}
-      className={`absolute flex h-12 w-14 -translate-x-1/2 flex-col items-center justify-center rounded-lg border-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-        o
-          ? 'border-primary bg-primary-subtle text-foreground'
-          : 'border-border bg-background text-foreground hover:border-primary'
-      }`}
-    >
-      <span className="text-lg font-semibold leading-none">{table.name}</span>
-      {o ? (
-        <>
-          <span className="text-xs font-medium">{formatMoney(o.totalMinor)}</span>
-          <span className="text-xs text-muted-foreground">{since(o.openedAt, now)}</span>
-        </>
-      ) : (
-        <span className="text-xs text-muted-foreground">{table.seats} seats</span>
+      className={cn(
+        'absolute flex -translate-x-1/2 flex-col items-center justify-center gap-0.5 border-2 transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
+        round ? 'size-10 rounded-full' : wide ? 'h-12 w-24 rounded-lg' : 'size-12 rounded-lg',
+        STATE_LOOK[state].box,
+        selected && 'ring-4 ring-primary/40',
       )}
-      {o?.allSent ? (
-        <span className="absolute -right-1 -top-1 flex size-3 items-center justify-center rounded-full bg-success text-white">
-          <Check className="size-2" aria-hidden />
-        </span>
-      ) : null}
+    >
+      <span className="text-title font-semibold">{table.name}</span>
+      <span className="text-body-lg tabular-nums text-muted-foreground">
+        {o ? `${o.covers} · ${minutesSince(o.openedAt, now)}m` : table.seats}
+      </span>
     </button>
   );
 }
+
+function Legend() {
+  return (
+    <ul className="flex flex-wrap items-center gap-2.5 text-body-lg text-muted-foreground">
+      {(Object.keys(STATE_LOOK) as TableState[]).map((s) => (
+        <li key={s} className="flex items-center gap-1">
+          <span aria-hidden className={cn('size-2.5 rounded-sm border-2', STATE_LOOK[s].swatch)} />
+          {STATE_LOOK[s].label}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+interface OpenEntry {
+  id: string;
+  badge: string;
+  state: TableState;
+  title: string;
+  detail: string;
+  totalMinor: number;
+}
+
+function MyTables({ entries, onOpen }: { entries: OpenEntry[]; onOpen: (id: string) => void }) {
+  const total = entries.reduce((sum, e) => sum + e.totalMinor, 0);
+  return (
+    <>
+      <div className="flex items-baseline justify-between">
+        <h2 className="text-title font-semibold">My tables</h2>
+        <span className="text-body-lg tabular-nums text-muted-foreground">
+          {entries.length} open · {formatMoney(total)}
+        </span>
+      </div>
+      <div className="grid min-h-0 flex-1 auto-rows-min gap-1.5 overflow-auto">
+        {entries.length === 0 ? (
+          <p className="text-body-lg text-muted-foreground">Nothing open yet.</p>
+        ) : null}
+        {entries.map((e) => (
+          <button
+            key={e.id}
+            type="button"
+            onClick={() => onOpen(e.id)}
+            aria-label={`${e.badge}, ${e.title}`}
+            className="flex items-center gap-1.5 rounded-lg border bg-background p-1.5 text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <span
+              className={cn(
+                'flex h-5 min-w-5 max-w-10 shrink-0 items-center justify-center truncate rounded-md border-2 px-0.5 text-body-lg font-semibold',
+                STATE_LOOK[e.state].box,
+              )}
+            >
+              {e.badge}
+            </span>
+            <span className="min-w-0 flex-1 leading-tight">
+              <span className="block truncate text-body-lg font-semibold">{e.title}</span>
+              <span className="block text-body text-muted-foreground">{e.detail}</span>
+            </span>
+            <span className="text-body-lg font-semibold tabular-nums">
+              {formatMoney(e.totalMinor)}
+            </span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+const takeawayEntry = (o: Order, now: number): OpenEntry => ({
+  id: o.id,
+  badge: 'TA',
+  state: o.pendingCount > 0 ? 'seated' : 'ordered',
+  title: `Takeaway #${o.orderNumber}`,
+  detail: `${o.pendingCount > 0 ? `${o.pendingCount} unsent · ` : ''}${minutesSince(o.openedAt, now)} min`,
+  totalMinor: o.totalMinor,
+});
 
 export function FloorScreen({
   device,
@@ -68,6 +165,7 @@ export function FloorScreen({
   me: Staff;
   onOpen: (orderId: string) => void;
 }) {
+  const { online } = useContext(ShellContext);
   const [floor, setFloor] = useState<Floor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [area, setAreaState] = useState<string | null>(() =>
@@ -78,6 +176,7 @@ export function FloorScreen({
     setAreaState(a);
   };
   const [now, setNow] = useState(() => Date.now());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [picking, setPicking] = useState<FloorTable | 'takeaway' | null>(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
@@ -108,6 +207,26 @@ export function FloorScreen({
   const areas = [...new Set(floor?.tables.map((t) => t.area) ?? [])];
   const currentArea = area && areas.includes(area) ? area : (areas[0] ?? null);
   const shown = floor?.tables.filter((t) => t.area === currentArea) ?? [];
+  const selected = shown.find((t) => t.id === selectedId && !t.order) ?? null;
+
+  const mine: OpenEntry[] = [
+    ...(floor?.tables ?? [])
+      .filter((t) => t.order && t.order.openedByName === me.displayName)
+      .map((t) => {
+        const o = t.order!;
+        const state = tableState(t, now);
+        return {
+          id: o.id,
+          badge: t.name,
+          state,
+          title: STATE_LOOK[state].label,
+          detail: `${o.covers} cover${o.covers === 1 ? '' : 's'} · ${minutesSince(o.openedAt, now)} min`,
+          totalMinor: o.totalMinor,
+        };
+      }),
+    // Takeaways have no place on the plan, so every open one is listed here.
+    ...(floor?.takeaways ?? []).map((o) => takeawayEntry(o, now)),
+  ];
 
   const start = async (covers: number) => {
     if (!picking) return;
@@ -141,87 +260,75 @@ export function FloorScreen({
 
   const onTable = (t: FloorTable) => {
     if (t.order) onOpen(t.order.id);
-    else setPicking(t);
+    else setSelectedId(t.id === selectedId ? null : t.id);
   };
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col gap-2 p-2">
-      <div className="flex flex-wrap items-center justify-between gap-1">
-        <div className="flex items-center gap-1" role="tablist" aria-label="Areas">
-          {areas.map((a) => (
-            <Button
-              key={a}
-              role="tab"
-              aria-selected={a === currentArea}
-              variant={a === currentArea ? 'primary' : 'outline'}
-              onClick={() => setArea(a)}
-            >
-              {a}
-            </Button>
-          ))}
-        </div>
-        <div className="flex items-center gap-1">
-          <span className="text-sm text-muted-foreground">Signed in as {me.displayName}</span>
-          <Button variant="outline" onClick={() => setPicking('takeaway')}>
-            <ShoppingBag aria-hidden /> New takeaway
-          </Button>
-        </div>
-      </div>
-
-      {error ? (
-        <p role="alert" className="rounded-md bg-danger/10 px-1.5 py-1 text-sm text-danger">
-          {error}
-        </p>
-      ) : null}
-
-      <div className="grid min-h-0 flex-1 gap-2 lg:grid-cols-[1fr_16rem]">
-        <section
-          aria-label="Floor plan"
-          className="relative min-h-40 rounded-lg border bg-background"
+    <>
+      <TopBar>
+        {areas.length > 0 && currentArea ? (
+          <SegmentedControl
+            label="Areas"
+            size="lg"
+            value={currentArea}
+            options={areas.map((a) => ({ value: a, label: a }))}
+            onChange={setArea}
+          />
+        ) : null}
+      </TopBar>
+      {!online ? (
+        <div
+          role="alert"
+          className="flex items-center gap-1.5 bg-warning-soft px-2 py-1.5 text-body-lg text-foreground"
         >
-          {floor === null ? (
-            <p className="absolute inset-0 flex items-center justify-center text-muted-foreground">
-              Loading…
+          <WifiOff className="size-2.5 shrink-0 text-warning" aria-hidden />
+          The internet is down. Orders can’t be saved until the connection returns.
+        </div>
+      ) : null}
+      <main className="grid min-h-0 flex-1 gap-2.5 p-2 lg:grid-cols-[minmax(0,1fr)_336px]">
+        <div className="flex min-h-0 flex-col gap-1.5">
+          <Legend />
+          {error ? (
+            <p role="alert" className="rounded-md bg-danger-soft px-1.5 py-1 text-danger">
+              {error}
             </p>
-          ) : shown.length === 0 ? (
-            <p className="absolute inset-0 flex items-center justify-center text-muted-foreground">
-              No tables yet. Add them in HQ.
-            </p>
-          ) : (
-            shown.map((t) => (
-              <TableButton key={t.id} table={t} now={now} onClick={() => onTable(t)} />
-            ))
-          )}
-        </section>
-
-        <aside aria-label="Open takeaways" className="flex flex-col gap-1 overflow-auto">
-          <h2 className="text-sm font-semibold">Takeaways</h2>
-          {floor?.takeaways.length === 0 ? (
-            <p className="text-sm text-muted-foreground">None open.</p>
           ) : null}
-          {floor?.takeaways.map((o) => (
-            <button
-              key={o.id}
-              type="button"
-              onClick={() => onOpen(o.id)}
-              className="flex items-center justify-between rounded-lg border bg-background p-1.5 text-left hover:border-primary"
-            >
-              <span>
-                <span className="font-medium">#{o.orderNumber}</span>{' '}
-                <span className="text-xs text-muted-foreground">{clock(o.openedAt)}</span>
-              </span>
-              <span className="flex items-center gap-1">
-                {o.pendingCount > 0 ? <Badge tone="warning">{o.pendingCount} unsent</Badge> : null}
-                <span className="font-medium">{formatMoney(o.totalMinor)}</span>
-              </span>
-            </button>
-          ))}
-          <div className="mt-auto flex gap-1 pt-1 text-xs text-muted-foreground">
-            <StatusPill tone="success">Free</StatusPill>
-            <StatusPill tone="primary">Open</StatusPill>
-          </div>
+          <section
+            aria-label="Floor plan"
+            className="relative min-h-40 flex-1 rounded-lg border bg-surface bg-[radial-gradient(var(--tably-border)_1.5px,transparent_1.5px)] bg-size-[24px_24px]"
+          >
+            {floor === null ? (
+              <p className="absolute inset-0 flex items-center justify-center text-body-lg text-muted-foreground">
+                Loading…
+              </p>
+            ) : shown.length === 0 ? (
+              <p className="absolute inset-0 flex items-center justify-center text-body-lg text-muted-foreground">
+                No tables yet. Add them in HQ.
+              </p>
+            ) : (
+              shown.map((t) => (
+                <TableButton
+                  key={t.id}
+                  table={t}
+                  now={now}
+                  selected={t.id === selected?.id}
+                  onClick={() => onTable(t)}
+                />
+              ))
+            )}
+          </section>
+        </div>
+
+        <aside aria-label="My tables" className="flex min-h-0 flex-col gap-1.5">
+          <MyTables entries={mine} onOpen={onOpen} />
+          <Button variant="outline" size="lg" onClick={() => setPicking('takeaway')}>
+            <Plus aria-hidden /> New takeaway
+          </Button>
+          <Button size="lg" disabled={!selected} onClick={() => selected && setPicking(selected)}>
+            {selected ? `Open table ${selected.name}` : 'Choose a free table'}
+          </Button>
         </aside>
-      </div>
+      </main>
 
       <Modal open={picking !== null} onOpenChange={(o) => !o && setPicking(null)}>
         <ModalContent
@@ -253,6 +360,6 @@ export function FloorScreen({
           )}
         </ModalContent>
       </Modal>
-    </main>
+    </>
   );
 }

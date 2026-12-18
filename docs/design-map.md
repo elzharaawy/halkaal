@@ -1,0 +1,176 @@
+# Design map
+
+Every design image in `docs/design/`, the screen it shows, and where that screen lives in the code.
+Before building or changing a screen, open its image here and follow it (see "Design source of truth"
+in `CLAUDE.md`).
+
+- **Tokens:** `docs/design/03 launch screens/tokens.json` is the source of truth for colours (light and
+  dark), type scale, spacing, radius and sizes. `packages/ui/src/tokens.ts` mirrors it and
+  `packages/ui/src/styles.css` mirrors that as `--tably-*` variables; `packages/ui/src/tokens.test.ts`
+  fails if the three drift.
+- **Money and tax:** the product is US dollars with sales tax added on top. Where an image shows `£`,
+  `GBP` or `VAT`, build `$` and `Tax` (format with `formatMinor()`, rates with `formatRate()`).
+- **Status:** _built_ = a route exists; _partly built_ = the route exists but some of what the image shows
+  is not built yet; _planned_ = no route yet, with the phase or slice that brings it.
+- Phases: phase 1 is the online POS in slices (1: HQ sign-in, locations, staff, devices; 2: menu;
+  3: terminal orders; 4: kitchen display; 5: payments and shifts). Phase 2 adds the venue Relay
+  (offline). Back-office modules (inventory, purchasing, finance, reports) come after; they are not
+  scheduled yet and are marked "later".
+
+## 00 design system
+
+The component library. `packages/ui` implements it.
+
+| Image                                                 | Shows                                                                                      | Implemented as (`packages/ui`)                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `color tokens.png`                                    | The 17 colour tokens, light and dark                                                       | `tokens.ts`, `styles.css` (Tailwind: `bg-surface`, `text-muted-foreground`, `bg-primary-soft`, ...)                 |
+| `darkmode.png`                                        | Dark collection on a stat tile, pills, touch buttons and a kitchen ticket                  | `.dark` / `[data-theme="dark"]` in `styles.css`; the kitchen display is always dark                                 |
+| `typography and buttons.png`                          | Type ramp; buttons 36px (back office) and 56px (touch): primary, outline, ghost, danger    | `text-caption` ... `text-amount-lg`; `Button` sizes `md` (36px) and `lg` (56px)                                     |
+| `status pills - inputs ans selects - stat tiles .png` | Status pills (one meaning per colour), 40px inputs and selects with 13px labels, stat tile | `StatusPill`, `Badge`, `Input`, `Label`, `Select`, `StatTile`                                                       |
+| `tabs - connection status and data table .png`        | HQ top bar, underline tabs, segmented control, connection status, table toolbar            | `TabNav`, `SegmentedControl`, `ConnectionStatus`; the top bar is in `apps/hq/app/routes/app-layout.tsx`             |
+| `touch and inputs .png`                               | PIN pad (72px keys) and amount keypad                                                      | `PinPad`; the amount keypad comes with payments (phase 1, slice 5)                                                  |
+| `Navigation.png`                                      | Sidebar, nav items, location switcher card and menu, Relay card, user row                  | `Sidebar*`, `Avatar`, `BrandMark`; the switcher is in `app-layout.tsx`; the Relay card comes with phase 2           |
+| `datatable .png`                                      | Data table with selection, bulk-action bar, pills, right-aligned money, pagination         | `Table*` (selected rows: `data-state="selected"`); bulk bar and pagination come with the first list that needs them |
+| `icons .png`                                          | The Lucide icons used and their names                                                      | `lucide-react` (2px stroke, 16/18/20/24px)                                                                          |
+
+## 01 HQ Portal + Relay (Figma)
+
+| Image                              | Screen                                                                               | App and route       | Status                                                                                                                                                                                |
+| ---------------------------------- | ------------------------------------------------------------------------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Dashboard.png`                    | Operations dashboard: sales tiles, sales by hour, Relay status, top items, low stock | HQ `/`              | Partly built: the shell (sidebar, top bar) follows it; the page is the "Overview" with stat tiles. Sales figures come with payments (slice 5), Relay status with phase 2, stock later |
+| `Live Monitor – Floor.png`         | Live floor monitor for managers                                                      | HQ, planned         | Planned: phase 1 slice 5 (needs paid orders)                                                                                                                                          |
+| `Menus – Bulk edit.png`            | Bulk price and availability edit across items                                        | HQ `/menu`, planned | Planned: later (menu follow-up)                                                                                                                                                       |
+| `Menus – Menu builder.png`         | Menu builder: categories, item cards, edit-item panel                                | HQ `/menu`          | Built (slice 2), restyled to this image                                                                                                                                               |
+| `Onboarding – Step 3 Location.png` | Sign-up wizard, step 3: first location                                               | HQ, planned         | Planned: later (self-serve sign-up). Locations today: HQ `/locations`                                                                                                                 |
+| `Orders – Detail sheet.png`        | Order detail side sheet                                                              | HQ, planned         | Planned: phase 1 slice 5 (orders list and payments)                                                                                                                                   |
+
+## 02 HQ (continue) (Figma)
+
+All planned for later phases (back office); none is built.
+
+| Image                             | Screen                             | App and route | Status                                         |
+| --------------------------------- | ---------------------------------- | ------------- | ---------------------------------------------- |
+| `Finance – Balance sheet.png`     | Balance sheet report               | HQ, planned   | Later (finance; the ledger engine exists)      |
+| `Finance – Chart of accounts.png` | Chart of accounts                  | HQ, planned   | Later (finance; `US_HOSPITALITY_CHART` exists) |
+| `Finance – Journal entry.png`     | Journal entry view / manual entry  | HQ, planned   | Later (finance)                                |
+| `Finance – Profit & loss.png`     | Profit and loss report             | HQ, planned   | Later (finance)                                |
+| `Inventory – Closing count.png`   | Stock count at close               | HQ, planned   | Later (inventory)                              |
+| `Inventory – Stock levels.png`    | Stock levels                       | HQ, planned   | Later (inventory)                              |
+| `Inventory – Transfers.png`       | Stock transfers between locations  | HQ, planned   | Later (inventory)                              |
+| `Menus – Recipe editor.png`       | Recipe and costing for a menu item | HQ, planned   | Later (inventory)                              |
+| `Purchasing – Goods receipt.png`  | Goods received against an order    | HQ, planned   | Later (purchasing)                             |
+| `Purchasing – Purchase order.png` | Purchase order                     | HQ, planned   | Later (purchasing)                             |
+| `Purchasing – Supplier bill.png`  | Supplier bill                      | HQ, planned   | Later (purchasing)                             |
+| `Reports – Hub.png`               | Reports index                      | HQ, planned   | Later (reports)                                |
+| `Reports – Sales summary.png`     | Sales summary report               | HQ, planned   | Later (reports; needs payments)                |
+
+## 03 launch screens (HTML source in `source/`, tokens in `tokens.json`)
+
+| Image (`screens/`)                  | Source HTML        | Screen                                                         | App and route                      | Status                                                                                             |
+| ----------------------------------- | ------------------ | -------------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `terminal-01-pin-login.png`         | `Main.dc.html`     | Staff sign-in: who is signing in, 4-digit PIN                  | Terminal `/terminal/` (signed out) | Built (slice 1/3), restyled                                                                        |
+| `terminal-02-floor-plan.png`        | `Floor.dc.html`    | Floor plan with areas, table states, My tables, offline banner | Terminal, floor view               | Built (slice 3), restyled                                                                          |
+| `terminal-03-order.png`             | `Order.dc.html`    | Order screen: lines, totals, category pills, item grid         | Terminal, order view               | Built (slice 3), restyled                                                                          |
+| `terminal-04-modifier-picker.png`   | `Modifier.dc.html` | Modifier picker modal                                          | Terminal, order view (dialog)      | Built (slice 3), restyled                                                                          |
+| `terminal-05-split-bill.png`        | `Split.dc.html`    | Split the bill                                                 | Terminal, planned                  | Planned: phase 1 slice 5                                                                           |
+| `terminal-06-payment.png`           | `Payment.dc.html`  | Take payment                                                   | Terminal, planned                  | Planned: phase 1 slice 5                                                                           |
+| `terminal-07-manager-override.png`  | `Override.dc.html` | Manager PIN override for a restricted action                   | Terminal, planned                  | Planned: phase 1 slice 5 (with "needs manager PIN" permissions)                                    |
+| `terminal-08-close-shift.png`       | `Shift.dc.html`    | Close shift / cash up                                          | Terminal, planned                  | Planned: phase 1 slice 5                                                                           |
+| `kitchen-display.png`               | `Kitchen.dc.html`  | Kitchen display: station filters, tickets with timers, bump    | KDS `/kds/`                        | Built (slice 4)                                                                                    |
+| `relay-console-overview.png`        | `Relay.dc.html`    | Relay console overview (on the venue PC)                       | Relay `:4100`, planned             | Planned: phase 2                                                                                   |
+| `hq-devices.png`                    | `Devices.dc.html`  | Devices: counts, filters, device table                         | HQ `/devices`                      | Built (slice 1), restyled; Relays and printers come with phase 2                                   |
+| `hq-relay-pairing.png`              | `Pairing.dc.html`  | Pair a Relay: steps, 6-character code, network check           | HQ `/devices` (planned sub-route)  | Planned: phase 2. Terminals and kitchen screens pair with a 6-digit code in a dialog on `/devices` |
+| `hq-settings-taxes-currency.png`    | `Taxes.dc.html`    | Settings › Taxes & currency                                    | HQ `/settings`                     | Built, restyled (tax rates are edited in Menu › Categories & tax)                                  |
+| `hq-settings-roles-permissions.png` | `Roles.dc.html`    | Settings › Roles & permissions matrix                          | HQ, planned                        | Planned: phase 1 slice 5 (roles are seeded system roles today)                                     |
+
+Built screens with no image: HQ sign-in (`/login`), HQ locations (`/locations`, shown as a Settings tab as
+the image tabs suggest), HQ staff (`/staff`), menu modifiers (`/menu/modifiers`), menu categories and tax
+(`/menu/setup`) and terminal pairing. They use the same shell and components.
+
+## Built screens compared with their images (December 2026)
+
+What differed, and what was done. "Kept" items are deliberate; "Later" items wait for the feature.
+
+**Everywhere**
+
+- Tokens did not match: `background` and `surface` were swapped (white page, grey cards), danger and
+  info were darker, dark mode had different greys and a dark-teal primary, radius was 4/8/8. Fixed:
+  tokens now equal `tokens.json`, cards and inputs are `surface` on a `background` page.
+- Status pills used 15% tints; the design uses the `*-soft` tokens. Fixed.
+- Table headers were uppercase, bold and small; the design uses 13px regular muted text on a light
+  header row. Fixed.
+- Buttons were 40px; the design uses 36px for HQ and 56px for touch. Fixed (`md` / `lg`).
+- Modals had a black 50% overlay and a soft shadow; the design uses the slate scrim, the modal shadow,
+  a 12px radius, a header rule and a footer rule. Fixed.
+- Times were en-GB; the product is en-US with 24-hour clocks as in the images. Fixed.
+- Kept: money shows `$` everywhere, including order lines (the terminal image shows bare `25.00` on
+  lines); the design system says money always shows its currency.
+
+**HQ shell** (`Navigation.png`, `Dashboard.png`)
+
+- Sidebar was 240px, grey, with "Tably HQ" text and the location switcher in the top bar. Fixed: 256px
+  white sidebar, `T` mark, "Tably HQ", the location switcher card under it, 40px nav items with 20px
+  icons, user row with sign-out at the bottom.
+- Top bar had only the switchers; the design shows the section and page title. Fixed: each route's
+  `handle` gives the breadcrumb and title; the avatar sits at the right.
+- Nav labels: "Overview" and "Menu" became "Operations" and "Menus"; Locations moved under Settings as a
+  tab, as in the settings images. Staff stays in the nav (HR is not designed yet).
+- Later: global search, notifications bell, "All locations synced" pill and the Relay card (phase 2);
+  nav entries for Inventory, Purchasing, Reports, CRM, HR and Finance (not built, so not shown).
+
+**HQ sign-in** (no image): restyled with the shell's brand mark and tokens.
+
+**HQ Devices** (`hq-devices.png`)
+
+- Was a plain table. Fixed: description and "Pair a device" on one line, stat tiles (Terminals, Kitchen
+  screens, with how many are online), filter chips, device column with icon and type, status pill and
+  "Last seen". The API now records when a device last called in, so "Online" is real.
+- Later: Relays and Printers tiles and rows (phase 2), the "Detail" column (signed-in staff, stations).
+
+**HQ Settings** (`hq-settings-taxes-currency.png`)
+
+- Was two cards. Fixed: Settings tabs, Tax rates table with rate, ledger account and Default pill,
+  Price display, Currency (USD · US dollar, read-only) and Tax registration (Tax ID (EIN)); "Save
+  changes" at the top right.
+- Kept: ledger account is **2100** Sales tax payable (our chart); the image says 2200. Rounding shows
+  "Per line, half-even" (what `computeTax()` does); the image says "half up". "Ledger currency" and
+  "Number format" pickers are read-only facts (USD only). "Add rate" links to Menu › Categories & tax.
+- Later: Suggested tips (payments), Filing, the Roles & permissions, Payments and Receipts tabs.
+
+**HQ Menu builder** (`Menus – Menu builder.png`)
+
+- Was one table per category with a slide-over editor. Fixed: three panes: categories with counts,
+  item cards (image placeholder, name, price, station), and an "Edit item" panel.
+- Later: photos, draft and publish, menus (All-day), preview, course on items, and the dine-in /
+  order-ahead / delivery switches.
+
+**Terminal sign-in** (`terminal-01-pin-login.png`)
+
+- Was a grid of name tiles and a PIN dialog. Fixed: "Who is signing in?" list and "Enter your 4-digit
+  PIN" pad side by side, 72px keys all bordered, top bar with business, location, device name,
+  connection status and a "Locked" chip.
+- Later: "On shift" pills (shifts, slice 5). The footnote says what is true today (the PIN is checked by
+  the cloud API until the Relay arrives in phase 2).
+
+**Terminal floor plan** (`terminal-02-floor-plan.png`)
+
+- Was area buttons, uniform table boxes showing totals, and a takeaway list. Fixed: areas as a segmented
+  control in the top bar, legend, tables coloured by state (Available, Seated, Ordered, Over 90 min),
+  round two-seaters and wide large tables on a dotted floor, "My tables" with totals, "New takeaway", and
+  tap-a-free-table then "Open table T3".
+- Later: "Bill requested" (payments, slice 5). Offline banner text says what is true in phase 1 (orders
+  need the internet until the Relay arrives).
+
+**Terminal order screen** (`terminal-03-order.png`)
+
+- Was menu on the left and the order on the right. Fixed: order panel on the left with back button,
+  "Table 12 · 4 covers", order number, server and time, Open pill, lines with Sent / New / Void pills,
+  totals with "Tax 8.875%", category pills and item cards with an image placeholder on the right.
+- Kept: Seat and Course pickers (not in the image, needed to fire courses), "Cancel order".
+- Later: Hold, Split and Bill (slice 5). "Send to kitchen" is the primary button until Bill exists.
+
+**Terminal modifier picker** (`terminal-04-modifier-picker.png`)
+
+- Was a row of buttons per group. Fixed: wide modal with "description · price · Station" line, group
+  headings with Required / Optional pills, 56px option tiles in three columns with a check and price
+  change, "Note to kitchen", a boxed quantity stepper, Cancel and "Add to order · $19.50".

@@ -1,11 +1,12 @@
 import fastifyJwt from '@fastify/jwt';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 import '../auth/claims';
 import type { Permission } from '@tably/domain';
 import { sha256 } from '../auth/crypto';
-import type { Db } from '../db';
+import { schema } from '@tably/db/pg';
+import { withTenant, type Db } from '../db';
 import { forbidden, unauthorized } from '../errors';
 
 export interface DeviceContext {
@@ -34,8 +35,25 @@ declare module 'fastify' {
 
 export const DEVICE_TOKEN_HEADER = 'x-device-token';
 
+/** HQ shows a device as online when it was seen this recently; touches are throttled to it. */
+const SEEN_EVERY_MS = 30_000;
+
 async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: string }) {
   await app.register(fastifyJwt, { secret: opts.jwtSecret });
+  const lastTouched = new Map<string, number>();
+
+  /** Record that a device called in (for "Online · 12s ago" in HQ), at most every 30 s. */
+  const touch = (device: DeviceContext) => {
+    const now = Date.now();
+    if (now - (lastTouched.get(device.deviceId) ?? 0) < SEEN_EVERY_MS) return;
+    lastTouched.set(device.deviceId, now);
+    withTenant(opts.db, device.orgId, (tx) =>
+      tx
+        .update(schema.devices)
+        .set({ lastSeenAt: new Date(now) })
+        .where(eq(schema.devices.id, device.deviceId)),
+    ).catch((err: unknown) => app.log.warn({ err }, 'could not record device last seen'));
+  };
 
   app.decorate('requireAuth', async (req: FastifyRequest) => {
     try {
@@ -79,6 +97,7 @@ async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: strin
       businessId: row.business_id,
       locationId: row.location_id,
     };
+    touch(req.device);
   });
 }
 

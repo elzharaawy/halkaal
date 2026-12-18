@@ -2,96 +2,130 @@
  * Tably design system: import after Tailwind in each app's CSS:
  *   @import "tailwindcss";
  *   @import "@tably/ui/styles.css";
- * Values mirror src/tokens.ts.
+ * Values mirror src/tokens.ts, which mirrors docs/design/03 launch screens/tokens.json.
+ * Dark mode: the .dark class (or data-theme="dark", as in the design exports).
  */
 @import '@fontsource-variable/inter';
 
 /* Let Tailwind find the classes used by the shared components. */
 @source './components';
 
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark, .dark *, [data-theme='dark'], [data-theme='dark'] *));
 
 :root {
-  --background: #ffffff;
-  --foreground: #0b1220;
-  --surface: #f8fafc;
-  --muted: #f1f5f9;
-  --muted-foreground: #475569;
-  --border: #e2e8f0;
-  --input: #cbd5e1;
-  --primary: #0f766e;
-  --primary-hover: #115e59;
-  --primary-foreground: #ffffff;
-  --primary-subtle: #ccfbf1;
-  --ring: #0f766e;
-  --success: #15803d;
-  --warning: #b45309;
-  --danger: #b91c1c;
-  --info: #1d4ed8;
+  --tably-background: #f8fafc;
+  --tably-surface: #ffffff;
+  --tably-muted: #f1f5f9;
+  --tably-border: #e2e8f0;
+  --tably-text: #0f172a;
+  --tably-text-muted: #64748b;
+  --tably-primary: #0f766e;
+  --tably-primary-soft: #ccfbf1;
+  --tably-on-primary: #ffffff;
+  --tably-success: #15803d;
+  --tably-success-soft: #dcfce7;
+  --tably-warning: #b45309;
+  --tably-warning-soft: #fef3c7;
+  --tably-danger: #dc2626;
+  --tably-danger-soft: #fee2e2;
+  --tably-info: #2563eb;
+  --tably-info-soft: #dbeafe;
+  --tably-scrim: rgba(15, 23, 42, 0.45);
+  --tably-radius: 8px;
+  --tably-font: 'Inter Variable', Inter, system-ui, sans-serif;
   color-scheme: light;
 }
 
-.dark {
-  --background: #0b1215;
-  --foreground: #e6edf0;
-  --surface: #11191d;
-  --muted: #1a2428;
-  --muted-foreground: #94a3b8;
-  --border: #26343a;
-  --input: #334249;
-  --primary: #0f766e;
-  --primary-hover: #14958a;
-  --primary-foreground: #ffffff;
-  --primary-subtle: #123b38;
-  --ring: #2dd4bf;
-  --success: #4ade80;
-  --warning: #fbbf24;
-  --danger: #f87171;
-  --info: #60a5fa;
+.dark,
+[data-theme='dark'] {
+  --tably-background: #0b0f14;
+  --tably-surface: #111827;
+  --tably-muted: #1f2937;
+  --tably-border: #2a3441;
+  --tably-text: #f1f5f9;
+  --tably-text-muted: #94a3b8;
+  --tably-primary: #14b8a6;
+  --tably-primary-soft: #134e4a;
+  --tably-on-primary: #04201d;
+  --tably-success: #4ade80;
+  --tably-success-soft: #14532d;
+  --tably-warning: #fbbf24;
+  --tably-warning-soft: #451a03;
+  --tably-danger: #f87171;
+  --tably-danger-soft: #450a0a;
+  --tably-info: #60a5fa;
+  --tably-info-soft: #172554;
   color-scheme: dark;
 }
 
 @theme inline {
-  --font-sans: 'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
 
-  /* 8px grid: every spacing step is 8px (p-1 = 8px, gap-2 = 16px, h-5 = 40px). */
+  /* 8px grid with 4px half-steps: every spacing step is 8px (p-0.5 = 4px, gap-2 = 16px, h-5 = 40px). */
   --spacing: 8px;
 
-  --radius-sm: 4px;
+  --radius-sm: 6px;
   --radius-md: 8px;
-  --radius-lg: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
 
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-surface: var(--surface);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-primary: var(--primary);
-  --color-primary-hover: var(--primary-hover);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary-subtle: var(--primary-subtle);
-  --color-ring: var(--ring);
-  --color-success: var(--success);
-  --color-warning: var(--warning);
-  --color-danger: var(--danger);
-  --color-info: var(--info);
+  /* Type scale (tokens.type): text-caption ... text-amount-lg. */
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 18px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-body-lg: 16px;
+  --text-body-lg--line-height: 24px;
+  --text-title-sm: 18px;
+  --text-title-sm--line-height: 24px;
+  --text-title: 22px;
+  --text-title--line-height: 28px;
+  --text-display: 26px;
+  --text-display--line-height: 32px;
+  --text-amount-lg: 44px;
+  --text-amount-lg--line-height: 48px;
+
+  /* Borders over shadows; modals only. */
+  --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.25);
+
+  --color-background: var(--tably-background);
+  --color-surface: var(--tably-surface);
+  --color-muted: var(--tably-muted);
+  --color-border: var(--tably-border);
+  --color-foreground: var(--tably-text);
+  --color-muted-foreground: var(--tably-text-muted);
+  --color-primary: var(--tably-primary);
+  --color-primary-soft: var(--tably-primary-soft);
+  --color-on-primary: var(--tably-on-primary);
+  --color-success: var(--tably-success);
+  --color-success-soft: var(--tably-success-soft);
+  --color-warning: var(--tably-warning);
+  --color-warning-soft: var(--tably-warning-soft);
+  --color-danger: var(--tably-danger);
+  --color-danger-soft: var(--tably-danger-soft);
+  --color-info: var(--tably-info);
+  --color-info-soft: var(--tably-info-soft);
+  --color-scrim: var(--tably-scrim);
 }
 
 @layer base {
   *,
   ::before,
   ::after {
-    border-color: var(--border);
+    border-color: var(--tably-border);
   }
   html {
     font-family: var(--font-sans);
-    background: var(--background);
-    color: var(--foreground);
+    background: var(--tably-background);
+    color: var(--tably-text);
     -webkit-font-smoothing: antialiased;
   }
+  /* Body 14/20 is the default text style. */
   body {
     min-height: 100dvh;
+    font-size: 14px;
+    line-height: 20px;
   }
 }

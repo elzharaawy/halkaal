@@ -12,7 +12,7 @@ export function meta() {
 export default function Home() {
   return (
     <main className="mx-auto flex min-h-dvh max-w-90 flex-col items-center justify-center gap-4 p-3 text-center">
-      <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+      <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-on-primary">
         <UtensilsCrossed className="size-4" aria-hidden />
       </div>
       <div className="flex flex-col gap-1">

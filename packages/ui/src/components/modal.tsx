@@ -7,7 +7,8 @@ export const Modal = Dialog.Root;
 export const ModalTrigger = Dialog.Trigger;
 export const ModalClose = Dialog.Close;
 
-export const overlayClass = 'fixed inset-0 z-50 bg-black/50';
+/** Scrim behind modals and sheets (design: rgba(15,23,42,0.45)). */
+export const overlayClass = 'fixed inset-0 z-50 bg-scrim';
 
 export interface ModalContentProps extends Omit<
   React.ComponentPropsWithoutRef<typeof Dialog.Content>,
@@ -30,23 +31,28 @@ export const ModalContent = React.forwardRef<
       ref={ref}
       {...(description ? {} : { 'aria-describedby': undefined })}
       className={cn(
-        'fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-32px)] max-w-64 -translate-x-1/2 -translate-y-1/2 gap-2 rounded-lg border bg-background p-3 shadow-xl',
+        'fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-32px)] w-[calc(100%-32px)] max-w-64 -translate-x-1/2 -translate-y-1/2 gap-2 overflow-auto rounded-xl border bg-surface p-3 text-foreground shadow-modal',
         'focus:outline-none',
         className,
       )}
       {...props}
     >
-      <div className={cn('flex flex-col gap-0.5 pr-4', hideTitle && 'sr-only')}>
-        <Dialog.Title className="text-lg font-semibold">{title}</Dialog.Title>
+      <div
+        className={cn(
+          '-mx-3 -mt-3 flex flex-col gap-0.5 border-b px-3 pb-2 pt-3 pr-8',
+          hideTitle && 'sr-only',
+        )}
+      >
+        <Dialog.Title className="text-title font-semibold">{title}</Dialog.Title>
         {description ? (
-          <Dialog.Description className="text-sm text-muted-foreground">
+          <Dialog.Description className="text-body text-muted-foreground">
             {description}
           </Dialog.Description>
         ) : null}
       </div>
       {children}
       <Dialog.Close
-        className="absolute right-2 top-2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="absolute right-2.5 top-2.5 flex size-4.5 items-center justify-center rounded-md border bg-surface text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         aria-label="Close"
       >
         <X className="size-2" aria-hidden />
@@ -57,5 +63,10 @@ export const ModalContent = React.forwardRef<
 ModalContent.displayName = 'ModalContent';
 
 export function ModalFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('flex justify-end gap-1 pt-1', className)} {...props} />;
+  return (
+    <div
+      className={cn('-mx-3 -mb-3 mt-1 flex justify-end gap-1 border-t px-3 py-2', className)}
+      {...props}
+    />
+  );
 }

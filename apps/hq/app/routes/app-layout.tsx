@@ -1,5 +1,7 @@
 import type { Location } from '@tably/domain';
 import {
+  Avatar,
+  BrandMark,
   Button,
   Select,
   SelectContent,
@@ -11,21 +13,27 @@ import {
   SidebarHeader,
   SidebarItem,
   SidebarNav,
-  StatusPill,
 } from '@tably/ui';
 import {
   LayoutDashboard,
   LogOut,
-  MapPin,
   Moon,
-  Settings,
-  Smartphone,
+  Settings2,
   Sun,
-  UtensilsCrossed,
+  Tablet,
   Users,
+  Utensils,
 } from 'lucide-react';
 import { useState } from 'react';
-import { Form, isRouteErrorResponse, NavLink, Outlet, useFetcher, useLocation } from 'react-router';
+import {
+  Form,
+  isRouteErrorResponse,
+  NavLink,
+  Outlet,
+  useFetcher,
+  useLocation,
+  useMatches,
+} from 'react-router';
 import { apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
 import { readLocationId } from '../lib/session.server';
 import type { Route } from './+types/app-layout';
@@ -61,13 +69,20 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 }
 
 const NAV = [
-  { to: '/', label: 'Overview', icon: LayoutDashboard, permission: null },
-  { to: '/locations', label: 'Locations', icon: MapPin, permission: 'location:manage' },
+  { to: '/', label: 'Operations', icon: LayoutDashboard, permission: null },
+  { to: '/menu', label: 'Menus', icon: Utensils, permission: 'menu:manage' },
   { to: '/staff', label: 'Staff', icon: Users, permission: 'staff:manage' },
-  { to: '/menu', label: 'Menu', icon: UtensilsCrossed, permission: 'menu:manage' },
-  { to: '/devices', label: 'Devices', icon: Smartphone, permission: 'devices:manage' },
-  { to: '/settings', label: 'Settings', icon: Settings, permission: 'business:manage' },
+  { to: '/devices', label: 'Devices', icon: Tablet, permission: 'devices:manage' },
+  // Locations is a Settings tab in the design; either permission opens the Settings section.
+  { to: '/settings', label: 'Settings', icon: Settings2, permission: 'business:manage' },
+  { to: '/locations', label: 'Settings', icon: Settings2, permission: 'location:manage' },
 ] as const;
+
+/** Page breadcrumb and title for the top bar. Every page route exports one as `handle`. */
+export interface PageHandle {
+  section: string;
+  title: string;
+}
 
 function ThemeToggle() {
   const [dark, setDark] = useState(
@@ -80,101 +95,140 @@ function ThemeToggle() {
     setDark(next);
   };
   return (
-    <Button variant="ghost" size="icon" onClick={toggle} aria-label="Toggle dark mode">
+    <Button variant="outline" size="icon" onClick={toggle} aria-label="Toggle dark mode">
       {dark ? <Sun /> : <Moon />}
     </Button>
   );
 }
 
-function Switchers({
+function useSwitch() {
+  const fetcher = useFetcher();
+  const { pathname, search } = useLocation();
+  return (data: Record<string, string>) =>
+    fetcher.submit(
+      { ...data, redirectTo: pathname + search },
+      { method: 'post', action: '/switch' },
+    );
+}
+
+/** Sidebar location switcher card (design: "Nonna's Kitchen / Camden High St"). */
+function LocationSwitcher({
   locations,
   currentLocationId,
-  organisations,
-  orgId,
+  orgName,
 }: {
   locations: Location[];
   currentLocationId: string | null;
+  orgName: string;
+}) {
+  const submit = useSwitch();
+  const current = locations.find((l) => l.id === currentLocationId);
+  const caption = current?.businessName ?? orgName;
+  return (
+    <Select
+      value={currentLocationId ?? 'all'}
+      disabled={locations.length <= 1}
+      onValueChange={(value) => submit({ intent: 'location', locationId: value })}
+    >
+      <SelectTrigger
+        aria-label="Location"
+        className="h-7 gap-1.5 px-1.5 text-left disabled:opacity-100 [&>svg]:shrink-0"
+      >
+        <Avatar
+          name={caption}
+          tone="primary"
+          size="sm"
+          className="size-4.5 rounded-md text-body-sm"
+        />
+        <span className="flex min-w-0 flex-1 flex-col leading-tight">
+          <span className="truncate text-caption text-muted-foreground">{caption}</span>
+          <span className="truncate font-semibold">
+            <SelectValue />
+          </span>
+        </span>
+      </SelectTrigger>
+      <SelectContent>
+        {locations.length > 1 ? <SelectItem value="all">All locations</SelectItem> : null}
+        {locations.map((l) => (
+          <SelectItem key={l.id} value={l.id}>
+            {l.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function OrganisationSwitcher({
+  organisations,
+  orgId,
+}: {
   organisations: { orgId: string; orgName: string }[];
   orgId: string;
 }) {
-  const fetcher = useFetcher();
-  const { pathname, search } = useLocation();
-  const redirectTo = pathname + search;
+  const submit = useSwitch();
+  if (organisations.length <= 1) return null;
   return (
-    <div className="flex items-center gap-1">
-      {organisations.length > 1 ? (
-        <Select
-          value={orgId}
-          onValueChange={(value) =>
-            fetcher.submit(
-              { intent: 'organisation', orgId: value },
-              { method: 'post', action: '/switch' },
-            )
-          }
-        >
-          <SelectTrigger aria-label="Organisation" className="w-30">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {organisations.map((o) => (
-              <SelectItem key={o.orgId} value={o.orgId}>
-                {o.orgName}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      ) : null}
-      <Select
-        value={currentLocationId ?? 'all'}
-        disabled={locations.length <= 1}
-        onValueChange={(value) =>
-          fetcher.submit(
-            { intent: 'location', locationId: value, redirectTo },
-            { method: 'post', action: '/switch' },
-          )
-        }
-      >
-        <SelectTrigger aria-label="Location" className="w-30">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {locations.length > 1 ? <SelectItem value="all">All locations</SelectItem> : null}
-          {locations.map((l) => (
-            <SelectItem key={l.id} value={l.id}>
-              {l.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <Select
+      value={orgId}
+      onValueChange={(value) => submit({ intent: 'organisation', orgId: value })}
+    >
+      <SelectTrigger aria-label="Organisation" className="h-4.5">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {organisations.map((o) => (
+          <SelectItem key={o.orgId} value={o.orgId}>
+            {o.orgName}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
+
+const SETTINGS_PATHS = ['/settings', '/locations'];
 
 export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const { me, locations, currentLocationId, organisations } = loaderData;
   const { pathname } = useLocation();
+  const page = useMatches()
+    .map((m) => m.handle as PageHandle | undefined)
+    .findLast((h) => h?.title);
+  const perms = me.membership.permissions;
+  // One entry per label: Settings opens whichever settings tab the user may see.
   const allowed = NAV.filter(
-    (n) => n.permission === null || me.membership.permissions.includes(n.permission),
+    (n, i) =>
+      (n.permission === null || perms.includes(n.permission)) &&
+      !NAV.slice(0, i).some(
+        (m) => m.label === n.label && (m.permission === null || perms.includes(m.permission)),
+      ),
   );
+  const isActive = (to: string) =>
+    to === '/'
+      ? pathname === '/'
+      : SETTINGS_PATHS.includes(to)
+        ? SETTINGS_PATHS.some((p) => pathname.startsWith(p))
+        : pathname.startsWith(to);
   return (
-    <div className="flex h-dvh">
+    <div className="flex h-dvh bg-background">
       <Sidebar>
         <SidebarHeader>
-          <div className="flex size-4 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <UtensilsCrossed className="size-2" aria-hidden />
-          </div>
-          <div className="flex min-w-0 flex-col leading-tight">
-            <span className="text-sm font-semibold">Tably HQ</span>
-            <span className="truncate text-xs text-muted-foreground">{me.organisation.name}</span>
-          </div>
+          <BrandMark />
+          <span className="text-title-sm font-bold">Tably</span>
+          <span className="text-caption font-semibold text-muted-foreground">HQ</span>
         </SidebarHeader>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-1 px-2 pb-1">
+          <OrganisationSwitcher organisations={organisations} orgId={me.organisation.id} />
+          <LocationSwitcher
+            locations={locations}
+            currentLocationId={currentLocationId}
+            orgName={me.organisation.name}
+          />
+        </div>
         <SidebarNav>
           {allowed.map((n) => (
-            <SidebarItem
-              key={n.to}
-              asChild
-              active={n.to === '/' ? pathname === '/' : pathname.startsWith(n.to)}
-            >
+            <SidebarItem key={n.to} asChild active={isActive(n.to)}>
               <NavLink to={n.to}>
                 <n.icon aria-hidden />
                 <span className="truncate">{n.label}</span>
@@ -183,36 +237,42 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
           ))}
         </SidebarNav>
         <SidebarFooter>
-          <div className="flex items-center justify-between gap-1 px-1 py-0.5">
-            <div className="min-w-0 leading-tight">
-              <div className="truncate text-sm font-medium">{me.user.displayName}</div>
-              <StatusPill tone="primary" className="mt-0.5">
+          <div className="flex items-center gap-1">
+            <Avatar name={me.user.displayName} />
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="truncate font-medium">{me.user.displayName}</div>
+              <div className="truncate text-caption capitalize text-muted-foreground">
                 {me.membership.role}
-              </StatusPill>
+              </div>
             </div>
             <Form method="post" action="/logout">
               <Button variant="ghost" size="icon" type="submit" aria-label="Sign out">
-                <LogOut />
+                <LogOut className="text-muted-foreground" />
               </Button>
             </Form>
           </div>
         </SidebarFooter>
       </Sidebar>
 
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-8 items-center justify-between gap-2 border-b px-3">
-          <Switchers
-            locations={locations}
-            currentLocationId={currentLocationId}
-            organisations={organisations}
-            orgId={me.organisation.id}
-          />
-          <ThemeToggle />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface px-4">
+          <div className="min-w-0 leading-tight">
+            {page ? (
+              <>
+                <div className="text-body-sm text-muted-foreground">{page.section}</div>
+                <h1 className="truncate text-title font-semibold">{page.title}</h1>
+              </>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <ThemeToggle />
+            <Avatar name={me.user.displayName} tone="primary" title={me.user.displayName} />
+          </div>
         </header>
-        <div className="flex flex-1 flex-col gap-3 overflow-auto p-3">
+        <main className="flex flex-1 flex-col gap-3 overflow-auto p-4">
           <Outlet />
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }
@@ -224,7 +284,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     : 'Please try again.';
   return (
     <main className="mx-auto max-w-80 p-4">
-      <h1 className="text-2xl font-semibold">
+      <h1 className="text-title font-semibold">
         {status === 403 ? 'Not allowed' : status === 404 ? 'Not found' : 'Something went wrong'}
       </h1>
       <p className="mt-1 text-muted-foreground">{detail}</p>

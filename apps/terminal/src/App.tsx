@@ -1,57 +1,49 @@
 import type { PairedDevice, StaffListItem } from '@tably/domain';
-import { Button, Modal, ModalContent, PinPad, StatusPill } from '@tably/ui';
-import { LogOut, UtensilsCrossed } from 'lucide-react';
+import { Avatar, Button, Card, cn, PinPad } from '@tably/ui';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, deviceToken, session, tokenClaims } from './api';
 import { FloorScreen } from './floor';
 import { localDb } from './local-db';
 import { OrderScreen } from './order-screen';
+import { ShellContext, TopBar, type Staff } from './shell';
 import { useOnline } from './use-online';
 
 type Device = PairedDevice['device'];
-export interface Staff {
-  membershipId: string;
-  displayName: string;
-  canVoid: boolean;
-  locationId: string;
-}
-
-const initials = (name: string) =>
-  name
-    .split(' ')
-    .map((p) => p[0])
-    .join('')
-    .slice(0, 2);
+export type { Staff } from './shell';
 
 function PairScreen({ onPaired }: { onPaired: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-2 p-3">
-      <h1 className="text-2xl font-semibold">Pair this terminal</h1>
-      <p className="max-w-48 text-center text-muted-foreground">
-        In HQ, open Devices, choose “Pair a device” and enter the 6-digit code here.
-      </p>
-      <PinPad
-        length={6}
-        label="Pairing code"
-        disabled={busy}
-        error={error}
-        onComplete={async (code) => {
-          setBusy(true);
-          setError(null);
-          try {
-            const paired = await api.pair(code);
-            deviceToken.set(paired.deviceToken);
-            onPaired();
-          } catch (e) {
-            setError(e instanceof ApiError ? e.message : 'Could not pair');
-          } finally {
-            setBusy(false);
-          }
-        }}
-      />
-    </div>
+    <main className="flex min-h-0 flex-1 overflow-auto p-3">
+      <Card className="m-auto flex w-full max-w-60 flex-col items-center gap-3 p-4">
+        <div className="grid gap-1 text-center">
+          <h1 className="text-display font-semibold">Pair this terminal</h1>
+          <p className="text-body-lg text-muted-foreground">
+            In HQ, open Devices, choose “Pair a device” and enter the 6-digit code here.
+          </p>
+        </div>
+        <PinPad
+          length={6}
+          label="Pairing code"
+          disabled={busy}
+          error={error}
+          onComplete={async (code) => {
+            setBusy(true);
+            setError(null);
+            try {
+              const paired = await api.pair(code);
+              deviceToken.set(paired.deviceToken);
+              onPaired();
+            } catch (e) {
+              setError(e instanceof ApiError ? e.message : 'Could not pair');
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      </Card>
+    </main>
   );
 }
 
@@ -64,9 +56,11 @@ function SignIn({
   notice: string | null;
   onSignedIn: (s: Staff) => void;
 }) {
-  const [selected, setSelected] = useState<StaffListItem | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const selected =
+    staff.find((s) => s.membershipId === selectedId) ?? (staff.length === 1 ? staff[0] : null);
 
   const onPin = async (pin: string) => {
     if (!selected) return;
@@ -75,7 +69,7 @@ function SignIn({
       const token = await api.pinLogin(selected.membershipId, pin);
       session.set(token.accessToken);
       const claims = tokenClaims(token.accessToken);
-      setSelected(null);
+      setSelectedId(null);
       setError(null);
       onSignedIn({
         membershipId: token.membershipId,
@@ -91,47 +85,62 @@ function SignIn({
   };
 
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-3">
-      <h1 className="text-2xl font-semibold">Who&apos;s working?</h1>
-      {notice ? (
-        <p role="status" className="text-sm text-warning">
-          {notice}
-        </p>
-      ) : null}
-      <div className="grid w-full max-w-90 grid-cols-2 gap-2 sm:grid-cols-3">
-        {staff.map((s) => (
-          <button
-            key={s.membershipId}
-            type="button"
-            onClick={() => {
-              setError(null);
-              setSelected(s);
-            }}
-            className="flex flex-col items-center gap-1 rounded-lg border bg-background p-3 transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span className="flex size-8 items-center justify-center rounded-full bg-primary-subtle text-xl font-semibold text-primary dark:text-ring">
-              {initials(s.displayName)}
-            </span>
-            <span className="font-medium">{s.displayName}</span>
-            <span className="text-xs capitalize text-muted-foreground">{s.role}</span>
-          </button>
-        ))}
-        {staff.length === 0 ? (
-          <p className="col-span-full text-center text-muted-foreground">
-            No staff have a PIN for this location yet. Add them in HQ.
+    <main className="flex min-h-0 flex-1 overflow-auto p-3">
+      <div className="m-auto flex w-full max-w-92 items-start justify-center gap-4">
+        <Card className="flex max-h-[calc(100dvh-136px)] w-full max-w-41 flex-col p-2.5">
+          <h1 className="px-1 pb-2 pt-1 text-title font-semibold">Who is signing in?</h1>
+          {notice ? (
+            <p role="status" className="mb-1 rounded-md bg-warning-soft px-1.5 py-1 text-warning">
+              {notice}
+            </p>
+          ) : null}
+          <div className="grid min-h-0 gap-0.5 overflow-auto">
+            {staff.map((s) => (
+              <button
+                key={s.membershipId}
+                type="button"
+                aria-current={s.membershipId === selected?.membershipId ? 'true' : undefined}
+                onClick={() => {
+                  setError(null);
+                  setSelectedId(s.membershipId);
+                }}
+                className={cn(
+                  'flex h-8 items-center gap-1.5 rounded-lg px-1.5 text-left transition-colors',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                  s.membershipId === selected?.membershipId ? 'bg-primary-soft' : 'hover:bg-muted',
+                )}
+              >
+                <Avatar name={s.displayName} size="lg" className="bg-surface" />
+                <span className="leading-tight">
+                  <span className="block text-title-sm font-semibold">{s.displayName}</span>
+                  <span className="block text-body-lg capitalize text-muted-foreground">
+                    {s.role}
+                  </span>
+                </span>
+              </button>
+            ))}
+            {staff.length === 0 ? (
+              <p className="p-1 text-body-lg text-muted-foreground">
+                No staff have a PIN for this location yet. Add them in HQ.
+              </p>
+            ) : null}
+          </div>
+        </Card>
+        <Card className="flex w-full max-w-48 flex-col items-center gap-2 p-4">
+          <PinPad
+            length={4}
+            label={selected ? 'Enter your 4-digit PIN' : 'Choose your name first'}
+            onComplete={onPin}
+            disabled={busy || !selected}
+            error={error}
+            className="max-w-37"
+          />
+          <p className="text-body-lg text-muted-foreground">
+            Five wrong PINs lock it for 15 minutes; a manager can unlock it in HQ.
           </p>
-        ) : null}
+        </Card>
       </div>
-      <Modal open={selected !== null} onOpenChange={(open) => !open && setSelected(null)}>
-        <ModalContent
-          title={selected?.displayName ?? ''}
-          description="Enter your PIN"
-          className="justify-items-center"
-        >
-          <PinPad length={4} onComplete={onPin} disabled={busy} error={error} />
-        </ModalContent>
-      </Modal>
-    </div>
+    </main>
   );
 }
 
@@ -189,80 +198,72 @@ export function App() {
     session.onUnauthorised(() => signOut('Your session ended. Please sign in again.'));
   }, [signOut]);
 
-  return (
-    <div className="flex h-dvh flex-col bg-surface">
-      <header className="flex h-8 shrink-0 items-center justify-between border-b bg-background px-3">
-        <div className="flex items-center gap-1">
-          <div className="flex size-4 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <UtensilsCrossed className="size-2" aria-hidden />
-          </div>
-          <div className="leading-tight">
-            <div className="text-sm font-semibold">{device?.businessName ?? 'Tably'}</div>
-            <div className="text-xs text-muted-foreground">
-              {device ? `${device.locationName} · ${device.name}` : 'Terminal'}
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-1">
-          {pending ? <StatusPill tone="neutral">{pending} queued</StatusPill> : null}
-          <StatusPill tone={online ? 'success' : 'warning'} pulse={!online}>
-            {online ? 'Online' : 'Offline'}
-          </StatusPill>
-          {me ? (
-            <Button variant="ghost" size="sm" onClick={() => signOut()}>
-              <LogOut aria-hidden /> {me.displayName}
-            </Button>
-          ) : null}
-        </div>
-      </header>
+  const shell = {
+    device,
+    online,
+    pending: pending ?? 0,
+    me,
+    signOut: () => signOut(),
+  };
 
-      {phase === 'loading' ? (
-        <p className="m-auto text-muted-foreground">Loading…</p>
-      ) : phase === 'unpaired' ? (
-        <PairScreen
-          onPaired={() => {
-            setPhase('loading');
-            void loadDevice();
-          }}
-        />
-      ) : phase === 'error' ? (
-        <div className="m-auto flex flex-col items-center gap-1">
-          <p role="alert" className="text-danger">
-            {loadError}
-          </p>
-          <Button
-            onClick={() => {
+  return (
+    <ShellContext.Provider value={shell}>
+      <div className="flex h-dvh flex-col bg-background">
+        {!me || !device || phase !== 'ready' ? (
+          <TopBar>
+            {device ? (
+              <span className="text-title-sm text-muted-foreground">{device.name}</span>
+            ) : null}
+          </TopBar>
+        ) : null}
+        {phase === 'loading' ? (
+          <p className="m-auto text-body-lg text-muted-foreground">Loading…</p>
+        ) : phase === 'unpaired' ? (
+          <PairScreen
+            onPaired={() => {
               setPhase('loading');
               void loadDevice();
             }}
-          >
-            Try again
-          </Button>
-        </div>
-      ) : !me || !device ? (
-        <SignIn
-          staff={staffList}
-          notice={notice}
-          onSignedIn={(s) => {
-            setNotice(null);
-            setMe(s);
-          }}
-        />
-      ) : view.name === 'floor' ? (
-        <FloorScreen
-          device={device}
-          me={me}
-          onOpen={(orderId) => setView({ name: 'order', orderId })}
-        />
-      ) : (
-        <OrderScreen
-          key={view.orderId}
-          orderId={view.orderId}
-          device={device}
-          me={me}
-          onBack={() => setView({ name: 'floor' })}
-        />
-      )}
-    </div>
+          />
+        ) : phase === 'error' ? (
+          <div className="m-auto flex flex-col items-center gap-1">
+            <p role="alert" className="text-danger">
+              {loadError}
+            </p>
+            <Button
+              onClick={() => {
+                setPhase('loading');
+                void loadDevice();
+              }}
+            >
+              Try again
+            </Button>
+          </div>
+        ) : !me || !device ? (
+          <SignIn
+            staff={staffList}
+            notice={notice}
+            onSignedIn={(s) => {
+              setNotice(null);
+              setMe(s);
+            }}
+          />
+        ) : view.name === 'floor' ? (
+          <FloorScreen
+            device={device}
+            me={me}
+            onOpen={(orderId) => setView({ name: 'order', orderId })}
+          />
+        ) : (
+          <OrderScreen
+            key={view.orderId}
+            orderId={view.orderId}
+            device={device}
+            me={me}
+            onBack={() => setView({ name: 'floor' })}
+          />
+        )}
+      </div>
+    </ShellContext.Provider>
   );
 }

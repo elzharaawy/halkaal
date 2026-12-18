@@ -11,6 +11,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  StatTile,
   StatusPill,
   Table,
   TableBody,
@@ -19,7 +20,8 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { Plus } from 'lucide-react';
+import { Monitor, Plus, Tablet } from 'lucide-react';
+import { useState } from 'react';
 import { useFetcher } from 'react-router';
 import {
   Field,
@@ -31,9 +33,12 @@ import {
 } from '../components/bits';
 import { api, apiOrThrow } from '../lib/api.server';
 import { readLocationId } from '../lib/session.server';
+import type { PageHandle } from './app-layout';
 import type { Route } from './+types/devices';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Devices · Tably HQ' }];
+
+export const handle: PageHandle = { section: 'Devices', title: 'Devices' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   const [locs, devices, saved] = await Promise.all([
@@ -48,6 +53,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         ? saved
         : null;
   return {
+    // Rendered on the server and the client alike, so "12s ago" does not differ at hydration.
+    now: Date.now(),
     locations: locs.locations,
     currentLocationId,
     devices: devices.devices.filter(
@@ -121,7 +128,8 @@ function PairDevice({
             </p>
             <p className="text-sm text-muted-foreground">
               Expires at{' '}
-              {new Date(pairing.expiresAt).toLocaleTimeString('en-GB', {
+              {new Date(pairing.expiresAt).toLocaleTimeString('en-US', {
+                hourCycle: 'h23',
                 hour: '2-digit',
                 minute: '2-digit',
               })}
@@ -211,52 +219,130 @@ function RevokeButton({ device }: { device: Device }) {
   );
 }
 
+const ONLINE_MS = 2 * 60_000;
+const KIND = {
+  terminal: { label: 'Terminal', detail: 'POS', Icon: Tablet },
+  kds: { label: 'Kitchen', detail: 'Kitchen display', Icon: Monitor },
+} as const;
+
+function ago(iso: string, now: number) {
+  const s = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
+  if (s < 5) return 'now';
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86_400)
+    return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m ago`;
+  return new Date(iso).toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+}
+
+function DeviceStatus({ device, now }: { device: Device; now: number }) {
+  if (device.revokedAt) return <StatusPill tone="danger">Revoked</StatusPill>;
+  if (!device.lastSeenAt) return <StatusPill>Paired · not seen yet</StatusPill>;
+  const since = now - new Date(device.lastSeenAt).getTime();
+  if (since < ONLINE_MS) return <StatusPill tone="success">Online</StatusPill>;
+  const days = Math.floor(since / 86_400_000);
+  return (
+    <StatusPill>{days > 0 ? `Not seen ${days} day${days === 1 ? '' : 's'}` : 'Offline'}</StatusPill>
+  );
+}
+
+type Filter = 'all' | Device['kind'];
+
 export default function Devices({ loaderData }: Route.ComponentProps) {
-  const { devices, locations, currentLocationId } = loaderData;
+  const { devices, locations, currentLocationId, now } = loaderData;
+  const [filter, setFilter] = useState<Filter>('all');
+  const live = devices.filter((d) => !d.revokedAt);
+  const online = (kind: Device['kind']) =>
+    live.filter(
+      (d) => d.kind === kind && d.lastSeenAt && now - new Date(d.lastSeenAt).getTime() < ONLINE_MS,
+    ).length;
+  const count = (kind: Device['kind']) => live.filter((d) => d.kind === kind).length;
+  const filters: { value: Filter; label: string; n: number }[] = [
+    { value: 'all', label: 'All', n: live.length },
+    { value: 'terminal', label: 'Terminals', n: count('terminal') },
+    { value: 'kds', label: 'Kitchen', n: count('kds') },
+  ];
+  // Live devices first; revoked ones stay listed below them for the record.
+  const shown = devices
+    .filter((d) => filter === 'all' || d.kind === filter)
+    .toSorted((a, b) => Number(!!a.revokedAt) - Number(!!b.revokedAt));
   return (
     <>
       <PageHeader
-        title="Devices"
-        description="Terminals and kitchen displays paired to your locations."
+        description="Every tablet and kitchen screen across your locations."
         actions={<PairDevice locations={locations} currentLocationId={currentLocationId} />}
       />
+      <div className="grid gap-2 sm:grid-cols-2">
+        <StatTile
+          label="Terminals"
+          value={count('terminal')}
+          detail={`${online('terminal')} online`}
+        />
+        <StatTile label="Kitchen screens" value={count('kds')} detail={`${online('kds')} online`} />
+      </div>
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Show">
+        {filters.map((f) => (
+          <button
+            key={f.value}
+            type="button"
+            aria-pressed={filter === f.value}
+            onClick={() => setFilter(f.value)}
+            className="h-5 rounded-full border bg-surface px-2 text-body-lg transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:border-primary aria-pressed:bg-primary-soft aria-pressed:text-primary"
+          >
+            {f.label} <span className="tabular-nums">{f.n}</span>
+          </button>
+        ))}
+      </div>
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Type</TableHead>
+            <TableHead>Device</TableHead>
             <TableHead>Location</TableHead>
+            <TableHead>Type</TableHead>
             <TableHead>Status</TableHead>
+            <TableHead>Last seen</TableHead>
             <TableHead>
               <span className="sr-only">Actions</span>
             </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {devices.length === 0 ? (
+          {shown.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={5} className="text-center text-muted-foreground">
+              <TableCell colSpan={6} className="text-center text-muted-foreground">
                 No devices paired yet.
               </TableCell>
             </TableRow>
           ) : null}
-          {devices.map((d) => (
-            <TableRow key={d.id}>
-              <TableCell className="font-medium">{d.name}</TableCell>
-              <TableCell>{d.kind === 'kds' ? 'Kitchen display' : 'Terminal'}</TableCell>
-              <TableCell>{d.locationName}</TableCell>
-              <TableCell>
-                {d.revokedAt ? (
-                  <StatusPill tone="danger">Revoked</StatusPill>
-                ) : (
-                  <StatusPill tone="success">Paired</StatusPill>
-                )}
-              </TableCell>
-              <TableCell className="text-right">
-                {d.revokedAt ? null : <RevokeButton device={d} />}
-              </TableCell>
-            </TableRow>
-          ))}
+          {shown.map((d) => {
+            const kind = KIND[d.kind];
+            return (
+              <TableRow key={d.id}>
+                <TableCell className="h-8">
+                  <div className="flex items-center gap-1.5">
+                    <span className="flex size-4.5 shrink-0 items-center justify-center rounded-md bg-muted">
+                      <kind.Icon className="size-2" aria-hidden />
+                    </span>
+                    <div className="leading-tight">
+                      <div className="font-medium">{d.name}</div>
+                      <div className="text-body-sm text-muted-foreground">{kind.detail}</div>
+                    </div>
+                  </div>
+                </TableCell>
+                <TableCell>{d.locationName}</TableCell>
+                <TableCell>{kind.label}</TableCell>
+                <TableCell>
+                  <DeviceStatus device={d} now={now} />
+                </TableCell>
+                <TableCell className="tabular-nums">
+                  {d.lastSeenAt ? ago(d.lastSeenAt, now) : '—'}
+                </TableCell>
+                <TableCell className="text-right">
+                  {d.revokedAt ? null : <RevokeButton device={d} />}
+                </TableCell>
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
     </>

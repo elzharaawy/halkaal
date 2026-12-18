@@ -30,7 +30,7 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
 
   await page.goto(TERMINAL);
   await page.getByRole('button', { name: /Marco Rossi/ }).click();
-  await page.getByRole('group', { name: 'Enter your PIN' }).focus();
+  await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
   await page.keyboard.type('0000');
   await expect(page.getByRole('alert').filter({ hasText: /incorrect/i })).toBeVisible();
   await page.keyboard.type('1234');
@@ -38,6 +38,7 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   // Floor plan: open our table for two guests.
   await page.getByRole('tab', { name: 'E2E room' }).click();
   await page.getByRole('button', { name: `Table ${name}, free` }).click();
+  await page.getByRole('button', { name: `Open table ${name}` }).click();
   await page.getByRole('button', { name: '2', exact: true }).click();
   await expect(page.getByRole('heading', { name: `Table ${name}` })).toBeVisible();
 
@@ -50,18 +51,18 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   // An item with required options asks first.
   await page.getByRole('tab', { name: 'Mains' }).click();
   await page.getByRole('button', { name: /^Cacio e pepe/ }).click();
-  const add = page.getByRole('button', { name: /^Add ·/ });
+  const add = page.getByRole('button', { name: /^Add to order ·/ });
   await expect(add).toBeDisabled();
   await page.getByRole('button', { name: /^Large/ }).click();
   await page.getByRole('button', { name: /^Fresh chilli/ }).click();
-  await expect(add).toHaveText('Add · $23.00');
+  await expect(add).toHaveText('Add to order · $23.00');
   await add.click();
   await expect(order.getByText('Large, Fresh chilli')).toBeVisible();
   // $9.00 + $23.00 = $32.00, plus 8.875% tax per line ($0.80 + $2.04)
   await expect(order.getByText('$32.00')).toBeVisible();
   await expect(order.getByText('$2.84')).toBeVisible();
   await expect(order.getByText('$34.84')).toBeVisible();
-  await expect(order.getByText('Tax', { exact: true })).toBeVisible();
+  await expect(order.getByText('Tax 8.875%', { exact: true })).toBeVisible();
   await expect(order.getByText('VAT')).toHaveCount(0);
 
   // Seat 2, course 2 for dessert.
@@ -77,7 +78,7 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   await page.getByRole('tab', { name: 'Drinks' }).click();
   await page.getByRole('button', { name: /^Espresso/ }).click();
   await page.getByRole('button', { name: /Send to kitchen \(4\)/ }).click();
-  await expect(page.getByRole('status')).toHaveText('Sent 4 items to the kitchen');
+  await expect(order.getByRole('status')).toHaveText('Sent 4 items to the kitchen');
   await expect(page.getByRole('button', { name: /^Send to kitchen/ })).toBeDisabled();
 
   // The server agrees: one order, two tickets (kitchen + bar), all lines sent.
@@ -95,11 +96,12 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   await expect(page.getByText('only be voided by a manager')).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Back on the floor the table shows its total; clean up through the manager API.
+  // Back on the floor the table is in "My tables" with its total; clean up through the manager API.
   await page.getByRole('button', { name: 'Floor' }).click();
-  await expect(page.getByRole('button', { name: `Table ${name}, open order` })).toContainText(
-    '$50.09',
-  );
+  await expect(page.getByRole('button', { name: `Table ${name}, open order` })).toBeVisible();
+  await expect(
+    page.getByRole('complementary', { name: 'My tables' }).getByRole('button', { name }),
+  ).toContainText('$50.09');
   for (const line of saved.lines) {
     await request.delete(`${API}/api/v1/orders/${orderId}/lines/${line.id}?reason=e2e`, {
       headers,

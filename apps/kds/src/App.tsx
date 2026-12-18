@@ -77,7 +77,7 @@ export function App() {
     );
 
   return (
-    <div className="dark flex min-h-dvh flex-col bg-background text-foreground">
+    <div className="dark flex min-h-dvh flex-col bg-surface text-foreground">
       <header className="flex h-8 items-center justify-between border-b px-3">
         <div className="flex items-center gap-1 font-semibold">
           <ChefHat className="size-3 text-ring" aria-hidden /> Kitchen · Camden High St
@@ -90,7 +90,7 @@ export function App() {
         {tickets.map((t) => {
           const s = STATUS[t.status];
           return (
-            <Card key={t.id} className="flex flex-col bg-surface">
+            <Card key={t.id} className="flex flex-col bg-background">
               <CardHeader className="flex-row items-center justify-between gap-1 pb-1">
                 <CardTitle className="text-xl">{t.table}</CardTitle>
                 <StatusPill tone={s.tone} pulse={t.status === 'preparing'}>

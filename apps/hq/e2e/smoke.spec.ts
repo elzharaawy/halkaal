@@ -163,9 +163,13 @@ test('build a menu item with a modifier group, then see it on the POS menu', asy
   await page.getByLabel('Price ($, before tax)').fill('21.50');
   await page.getByLabel(group).check();
   await page.getByRole('button', { name: 'Add item' }).last().click();
-  const row = page.getByRole('row', { name: new RegExp(item) });
-  await expect(row).toContainText('$21.50');
-  await expect(row).toContainText('1 modifier group');
+  // The new item appears as a card in its category; the edit panel closes.
+  const card = page.getByRole('button', { name: new RegExp(item) });
+  await expect(card).toContainText('$21.50');
+  await expect(card).toContainText('1 modifier group');
+  await expect(page.getByRole('region', { name: 'New item' })).toHaveCount(0);
+  await card.click();
+  await expect(page.getByRole('region', { name: `Edit ${item}` })).toBeVisible();
 
   // The POS menu served to the terminal has the resolved price and options.
   const login = await request.post(`${API}/api/v1/auth/login`, { data: OWNER });
@@ -194,7 +198,9 @@ test('business settings show US dollars and the 8.875% sales tax', async ({ page
   await expect(page.getByRole('alert')).toContainText('Rate must be between 0% and 100%');
 
   await page.goto('/settings');
-  await expect(page.getByText('US dollars ($)')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Taxes & currency' })).toBeVisible();
+  await expect(page.getByText('USD · US dollar')).toBeVisible();
+  await expect(page.getByRole('cell', { name: '8.875%' })).toBeVisible();
   const taxId = `12-${Date.now().toString().slice(-7)}`;
   await page.getByLabel('Tax ID').fill(taxId);
   await page.getByRole('button', { name: 'Save changes' }).click();

@@ -68,7 +68,7 @@ export function PinPad({
       className={cn('flex w-full max-w-40 flex-col items-center gap-3 outline-none', className)}
     >
       <div className="flex flex-col items-center gap-1">
-        <div className="text-sm font-medium text-muted-foreground">{label}</div>
+        <div className="text-title-sm font-semibold text-foreground">{label}</div>
         <div
           className="flex gap-2"
           aria-live="polite"
@@ -79,14 +79,14 @@ export function PinPad({
               key={i}
               data-filled={i < pin.length}
               className={cn(
-                'size-2 rounded-full border-2 border-input transition-colors',
+                'size-2 rounded-full border-2 border-border transition-colors',
                 'data-[filled=true]:border-primary data-[filled=true]:bg-primary',
                 error && 'border-danger',
               )}
             />
           ))}
         </div>
-        <div role="alert" className="min-h-3 text-sm text-danger">
+        <div role="alert" className="min-h-3 text-body text-danger">
           {error}
         </div>
       </div>
@@ -101,15 +101,14 @@ export function PinPad({
               onClick={() => press(key)}
               aria-label={key === 'back' ? 'Delete last digit' : key === 'clear' ? 'Clear' : key}
               className={cn(
-                'flex h-9 items-center justify-center rounded-lg text-2xl font-semibold transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40',
-                isDigit
-                  ? 'border bg-background hover:bg-muted active:bg-primary-subtle'
-                  : 'text-base text-muted-foreground hover:bg-muted',
+                'flex h-9 items-center justify-center rounded-lg border bg-surface transition-colors',
+                'hover:bg-muted active:bg-primary-soft disabled:opacity-40',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                isDigit ? 'text-display text-foreground' : 'text-body-lg text-muted-foreground',
               )}
             >
               {key === 'back' ? (
-                <Delete className="size-3" aria-hidden />
+                <Delete className="size-3 text-foreground" aria-hidden />
               ) : key === 'clear' ? (
                 'Clear'
               ) : (

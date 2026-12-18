@@ -1,6 +1,13 @@
 import type { AuthTokens } from '@tably/domain';
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from '@tably/ui';
-import { UtensilsCrossed } from 'lucide-react';
+import {
+  BrandMark,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@tably/ui';
 import { Form, redirect, useNavigation } from 'react-router';
 import { FormError, TextField, type ActionResult } from '../components/bits';
 import { authFromTokens } from '../lib/api.server';
@@ -52,13 +59,11 @@ export async function action({ request }: Route.ActionArgs): Promise<ActionResul
 export default function Login({ loaderData, actionData }: Route.ComponentProps) {
   const busy = useNavigation().state === 'submitting';
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-surface p-2">
+    <main className="flex min-h-dvh items-center justify-center bg-background p-2">
       <Card className="w-full max-w-45">
         <CardHeader className="items-center text-center">
-          <div className="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-            <UtensilsCrossed className="size-3" aria-hidden />
-          </div>
-          <CardTitle className="text-xl">Sign in to Tably HQ</CardTitle>
+          <BrandMark className="size-6 rounded-lg text-title" />
+          <CardTitle className="text-title">Sign in to Tably HQ</CardTitle>
           <CardDescription>Use your back-office email and password.</CardDescription>
         </CardHeader>
         <CardContent>

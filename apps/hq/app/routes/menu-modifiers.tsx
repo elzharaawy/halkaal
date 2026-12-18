@@ -27,9 +27,12 @@ import {
 import { api } from '../lib/api.server';
 import { loadMenuContext } from '../lib/menu.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
+import type { PageHandle } from './app-layout';
 import type { Route } from './+types/menu-modifiers';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Modifiers · Tably HQ' }];
+
+export const handle: PageHandle = { section: 'Menus', title: 'Modifiers' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   return loadMenuContext(request, context);
@@ -151,7 +154,7 @@ function GroupForm({
               placeholder="Name"
               value={r.name}
               onChange={(e) => update(r.key, { name: e.target.value })}
-              className="h-5 rounded-md border bg-background px-1.5 text-sm"
+              className="h-5 rounded-md border bg-surface px-1.5 text-sm"
             />
             <input
               aria-label={`Option ${i + 1} price change`}
@@ -159,7 +162,7 @@ function GroupForm({
               inputMode="decimal"
               value={r.price}
               onChange={(e) => update(r.key, { price: e.target.value })}
-              className="h-5 rounded-md border bg-background px-1.5 text-sm"
+              className="h-5 rounded-md border bg-surface px-1.5 text-sm"
             />
             <Button
               type="button"
@@ -187,7 +190,7 @@ function GroupForm({
           type="checkbox"
           name="isActive"
           defaultChecked={group?.isActive ?? true}
-          className="size-2 accent-[var(--primary)]"
+          className="size-2 accent-primary"
         />
         Active
       </label>
@@ -231,7 +234,6 @@ export default function MenuModifiers({ loaderData }: Route.ComponentProps) {
   return (
     <>
       <PageHeader
-        title="Menu"
         description={`Modifier groups for ${businessName}.`}
         actions={<GroupSheet businessId={businessId} />}
       />

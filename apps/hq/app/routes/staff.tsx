@@ -36,9 +36,12 @@ import {
 } from '../components/bits';
 import { api, apiOrThrow } from '../lib/api.server';
 import { readLocationId } from '../lib/session.server';
+import type { PageHandle } from './app-layout';
 import type { Route } from './+types/staff';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Staff · Tably HQ' }];
+
+export const handle: PageHandle = { section: 'Staff', title: 'Staff' };
 
 const ROLES = [
   { key: 'staff', label: 'Staff' },
@@ -232,7 +235,7 @@ function ManageStaff({ member }: { member: StaffMember }) {
             type="checkbox"
             name="isActive"
             defaultChecked={member.isActive}
-            className="size-2 accent-[var(--primary)]"
+            className="size-2 accent-primary"
           />{' '}
           Active (can sign in)
         </label>
@@ -275,7 +278,8 @@ function ManageStaff({ member }: { member: StaffMember }) {
           <input type="hidden" name="id" value={member.membershipId} />
           <p className="text-sm text-warning">
             Locked after too many wrong PINs until{' '}
-            {new Date(member.pinLockedUntil).toLocaleTimeString('en-GB', {
+            {new Date(member.pinLockedUntil).toLocaleTimeString('en-US', {
+              hourCycle: 'h23',
               hour: '2-digit',
               minute: '2-digit',
             })}
@@ -296,7 +300,6 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
   return (
     <>
       <PageHeader
-        title="Staff"
         description={
           current ? `People at ${current.name}.` : 'Everyone you manage, across all locations.'
         }

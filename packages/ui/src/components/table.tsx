@@ -3,10 +3,10 @@ import { cn } from '../lib/cn';
 
 export const Table = React.forwardRef<HTMLTableElement, React.HTMLAttributes<HTMLTableElement>>(
   ({ className, ...props }, ref) => (
-    <div className="w-full overflow-auto rounded-md border">
+    <div className="w-full overflow-auto rounded-lg border bg-surface">
       <table
         ref={ref}
-        className={cn('w-full caption-bottom border-collapse text-sm', className)}
+        className={cn('w-full caption-bottom border-collapse text-body', className)}
         {...props}
       />
     </div>
@@ -18,7 +18,7 @@ export const TableHeader = React.forwardRef<
   HTMLTableSectionElement,
   React.HTMLAttributes<HTMLTableSectionElement>
 >(({ className, ...props }, ref) => (
-  <thead ref={ref} className={cn('bg-surface', className)} {...props} />
+  <thead ref={ref} className={cn('bg-background', className)} {...props} />
 ));
 TableHeader.displayName = 'TableHeader';
 
@@ -36,7 +36,10 @@ export const TableRow = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <tr
     ref={ref}
-    className={cn('border-b transition-colors hover:bg-muted/60', className)}
+    className={cn(
+      'border-b transition-colors hover:bg-muted/60 data-[state=selected]:bg-primary-soft',
+      className,
+    )}
     {...props}
   />
 ));
@@ -49,7 +52,7 @@ export const TableHead = React.forwardRef<
   <th
     ref={ref}
     className={cn(
-      'h-5 px-2 text-left align-middle text-xs font-semibold uppercase tracking-wide text-muted-foreground',
+      'h-6 px-2 text-left align-middle text-body-sm font-normal text-muted-foreground',
       className,
     )}
     {...props}
@@ -69,6 +72,10 @@ export const TableCaption = React.forwardRef<
   HTMLTableCaptionElement,
   React.HTMLAttributes<HTMLTableCaptionElement>
 >(({ className, ...props }, ref) => (
-  <caption ref={ref} className={cn('py-1.5 text-sm text-muted-foreground', className)} {...props} />
+  <caption
+    ref={ref}
+    className={cn('py-1.5 text-body-sm text-muted-foreground', className)}
+    {...props}
+  />
 ));
 TableCaption.displayName = 'TableCaption';

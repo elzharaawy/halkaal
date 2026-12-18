@@ -16,7 +16,7 @@ const themeScript = `try{if(localStorage.getItem('tably-theme')==='dark')documen
 
 export function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en-GB" suppressHydrationWarning>
+    <html lang="en-US" suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />

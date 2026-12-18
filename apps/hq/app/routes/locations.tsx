@@ -27,15 +27,19 @@ import {
   Field,
   FormError,
   PageHeader,
+  SettingsTabs,
   TextField,
   fail,
   useDialogState,
   type ActionResult,
 } from '../components/bits';
 import { api, apiOrThrow } from '../lib/api.server';
+import type { PageHandle } from './app-layout';
 import type { Route } from './+types/locations';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Locations · Tably HQ' }];
+
+export const handle: PageHandle = { section: 'Settings', title: 'Locations' };
 
 export async function loader({ context }: Route.LoaderArgs) {
   const [locs, biz] = await Promise.all([
@@ -230,10 +234,10 @@ export default function Locations({ loaderData }: Route.ComponentProps) {
   return (
     <>
       <PageHeader
-        title="Locations"
         description="The venues in your organisation."
         actions={<AddLocation businesses={businesses} />}
       />
+      <SettingsTabs />
       <Table>
         <TableHeader>
           <TableRow>

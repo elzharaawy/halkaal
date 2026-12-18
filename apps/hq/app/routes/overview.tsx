@@ -1,19 +1,22 @@
 import type { Device, Location, StaffMember } from '@tably/domain';
 import {
-  Badge,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
+  StatTile,
   StatusPill,
 } from '@tably/ui';
 import { Link } from 'react-router';
 import { PageHeader } from '../components/bits';
 import { api } from '../lib/api.server';
+import type { PageHandle } from './app-layout';
 import type { Route } from './+types/overview';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Overview · Tably HQ' }];
+
+export const handle: PageHandle = { section: 'Operations', title: 'Overview' };
 
 export async function loader({ context }: Route.LoaderArgs) {
   const [locations, staff, devices] = await Promise.all([
@@ -37,20 +40,19 @@ export default function Overview({ loaderData }: Route.ComponentProps) {
   ];
   return (
     <>
-      <PageHeader title="Overview" description="Your organisation at a glance." />
+      <PageHeader description="Your organisation at a glance." />
       <div className="grid gap-2 sm:grid-cols-3">
         {stats.map((s) => (
-          <Card key={s.label}>
-            <CardHeader>
-              <CardDescription>{s.label}</CardDescription>
-              <CardTitle className="text-2xl tabular-nums">{s.value ?? '–'}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Link to={s.to} className="text-sm text-primary hover:underline">
+          <StatTile
+            key={s.label}
+            label={s.label}
+            value={s.value ?? '–'}
+            detail={
+              <Link to={s.to} className="font-medium text-primary hover:underline">
                 Manage
               </Link>
-            </CardContent>
-          </Card>
+            }
+          />
         ))}
       </div>
       <Card>
@@ -61,11 +63,13 @@ export default function Overview({ loaderData }: Route.ComponentProps) {
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-1">
-          <StatusPill tone="success">Sign-in</StatusPill>
-          <StatusPill tone="success">Locations</StatusPill>
-          <StatusPill tone="success">Staff</StatusPill>
-          <StatusPill tone="success">Devices</StatusPill>
-          <Badge>Menu: next</Badge>
+          {['Sign-in', 'Locations', 'Staff', 'Devices', 'Menu', 'Terminal'].map((s) => (
+            <StatusPill key={s} tone="success">
+              {s}
+            </StatusPill>
+          ))}
+          <StatusPill tone="primary">Kitchen display</StatusPill>
+          <StatusPill>Payments: next</StatusPill>
         </CardContent>
       </Card>
     </>

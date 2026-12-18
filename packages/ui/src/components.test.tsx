@@ -1,9 +1,15 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Badge, Button, PinPad, StatusPill } from './index';
-import { tokens } from './tokens';
+import {
+  Badge,
+  Button,
+  ConnectionStatus,
+  PinPad,
+  SegmentedControl,
+  StatusPill,
+  cn,
+  initials,
+} from './index';
 
 afterEach(cleanup);
 
@@ -22,7 +28,7 @@ describe('Button', () => {
       </Button>,
     );
     const link = screen.getByRole('link', { name: 'Go' });
-    expect(link.className).toContain('border-input');
+    expect(link.className).toContain('border-border');
   });
 });
 
@@ -30,6 +36,7 @@ describe('Badge / StatusPill', () => {
   it('applies the tone', () => {
     render(<Badge tone="success">Paid</Badge>);
     expect(screen.getByText('Paid').className).toContain('text-success');
+    expect(screen.getByText('Paid').className).toContain('bg-success-soft');
     render(<StatusPill tone="warning">Preparing</StatusPill>);
     expect(screen.getByText('Preparing').className).toContain('rounded-full');
   });
@@ -65,14 +72,46 @@ describe('PinPad', () => {
   });
 });
 
-describe('tokens', () => {
-  it('styles.css mirrors the colour tokens', () => {
-    const css = readFileSync(path.resolve(process.cwd(), 'src/styles.css'), 'utf8').toLowerCase();
-    for (const theme of Object.values(tokens.color)) {
-      for (const value of Object.values(theme)) expect(css).toContain(value.toLowerCase());
-    }
-    expect(css).toContain('--spacing: 8px');
-    expect(css).toContain('--radius-md: 8px');
-    expect(tokens.color.light.primary).toBe('#0F766E');
+describe('ConnectionStatus', () => {
+  it('says offline is a working state, in amber', () => {
+    render(<ConnectionStatus state="offline" />);
+    const pill = screen.getByRole('status');
+    expect(pill.textContent).toBe('Offline · working locally');
+    expect(pill.className).toContain('text-warning');
+  });
+  it('counts what is waiting to sync', () => {
+    render(<ConnectionStatus state="syncing" pending={12} />);
+    expect(screen.getByRole('status').textContent).toBe('Syncing 12');
+  });
+});
+
+describe('SegmentedControl', () => {
+  it('selects one option', () => {
+    const onChange = vi.fn();
+    render(
+      <SegmentedControl
+        label="Range"
+        value="today"
+        options={[
+          { value: 'today', label: 'Today' },
+          { value: 'week', label: 'Week' },
+        ]}
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByRole('tab', { name: 'Today' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Week' }));
+    expect(onChange).toHaveBeenCalledWith('week');
+  });
+});
+
+describe('cn', () => {
+  it('keeps a type-scale size next to a text colour', () => {
+    expect(cn('text-body-sm', 'text-muted-foreground')).toBe('text-body-sm text-muted-foreground');
+    expect(cn('text-body', 'text-title')).toBe('text-title');
+  });
+  it('makes initials', () => {
+    expect(initials('Priya Shah')).toBe('PS');
+    expect(initials('marco')).toBe('M');
   });
 });

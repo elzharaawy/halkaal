@@ -1,23 +1,22 @@
-import { Input, Label } from '@tably/ui';
+import { cn, Input, Label, TabNav, tabNavItemActiveClass, tabNavItemClass } from '@tably/ui';
 import { useState, type ComponentProps, type ReactNode } from 'react';
-import { NavLink } from 'react-router';
+import { NavLink, useRouteLoaderData } from 'react-router';
 
+/**
+ * The line under the top bar: a muted description on the left, page actions on the right. The
+ * page title itself is in the top bar (each route exports a `handle` with section and title).
+ */
 export function PageHeader({
-  title,
   description,
   actions,
 }: {
-  title: string;
   description?: string;
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-2">
-      <div>
-        <h1 className="text-2xl font-semibold">{title}</h1>
-        {description ? <p className="text-sm text-muted-foreground">{description}</p> : null}
-      </div>
-      {actions}
+    <div className="flex min-h-4.5 flex-wrap items-center justify-between gap-2">
+      {description ? <p className="text-body-lg text-muted-foreground">{description}</p> : <span />}
+      {actions ? <div className="flex items-center gap-1">{actions}</div> : null}
     </div>
   );
 }
@@ -59,7 +58,7 @@ export function TextField({
 export function FormError({ message }: { message?: string | null }) {
   if (!message) return null;
   return (
-    <p role="alert" className="rounded-md bg-danger/10 px-1.5 py-1 text-sm text-danger">
+    <p role="alert" className="rounded-md bg-danger-soft px-1.5 py-1 text-sm text-danger">
       {message}
     </p>
   );
@@ -82,31 +81,52 @@ export function useDialogState(result: ActionResult | undefined) {
   return [open, setOpen] as const;
 }
 
-/** Sub-navigation shared by the menu builder screens. */
-export function MenuTabs() {
-  const tabs = [
-    { to: '/menu', label: 'Items', end: true },
-    { to: '/menu/modifiers', label: 'Modifiers', end: false },
-    { to: '/menu/setup', label: 'Categories & tax', end: false },
-  ];
+function Tabs({
+  label,
+  tabs,
+}: {
+  label: string;
+  tabs: { to: string; label: string; end?: boolean }[];
+}) {
   return (
-    <nav aria-label="Menu sections" className="flex gap-1 border-b">
+    <TabNav label={label}>
       {tabs.map((t) => (
         <NavLink
           key={t.to}
           to={t.to}
-          end={t.end}
-          className={({ isActive }) =>
-            `-mb-px border-b-2 px-1.5 py-1 text-sm font-medium ${
-              isActive
-                ? 'border-primary text-foreground'
-                : 'border-transparent text-muted-foreground hover:text-foreground'
-            }`
-          }
+          end={t.end ?? false}
+          className={({ isActive }) => cn(tabNavItemClass, isActive && tabNavItemActiveClass)}
         >
           {t.label}
         </NavLink>
       ))}
-    </nav>
+    </TabNav>
   );
+}
+
+/** Sub-navigation shared by the menu builder screens. */
+export function MenuTabs() {
+  return (
+    <Tabs
+      label="Menu sections"
+      tabs={[
+        { to: '/menu', label: 'Items', end: true },
+        { to: '/menu/modifiers', label: 'Modifiers' },
+        { to: '/menu/setup', label: 'Categories & tax' },
+      ]}
+    />
+  );
+}
+
+/** Settings sections (design: Taxes & currency, Roles & permissions, Locations, Payments, Receipts). */
+export function SettingsTabs() {
+  const layout = useRouteLoaderData<{ me: { membership: { permissions: string[] } } }>(
+    'routes/app-layout',
+  );
+  const permissions = layout?.me.membership.permissions ?? [];
+  const tabs = [
+    { to: '/settings', label: 'Taxes & currency', permission: 'business:manage' },
+    { to: '/locations', label: 'Locations', permission: 'location:manage' },
+  ].filter((t) => permissions.includes(t.permission));
+  return <Tabs label="Settings sections" tabs={tabs} />;
 }
