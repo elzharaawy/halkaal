@@ -10,6 +10,7 @@ export default [
     route('menu', 'routes/menu.tsx'),
     route('menu/modifiers', 'routes/menu-modifiers.tsx'),
     route('menu/setup', 'routes/menu-setup.tsx'),
+    route('settings', 'routes/settings.tsx'),
     route('switch', 'routes/switch.tsx'),
     route('logout', 'routes/logout.tsx'),
   ]),

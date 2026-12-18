@@ -1,3 +1,4 @@
+import { percentToPpm, ppmToPercent } from '@tably/domain';
 import { Button, Card, CardContent, CardHeader, CardTitle, StatusPill } from '@tably/ui';
 import { useFetcher } from 'react-router';
 import {
@@ -34,9 +35,17 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   const id = text(form, 'id');
   const body: Record<string, unknown> = { name: text(form, 'name') };
   if (kind === 'tax') {
-    const pct = Number(text(form, 'percent'));
-    if (!Number.isFinite(pct) || pct < 0 || pct > 100) return fail('Rate must be 0–100%');
-    body.rateBps = Math.round(pct * 100);
+    const raw = text(form, 'percent');
+    const pct = Number(raw);
+    if (
+      raw === '' ||
+      !Number.isFinite(pct) ||
+      pct < 0 ||
+      pct > 100 ||
+      !/^\d+(\.\d{1,4})?$/.test(raw)
+    )
+      return fail('Rate must be between 0% and 100%, like 8.875');
+    body.ratePpm = percentToPpm(pct);
   }
   if (id) body.isActive = form.get('isActive') === 'on';
   const result = id
@@ -168,7 +177,7 @@ export default function MenuSetup({ loaderData }: Route.ComponentProps) {
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle>Tax rates</CardTitle>
+            <CardTitle>Sales tax</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-1.5">
             {menu.taxCategories.map((t) => (
@@ -178,7 +187,7 @@ export default function MenuSetup({ loaderData }: Route.ComponentProps) {
                 id={t.id}
                 name={t.name}
                 isActive={t.isActive}
-                percent={t.rateBps / 100}
+                percent={ppmToPercent(t.ratePpm)}
               />
             ))}
             <AddRow kind="tax" businessId={businessId} label="New tax rate" />

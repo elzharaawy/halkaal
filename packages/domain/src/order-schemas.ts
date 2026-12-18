@@ -66,11 +66,14 @@ export const orderLineSchema = z.object({
   menuItemId: uuidSchema.nullable(),
   name: z.string(),
   quantity: z.number().int(),
-  /** Per unit, modifiers included, VAT included. */
+  /** Per unit, modifiers included, before tax. */
   unitPriceMinor: minorSchema,
-  totalMinor: minorSchema,
-  vatRateBps: z.number().int(),
-  vatMinor: minorSchema,
+  taxRatePpm: z.number().int(),
+  /** Line total before tax: unit price x quantity. */
+  netMinor: minorSchema,
+  taxMinor: minorSchema,
+  /** What the customer pays for the line: net + tax. */
+  grossMinor: minorSchema,
   seat: z.number().int().nullable(),
   course: z.number().int(),
   note: z.string().nullable(),
@@ -95,13 +98,14 @@ export const orderSchema = z.object({
   covers: z.number().int(),
   note: z.string().nullable(),
   version: z.number().int(),
+  currency: z.string(),
   openedAt: z.string(),
   openedByName: z.string().nullable(),
   closedAt: z.string().nullable(),
   lines: z.array(orderLineSchema),
-  /** Of the non-void lines. */
+  /** Of the non-void lines: before tax, tax, and what the customer pays. */
   subtotalMinor: minorSchema,
-  vatMinor: minorSchema,
+  taxMinor: minorSchema,
   totalMinor: minorSchema,
   pendingCount: z.number().int(),
 });

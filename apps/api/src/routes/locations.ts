@@ -4,13 +4,14 @@ import {
   createLocationSchema,
   errorResponseSchema,
   locationSchema,
+  updateBusinessSchema,
   updateLocationSchema,
   uuidSchema,
 } from '@tably/domain';
 import { asc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { and2, assertLocationAccess, locationScope } from '../authz';
+import { and2, assertBusinessWide, assertLocationAccess, locationScope } from '../authz';
 import { withTenant, type Db } from '../db';
 import { forbidden, notFound } from '../errors';
 
@@ -65,11 +66,49 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
             name: businesses.name,
             currency: businesses.currency,
             countryCode: businesses.countryCode,
+            legalName: businesses.legalName,
+            taxNumber: businesses.taxNumber,
           })
           .from(businesses)
           .orderBy(asc(businesses.name)),
       );
       return { businesses: rows.filter((b) => !c.bid || b.id === c.bid) };
+    },
+  );
+
+  app.patch(
+    '/businesses/:id',
+    {
+      preHandler: app.requirePermission('business:manage'),
+      schema: {
+        tags: ['locations'],
+        summary: 'Edit the business name and tax registration number (currency is fixed to USD)',
+        security: bearer,
+        params: z.object({ id: uuidSchema }),
+        body: updateBusinessSchema,
+        response: { 200: businessSchema, ...errors },
+      },
+    },
+    async (req) => {
+      assertBusinessWide(req.user, req.params.id);
+      return withTenant(db, req.user.org, async (tx) => {
+        const set = Object.fromEntries(Object.entries(req.body).filter(([, v]) => v !== undefined));
+        if (Object.keys(set).length > 0)
+          await tx.update(businesses).set(set).where(eq(businesses.id, req.params.id));
+        const [row] = await tx
+          .select({
+            id: businesses.id,
+            name: businesses.name,
+            currency: businesses.currency,
+            countryCode: businesses.countryCode,
+            legalName: businesses.legalName,
+            taxNumber: businesses.taxNumber,
+          })
+          .from(businesses)
+          .where(eq(businesses.id, req.params.id));
+        if (!row) throw notFound('Business not found');
+        return row;
+      });
     },
   );
 

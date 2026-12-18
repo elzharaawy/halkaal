@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 
-const API = process.env.API_URL ?? 'http://localhost:4000';
+const API = process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`;
 const TERMINAL = 'http://localhost:5175/terminal/';
 const OWNER = {
   email: 'owner@harbour.test',
@@ -54,10 +54,15 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   await expect(add).toBeDisabled();
   await page.getByRole('button', { name: /^Large/ }).click();
   await page.getByRole('button', { name: /^Fresh chilli/ }).click();
-  await expect(add).toHaveText('Add · £17.00');
+  await expect(add).toHaveText('Add · $23.00');
   await add.click();
   await expect(order.getByText('Large, Fresh chilli')).toBeVisible();
-  await expect(order.getByText('£23.50').last()).toBeVisible(); // 6.50 + 17.00
+  // $9.00 + $23.00 = $32.00, plus 8.875% tax per line ($0.80 + $2.04)
+  await expect(order.getByText('$32.00')).toBeVisible();
+  await expect(order.getByText('$2.84')).toBeVisible();
+  await expect(order.getByText('$34.84')).toBeVisible();
+  await expect(order.getByText('Tax', { exact: true })).toBeVisible();
+  await expect(order.getByText('VAT')).toHaveCount(0);
 
   // Seat 2, course 2 for dessert.
   await page.getByRole('group', { name: 'Seat' }).getByRole('button', { name: '2' }).click();
@@ -66,7 +71,7 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   await page.getByRole('button', { name: /^Tiramisu/ }).click();
   await expect(order.getByRole('region', { name: 'Course 2' })).toContainText('Tiramisu');
   await expect(order.getByRole('region', { name: 'Course 2' })).toContainText('Seat 2');
-  await expect(order.getByText('£30.00').last()).toBeVisible();
+  await expect(order.getByText('$45.73')).toBeVisible();
 
   // Send: kitchen items share one ticket; the drink goes to the bar.
   await page.getByRole('tab', { name: 'Drinks' }).click();
@@ -83,7 +88,7 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   const saved = await (await request.get(`${API}/api/v1/orders/${orderId}`, { headers })).json();
   expect(saved.lines.every((l: { status: string }) => l.status === 'sent')).toBe(true);
   expect(new Set(saved.lines.map((l: { ticketId: string }) => l.ticketId)).size).toBe(2);
-  expect(saved.totalMinor).toBe(3250);
+  expect(saved.totalMinor).toBe(5009);
 
   // A sent line cannot be edited by staff.
   await order.getByText('Bruschetta').click();
@@ -93,7 +98,7 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   // Back on the floor the table shows its total; clean up through the manager API.
   await page.getByRole('button', { name: 'Floor' }).click();
   await expect(page.getByRole('button', { name: `Table ${name}, open order` })).toContainText(
-    '£32.50',
+    '$50.09',
   );
   for (const line of saved.lines) {
     await request.delete(`${API}/api/v1/orders/${orderId}/lines/${line.id}?reason=e2e`, {

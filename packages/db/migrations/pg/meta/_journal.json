@@ -57,6 +57,41 @@
       "when": 1797541127489,
       "tag": "0007_orders_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797542557836,
+      "tag": "0008_currency_and_tax",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797542569261,
+      "tag": "0009_drop_legacy_tax_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797598501431,
+      "tag": "0010_drop_tax_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797598506908,
+      "tag": "0011_business_tax_number",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797598512231,
+      "tag": "0012_drop_vat_number",
+      "breakpoints": true
     }
   ]
 }

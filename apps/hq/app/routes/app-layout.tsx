@@ -18,6 +18,7 @@ import {
   LogOut,
   MapPin,
   Moon,
+  Settings,
   Smartphone,
   Sun,
   UtensilsCrossed,
@@ -65,6 +66,7 @@ const NAV = [
   { to: '/staff', label: 'Staff', icon: Users, permission: 'staff:manage' },
   { to: '/menu', label: 'Menu', icon: UtensilsCrossed, permission: 'menu:manage' },
   { to: '/devices', label: 'Devices', icon: Smartphone, permission: 'devices:manage' },
+  { to: '/settings', label: 'Settings', icon: Settings, permission: 'business:manage' },
 ] as const;
 
 function ThemeToggle() {

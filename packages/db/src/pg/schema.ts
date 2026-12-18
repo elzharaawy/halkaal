@@ -66,9 +66,11 @@ export const businesses = pgTable(
     orgId: orgId(),
     name: text('name').notNull(),
     legalName: text('legal_name'),
-    vatNumber: text('vat_number'),
-    countryCode: text('country_code').notNull().default('GB'),
-    currency: text('currency').notNull().default('GBP'),
+    /** Sales tax registration number, shown on receipts. */
+    taxNumber: text('tax_number'),
+    countryCode: text('country_code').notNull().default('US'),
+    /** ISO 4217 code (USD only for now); money everywhere is integer minor units of this currency. */
+    currency: text('currency').notNull().default('USD'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -274,7 +276,7 @@ export const accounts = pgTable(
     code: text('code').notNull(),
     name: text('name').notNull(),
     type: accountType('type').notNull(),
-    currency: text('currency').notNull().default('GBP'),
+    currency: text('currency').notNull().default('USD'),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -303,7 +305,7 @@ export const journalEntries = pgTable(
     locationId: uuid('location_id'),
     entryDate: date('entry_date', { mode: 'string' }).notNull(),
     description: text('description').notNull(),
-    currency: text('currency').notNull().default('GBP'),
+    currency: text('currency').notNull().default('USD'),
     sourceType: text('source_type'),
     sourceId: text('source_id'),
     reversesEntryId: uuid('reverses_entry_id'),
@@ -370,7 +372,7 @@ export const journalLines = pgTable(
 
 // ─── Menu ───────────────────────────────────────────────────────────────────
 // The menu belongs to a business (all its locations share it); locations can override price and
-// availability per item. Order lines snapshot names, prices and VAT rates, so editing the menu
+// availability per item. Order lines snapshot names, prices and tax rates, so editing the menu
 // never rewrites past orders.
 
 const businessFk = (name: string, t: { businessId: AnyPgColumn; orgId: AnyPgColumn }) =>
@@ -380,7 +382,7 @@ const businessFk = (name: string, t: { businessId: AnyPgColumn; orgId: AnyPgColu
     foreignColumns: [businesses.id, businesses.orgId],
   });
 
-/** VAT rates (basis points: 2000 = 20%) a business sells under. */
+/** Tax rates a business sells under, in parts per million (1_000_000 = 100%, 88_750 = 8.875%). */
 export const taxCategories = pgTable(
   'tax_categories',
   {
@@ -388,7 +390,7 @@ export const taxCategories = pgTable(
     orgId: orgId(),
     businessId: uuid('business_id').notNull(),
     name: text('name').notNull(),
-    rateBps: integer('rate_bps').notNull(),
+    ratePpm: integer('rate_ppm').notNull(),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -397,7 +399,7 @@ export const taxCategories = pgTable(
     unique('tax_categories_business_name_unique').on(t.businessId, t.name),
     unique('tax_categories_id_org_unique').on(t.id, t.orgId),
     businessFk('tax_categories_business_fk', t),
-    check('tax_categories_rate_range', sql`${t.rateBps} between 0 and 10000`),
+    check('tax_categories_rate_range', sql`${t.ratePpm} between 0 and 1000000`),
   ],
 );
 
@@ -458,7 +460,7 @@ export const menuItems = pgTable(
     stationId: uuid('station_id'),
     name: text('name').notNull(),
     description: text('description'),
-    /** Price including VAT, in minor units (pence). */
+    /** Price in minor units (cents), before tax. */
     basePriceMinor: minor('base_price_minor').notNull(),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
@@ -554,7 +556,7 @@ export const modifierOptions = pgTable(
     orgId: orgId(),
     groupId: uuid('group_id').notNull(),
     name: text('name').notNull(),
-    /** Added to the item price (may be negative, e.g. "no cheese"). Includes VAT. */
+    /** Added to the item price (may be negative, e.g. "no cheese"), priced like the item. */
     priceDeltaMinor: minor('price_delta_minor').notNull().default(0),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
@@ -657,6 +659,8 @@ export const orders = pgTable(
     tableId: uuid('table_id'),
     covers: integer('covers').notNull().default(1),
     note: text('note'),
+    /** Snapshot of the business currency when the order opened. */
+    currency: text('currency').notNull().default('USD'),
     /** Bumped on every change; clients send it back so concurrent edits are detected. */
     version: integer('version').notNull().default(1),
     openedByMembershipId: uuid('opened_by_membership_id').notNull(),
@@ -731,7 +735,7 @@ export const kitchenTickets = pgTable(
   ],
 );
 
-/** What was ordered. Name, price, VAT rate and modifiers are snapshots: menu edits never rewrite history. */
+/** What was ordered. Name, price, tax rate and modifiers are snapshots: menu edits never rewrite history. */
 export const orderLines = pgTable(
   'order_lines',
   {
@@ -741,9 +745,9 @@ export const orderLines = pgTable(
     menuItemId: uuid('menu_item_id'),
     name: text('name').notNull(),
     quantity: integer('quantity').notNull().default(1),
-    /** Per unit, modifiers included, VAT included. */
+    /** Per unit, modifiers included, priced as the order says (tax in or on top). */
     unitPriceMinor: minor('unit_price_minor').notNull(),
-    vatRateBps: integer('vat_rate_bps').notNull(),
+    taxRatePpm: integer('tax_rate_ppm').notNull(),
     /** Revenue account for the ledger, copied from the category when the line was added. */
     revenueAccountId: uuid('revenue_account_id'),
     seat: integer('seat'),

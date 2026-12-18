@@ -34,7 +34,7 @@ await seedOrganisation(db, {
   deviceName: 'Camden Terminal 1',
   deviceToken,
 });
-const menuCreated = await seedDemoMenu(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
+const menuResult = await seedDemoMenu(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
 const floorCreated = await seedDemoFloor(db, {
   orgId: DEMO_SEED_IDS.org,
   businessId: DEMO_SEED_IDS.business,
@@ -46,5 +46,5 @@ console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High S
   HQ login:      owner@harbour.test / ${ownerPassword}
   Staff PIN:     Marco Rossi / 1234
   Device token:  ${deviceToken}
-  Menu:          ${menuCreated ? 'demo menu created' : 'already has a menu (left as is)'}
+  Menu:          ${menuResult === 'created' ? 'demo menu created' : menuResult === 'updated' ? 'demo menu moved to US dollars' : 'demo menu already up to date'}
   Floor plan:    ${floorCreated ? '13 demo tables created' : 'already has tables (left as is)'}`);

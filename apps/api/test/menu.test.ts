@@ -37,7 +37,7 @@ async function create(path: string, body: unknown, token = owner) {
 async function fixtures() {
   const tax = await create(`/businesses/${biz}/tax-categories`, {
     name: 'Standard',
-    rateBps: 2000,
+    ratePpm: 88_750,
   });
   const station = await create(`/businesses/${biz}/stations`, { name: 'Kitchen' });
   const category = await create(`/businesses/${biz}/menu-categories`, { name: 'Mains' });

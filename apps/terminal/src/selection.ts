@@ -50,5 +50,4 @@ export function toggleOption(
   return next;
 }
 
-export const formatGbp = (minor: number) =>
-  `${minor < 0 ? '-' : ''}£${(Math.abs(minor) / 100).toFixed(2)}`;
+export { formatMinor as formatMoney } from '@tably/domain';

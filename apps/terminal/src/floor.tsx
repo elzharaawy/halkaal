@@ -4,7 +4,7 @@ import { Check, Plus, ShoppingBag } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Staff } from './App';
 import { api, ApiError } from './api';
-import { formatGbp } from './selection';
+import { formatMoney } from './selection';
 
 const POLL_MS = 8_000;
 
@@ -44,7 +44,7 @@ function TableButton({
       <span className="text-lg font-semibold leading-none">{table.name}</span>
       {o ? (
         <>
-          <span className="text-xs font-medium">{formatGbp(o.totalMinor)}</span>
+          <span className="text-xs font-medium">{formatMoney(o.totalMinor)}</span>
           <span className="text-xs text-muted-foreground">{since(o.openedAt, now)}</span>
         </>
       ) : (
@@ -212,7 +212,7 @@ export function FloorScreen({
               </span>
               <span className="flex items-center gap-1">
                 {o.pendingCount > 0 ? <Badge tone="warning">{o.pendingCount} unsent</Badge> : null}
-                <span className="font-medium">{formatGbp(o.totalMinor)}</span>
+                <span className="font-medium">{formatMoney(o.totalMinor)}</span>
               </span>
             </button>
           ))}

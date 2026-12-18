@@ -408,3 +408,46 @@ describe('switch organisation', () => {
     expect(res.json().orgId).toBe(ORG_A.ids.org);
   });
 });
+
+describe('business settings', () => {
+  it('is US dollars, with a name and tax number the owner can edit', async () => {
+    const list = await api('GET', '/businesses', owner);
+    expect(list.json().businesses[0]).toMatchObject({
+      name: 'Alpha Bistro',
+      currency: 'USD',
+      countryCode: 'US',
+      taxNumber: null,
+    });
+    const patched = await api('PATCH', `/businesses/${ORG_A.ids.business}`, owner, {
+      name: 'Alpha Bistro & Bar',
+      taxNumber: '12-3456789',
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json()).toMatchObject({
+      name: 'Alpha Bistro & Bar',
+      taxNumber: '12-3456789',
+      currency: 'USD',
+    });
+  });
+
+  it('cannot change the currency, and needs business:manage', async () => {
+    const res = await api('PATCH', `/businesses/${ORG_A.ids.business}`, owner, { currency: 'GBP' });
+    // unknown keys are ignored: the currency stays USD
+    expect(res.json().currency).toBe('USD');
+    const mgr = await newManager();
+    const asMgr = await loginAs(ctx.app, 'mgr@alpha.test', 'manager-password-1');
+    expect(mgr.displayName).toBe('Mia Manager');
+    expect(
+      (await api('PATCH', `/businesses/${ORG_A.ids.business}`, asMgr, { name: 'Mine now' }))
+        .statusCode,
+    ).toBe(403);
+  });
+
+  it('keeps businesses of other organisations out of reach', async () => {
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    expect(
+      (await api('PATCH', `/businesses/${ORG_A.ids.business}`, other, { name: 'Hijack' }))
+        .statusCode,
+    ).toBe(404);
+  });
+});

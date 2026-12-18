@@ -4,7 +4,7 @@ const OWNER = {
   email: 'owner@harbour.test',
   password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
 };
-const API = process.env.API_URL ?? 'http://localhost:4000';
+const API = process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`;
 const unique = (prefix: string) => `${prefix} ${Date.now().toString(36)}`;
 
 async function signIn(page: Page) {
@@ -152,19 +152,19 @@ test('build a menu item with a modifier group, then see it on the POS menu', asy
   await page.getByLabel('Option 2 name').fill('Béarnaise');
   await page.getByLabel('Option 2 price change').fill('2.00');
   await page.getByRole('button', { name: 'Add group', exact: true }).last().click();
-  await expect(page.getByRole('row', { name: new RegExp(group) })).toContainText('Pepper £1.50');
+  await expect(page.getByRole('row', { name: new RegExp(group) })).toContainText('Pepper $1.50');
 
   await page.goto('/menu');
   await page.getByRole('button', { name: 'Add item' }).click();
   await page.getByLabel('Name', { exact: true }).fill(item);
-  await page.getByLabel('Price (£, incl. VAT)').fill('abc');
+  await page.getByLabel('Price ($, before tax)').fill('abc');
   await page.getByRole('button', { name: 'Add item' }).last().click();
   await expect(page.getByRole('alert')).toHaveText('Enter a price like 12.50');
-  await page.getByLabel('Price (£, incl. VAT)').fill('21.50');
+  await page.getByLabel('Price ($, before tax)').fill('21.50');
   await page.getByLabel(group).check();
   await page.getByRole('button', { name: 'Add item' }).last().click();
   const row = page.getByRole('row', { name: new RegExp(item) });
-  await expect(row).toContainText('£21.50');
+  await expect(row).toContainText('$21.50');
   await expect(row).toContainText('1 modifier group');
 
   // The POS menu served to the terminal has the resolved price and options.
@@ -182,4 +182,24 @@ test('build a menu item with a modifier group, then see it on the POS menu', asy
     'Pepper',
     'Béarnaise',
   ]);
+});
+
+test('business settings show US dollars and the 8.875% sales tax', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/menu/setup');
+  await expect(page.getByLabel('Rate of Sales tax (%)')).toHaveValue('8.875');
+  await page.getByLabel('New tax rate').fill('Reduced');
+  await page.getByLabel('Rate %').fill('abc');
+  await page.getByLabel('Rate %').press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Rate must be between 0% and 100%');
+
+  await page.goto('/settings');
+  await expect(page.getByText('US dollars ($)')).toBeVisible();
+  const taxId = `12-${Date.now().toString().slice(-7)}`;
+  await page.getByLabel('Tax ID').fill(taxId);
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByRole('status')).toHaveText('Saved.');
+  await page.reload();
+  await expect(page.getByLabel('Tax ID')).toHaveValue(taxId);
+  await expect(page.getByText(/VAT/)).toHaveCount(0);
 });

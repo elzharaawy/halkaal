@@ -1,5 +1,5 @@
 import { schema } from '@tably/db/pg';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { Db } from '../db';
 
 const {
@@ -13,23 +13,37 @@ const {
   itemModifierGroups,
 } = schema;
 
+/** 8.875% (New York City) in parts per million. */
+const SALES_TAX_PPM = 88_750;
+
+/**
+ * Demo prices are in cents and before tax. `was` is the earlier demo price (pence, from before the app
+ * moved to US dollars): the seed only rewrites a price that still has that value, so it upgrades an
+ * untouched demo menu in place and never overwrites anything edited in HQ.
+ */
 interface DemoItem {
   name: string;
   price: number;
+  was: number;
   station: 'Kitchen' | 'Bar';
   description?: string;
   groups?: string[];
 }
 
-const GROUPS: { name: string; min: number; max: number; options: [string, number][] }[] = [
+const GROUPS: {
+  name: string;
+  min: number;
+  max: number;
+  options: { name: string; delta: number; was: number }[];
+}[] = [
   {
     name: 'Extras',
     min: 0,
     max: 3,
     options: [
-      ['Extra parmesan', 100],
-      ['Fresh chilli', 50],
-      ['Truffle shavings', 300],
+      { name: 'Extra parmesan', delta: 200, was: 100 },
+      { name: 'Fresh chilli', delta: 100, was: 50 },
+      { name: 'Truffle shavings', delta: 500, was: 300 },
     ],
   },
   {
@@ -37,8 +51,8 @@ const GROUPS: { name: string; min: number; max: number; options: [string, number
     min: 1,
     max: 1,
     options: [
-      ['Regular', 0],
-      ['Large', 300],
+      { name: 'Regular', delta: 0, was: 0 },
+      { name: 'Large', delta: 400, was: 300 },
     ],
   },
   {
@@ -46,10 +60,10 @@ const GROUPS: { name: string; min: number; max: number; options: [string, number
     min: 0,
     max: 3,
     options: [
-      ['Pepperoni', 150],
-      ['Mushrooms', 100],
-      ['Olives', 100],
-      ['Extra mozzarella', 150],
+      { name: 'Pepperoni', delta: 250, was: 150 },
+      { name: 'Mushrooms', delta: 200, was: 100 },
+      { name: 'Olives', delta: 200, was: 100 },
+      { name: 'Extra mozzarella', delta: 250, was: 150 },
     ],
   },
   {
@@ -57,8 +71,8 @@ const GROUPS: { name: string; min: number; max: number; options: [string, number
     min: 1,
     max: 1,
     options: [
-      ['175ml', 0],
-      ['250ml', 200],
+      { name: '5 oz', delta: 0, was: 0 },
+      { name: '8 oz', delta: 300, was: 200 },
     ],
   },
 ];
@@ -70,13 +84,15 @@ const MENU: { category: string; revenueCode: string; items: DemoItem[] }[] = [
     items: [
       {
         name: 'Bruschetta',
-        price: 650,
+        price: 900,
+        was: 650,
         station: 'Kitchen',
         description: 'Tomato, basil, grilled sourdough',
       },
       {
         name: 'Burrata',
-        price: 900,
+        price: 1400,
+        was: 900,
         station: 'Kitchen',
         description: 'With roasted peppers',
         groups: ['Extras'],
@@ -87,54 +103,148 @@ const MENU: { category: string; revenueCode: string; items: DemoItem[] }[] = [
     category: 'Mains',
     revenueCode: '4000',
     items: [
-      { name: 'Cacio e pepe', price: 1350, station: 'Kitchen', groups: ['Pasta size', 'Extras'] },
-      { name: 'Lasagne al forno', price: 1450, station: 'Kitchen', groups: ['Extras'] },
-      { name: 'Pizza Margherita', price: 1100, station: 'Kitchen', groups: ['Pizza toppings'] },
-      { name: 'Grilled sea bass', price: 1800, station: 'Kitchen' },
+      {
+        name: 'Cacio e pepe',
+        price: 1800,
+        was: 1350,
+        station: 'Kitchen',
+        groups: ['Pasta size', 'Extras'],
+      },
+      { name: 'Lasagne al forno', price: 1900, was: 1450, station: 'Kitchen', groups: ['Extras'] },
+      {
+        name: 'Pizza Margherita',
+        price: 1600,
+        was: 1100,
+        station: 'Kitchen',
+        groups: ['Pizza toppings'],
+      },
+      { name: 'Grilled sea bass', price: 2900, was: 1800, station: 'Kitchen' },
     ],
   },
   {
     category: 'Desserts',
     revenueCode: '4000',
-    items: [{ name: 'Tiramisu', price: 650, station: 'Kitchen' }],
+    items: [{ name: 'Tiramisu', price: 1000, was: 650, station: 'Kitchen' }],
   },
   {
     category: 'Drinks',
     revenueCode: '4010',
     items: [
-      { name: 'Espresso', price: 250, station: 'Bar' },
-      { name: 'House red wine', price: 600, station: 'Bar', groups: ['Glass size'] },
-      { name: 'San Pellegrino', price: 350, station: 'Bar' },
+      { name: 'Espresso', price: 400, was: 250, station: 'Bar' },
+      { name: 'House red wine', price: 1200, was: 600, station: 'Bar', groups: ['Glass size'] },
+      { name: 'San Pellegrino', price: 500, was: 350, station: 'Bar' },
     ],
   },
 ];
 
+export type DemoMenuResult = 'created' | 'updated' | 'unchanged';
+
 /**
- * A small demo menu for the seeded business. Skips if the business already has categories, so
- * re-running the seed never duplicates or overwrites what someone has edited in HQ.
- * Runs as the schema owner (bypasses RLS), like the rest of the seed.
+ * A small demo menu for the seeded business, in US dollars with 8.875% sales tax added on top.
+ * Creates it when the business has no categories; otherwise only moves still-untouched demo prices
+ * to the dollar values (see DemoItem). Idempotent. Runs as the schema owner (bypasses RLS).
  */
-export async function seedDemoMenu(db: Db, orgId: string, businessId: string): Promise<boolean> {
+export async function seedDemoMenu(
+  db: Db,
+  orgId: string,
+  businessId: string,
+): Promise<DemoMenuResult> {
   return db.transaction(async (tx) => {
     const existing = await tx
       .select({ id: menuCategories.id })
       .from(menuCategories)
       .where(eq(menuCategories.businessId, businessId))
       .limit(1);
-    if (existing.length > 0) return false;
+
+    if (existing.length > 0) {
+      let changed = 0;
+      for (const c of MENU) {
+        for (const item of c.items) {
+          const rows = await tx
+            .update(menuItems)
+            .set({ basePriceMinor: item.price })
+            .where(
+              and(
+                eq(menuItems.businessId, businessId),
+                eq(menuItems.name, item.name),
+                eq(menuItems.basePriceMinor, item.was),
+              ),
+            )
+            .returning({ id: menuItems.id });
+          if (item.price !== item.was) changed += rows.length;
+        }
+      }
+      for (const g of GROUPS) {
+        const [group] = await tx
+          .select({ id: modifierGroups.id })
+          .from(modifierGroups)
+          .where(and(eq(modifierGroups.businessId, businessId), eq(modifierGroups.name, g.name)));
+        if (!group) continue;
+        for (const o of g.options) {
+          if (o.delta === o.was) continue;
+          const rows = await tx
+            .update(modifierOptions)
+            .set({ priceDeltaMinor: o.delta })
+            .where(
+              and(
+                eq(modifierOptions.groupId, group.id),
+                eq(modifierOptions.name, o.name),
+                eq(modifierOptions.priceDeltaMinor, o.was),
+              ),
+            )
+            .returning({ id: modifierOptions.id });
+          changed += rows.length;
+        }
+      }
+      // The glass sizes were 175ml/250ml before the move to US measures.
+      const [glass] = await tx
+        .select({ id: modifierGroups.id })
+        .from(modifierGroups)
+        .where(
+          and(eq(modifierGroups.businessId, businessId), eq(modifierGroups.name, 'Glass size')),
+        );
+      if (glass) {
+        for (const [from, to] of [
+          ['175ml', '5 oz'],
+          ['250ml', '8 oz'],
+        ] as const) {
+          const rows = await tx
+            .update(modifierOptions)
+            .set({ name: to })
+            .where(and(eq(modifierOptions.groupId, glass.id), eq(modifierOptions.name, from)))
+            .returning({ id: modifierOptions.id });
+          changed += rows.length;
+        }
+      }
+      // Keep the demo tax rate in step if it is still the single demo category.
+      const rates = await tx
+        .select()
+        .from(taxCategories)
+        .where(
+          and(
+            eq(taxCategories.businessId, businessId),
+            inArray(taxCategories.name, ['Sales tax', 'Standard 20%']),
+          ),
+        );
+      for (const r of rates) {
+        if (r.name !== 'Sales tax' || r.ratePpm !== SALES_TAX_PPM) {
+          await tx
+            .update(taxCategories)
+            .set({ name: 'Sales tax', ratePpm: SALES_TAX_PPM })
+            .where(eq(taxCategories.id, r.id));
+          changed += 1;
+        }
+      }
+      return changed > 0 ? 'updated' : 'unchanged';
+    }
 
     const accountRows = await tx.select().from(accounts).where(eq(accounts.businessId, businessId));
     const accountByCode = new Map(accountRows.map((a) => [a.code, a.id]));
 
-    const taxes = await tx
+    const [salesTax] = await tx
       .insert(taxCategories)
-      .values([
-        { orgId, businessId, name: 'Standard 20%', rateBps: 2000 },
-        { orgId, businessId, name: 'Reduced 5%', rateBps: 500 },
-        { orgId, businessId, name: 'Zero 0%', rateBps: 0 },
-      ])
+      .values({ orgId, businessId, name: 'Sales tax', ratePpm: SALES_TAX_PPM })
       .returning();
-    const standard = taxes.find((t) => t.rateBps === 2000)!.id;
 
     const stations = await tx
       .insert(kitchenStations)
@@ -153,11 +263,11 @@ export async function seedDemoMenu(db: Db, orgId: string, businessId: string): P
         .returning({ id: modifierGroups.id });
       groupIds.set(g.name, row!.id);
       await tx.insert(modifierOptions).values(
-        g.options.map(([name, priceDeltaMinor], sortOrder) => ({
+        g.options.map((o, sortOrder) => ({
           orgId,
           groupId: row!.id,
-          name,
-          priceDeltaMinor,
+          name: o.name,
+          priceDeltaMinor: o.delta,
           sortOrder,
         })),
       );
@@ -181,7 +291,7 @@ export async function seedDemoMenu(db: Db, orgId: string, businessId: string): P
             orgId,
             businessId,
             categoryId: category!.id,
-            taxCategoryId: standard,
+            taxCategoryId: salesTax!.id,
             stationId: stationId(item.station),
             name: item.name,
             description: item.description ?? null,
@@ -201,6 +311,6 @@ export async function seedDemoMenu(db: Db, orgId: string, businessId: string): P
         }
       }
     }
-    return true;
+    return 'created';
   });
 }

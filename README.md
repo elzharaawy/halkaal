@@ -1,8 +1,9 @@
 # Tably
 
 Multi-tenant SaaS for restaurants, cafes and bars: an offline-capable POS with a double-entry ledger
-(UK, GBP). This repository is **phase 0, the foundation**: monorepo, tenancy with row-level security, auth,
-the ledger engine and the design system. Business features come next.
+(US dollars, sales tax added on top of prices). Phase 0 was the foundation (monorepo, tenancy with row-level
+security, auth, the ledger engine, the design system); phase 1 builds the online POS on top of it: HQ, menu, floor plan
+and orders, kitchen display, payments.
 
 See [CLAUDE.md](CLAUDE.md) for architecture, conventions and a folder map.
 

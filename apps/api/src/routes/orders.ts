@@ -11,7 +11,7 @@ import {
   removeLineQuerySchema,
   sendOrderSchema,
   sendResultSchema,
-  splitVat,
+  computeTax,
   tradingDay,
   updateLineSchema,
   updateOrderSchema,
@@ -64,16 +64,17 @@ type OrderRow = typeof orders.$inferSelect;
 type LineRow = typeof orderLines.$inferSelect;
 
 function lineDto(l: LineRow): OrderLine {
-  const total = l.unitPriceMinor * l.quantity;
+  const t = computeTax(l.unitPriceMinor * l.quantity, l.taxRatePpm);
   return {
     id: l.id,
     menuItemId: l.menuItemId,
     name: l.name,
     quantity: l.quantity,
     unitPriceMinor: l.unitPriceMinor,
-    totalMinor: total,
-    vatRateBps: l.vatRateBps,
-    vatMinor: splitVat(total, l.vatRateBps).vatMinor,
+    taxRatePpm: l.taxRatePpm,
+    netMinor: t.netMinor,
+    taxMinor: t.taxMinor,
+    grossMinor: t.grossMinor,
     seat: l.seat,
     course: l.course,
     note: l.note,
@@ -104,8 +105,8 @@ async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
   return rows.map((o) => {
     const lines = lineRows.filter((l) => l.orderId === o.id).map(lineDto);
     const live = lines.filter((l) => l.status !== 'void');
-    const total = live.reduce((s, l) => s + l.totalMinor, 0);
-    const vat = live.reduce((s, l) => s + l.vatMinor, 0);
+    const net = live.reduce((s, l) => s + l.netMinor, 0);
+    const tax = live.reduce((s, l) => s + l.taxMinor, 0);
     return {
       id: o.id,
       locationId: o.locationId,
@@ -118,13 +119,14 @@ async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
       covers: o.covers,
       note: o.note,
       version: o.version,
+      currency: o.currency,
       openedAt: o.openedAt.toISOString(),
       openedByName: o.openedByName,
       closedAt: iso(o.closedAt),
       lines,
-      subtotalMinor: total - vat,
-      vatMinor: vat,
-      totalMinor: total,
+      subtotalMinor: net,
+      taxMinor: tax,
+      totalMinor: net + tax,
       pendingCount: lines.filter((l) => l.status === 'pending').length,
     };
   });
@@ -203,7 +205,10 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       const d = req.device!;
       return withTenant(db, d.orgId, async (tx) => {
         const [row] = await tx
-          .select({ name: locations.name, businessName: businesses.name })
+          .select({
+            name: locations.name,
+            businessName: businesses.name,
+          })
           .from(locations)
           .innerJoin(businesses, eq(businesses.id, locations.businessId))
           .where(eq(locations.id, d.locationId));
@@ -405,6 +410,10 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                 orderId: existing.id,
               });
           }
+          const [biz] = await tx
+            .select({ currency: businesses.currency })
+            .from(businesses)
+            .where(eq(businesses.id, loc.businessId));
           const day = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
           const [counter] = await tx
             .insert(orderCounters)
@@ -426,6 +435,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
               tableId: b.tableId ?? null,
               covers: b.covers,
               note: b.note ?? null,
+              currency: biz!.currency,
               openedByMembershipId: req.user.mid,
               openedByName: await whoAmI(tx, req.user.mid),
             })
@@ -554,7 +564,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           name: item.name,
           quantity: b.quantity,
           unitPriceMinor: unit,
-          vatRateBps: tax!.rateBps,
+          taxRatePpm: tax!.ratePpm,
           revenueAccountId: cat?.revenueAccountId ?? null,
           seat: b.seat ?? null,
           course: b.course,

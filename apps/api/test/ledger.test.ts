@@ -30,7 +30,7 @@ const cardSale = (): JournalEntryDraft => ({
   locationId: ORG_A.ids.location,
   entryDate: '2026-12-18',
   description: 'Card sale, table 4',
-  currency: 'GBP',
+  currency: 'USD',
   sourceType: 'test',
   sourceId: 'sale-1',
   lines: [

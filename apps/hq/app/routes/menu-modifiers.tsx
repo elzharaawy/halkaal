@@ -26,7 +26,7 @@ import {
 } from '../components/bits';
 import { api } from '../lib/api.server';
 import { loadMenuContext } from '../lib/menu.server';
-import { formatGbp, parsePounds, toPounds } from '../lib/money';
+import { formatMoney, parseMajor, toMajor } from '../lib/money';
 import type { Route } from './+types/menu-modifiers';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Modifiers · Tably HQ' }];
@@ -55,7 +55,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   }
   const options = [];
   for (const r of rows.filter((r) => r.name.trim() !== '')) {
-    const delta = parsePounds(r.price || '0', { allowNegative: true });
+    const delta = parseMajor(r.price || '0', 'USD', { allowNegative: true });
     if (delta === null) return fail(`“${r.name}” needs a price like 1.50 (or 0)`);
     options.push({
       id: r.id,
@@ -101,7 +101,7 @@ function GroupForm({
           key: o.id,
           id: o.id,
           name: o.name,
-          price: toPounds(o.priceDeltaMinor),
+          price: toMajor(o.priceDeltaMinor),
           isActive: o.isActive,
         }))
       : [{ key: 'first', name: '', price: '0.00', isActive: true }],
@@ -269,7 +269,7 @@ export default function MenuModifiers({ loaderData }: Route.ComponentProps) {
                   .map((o) => (
                     <Badge key={o.id}>
                       {o.name}
-                      {o.priceDeltaMinor !== 0 ? ` ${formatGbp(o.priceDeltaMinor)}` : ''}
+                      {o.priceDeltaMinor !== 0 ? ` ${formatMoney(o.priceDeltaMinor)}` : ''}
                     </Badge>
                   ))}
               </TableCell>

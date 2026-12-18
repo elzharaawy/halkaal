@@ -32,7 +32,7 @@ import {
 } from '../components/bits';
 import { api } from '../lib/api.server';
 import { loadMenuContext } from '../lib/menu.server';
-import { formatGbp, parsePounds, toPounds } from '../lib/money';
+import { formatMoney, parseMajor, toMajor } from '../lib/money';
 import type { Route } from './+types/menu';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Menu · Tably HQ' }];
@@ -46,7 +46,7 @@ const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim()
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
   const form = await request.formData();
   const id = text(form, 'id');
-  const price = parsePounds(text(form, 'price'));
+  const price = parseMajor(text(form, 'price'));
   if (price === null) return fail('Enter a price like 12.50');
   const body = {
     name: text(form, 'name'),
@@ -105,9 +105,9 @@ function ItemForm({
         <TextField
           id={`price-${key}`}
           name="price"
-          label="Price (£, incl. VAT)"
+          label="Price ($, before tax)"
           inputMode="decimal"
-          defaultValue={item ? toPounds(item.basePriceMinor) : ''}
+          defaultValue={item ? toMajor(item.basePriceMinor) : ''}
           required
         />
         <Field label="Category" htmlFor={`cat-${key}`}>
@@ -220,7 +220,7 @@ function ItemSheet({
       </SheetTrigger>
       <SheetContent
         title={item ? item.name : 'New menu item'}
-        description="Prices include VAT. Overrides per location are set separately."
+        description="Prices are before tax; sales tax is added at the till. Overrides per location are set separately."
       >
         <ItemForm menu={menu} businessId={businessId} item={item} onSaved={() => setOpen(false)} />
       </SheetContent>
@@ -286,7 +286,7 @@ export default function MenuItems({ loaderData }: Route.ComponentProps) {
                         </div>
                       ) : null}
                     </TableCell>
-                    <TableCell>{formatGbp(i.basePriceMinor)}</TableCell>
+                    <TableCell>{formatMoney(i.basePriceMinor)}</TableCell>
                     <TableCell>{taxName.get(i.taxCategoryId)}</TableCell>
                     <TableCell>{i.stationId ? stationName.get(i.stationId) : '—'}</TableCell>
                     <TableCell>

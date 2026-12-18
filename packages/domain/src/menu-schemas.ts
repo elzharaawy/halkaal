@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import { uuidSchema } from './schemas';
 
-/** Menu schemas. Prices are integer minor units (pence) and include VAT. */
+/**
+ * Menu schemas. Prices are integer minor units (cents) and are before tax: sales tax is added on top.
+ * Tax rates are parts per million (88_750 = 8.875%).
+ */
 
-const MAX_PRICE_MINOR = 10_000_000; // £100,000: a sanity cap, not a business rule
+const MAX_PRICE_MINOR = 10_000_000; // 100,000.00 in a 2-digit currency: a sanity cap, not a business rule
 export const priceMinorSchema = z.number().int().min(0).max(MAX_PRICE_MINOR);
 const deltaMinorSchema = z.number().int().min(-MAX_PRICE_MINOR).max(MAX_PRICE_MINOR);
 const nameSchema = z.string().trim().min(1).max(120);
@@ -12,13 +15,13 @@ const sortSchema = z.number().int().min(0).max(100_000);
 export const taxCategorySchema = z.object({
   id: uuidSchema,
   name: z.string(),
-  rateBps: z.number().int(),
+  ratePpm: z.number().int(),
   isActive: z.boolean(),
 });
 export type TaxCategory = z.infer<typeof taxCategorySchema>;
 export const taxCategoryInputSchema = z.object({
   name: nameSchema,
-  rateBps: z.number().int().min(0).max(10_000),
+  ratePpm: z.number().int().min(0).max(1_000_000),
   isActive: z.boolean().optional(),
 });
 
@@ -166,7 +169,7 @@ export const posMenuSchema = z.object({
   locationId: uuidSchema,
   businessId: uuidSchema,
   currency: z.string(),
-  taxCategories: z.array(z.object({ id: uuidSchema, name: z.string(), rateBps: z.number().int() })),
+  taxCategories: z.array(z.object({ id: uuidSchema, name: z.string(), ratePpm: z.number().int() })),
   stations: z.array(z.object({ id: uuidSchema, name: z.string() })),
   categories: z.array(
     z.object({

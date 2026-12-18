@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { firstProblem, formatGbp, toggleOption, unitPrice, type PosItem } from './selection';
+import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
 const id = (n: number) => `019b2a00-0000-7000-8000-00000000000${n}`;
 const item: PosItem = {
@@ -60,8 +60,8 @@ describe('modifier selection', () => {
     expect(unitPrice(item, new Set([id(4), id(7)]))).toBe(2250);
   });
 
-  it('formats pounds', () => {
-    expect(formatGbp(1205)).toBe('£12.05');
-    expect(formatGbp(-50)).toBe('-£0.50');
+  it('formats dollars', () => {
+    expect(formatMoney(1205)).toBe('$12.05');
+    expect(formatMoney(-50)).toBe('-$0.50');
   });
 });

@@ -1,0 +1,80 @@
+import type { CurrencyCode } from '@tably/domain';
+import { LedgerError } from './errors';
+import type { JournalEntryDraft, JournalLineDraft } from './types';
+
+/** One order line as the ledger sees it: what was sold, before tax, and the tax on it. */
+export interface SaleLine {
+  /** Revenue account the sale posts to (from the menu category). */
+  readonly revenueAccountId: string;
+  readonly netMinor: number;
+  readonly taxMinor: number;
+}
+
+/** Money received, into a cash or card clearing account. */
+export interface SaleTender {
+  readonly accountId: string;
+  readonly amountMinor: number;
+}
+
+export interface SaleInput {
+  readonly orgId: string;
+  readonly businessId: string;
+  readonly locationId?: string | null;
+  readonly entryDate: string;
+  readonly currency: CurrencyCode;
+  readonly orderId: string;
+  readonly orderLabel: string;
+  /** Liability account tax is collected into (sales tax payable). */
+  readonly taxAccountId: string;
+  readonly lines: readonly SaleLine[];
+  readonly tenders: readonly SaleTender[];
+}
+
+/**
+ * The journal entry for a paid sale: debit what was received, credit sales (net, per revenue account)
+ * and sales tax payable. The caller works out net and tax per line with `computeTax`, so the entry always
+ * balances to the cent (gross = net + tax per line). Tenders must add up to the sale total.
+ */
+export function saleEntry(input: SaleInput): JournalEntryDraft {
+  const revenue = new Map<string, number>();
+  let tax = 0;
+  let gross = 0;
+  for (const line of input.lines) {
+    if (!Number.isSafeInteger(line.netMinor) || !Number.isSafeInteger(line.taxMinor))
+      throw new LedgerError('INVALID_AMOUNT', 'Sale lines need integer amounts');
+    if (line.netMinor < 0 || line.taxMinor < 0)
+      throw new LedgerError('INVALID_AMOUNT', 'Sale lines cannot be negative');
+    revenue.set(line.revenueAccountId, (revenue.get(line.revenueAccountId) ?? 0) + line.netMinor);
+    tax += line.taxMinor;
+    gross += line.netMinor + line.taxMinor;
+  }
+  const received = input.tenders.reduce((s, t) => s + t.amountMinor, 0);
+  if (gross <= 0)
+    throw new LedgerError('INVALID_AMOUNT', 'There is nothing to post for a zero sale');
+  if (received !== gross)
+    throw new LedgerError(
+      'UNBALANCED',
+      `Payments (${received}) must equal the sale total (${gross})`,
+    );
+
+  const lines: JournalLineDraft[] = [];
+  for (const t of input.tenders) {
+    if (t.amountMinor > 0) lines.push({ accountId: t.accountId, debitMinor: t.amountMinor });
+  }
+  for (const [accountId, net] of revenue) {
+    if (net > 0) lines.push({ accountId, creditMinor: net });
+  }
+  if (tax > 0) lines.push({ accountId: input.taxAccountId, creditMinor: tax });
+
+  return {
+    orgId: input.orgId,
+    businessId: input.businessId,
+    locationId: input.locationId ?? null,
+    entryDate: input.entryDate,
+    description: `Sale ${input.orderLabel}`,
+    currency: input.currency,
+    sourceType: 'order',
+    sourceId: input.orderId,
+    lines,
+  };
+}

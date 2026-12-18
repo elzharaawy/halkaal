@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/pg';
 import { PERMISSIONS, type Permission, type SystemRole } from '@tably/domain';
-import { UK_HOSPITALITY_CHART } from '@tably/ledger';
+import { US_HOSPITALITY_CHART } from '@tably/ledger';
 import { hashSecret, sha256 } from '../auth/crypto';
 import type { Db } from '../db';
 
@@ -49,7 +49,7 @@ export interface OrganisationSeed {
 
 /**
  * Create (or leave in place) one organisation > business > location with roles, an owner,
- * a PIN-only staff member, a registered terminal and the starter chart of accounts.
+ * a PIN-only staff member, a registered terminal and the US starter chart of accounts.
  * Must run as the schema owner (bypasses RLS). Idempotent: existing rows are left untouched.
  */
 export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<void> {
@@ -65,8 +65,8 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
         id: ids.business,
         orgId: ids.org,
         name: s.businessName,
-        countryCode: 'GB',
-        currency: 'GBP',
+        countryCode: 'US',
+        currency: 'USD',
       })
       .onConflictDoNothing();
     await tx
@@ -136,13 +136,13 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
     await tx
       .insert(schema.accounts)
       .values(
-        UK_HOSPITALITY_CHART.map((a) => ({
+        US_HOSPITALITY_CHART.map((a) => ({
           orgId: ids.org,
           businessId: ids.business,
           code: a.code,
           name: a.name,
           type: a.type,
-          currency: 'GBP',
+          currency: 'USD',
         })),
       )
       .onConflictDoNothing();

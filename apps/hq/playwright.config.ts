@@ -1,7 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const HQ_PORT = 4173;
-const API_PORT = 4000;
+// Set E2E_API_PORT to run the tests against their own API when another one already uses :4000.
+const API_PORT = Number(process.env.E2E_API_PORT ?? 4000);
 const TERMINAL_PORT = 5175;
 
 // End-to-end tests run against the real API and the seeded Postgres (`pnpm db:up && pnpm db:migrate
@@ -19,7 +20,7 @@ export default defineConfig({
     {
       command: 'pnpm --filter @tably/api exec tsx src/main.ts',
       url: `http://localhost:${API_PORT}/api/v1/health`,
-      env: { RATE_LIMIT_ENABLED: 'false', LOG_LEVEL: 'warn' },
+      env: { API_PORT: String(API_PORT), RATE_LIMIT_ENABLED: 'false', LOG_LEVEL: 'warn' },
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
     },

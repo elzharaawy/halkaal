@@ -69,7 +69,7 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
         .select()
         .from(taxCategories)
         .where(eq(taxCategories.businessId, businessId))
-        .orderBy(asc(taxCategories.rateBps), asc(taxCategories.name)),
+        .orderBy(asc(taxCategories.ratePpm), asc(taxCategories.name)),
       tx
         .select()
         .from(kitchenStations)
@@ -114,7 +114,7 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
     taxCategories: taxes.map((t) => ({
       id: t.id,
       name: t.name,
-      rateBps: t.rateBps,
+      ratePpm: t.ratePpm,
       isActive: t.isActive,
     })),
     stations: stations.map((s) => ({
@@ -181,8 +181,8 @@ export async function loadPosMenu(tx: Tx, locationId: string): Promise<PosMenu> 
   return {
     locationId,
     businessId: loc.businessId,
-    currency: biz?.currency ?? 'GBP',
-    taxCategories: menu.taxCategories.map((t) => ({ id: t.id, name: t.name, rateBps: t.rateBps })),
+    currency: biz?.currency ?? 'USD',
+    taxCategories: menu.taxCategories.map((t) => ({ id: t.id, name: t.name, ratePpm: t.ratePpm })),
     stations: menu.stations.filter((s) => s.isActive).map((s) => ({ id: s.id, name: s.name })),
     categories: menu.categories
       .filter((c) => c.isActive)
@@ -420,7 +420,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
   const taxDto = (r: typeof taxCategories.$inferSelect) => ({
     id: r.id,
     name: r.name,
-    rateBps: r.rateBps,
+    ratePpm: r.ratePpm,
     isActive: r.isActive,
   });
 
@@ -430,7 +430,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
       preHandler: manage,
       schema: {
         tags: ['menu'],
-        summary: 'Add a VAT rate',
+        summary: 'Add a tax rate',
         security: bearer,
         params: businessParam,
         body: taxCategoryInputSchema,
@@ -449,7 +449,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
                 orgId: req.user.org,
                 businessId: req.params.businessId,
                 name: req.body.name,
-                rateBps: req.body.rateBps,
+                ratePpm: req.body.ratePpm,
                 isActive: req.body.isActive ?? true,
               })
               .returning();
@@ -467,7 +467,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
       preHandler: manage,
       schema: {
         tags: ['menu'],
-        summary: 'Edit a VAT rate',
+        summary: 'Edit a tax rate',
         security: bearer,
         params: idParam,
         body: taxCategoryInputSchema.partial(),

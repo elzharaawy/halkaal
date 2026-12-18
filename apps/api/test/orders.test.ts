@@ -36,11 +36,11 @@ let tables: { id: string; name: string }[];
 
 async function buildMenu() {
   const tax = await ok(
-    api('POST', `/businesses/${biz}/tax-categories`, owner, { name: 'Standard', rateBps: 2000 }),
+    api('POST', `/businesses/${biz}/tax-categories`, owner, { name: 'Sales tax', ratePpm: 88_750 }),
     201,
   );
   const zero = await ok(
-    api('POST', `/businesses/${biz}/tax-categories`, owner, { name: 'Zero', rateBps: 0 }),
+    api('POST', `/businesses/${biz}/tax-categories`, owner, { name: 'Exempt', ratePpm: 0 }),
     201,
   );
   const kitchen = await ok(
@@ -147,7 +147,7 @@ describe('floor plan', () => {
     const floor = await ok(api('GET', `/locations/${loc}/floor`, staff));
     expect(floor.tables).toHaveLength(3);
     const t1 = floor.tables.find((t: { name: string }) => t.name === '1');
-    expect(t1.order).toMatchObject({ orderNumber: 1, covers: 2, totalMinor: 1200, allSent: false });
+    expect(t1.order).toMatchObject({ orderNumber: 1, covers: 2, totalMinor: 1306, allSent: false });
     expect(floor.tables.find((t: { name: string }) => t.name === '2').order).toBeNull();
     expect(floor.takeaways).toHaveLength(1);
   });
@@ -197,7 +197,7 @@ describe('opening orders', () => {
 });
 
 describe('adding items', () => {
-  it('prices from the server, with modifiers, and extracts VAT', async () => {
+  it('prices from the server, with modifiers, and adds sales tax on top', async () => {
     const o = await ok(openOrder(tables[0]!.id), 201);
     const pepper = m.sauce.options.find((x: { name: string }) => x.name === 'Pepper').id;
     const egg = m.extras.options.find((x: { name: string }) => x.name === 'Egg').id;
@@ -217,9 +217,10 @@ describe('adding items', () => {
       name: 'Steak',
       quantity: 2,
       unitPriceMinor: 2250,
-      totalMinor: 4500,
-      vatRateBps: 2000,
-      vatMinor: 750,
+      netMinor: 4500,
+      taxRatePpm: 88_750,
+      taxMinor: 399,
+      grossMinor: 4899,
       seat: 2,
       course: 2,
       note: 'Medium rare',
@@ -230,9 +231,10 @@ describe('adding items', () => {
       'Egg',
     ]);
     expect(order).toMatchObject({
-      totalMinor: 4500,
-      vatMinor: 750,
-      subtotalMinor: 3750,
+      subtotalMinor: 4500,
+      taxMinor: 399,
+      totalMinor: 4899,
+      currency: 'USD',
       version: 2,
     });
   });
@@ -288,11 +290,31 @@ describe('adding items', () => {
     expect(after.lines[0]).toMatchObject({ name: 'Burger', unitPriceMinor: 1200 });
   });
 
-  it('applies zero-rate VAT correctly', async () => {
+  it('charges no tax on a zero-rate item', async () => {
     await ok(api('PATCH', `/menu-items/${m.crisps.id}`, owner, { taxCategoryId: m.zero.id }));
     const o = await ok(openOrder(tables[0]!.id), 201);
     const order = await ok(addLine(o.id, { menuItemId: m.crisps.id }), 201);
-    expect(order).toMatchObject({ totalMinor: 200, vatMinor: 0, subtotalMinor: 200 });
+    expect(order).toMatchObject({ totalMinor: 200, taxMinor: 0, subtotalMinor: 200 });
+  });
+});
+
+describe('sales tax', () => {
+  it('works tax out per line (half-even) and sums it', async () => {
+    const o = await ok(openOrder(tables[0]!.id), 201);
+    await ok(addLine(o.id, { menuItemId: m.burger.id }), 201); // 1200 -> 106.5 -> 106
+    await ok(addLine(o.id, { menuItemId: m.beer.id }), 201); // 500 -> 44.375 -> 44
+    const order = await ok(addLine(o.id, { menuItemId: m.beer.id, quantity: 3 }), 201); // 1500 -> 133.125 -> 133
+    expect(order.lines.map((l: { taxMinor: number }) => l.taxMinor)).toEqual([106, 44, 133]);
+    expect(order).toMatchObject({ subtotalMinor: 3200, taxMinor: 283, totalMinor: 3483 });
+    expect(order.subtotalMinor + order.taxMinor).toBe(order.totalMinor);
+  });
+
+  it('keeps the tax rate the item was sold at when the rate changes later', async () => {
+    const o = await ok(openOrder(tables[0]!.id), 201);
+    await ok(addLine(o.id, { menuItemId: m.burger.id }), 201);
+    await ok(api('PATCH', `/tax-categories/${m.tax.id}`, owner, { ratePpm: 100_000 }));
+    const after = await ok(api('GET', `/orders/${o.id}`, staff));
+    expect(after.lines[0]).toMatchObject({ taxRatePpm: 88_750, taxMinor: 106 });
   });
 });
 
@@ -309,7 +331,13 @@ describe('editing and conflicts', () => {
         version: 2,
       }),
     );
-    expect(edited.lines[0]).toMatchObject({ quantity: 3, seat: 1, course: 2, totalMinor: 3600 });
+    expect(edited.lines[0]).toMatchObject({
+      quantity: 3,
+      seat: 1,
+      course: 2,
+      netMinor: 3600,
+      taxMinor: 320,
+    });
 
     const stale = await api('PATCH', `/orders/${o.id}/lines/${lineId}`, staff, {
       quantity: 1,

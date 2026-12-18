@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Staff } from './App';
 import { api, ApiError } from './api';
 import { clock } from './floor';
-import { firstProblem, formatGbp, toggleOption, unitPrice, type PosItem } from './selection';
+import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
 const COURSES = [1, 2, 3, 4];
 
@@ -115,7 +115,7 @@ function ModifierDialog({
                 >
                   {o.name}
                   {o.priceDeltaMinor !== 0
-                    ? ` ${o.priceDeltaMinor > 0 ? '+' : ''}${formatGbp(o.priceDeltaMinor)}`
+                    ? ` ${o.priceDeltaMinor > 0 ? '+' : ''}${formatMoney(o.priceDeltaMinor)}`
                     : ''}
                 </Button>
               ))}
@@ -137,7 +137,7 @@ function ModifierDialog({
             disabled={problem !== null}
             onClick={() => onAdd([...chosen], quantity, note.trim())}
           >
-            Add · {formatGbp(unitPrice(item, chosen) * quantity)}
+            Add · {formatMoney(unitPrice(item, chosen) * quantity)}
           </Button>
         </ModalFooter>
       </ModalContent>
@@ -277,7 +277,7 @@ function LineRow({ line, onClick }: { line: OrderLine; onClick: () => void }) {
           </span>
         </span>
         <span className={`shrink-0 font-medium ${void_ ? 'line-through' : ''}`}>
-          {formatGbp(line.totalMinor)}
+          {formatMoney(line.netMinor)}
         </span>
       </button>
     </li>
@@ -441,7 +441,7 @@ export function OrderScreen({
             >
               <span className="font-medium">{item.name}</span>
               <span className="text-sm text-muted-foreground">
-                {formatGbp(item.priceMinor)}
+                {formatMoney(item.priceMinor)}
                 {item.modifierGroups.length > 0 ? ' · options' : ''}
               </span>
             </button>
@@ -525,11 +525,11 @@ export function OrderScreen({
           ) : null}
           <dl className="grid grid-cols-2 gap-x-1 text-sm">
             <dt className="text-muted-foreground">Subtotal</dt>
-            <dd className="text-right">{formatGbp(order.subtotalMinor)}</dd>
-            <dt className="text-muted-foreground">VAT</dt>
-            <dd className="text-right">{formatGbp(order.vatMinor)}</dd>
+            <dd className="text-right">{formatMoney(order.subtotalMinor)}</dd>
+            <dt className="text-muted-foreground">Tax</dt>
+            <dd className="text-right">{formatMoney(order.taxMinor)}</dd>
             <dt className="text-lg font-semibold">Total</dt>
-            <dd className="text-right text-lg font-semibold">{formatGbp(order.totalMinor)}</dd>
+            <dd className="text-right text-lg font-semibold">{formatMoney(order.totalMinor)}</dd>
           </dl>
           <Button
             size="lg"

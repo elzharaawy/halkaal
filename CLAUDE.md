@@ -1,8 +1,8 @@
 # Tably
 
 Multi-tenant SaaS for restaurants, cafes and bars. First release: an offline-capable restaurant POS with a
-double-entry ledger, one VAT country (UK), GBP. This repo is **phase 0 (foundation)**: scaffolding, tenancy,
-auth, the ledger engine and the design system. No business features (menus, orders, payments) yet.
+double-entry ledger, US dollars only (USD, en-US), sales tax added on top of menu prices. Built in phases: phase 0 was the foundation
+(scaffolding, tenancy, auth, ledger engine, design system); phase 1 is the online POS (HQ, menu, orders, KDS, payments).
 
 ## Architecture
 
@@ -17,7 +17,7 @@ storefront (guest site) ──────────────────�
 ```
 
 - **Tenancy:** Organisation > Business > Location. Every tenant-owned row has `org_id` (NOT NULL) and, where it
-  applies, `business_id` / `location_id`. The business is the accounting entity (chart of accounts, VAT, currency).
+  applies, `business_id` / `location_id`. The business is the accounting entity (chart of accounts, tax, currency).
 - **Isolation:** PostgreSQL row-level security on `org_id`. RLS is `ENABLE`d and `FORCE`d on every tenant table.
   Business/location access is checked in the application layer (membership scope), not in the database.
 - **Offline:** the terminal talks to the Relay on the LAN; the Relay keeps working without internet and pushes its
@@ -28,20 +28,20 @@ storefront (guest site) ──────────────────�
 
 ## Folder map
 
-| Path              | What it is                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------ |
-| `apps/api`        | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ     |
-| `apps/hq`         | React Router 7 (framework mode, SSR) back office. Port 5173                          |
-| `apps/storefront` | React Router 7 guest website (placeholder). Port 5174                                |
-| `apps/terminal`   | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                |
-| `apps/kds`        | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                           |
-| `apps/relay`      | Venue service: SQLite (Drizzle), outbox, sync worker, serves terminal+kds. Port 4100 |
-| `packages/domain` | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                |
-| `packages/ledger` | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, UK chart template |
-| `packages/db`     | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations              |
-| `packages/ui`     | Design tokens + Tailwind theme + base components                                     |
-| `packages/config` | Shared tsconfig bases and ESLint flat config                                         |
-| `infra/postgres`  | `init.sql`: creates the `tably_app` role and the `tably_test` database               |
+| Path              | What it is                                                                                          |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `apps/api`        | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                    |
+| `apps/hq`         | React Router 7 (framework mode, SSR) back office. Port 5173                                         |
+| `apps/storefront` | React Router 7 guest website (placeholder). Port 5174                                               |
+| `apps/terminal`   | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                               |
+| `apps/kds`        | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                          |
+| `apps/relay`      | Venue service: SQLite (Drizzle), outbox, sync worker, serves terminal+kds. Port 4100                |
+| `packages/domain` | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                               |
+| `packages/ledger` | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, `saleEntry()`, US chart template |
+| `packages/db`     | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations                             |
+| `packages/ui`     | Design tokens + Tailwind theme + base components                                                    |
+| `packages/config` | Shared tsconfig bases and ESLint flat config                                                        |
+| `infra/postgres`  | `init.sql`: creates the `tably_app` role and the `tably_test` database                              |
 
 ## Commands
 
@@ -68,7 +68,9 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 
 - **TypeScript everywhere**, `strict` + `noUncheckedIndexedAccess`. ESM only. Workspace packages export their
   TypeScript source directly (no build step); apps bundle them (`tsup` `noExternal`, Vite).
-- **Money is integer minor units** (`amountMinor`, pence), never floats. Columns are `BIGINT` named `*_minor`.
+- **Money is integer minor units** (`amountMinor`, cents), never floats. **USD only**: the `currency` column exists
+  (default `USD`) so more currencies can be added later, but there is no UI to pick one. Format with
+  `formatMinor()` (`$1,234.56`, en-US); read typed amounts with `parseMajor()`. Columns are `BIGINT` named `*_minor`.
   Use `@tably/domain` helpers (`add`, `multiply` rounds half-even, `allocate` never loses a penny).
 - **Ids are UUIDv7.** Generate with `newId()`; Postgres defaults to `uuidv7()` (needs Postgres 18).
 - **Tenant data access goes through `withTenant(db, orgId, tx => ...)`** (`apps/api/src/db.ts`), which sets the
@@ -113,7 +115,7 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 ## Menu
 
 - Menu data is **per business** (tax categories, kitchen stations, categories, items, modifier groups); a location
-  can override an item's price or availability (`item_location_overrides`). Prices are integer pence and **include VAT**.
+  can override an item's price or availability (`item_location_overrides`). Prices are integer cents and **before tax**; sales tax is added on top.
 - Managing the menu needs `menu:manage` **business-wide** (location-scoped managers get 403). POS devices read the
   resolved menu from `GET /locations/:id/menu` (archived and unavailable things removed).
 - HQ builder: `/menu` (items), `/menu/modifiers`, `/menu/setup` (categories, tax, stations). It edits the business of
@@ -122,16 +124,28 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 ## Orders & terminal (phase 1)
 
 - Tables: `dining_tables` per location (`posX/posY` are 0-100 % of the floor area). Orders: `orders` (one open per table,
-  enforced by a partial unique index), `order_lines` (name, price, VAT rate, modifiers are **snapshots**),
+  enforced by a partial unique index), `order_lines` (name, price, tax rate, modifiers are **snapshots**),
   `kitchen_tickets` (one per station per send), `order_counters` (numbers restart each trading day).
 - The server prices every line from the location's POS menu and validates modifier min/max; clients never send prices.
 - `orders.version` bumps on every change; clients send it back and get 409 `VERSION_CONFLICT` when stale.
 - Pending lines are freely editable/removable; sent lines can only be voided (`orders:void` + reason) and stay on record.
-- VAT: prices include VAT; `splitVat()` (`@tably/domain`) extracts it per line, half-even. `tradingDay()` maps a time to the
-  location's trading day (`dayRolloverHour`).
+- Tax: **added on top only** (there is no tax-inclusive/VAT mode, and the UI says "Tax", never "VAT"). Rates are stored in
+  parts per million (`ratePpm`: 88_750 = 8.875%; demo business: one "Sales tax" rate). `computeTax()` (`@tably/domain`)
+  works tax out per line, exact BigInt maths, half-even, so net + tax = gross to the cent; order totals sum the lines.
+  `tradingDay()` maps a time to the location's trading day (`dayRolloverHour`).
 - Terminal (`apps/terminal`): pairs with a device token (dev builds default to the seeded `dev-terminal-token`), PIN
   sign-in, floor plan, order screen. It calls the API directly (Vite proxies `/api` to :4000, `VITE_API_PROXY`); the Relay
   joins in phase 2. Staff tokens last 15 min, then the PIN screen returns.
+
+## Currency, tax and the chart of accounts
+
+- `@tably/ledger` has one starter chart, `US_HOSPITALITY_CHART` (2100 "Sales tax payable"). `saleEntry()` builds the paid-order
+  journal entry (debit tenders; credit sales per revenue account and sales tax payable); it balances to the cent, which
+  property tests check.
+- HQ **Settings** edits the business name, legal name and tax ID (`PATCH /businesses/:id`, `business:manage`); the
+  currency is read-only. Tax rates are under Menu > Categories & tax.
+- Migrations 0008-0012 moved existing data to USD / 8.875% / US chart; `seedDemoMenu` upgrades an untouched demo menu
+  to dollar prices in place (it never overwrites prices edited in HQ).
 
 ## Gotchas
 
@@ -146,5 +160,5 @@ terminal device token `dev-terminal-token` (sent as `x-device-token`).
 
 ## Not built yet (phase 1+)
 
-Payments, VAT engine, posting sales/purchases/stock to the ledger,
+Payments, posting sales/purchases/stock to the ledger,
 actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.
