@@ -209,3 +209,28 @@ test('business settings show US dollars and the 8.875% sales tax', async ({ page
   await expect(page.getByLabel('Tax ID')).toHaveValue(taxId);
   await expect(page.getByText(/VAT/)).toHaveCount(0);
 });
+
+test('name the courses: add a fourth, then take it away again', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/menu/setup');
+  const courses = page.locator('form').filter({ has: page.getByLabel('Course 1 name') });
+  await expect(page.getByLabel('Course 1 name')).toHaveValue('Starters');
+  await expect(page.getByLabel('Course 3 name')).toHaveValue('Desserts');
+  await page.getByLabel('Course 4 name').fill('Cheese');
+  await courses.getByRole('button', { name: 'Save courses' }).click();
+  await expect(courses.getByText('Saved')).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Course 4 name')).toHaveValue('Cheese');
+
+  // A gap is refused: courses are numbered 1, 2, 3 ...
+  await page.getByLabel('Course 2 name').fill('');
+  await courses.getByRole('button', { name: 'Save courses' }).click();
+  await expect(courses.getByRole('alert')).toContainText('Fill the gaps');
+
+  await page.getByLabel('Course 2 name').fill('Mains');
+  await page.getByLabel('Course 4 name').fill('');
+  await courses.getByRole('button', { name: 'Save courses' }).click();
+  await expect(courses.getByText('Saved')).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Course 4 name')).toHaveValue('');
+});

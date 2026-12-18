@@ -246,3 +246,42 @@ describe('menu access control', () => {
     ).toBe(403);
   });
 });
+
+describe('course names', () => {
+  it('defaults to Starters, Mains, Desserts and can be renamed by a menu manager', async () => {
+    expect((await api('GET', `/businesses/${biz}/menu`, owner)).json().courseNames).toEqual([
+      'Starters',
+      'Mains',
+      'Desserts',
+    ]);
+    const res = await api('PUT', `/businesses/${biz}/course-names`, owner, {
+      courseNames: [' Snacks ', 'Starters', 'Mains', 'Desserts'],
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().courseNames).toEqual(['Snacks', 'Starters', 'Mains', 'Desserts']);
+    // Terminals read them with the POS menu.
+    expect((await posMenu(await staffToken())).courseNames).toEqual([
+      'Snacks',
+      'Starters',
+      'Mains',
+      'Desserts',
+    ]);
+  });
+
+  it('refuses empty, duplicate and too many names, and staff', async () => {
+    for (const courseNames of [
+      [],
+      ['Mains', 'mains'],
+      [''],
+      Array.from({ length: 7 }, (_, i) => `C${i}`),
+    ]) {
+      const res = await api('PUT', `/businesses/${biz}/course-names`, owner, { courseNames });
+      expect(res.statusCode, JSON.stringify(courseNames)).toBe(400);
+    }
+    const staff = await staffToken();
+    expect(
+      (await api('PUT', `/businesses/${biz}/course-names`, staff, { courseNames: ['A'] }))
+        .statusCode,
+    ).toBe(403);
+  });
+});

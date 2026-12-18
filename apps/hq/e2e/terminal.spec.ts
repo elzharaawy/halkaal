@@ -65,13 +65,13 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   await expect(order.getByText('Tax 8.875%', { exact: true })).toBeVisible();
   await expect(order.getByText('VAT')).toHaveCount(0);
 
-  // Seat 2, course 2 for dessert.
+  // Seat 2, and course 2 ("Mains") for the tiramisu.
   await page.getByRole('group', { name: 'Seat' }).getByRole('button', { name: '2' }).click();
-  await page.getByRole('group', { name: 'Course' }).getByRole('button', { name: '2' }).click();
+  await page.getByRole('group', { name: 'Course' }).getByRole('button', { name: 'Mains' }).click();
   await page.getByRole('tab', { name: 'Desserts' }).click();
   await page.getByRole('button', { name: /^Tiramisu/ }).click();
-  await expect(order.getByRole('region', { name: 'Course 2' })).toContainText('Tiramisu');
-  await expect(order.getByRole('region', { name: 'Course 2' })).toContainText('Seat 2');
+  await expect(order.getByRole('region', { name: 'Mains' })).toContainText('Tiramisu');
+  await expect(order.getByRole('region', { name: 'Mains' })).toContainText('Seat 2');
   await expect(order.getByText('$45.73')).toBeVisible();
 
   // Send: kitchen items share one ticket; the drink goes to the bar.

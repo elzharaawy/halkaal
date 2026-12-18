@@ -137,6 +137,7 @@ async function sendOrder() {
 
 interface Board {
   location: { name: string; businessName: string };
+  courseNames: string[];
   stations: { id: string; name: string }[];
   tickets: {
     id: string;
@@ -166,6 +167,7 @@ describe('kitchen display', () => {
       name: ORG_A.locationName,
       businessName: ORG_A.businessName,
     });
+    expect(board.courseNames).toEqual(['Starters', 'Mains', 'Desserts']);
     expect(board.stations.map((s) => s.name).sort()).toEqual(['Bar', 'Grill']);
     expect(board.tickets).toHaveLength(2);
     const grill = board.tickets.find((t) => t.stationId === m.kitchen.id)!;

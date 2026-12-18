@@ -149,6 +149,8 @@ export type MenuItemInput = z.infer<typeof menuItemInputSchema>;
 /** Everything HQ's menu builder needs for one business. */
 export const businessMenuSchema = z.object({
   businessId: uuidSchema,
+  /** Course 1 is courseNames[0]. */
+  courseNames: z.array(z.string()),
   taxCategories: z.array(taxCategorySchema),
   stations: z.array(stationSchema),
   categories: z.array(menuCategorySchema),
@@ -169,6 +171,8 @@ export const posMenuSchema = z.object({
   locationId: uuidSchema,
   businessId: uuidSchema,
   currency: z.string(),
+  /** Course 1 is courseNames[0]. */
+  courseNames: z.array(z.string()),
   taxCategories: z.array(z.object({ id: uuidSchema, name: z.string(), ratePpm: z.number().int() })),
   stations: z.array(z.object({ id: uuidSchema, name: z.string() })),
   categories: z.array(

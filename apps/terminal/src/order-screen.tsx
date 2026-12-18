@@ -1,4 +1,5 @@
 import {
+  courseName,
   formatRate,
   type Order,
   type OrderLine,
@@ -13,7 +14,11 @@ import { clock } from './floor';
 import { shortName, TopBar, type Staff } from './shell';
 import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
-const COURSES = [1, 2, 3, 4];
+/** Course numbers to offer: every named course, plus the line's own if it has no name. */
+const courseOptions = (names: readonly string[], current?: number) => {
+  const n = Math.max(names.length, 1, current ?? 1);
+  return Array.from({ length: n }, (_, i) => i + 1);
+};
 
 function Chips<T extends number | null>({
   label,
@@ -190,6 +195,7 @@ function ModifierDialog({
 
 function LineDialog({
   line,
+  courseNames,
   covers,
   canVoid,
   onClose,
@@ -197,6 +203,7 @@ function LineDialog({
   onRemove,
 }: {
   line: OrderLine;
+  courseNames: readonly string[];
   covers: number;
   canVoid: boolean;
   onClose: () => void;
@@ -263,7 +270,13 @@ function LineDialog({
               format={(v) => (v === null ? 'Shared' : String(v))}
               onChange={setSeat}
             />
-            <Chips label="Course" value={course} options={COURSES} onChange={setCourse} />
+            <Chips
+              label="Course"
+              value={course}
+              options={courseOptions(courseNames, line.course)}
+              onChange={setCourse}
+              format={(c) => courseName(courseNames, c)}
+            />
             <Input
               aria-label="Note for the kitchen"
               placeholder="Note for the kitchen"
@@ -517,10 +530,10 @@ export function OrderScreen({
               </p>
             ) : null}
             {byCourse.map(([c, lines]) => (
-              <section key={c} aria-label={`Course ${c}`}>
+              <section key={c} aria-label={courseName(menu.courseNames, c)}>
                 {byCourse.length > 1 ? (
                   <h2 className="bg-background px-2 py-0.5 text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-                    Course {c}
+                    {courseName(menu.courseNames, c)}
                   </h2>
                 ) : null}
                 <ul>
@@ -621,7 +634,13 @@ export function OrderScreen({
                 onChange={setSeat}
               />
             ) : null}
-            <Chips label="Course" value={course} options={COURSES} onChange={setCourse} />
+            <Chips
+              label="Course"
+              value={course}
+              options={courseOptions(menu.courseNames)}
+              onChange={setCourse}
+              format={(c) => courseName(menu.courseNames, c)}
+            />
           </div>
 
           <div className="grid flex-1 auto-rows-min grid-cols-2 gap-1.5 overflow-auto sm:grid-cols-3 xl:grid-cols-4">
@@ -673,6 +692,7 @@ export function OrderScreen({
       {editLine ? (
         <LineDialog
           line={editLine}
+          courseNames={menu.courseNames}
           covers={covers}
           canVoid={me.canVoid}
           onClose={() => setEditing(null)}

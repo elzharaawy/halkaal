@@ -71,6 +71,11 @@ export const businesses = pgTable(
     countryCode: text('country_code').notNull().default('US'),
     /** ISO 4217 code (USD only for now); money everywhere is integer minor units of this currency. */
     currency: text('currency').notNull().default('USD'),
+    /** Names of courses 1, 2, 3 ... on order lines, tickets and the KDS. */
+    courseNames: text('course_names')
+      .array()
+      .notNull()
+      .default(sql`'{Starters,Mains,Desserts}'::text[]`),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

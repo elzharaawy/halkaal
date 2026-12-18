@@ -134,7 +134,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   can override an item's price or availability (`item_location_overrides`). Prices are integer cents and **before tax**; sales tax is added on top.
 - Managing the menu needs `menu:manage` **business-wide** (location-scoped managers get 403). POS devices read the
   resolved menu from `GET /locations/:id/menu` (archived and unavailable things removed).
-- HQ builder: `/menu` (items), `/menu/modifiers`, `/menu/setup` (categories, tax, stations). It edits the business of
+- Courses: order lines store a course number; `businesses.course_names` names them (default Starters, Mains, Desserts,
+  at most `MAX_COURSE`). `PUT /businesses/:id/course-names` (`menu:manage`); POS menu and KDS board carry `courseNames`;
+  show them with `courseName(names, n)` (falls back to "Course n").
+- HQ builder: `/menu` (items), `/menu/modifiers`, `/menu/setup` (categories, tax, stations, courses). It edits the business of
   the selected location. `seedDemoMenu` only seeds a business that has no categories yet.
 
 ## Orders & terminal (phase 1)

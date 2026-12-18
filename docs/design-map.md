@@ -181,8 +181,8 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   Online pill and clock; tickets packed oldest first into columns, coloured by age (blue under 3 min, amber from
   10, red from 15) with a matching Bump button; struck-through void lines; red "! NUT ALLERGY" style notes;
   footer summary, "Recall last bumped" and "86 an item".
-- Differs: course headings say "Course 1" / "Course 2" (orders store a course number, not "Starters" / "Mains");
-  only allergy notes are red, other notes are muted; "Online" means the API answered (no Relay yet). Notes with
+- Course headings use the business's course names (Menu › Categories & tax; default Starters, Mains, Desserts).
+- Differs: only allergy notes are red, other notes are muted; "Online" means the API answered (no Relay yet). Notes with
   words like "allergy" are detected by text.
 - Later: "HOLD" courses and fire times, order-ahead collection times ("Web #A231"), bar tabs (phase 2+ and
   storefront ordering), the Relay pushing tickets instead of polling (phase 2).

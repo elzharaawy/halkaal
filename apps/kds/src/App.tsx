@@ -1,4 +1,4 @@
-import { type KitchenBoard, type KitchenItem, type KitchenTicket } from '@tably/domain';
+import { courseName, type KitchenBoard, type KitchenItem, type KitchenTicket } from '@tably/domain';
 import {
   BrandMark,
   Button,
@@ -135,11 +135,13 @@ function PairScreen({ onPaired }: { onPaired: () => void }) {
 
 function TicketCard({
   ticket,
+  courseNames,
   now,
   busy,
   onBump,
 }: {
   ticket: KitchenTicket;
+  courseNames: readonly string[];
   now: number;
   busy: boolean;
   onBump: () => void;
@@ -168,7 +170,7 @@ function TicketCard({
         {byCourse(ticket.lines).map(([course, lines]) => (
           <section key={course} className="flex flex-col gap-0.5">
             <h3 className="text-caption font-semibold uppercase text-muted-foreground">
-              Course {course}
+              {courseName(courseNames, course)}
             </h3>
             <ul className="flex flex-col gap-0.5">
               {lines.map((l) => {
@@ -332,6 +334,8 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [eightySix, setEightySix] = useState(false);
   const [boardRef, columns] = useColumns();
+  /** Bumps still on their way to the server: Recall waits for them, or it recalls an older ticket. */
+  const pendingBumps = useRef(new Set<Promise<unknown>>());
 
   const load = useCallback(async () => {
     try {
@@ -360,12 +364,15 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
     setBumping((s) => new Set(s).add(ticket.id));
     // Take it off the board straight away; the next poll corrects any failure.
     setBoard((b) => b && { ...b, tickets: b.tickets.filter((t) => t.id !== ticket.id) });
+    const request = api.bump(ticket.id);
+    pendingBumps.current.add(request);
     try {
-      await api.bump(ticket.id);
+      await request;
       setNotice(null);
     } catch (e) {
       setNotice(e instanceof ApiError ? e.message : 'Could not bump the ticket');
     } finally {
+      pendingBumps.current.delete(request);
       setBumping((s) => {
         const next = new Set(s);
         next.delete(ticket.id);
@@ -376,6 +383,7 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   };
 
   const recall = async () => {
+    await Promise.allSettled([...pendingBumps.current]);
     try {
       const t = await api.recall();
       setNotice(`Recalled ${ticketTitle(t)}`);
@@ -488,6 +496,7 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
                   <TicketCard
                     key={t.id}
                     ticket={t}
+                    courseNames={board.courseNames}
                     now={now}
                     busy={bumping.has(t.id)}
                     onBump={() => void bump(t)}

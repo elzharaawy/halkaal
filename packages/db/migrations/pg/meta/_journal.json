@@ -92,6 +92,13 @@
       "when": 1797598512231,
       "tag": "0012_drop_vat_number",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797625629402,
+      "tag": "0013_course_names",
+      "breakpoints": true
     }
   ]
 }

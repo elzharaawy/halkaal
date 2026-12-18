@@ -75,6 +75,7 @@ test('kitchen display: a sent order shows up, is bumped, recalled, and an item i
   await expect(ticket).toContainText('2×');
   await expect(ticket).toContainText('Bruschetta');
   await expect(ticket).toContainText('! Nut allergy');
+  await expect(ticket.getByRole('heading', { name: 'Starters' })).toBeVisible();
   await expect(ticket).toContainText('Marco R. · Takeaway');
   await expect(page.getByRole('button', { name: /^All \d+/ })).toHaveAttribute(
     'aria-pressed',

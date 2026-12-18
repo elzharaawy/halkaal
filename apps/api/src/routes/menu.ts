@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   accountSummarySchema,
+  DEFAULT_COURSE_NAMES,
   businessMenuSchema,
   errorResponseSchema,
   itemOverrideInputSchema,
@@ -15,6 +16,7 @@ import {
   stationSchema,
   taxCategoryInputSchema,
   taxCategorySchema,
+  updateCourseNamesSchema,
   uuidSchema,
   type BusinessMenu,
   type PosMenu,
@@ -64,6 +66,10 @@ const definedOnly = (obj: object) =>
 /** Everything HQ's menu builder shows for one business. */
 export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<BusinessMenu> {
   // One after another: a transaction is one connection, and pg forbids overlapping queries on it.
+  const [biz] = await tx
+    .select({ courseNames: businesses.courseNames })
+    .from(businesses)
+    .where(eq(businesses.id, businessId));
   const taxes = await tx
     .select()
     .from(taxCategories)
@@ -108,6 +114,7 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
 
   return {
     businessId,
+    courseNames: biz?.courseNames ?? [...DEFAULT_COURSE_NAMES],
     taxCategories: taxes.map((t) => ({
       id: t.id,
       name: t.name,
@@ -169,7 +176,10 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
 export async function loadPosMenu(tx: Tx, locationId: string): Promise<PosMenu> {
   const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
   if (!loc) throw notFound('Location not found');
-  const [biz] = await tx.select().from(businesses).where(eq(businesses.id, loc.businessId));
+  const [biz] = await tx
+    .select({ currency: businesses.currency })
+    .from(businesses)
+    .where(eq(businesses.id, loc.businessId));
   const menu = await loadBusinessMenu(tx, loc.businessId);
 
   const groupsById = new Map(menu.modifierGroups.filter((g) => g.isActive).map((g) => [g.id, g]));
@@ -179,6 +189,7 @@ export async function loadPosMenu(tx: Tx, locationId: string): Promise<PosMenu> 
     locationId,
     businessId: loc.businessId,
     currency: biz?.currency ?? 'USD',
+    courseNames: menu.courseNames,
     taxCategories: menu.taxCategories.map((t) => ({ id: t.id, name: t.name, ratePpm: t.ratePpm })),
     stations: menu.stations.filter((s) => s.isActive).map((s) => ({ id: s.id, name: s.name })),
     categories: menu.categories
@@ -408,6 +419,36 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
         if (!canAccessLocation(c, loc))
           throw forbidden('That location is outside your access', 'OUT_OF_SCOPE');
         return loadPosMenu(tx, loc.id);
+      });
+    },
+  );
+
+  // ─── course names ──────────────────────────────────────────────────────────
+
+  app.put(
+    '/businesses/:businessId/course-names',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['menu'],
+        summary:
+          'Name the courses (course 1 first); terminals and kitchen displays show these names',
+        security: bearer,
+        params: businessParam,
+        body: updateCourseNamesSchema,
+        response: { 200: updateCourseNamesSchema, ...errors },
+      },
+    },
+    async (req) => {
+      assertBusinessWide(req.user, req.params.businessId);
+      return withTenant(db, req.user.org, async (tx) => {
+        await requireBusiness(tx, req.params.businessId);
+        const [row] = await tx
+          .update(businesses)
+          .set({ courseNames: req.body.courseNames, updatedAt: new Date() })
+          .where(eq(businesses.id, req.params.businessId))
+          .returning({ courseNames: businesses.courseNames });
+        return { courseNames: row!.courseNames };
       });
     },
   );

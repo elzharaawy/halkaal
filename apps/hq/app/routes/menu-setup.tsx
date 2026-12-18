@@ -1,5 +1,5 @@
-import { percentToPpm, ppmToPercent } from '@tably/domain';
-import { Button, Card, CardContent, CardHeader, CardTitle, StatusPill } from '@tably/ui';
+import { MAX_COURSE, percentToPpm, ppmToPercent } from '@tably/domain';
+import { Button, Card, CardContent, CardHeader, CardTitle, Input, StatusPill } from '@tably/ui';
 import { useFetcher } from 'react-router';
 import {
   FormError,
@@ -32,6 +32,17 @@ const PATHS = {
 
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
   const form = await request.formData();
+  if (text(form, 'kind') === 'courses') {
+    const names = form.getAll('courseName').map((v) => String(v).trim());
+    while (names.length > 0 && names.at(-1) === '') names.pop();
+    if (names.length === 0) return fail('Name at least one course');
+    if (names.includes('')) return fail('Fill the gaps: courses are numbered without holes');
+    const result = await api(context, `/businesses/${text(form, 'businessId')}/course-names`, {
+      method: 'PUT',
+      body: { courseNames: names },
+    });
+    return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
+  }
   const kind = text(form, 'kind') as keyof typeof PATHS;
   const paths = PATHS[kind];
   if (!paths) return fail('Unknown action');
@@ -160,6 +171,47 @@ function AddRow({
   );
 }
 
+function CoursesCard({ businessId, names }: { businessId: string; names: string[] }) {
+  const fetcher = useFetcher<typeof action>();
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Courses</CardTitle>
+        <p className="text-body text-muted-foreground">
+          Terminals offer these in order; tickets on the kitchen display are grouped by them.
+        </p>
+      </CardHeader>
+      <CardContent>
+        <fetcher.Form method="post" className="grid gap-1">
+          <input type="hidden" name="kind" value="courses" />
+          <input type="hidden" name="businessId" value={businessId} />
+          {Array.from({ length: MAX_COURSE }, (_, i) => (
+            <label key={i} className="flex items-center gap-1">
+              <span className="w-8 shrink-0 text-body text-muted-foreground">Course {i + 1}</span>
+              <Input
+                name="courseName"
+                aria-label={`Course ${i + 1} name`}
+                defaultValue={names[i] ?? ''}
+                placeholder={i < names.length ? undefined : 'Not used'}
+                maxLength={40}
+              />
+            </label>
+          ))}
+          <div className="flex items-center gap-1 pt-1">
+            <Button type="submit" size="sm" variant="outline" disabled={fetcher.state !== 'idle'}>
+              Save courses
+            </Button>
+            {fetcher.data?.ok && fetcher.state === 'idle' ? (
+              <StatusPill tone="success">Saved</StatusPill>
+            ) : null}
+          </div>
+          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+        </fetcher.Form>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function MenuSetup({ loaderData }: Route.ComponentProps) {
   const { menu, businessId, businessName } = loaderData;
   return (
@@ -207,6 +259,7 @@ export default function MenuSetup({ loaderData }: Route.ComponentProps) {
             <AddRow kind="station" businessId={businessId} label="New station" />
           </CardContent>
         </Card>
+        <CoursesCard businessId={businessId} names={menu.courseNames} />
       </div>
     </>
   );

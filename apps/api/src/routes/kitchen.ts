@@ -147,6 +147,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             id: locations.id,
             name: locations.name,
             businessName: businesses.name,
+            courseNames: businesses.courseNames,
             timezone: locations.timezone,
             dayRolloverHour: locations.dayRolloverHour,
           })
@@ -197,6 +198,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
 
         return {
           location: { id: loc.id, name: loc.name, businessName: loc.businessName },
+          courseNames: loc.courseNames,
           stations,
           tickets: await loadTickets(
             tx,
