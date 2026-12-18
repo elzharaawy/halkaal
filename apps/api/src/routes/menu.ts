@@ -63,51 +63,48 @@ const definedOnly = (obj: object) =>
 
 /** Everything HQ's menu builder shows for one business. */
 export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<BusinessMenu> {
-  const [taxes, stations, categories, items, groups, options, links, overrides] = await Promise.all(
-    [
-      tx
-        .select()
-        .from(taxCategories)
-        .where(eq(taxCategories.businessId, businessId))
-        .orderBy(asc(taxCategories.ratePpm), asc(taxCategories.name)),
-      tx
-        .select()
-        .from(kitchenStations)
-        .where(eq(kitchenStations.businessId, businessId))
-        .orderBy(asc(kitchenStations.sortOrder), asc(kitchenStations.name)),
-      tx
-        .select()
-        .from(menuCategories)
-        .where(eq(menuCategories.businessId, businessId))
-        .orderBy(asc(menuCategories.sortOrder), asc(menuCategories.name)),
-      tx
-        .select()
-        .from(menuItems)
-        .where(eq(menuItems.businessId, businessId))
-        .orderBy(asc(menuItems.sortOrder), asc(menuItems.name)),
-      tx
-        .select()
-        .from(modifierGroups)
-        .where(eq(modifierGroups.businessId, businessId))
-        .orderBy(asc(modifierGroups.name)),
-      tx
-        .select({ o: modifierOptions })
-        .from(modifierOptions)
-        .innerJoin(modifierGroups, eq(modifierGroups.id, modifierOptions.groupId))
-        .where(eq(modifierGroups.businessId, businessId))
-        .orderBy(asc(modifierOptions.sortOrder), asc(modifierOptions.name)),
-      tx
-        .select({ l: itemModifierGroups })
-        .from(itemModifierGroups)
-        .innerJoin(menuItems, eq(menuItems.id, itemModifierGroups.itemId))
-        .where(eq(menuItems.businessId, businessId))
-        .orderBy(asc(itemModifierGroups.sortOrder)),
-      tx
-        .select()
-        .from(itemLocationOverrides)
-        .where(eq(itemLocationOverrides.businessId, businessId)),
-    ],
-  );
+  // One after another: a transaction is one connection, and pg forbids overlapping queries on it.
+  const taxes = await tx
+    .select()
+    .from(taxCategories)
+    .where(eq(taxCategories.businessId, businessId))
+    .orderBy(asc(taxCategories.ratePpm), asc(taxCategories.name));
+  const stations = await tx
+    .select()
+    .from(kitchenStations)
+    .where(eq(kitchenStations.businessId, businessId))
+    .orderBy(asc(kitchenStations.sortOrder), asc(kitchenStations.name));
+  const categories = await tx
+    .select()
+    .from(menuCategories)
+    .where(eq(menuCategories.businessId, businessId))
+    .orderBy(asc(menuCategories.sortOrder), asc(menuCategories.name));
+  const items = await tx
+    .select()
+    .from(menuItems)
+    .where(eq(menuItems.businessId, businessId))
+    .orderBy(asc(menuItems.sortOrder), asc(menuItems.name));
+  const groups = await tx
+    .select()
+    .from(modifierGroups)
+    .where(eq(modifierGroups.businessId, businessId))
+    .orderBy(asc(modifierGroups.name));
+  const options = await tx
+    .select({ o: modifierOptions })
+    .from(modifierOptions)
+    .innerJoin(modifierGroups, eq(modifierGroups.id, modifierOptions.groupId))
+    .where(eq(modifierGroups.businessId, businessId))
+    .orderBy(asc(modifierOptions.sortOrder), asc(modifierOptions.name));
+  const links = await tx
+    .select({ l: itemModifierGroups })
+    .from(itemModifierGroups)
+    .innerJoin(menuItems, eq(menuItems.id, itemModifierGroups.itemId))
+    .where(eq(menuItems.businessId, businessId))
+    .orderBy(asc(itemModifierGroups.sortOrder));
+  const overrides = await tx
+    .select()
+    .from(itemLocationOverrides)
+    .where(eq(itemLocationOverrides.businessId, businessId));
 
   return {
     businessId,

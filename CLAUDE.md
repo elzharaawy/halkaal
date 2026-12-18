@@ -184,6 +184,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   prints an ExperimentalWarning on Node < 26.
 - `fast-check` v5 has no default export: `import * as fc from 'fast-check'`.
 - Drizzle wraps Postgres errors as `Failed query: ...`; the real message is in `error.cause`.
+- A transaction is one connection: **never `Promise.all` queries on `tx`**. Outside production `createDb` guards every
+  client (`guardSerialQueries`), so an overlapping query rejects with `ParallelQueryError` and tests fail.
 
 ## Not built yet (phase 1+)
 
