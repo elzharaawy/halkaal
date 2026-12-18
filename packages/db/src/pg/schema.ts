@@ -801,6 +801,61 @@ export const orderLines = pgTable(
 );
 
 /** Tables protected by org_id row-level security (organisations itself is matched on id). */
+/**
+ * Money taken for an order. Cash keeps what was handed over and the change; card payments are taken
+ * on a separate card machine and recorded here with at most its approval code (never card numbers).
+ * Rows are never changed or deleted (refunds will be their own records).
+ */
+export const payments = pgTable(
+  'payments',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    method: text('method').notNull(),
+    /** What this payment puts towards the bill. */
+    amountMinor: minor('amount_minor').notNull(),
+    /** Cash handed over (cash only). */
+    tenderedMinor: minor('tendered_minor'),
+    changeMinor: minor('change_minor').notNull().default(0),
+    /** Approval code from the card machine, if staff typed it. */
+    reference: text('reference'),
+    /** Which part of a split bill this paid ("Seat 2", "Guest 1", "1 of 3"). */
+    label: text('label'),
+    takenByMembershipId: uuid('taken_by_membership_id').notNull(),
+    takenByName: text('taken_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('payments_id_org_unique').on(t.id, t.orgId),
+    businessFk('payments_business_fk', t),
+    foreignKey({
+      name: 'payments_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'payments_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'payments_taken_by_fk',
+      columns: [t.takenByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('payments_method_check', sql`${t.method} in ('cash', 'card')`),
+    check('payments_amount_positive', sql`${t.amountMinor} > 0`),
+    check(
+      'payments_cash_change',
+      sql`(${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.method} = 'card' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
+    ),
+    index('payments_order_idx').on(t.orderId),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -822,6 +877,7 @@ export const TENANT_TABLES = [
   'orders',
   'kitchen_tickets',
   'order_lines',
+  'payments',
   'journal_entries',
   'journal_lines',
 ] as const;

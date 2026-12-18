@@ -38,7 +38,9 @@ describe('tenancy conventions', () => {
       .join('\n');
     for (const table of TENANT_TABLES) {
       const covered =
-        sql.includes(`'${table}'`) || sql.includes(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+        sql.includes(`'${table}'`) ||
+        sql.includes(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`) ||
+        sql.includes(`ALTER TABLE "${table}" FORCE ROW LEVEL SECURITY`);
       expect(covered, `${table} has RLS enabled and forced`).toBe(true);
     }
     expect(sql).toContain('ENABLE ROW LEVEL SECURITY');

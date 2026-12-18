@@ -7,7 +7,18 @@ import {
   type PosMenu,
 } from '@tably/domain';
 import { Badge, Button, cn, Input, Modal, ModalContent, ModalFooter, StatusPill } from '@tably/ui';
-import { Check, ChevronLeft, Minus, Plus, Send, Trash2, Utensils, X } from 'lucide-react';
+import {
+  Check,
+  ChevronLeft,
+  Minus,
+  Plus,
+  Send,
+  Split,
+  Trash2,
+  Utensils,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from './api';
 import { clock } from './floor';
@@ -350,11 +361,15 @@ export function OrderScreen({
   device,
   me,
   onBack,
+  onPay,
+  onSplit,
 }: {
   orderId: string;
   device: PairedDevice['device'];
   me: Staff;
   onBack: () => void;
+  onPay: () => void;
+  onSplit: () => void;
 }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [menu, setMenu] = useState<PosMenu | null>(null);
@@ -567,9 +582,17 @@ export function OrderScreen({
               <dd className="mt-0.5 text-right text-display font-bold">
                 {formatMoney(order.totalMinor)}
               </dd>
+              {order.paidMinor > 0 ? (
+                <>
+                  <dt className="text-success">Paid</dt>
+                  <dd className="text-right text-success">{formatMoney(order.paidMinor)}</dd>
+                  <dt className="font-semibold">Left to pay</dt>
+                  <dd className="text-right font-semibold">{formatMoney(order.balanceMinor)}</dd>
+                </>
+              ) : null}
             </dl>
             <div className="grid grid-cols-2 gap-1">
-              {order.lines.length === 0 || !hasSent || me.canVoid ? (
+              {order.paidMinor === 0 && (order.lines.length === 0 || !hasSent || me.canVoid) ? (
                 <Button
                   variant="outline"
                   size="lg"
@@ -586,6 +609,7 @@ export function OrderScreen({
               )}
               <Button
                 size="lg"
+                variant={order.pendingCount > 0 ? 'primary' : 'outline'}
                 disabled={busy || order.pendingCount === 0}
                 onClick={() =>
                   void run(
@@ -598,6 +622,26 @@ export function OrderScreen({
                 {order.pendingCount > 0 ? ` (${order.pendingCount})` : ''}
               </Button>
             </div>
+            {order.balanceMinor > 0 ? (
+              <div className="grid grid-cols-2 gap-1">
+                <Button
+                  variant="outline"
+                  size="lg"
+                  disabled={busy || order.pendingCount > 0}
+                  onClick={onSplit}
+                >
+                  <Split aria-hidden /> Split bill
+                </Button>
+                <Button size="lg" disabled={busy || order.pendingCount > 0} onClick={onPay}>
+                  <Wallet aria-hidden /> Pay {formatMoney(order.balanceMinor)}
+                </Button>
+              </div>
+            ) : null}
+            {order.pendingCount > 0 && order.totalMinor > 0 ? (
+              <p className="text-body text-muted-foreground">
+                Send new items to the kitchen before taking payment.
+              </p>
+            ) : null}
           </div>
         </aside>
 

@@ -28,7 +28,7 @@ The component library. `packages/ui` implements it.
 | `typography and buttons.png`                          | Type ramp; buttons 36px (back office) and 56px (touch): primary, outline, ghost, danger    | `text-caption` ... `text-amount-lg`; `Button` sizes `md` (36px) and `lg` (56px)                                     |
 | `status pills - inputs ans selects - stat tiles .png` | Status pills (one meaning per colour), 40px inputs and selects with 13px labels, stat tile | `StatusPill`, `Badge`, `Input`, `Label`, `Select`, `StatTile`                                                       |
 | `tabs - connection status and data table .png`        | HQ top bar, underline tabs, segmented control, connection status, table toolbar            | `TabNav`, `SegmentedControl`, `ConnectionStatus`; the top bar is in `apps/hq/app/routes/app-layout.tsx`             |
-| `touch and inputs .png`                               | PIN pad (72px keys) and amount keypad                                                      | `PinPad`; the amount keypad comes with payments (phase 1, slice 5)                                                  |
+| `touch and inputs .png`                               | PIN pad (72px keys) and amount keypad                                                      | `PinPad` and `AmountPad` (payments)                                                                                 |
 | `Navigation.png`                                      | Sidebar, nav items, location switcher card and menu, Relay card, user row                  | `Sidebar*`, `Avatar`, `BrandMark`; the switcher is in `app-layout.tsx`; the Relay card comes with phase 2           |
 | `datatable .png`                                      | Data table with selection, bulk-action bar, pills, right-aligned money, pagination         | `Table*` (selected rows: `data-state="selected"`); bulk bar and pagination come with the first list that needs them |
 | `icons .png`                                          | The Lucide icons used and their names                                                      | `lucide-react` (2px stroke, 16/18/20/24px)                                                                          |
@@ -72,8 +72,8 @@ All planned for later phases (back office); none is built.
 | `terminal-02-floor-plan.png`        | `Floor.dc.html`    | Floor plan with areas, table states, My tables, offline banner | Terminal, floor view               | Built (slice 3), restyled                                                                          |
 | `terminal-03-order.png`             | `Order.dc.html`    | Order screen: lines, totals, category pills, item grid         | Terminal, order view               | Built (slice 3), restyled                                                                          |
 | `terminal-04-modifier-picker.png`   | `Modifier.dc.html` | Modifier picker modal                                          | Terminal, order view (dialog)      | Built (slice 3), restyled                                                                          |
-| `terminal-05-split-bill.png`        | `Split.dc.html`    | Split the bill                                                 | Terminal, planned                  | Planned: phase 1 slice 5                                                                           |
-| `terminal-06-payment.png`           | `Payment.dc.html`  | Take payment                                                   | Terminal, planned                  | Planned: phase 1 slice 5                                                                           |
+| `terminal-05-split-bill.png`        | `Split.dc.html`    | Split the bill                                                 | Terminal, Split bill (order)       | Built (slice 5)                                                                                    |
+| `terminal-06-payment.png`           | `Payment.dc.html`  | Take payment                                                   | Terminal, Pay (order / split)      | Built (slice 5)                                                                                    |
 | `terminal-07-manager-override.png`  | `Override.dc.html` | Manager PIN override for a restricted action                   | Terminal, planned                  | Planned: phase 1 slice 5 (with "needs manager PIN" permissions)                                    |
 | `terminal-08-close-shift.png`       | `Shift.dc.html`    | Close shift / cash up                                          | Terminal, planned                  | Planned: phase 1 slice 5                                                                           |
 | `kitchen-display.png`               | `Kitchen.dc.html`  | Kitchen display: station filters, tickets with timers, bump    | KDS `/kds/`                        | Built (slice 4)                                                                                    |
@@ -186,3 +186,24 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   words like "allergy" are detected by text.
 - Later: "HOLD" courses and fire times, order-ahead collection times ("Web #A231"), bar tabs (phase 2+ and
   storefront ordering), the Relay pushing tickets instead of polling (phase 2).
+
+**Terminal payment** (`terminal-06-payment.png`, built in slice 5)
+
+- Matches: top bar with back and "Table 12 · Seat 2", Amount due card with Subtotal and "Tax 8.875%", Cash / Card
+  tiles, Cash tendered display, Exact and next-note buttons, 72px amount keypad, green Change due, Complete payment.
+- Differs: Card shows the steps for the separate card machine and an optional approval code (no card numbers), and a
+  "Card approved" button. Cash less than the amount due takes a part payment ("Take $20.00 cash").
+- Later: Tip row (No tip / 15% / 18% / 20% / Custom; needs tips payable posting), Mobile and House credit tiles,
+  "Drawer 1" (shifts and cash drawers), offline card payments through the Relay (phase 2). Offline, payments are
+  disabled with a notice.
+
+**Split bill** (`terminal-05-split-bill.png`, built in slice 5)
+
+- Matches: "Split bill · $110.73", By seat / By item / Equal split, info banner with Add seat, seat columns with item
+  rows, shared items as "(½)", Tax row, Pay seat N, paid seats with a Paid pill and "Card · 13:58".
+- Differs: items move by tapping (item, then "Move here" on a seat, or "Share it"); no drag and drop. By item starts
+  with two guests and every item shared. Equal split has a ways stepper and divides what is not already paid another
+  way. Amounts show `$`. How a bill is split is kept on the terminal, not the server (paid parts are on the server).
+
+**Receipt** (no image): business, legal name, address, tax ID, order and table, time, lines before tax, Subtotal,
+Tax per rate, Total, payments with change and approval code, "Paid in full"; Print uses the browser's print.

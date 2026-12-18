@@ -6,8 +6,12 @@ import {
   diningTableSchema,
   errorResponseSchema,
   floorSchema,
+  formatMinor,
   orderSchema,
   pairedDeviceSchema,
+  paymentSchema,
+  receiptSchema,
+  takePaymentSchema,
   removeLineQuerySchema,
   sendOrderSchema,
   sendResultSchema,
@@ -17,20 +21,27 @@ import {
   updateOrderSchema,
   uuidSchema,
   type Floor,
+  type CurrencyCode,
   type Order,
   type OrderLine,
+  type Payment,
+  type Receipt,
 } from '@tably/domain';
+import { saleEntry } from '@tably/ledger';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import type { LedgerService } from '../ledger/ledger-service';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { loadPosMenu } from './menu';
 
 const {
+  accounts,
+  payments,
   businesses,
   locations,
   memberships,
@@ -62,6 +73,21 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 type OrderRow = typeof orders.$inferSelect;
 type LineRow = typeof orderLines.$inferSelect;
+type PaymentRow = typeof payments.$inferSelect;
+
+function paymentDto(p: PaymentRow): Payment {
+  return {
+    id: p.id,
+    method: p.method as Payment['method'],
+    amountMinor: p.amountMinor,
+    tenderedMinor: p.tenderedMinor,
+    changeMinor: p.changeMinor,
+    reference: p.reference,
+    label: p.label,
+    takenByName: p.takenByName,
+    createdAt: p.createdAt.toISOString(),
+  };
+}
 
 function lineDto(l: LineRow): OrderLine {
   const t = computeTax(l.unitPriceMinor * l.quantity, l.taxRatePpm);
@@ -101,8 +127,15 @@ async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
     ? await tx.select().from(diningTables).where(inArray(diningTables.id, tableIds))
     : [];
   const tableName = new Map(tables.map((t) => [t.id, t.name]));
+  const paymentRows = await tx
+    .select()
+    .from(payments)
+    .where(inArray(payments.orderId, ids))
+    .orderBy(asc(payments.createdAt), asc(payments.id));
 
   return rows.map((o) => {
+    const paid = paymentRows.filter((p) => p.orderId === o.id).map(paymentDto);
+    const paidMinor = paid.reduce((s, p) => s + p.amountMinor, 0);
     const lines = lineRows.filter((l) => l.orderId === o.id).map(lineDto);
     const live = lines.filter((l) => l.status !== 'void');
     const net = live.reduce((s, l) => s + l.netMinor, 0);
@@ -128,11 +161,17 @@ async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
       taxMinor: tax,
       totalMinor: net + tax,
       pendingCount: lines.filter((l) => l.status === 'pending').length,
+      payments: paid,
+      paidMinor,
+      balanceMinor: net + tax - paidMinor,
     };
   });
 }
 
-export const orderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const orderRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }> = async (
+  app,
+  { db, ledger },
+) => {
   const usePos = async (req: FastifyRequest) => {
     await app.requireAuth(req);
     if (!req.user.perms.includes('pos:use'))
@@ -177,7 +216,14 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
         .set({ version: order.version + 1 })
         .where(eq(orders.id, order.id))
         .returning();
-      return (await loadOrders(tx, [updated!]))[0]!;
+      const result = (await loadOrders(tx, [updated!]))[0]!;
+      // Payments are never undone here: a change may not leave the bill below what was paid.
+      if (result.balanceMinor < 0)
+        throw conflict(
+          `${formatMinor(result.paidMinor)} has already been paid; the bill cannot go below that`,
+          'BELOW_PAID',
+        );
+      return result;
     });
   }
 
@@ -718,6 +764,12 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           .from(orderLines)
           .where(and(eq(orderLines.orderId, order.id), eq(orderLines.status, 'sent')))
           .limit(1);
+        const [paid] = await tx
+          .select({ id: payments.id })
+          .from(payments)
+          .where(eq(payments.orderId, order.id))
+          .limit(1);
+        if (paid) throw conflict('This order has payments; it cannot be cancelled', 'HAS_PAYMENTS');
         if (sent && !req.user.perms.includes('orders:void'))
           throw forbidden(
             'A manager must cancel an order already sent to the kitchen',
@@ -730,6 +782,181 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           .update(orders)
           .set({ status: 'void', closedAt: new Date() })
           .where(eq(orders.id, order.id));
+      }),
+  );
+
+  // ─── payments ──────────────────────────────────────────────────────────────
+
+  /** Post the paid order to the ledger: debit cash / card clearing, credit sales and sales tax. */
+  async function postSale(tx: Tx, row: OrderRow, order: Order) {
+    const chart = await tx
+      .select({ id: accounts.id, code: accounts.code })
+      .from(accounts)
+      .where(eq(accounts.businessId, row.businessId));
+    const byCode = new Map(chart.map((a) => [a.code, a.id]));
+    const account = (code: string) => {
+      const id = byCode.get(code);
+      if (!id) throw conflict(`The chart of accounts has no account ${code}`, 'LEDGER_NOT_READY');
+      return id;
+    };
+    const revenueOf = new Map(
+      (
+        await tx
+          .select({ id: orderLines.id, revenueAccountId: orderLines.revenueAccountId })
+          .from(orderLines)
+          .where(eq(orderLines.orderId, row.id))
+      ).map((l) => [l.id, l.revenueAccountId]),
+    );
+    const tenders = new Map<string, number>();
+    for (const p of order.payments) {
+      const accountId = account(p.method === 'cash' ? '1000' : '1010');
+      tenders.set(accountId, (tenders.get(accountId) ?? 0) + p.amountMinor);
+    }
+    const draft = saleEntry({
+      orgId: row.orgId,
+      businessId: row.businessId,
+      locationId: row.locationId,
+      entryDate: row.tradingDay,
+      currency: row.currency as CurrencyCode,
+      orderId: row.id,
+      orderLabel: `#${row.orderNumber} ${row.tradingDay}`,
+      taxAccountId: account('2100'),
+      lines: order.lines
+        .filter((l) => l.status !== 'void')
+        .map((l) => ({
+          revenueAccountId: revenueOf.get(l.id) ?? account('4000'),
+          netMinor: l.netMinor,
+          taxMinor: l.taxMinor,
+        })),
+      tenders: [...tenders].map(([accountId, amountMinor]) => ({ accountId, amountMinor })),
+    });
+    await ledger.postInTx(tx, draft);
+  }
+
+  app.post(
+    '/orders/:id/payments',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'Take a payment: cash (with change) or card (taken on the card machine). The order closes when paid in full.',
+        security: bearer,
+        params: idParam,
+        body: takePaymentSchema,
+        response: { 201: z.object({ order: orderSchema, payment: paymentSchema }), ...errors },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body;
+      let paymentId = '';
+      const order = await mutate(req, req.params.id, b.version, async (tx, row) => {
+        const current = (await loadOrders(tx, [row]))[0]!;
+        if (current.pendingCount > 0)
+          throw conflict('Send or remove the new items before taking payment', 'UNSENT_ITEMS');
+        if (current.balanceMinor <= 0) throw conflict('There is nothing to pay', 'NOTHING_TO_PAY');
+        if (b.amountMinor > current.balanceMinor)
+          throw conflict(
+            `Only ${formatMinor(current.balanceMinor)} is left to pay`,
+            'MORE_THAN_DUE',
+          );
+        if (b.method === 'cash' && b.tenderedMinor < b.amountMinor)
+          throw bad('NOT_ENOUGH_CASH', 'Cash handed over must cover the amount');
+        const label = b.label ?? null;
+        if (label && current.payments.some((p) => p.label === label))
+          throw conflict(`${label} is already paid`, 'PART_PAID');
+
+        const [payment] = await tx
+          .insert(payments)
+          .values({
+            orgId: row.orgId,
+            businessId: row.businessId,
+            locationId: row.locationId,
+            orderId: row.id,
+            method: b.method,
+            amountMinor: b.amountMinor,
+            tenderedMinor: b.method === 'cash' ? b.tenderedMinor : null,
+            changeMinor: b.method === 'cash' ? b.tenderedMinor - b.amountMinor : 0,
+            reference: b.method === 'card' ? b.reference || null : null,
+            label,
+            takenByMembershipId: req.user.mid,
+            takenByName: await whoAmI(tx, req.user.mid),
+          })
+          .returning({ id: payments.id });
+        paymentId = payment!.id;
+
+        if (b.amountMinor === current.balanceMinor) {
+          await tx
+            .update(orders)
+            .set({ status: 'paid', closedAt: new Date() })
+            .where(eq(orders.id, row.id));
+          await postSale(tx, row, (await loadOrders(tx, [row]))[0]!);
+        }
+      });
+      const payment = order.payments.find((p) => p.id === paymentId)!;
+      return reply.code(201).send({ order, payment });
+    },
+  );
+
+  app.get(
+    '/orders/:id/receipt',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'The receipt: lines before tax, tax per rate, total and payments, in dollars',
+        security: bearer,
+        params: idParam,
+        response: { 200: receiptSchema, ...errors },
+      },
+    },
+    async (req): Promise<Receipt> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const [row] = await tx.select().from(orders).where(eq(orders.id, req.params.id));
+        if (!row) throw notFound('Order not found');
+        if (!canAccessLocation(req.user, { id: row.locationId, businessId: row.businessId }))
+          throw forbidden('That order is outside your access', 'OUT_OF_SCOPE');
+        const order = (await loadOrders(tx, [row]))[0]!;
+        const [place] = await tx
+          .select({ business: businesses, location: locations })
+          .from(locations)
+          .innerJoin(businesses, eq(businesses.id, locations.businessId))
+          .where(eq(locations.id, row.locationId));
+        if (!place) throw notFound('Location not found');
+        const live = order.lines.filter((l) => l.status !== 'void');
+        const taxes = new Map<number, number>();
+        for (const l of live) taxes.set(l.taxRatePpm, (taxes.get(l.taxRatePpm) ?? 0) + l.taxMinor);
+        const { business: biz, location: loc } = place;
+        return {
+          businessName: biz.name,
+          legalName: biz.legalName,
+          taxNumber: biz.taxNumber,
+          locationName: loc.name,
+          address: [loc.addressLine1, [loc.city, loc.postcode].filter(Boolean).join(' ')].filter(
+            (x): x is string => !!x,
+          ),
+          orderNumber: order.orderNumber,
+          tableName: order.tableName,
+          orderType: order.type,
+          serverName: order.openedByName,
+          openedAt: order.openedAt,
+          closedAt: order.closedAt,
+          timezone: loc.timezone,
+          lines: live.map((l) => ({
+            name: l.name,
+            quantity: l.quantity,
+            modifiers: l.modifiers.map((m) => m.name),
+            netMinor: l.netMinor,
+          })),
+          subtotalMinor: order.subtotalMinor,
+          taxes: [...taxes]
+            .sort(([a], [b]) => b - a)
+            .map(([ratePpm, taxMinor]) => ({ ratePpm, taxMinor })),
+          totalMinor: order.totalMinor,
+          payments: order.payments,
+          paidMinor: order.paidMinor,
+          balanceMinor: order.balanceMinor,
+        };
       }),
   );
 };

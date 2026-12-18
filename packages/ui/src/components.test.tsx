@@ -9,6 +9,8 @@ import {
   StatusPill,
   cn,
   initials,
+  pressAmountKey,
+  type AmountKey,
 } from './index';
 
 afterEach(cleanup);
@@ -113,5 +115,19 @@ describe('cn', () => {
   it('makes initials', () => {
     expect(initials('Priya Shah')).toBe('PS');
     expect(initials('marco')).toBe('M');
+  });
+});
+
+describe('pressAmountKey', () => {
+  it('builds dollar amounts with at most two decimals', () => {
+    const type = (keys: string) =>
+      [...keys].reduce((v, k) => pressAmountKey(v, (k === '<' ? 'back' : k) as AmountKey), '');
+    expect(type('50')).toBe('50');
+    expect(type('12.505')).toBe('12.50');
+    expect(type('.5')).toBe('0.5');
+    expect(type('007')).toBe('7');
+    expect(type('1..2')).toBe('1.2');
+    expect(type('12<')).toBe('1');
+    expect(type('123456789')).toBe('1234567');
   });
 });

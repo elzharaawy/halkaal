@@ -5,6 +5,7 @@ import { api, ApiError, deviceToken, session, tokenClaims } from './api';
 import { FloorScreen } from './floor';
 import { localDb } from './local-db';
 import { OrderScreen } from './order-screen';
+import { PaymentScreen, ReceiptScreen, SplitScreen, type BillTarget } from './payment';
 import { ShellContext, TopBar, type Staff } from './shell';
 import { useOnline } from './use-online';
 
@@ -144,7 +145,12 @@ function SignIn({
   );
 }
 
-type View = { name: 'floor' } | { name: 'order'; orderId: string };
+type View =
+  | { name: 'floor' }
+  | { name: 'order'; orderId: string }
+  | { name: 'split'; orderId: string }
+  | { name: 'pay'; orderId: string; target?: BillTarget; from: 'order' | 'split' }
+  | { name: 'receipt'; orderId: string };
 
 export function App() {
   const online = useOnline();
@@ -254,14 +260,43 @@ export function App() {
             me={me}
             onOpen={(orderId) => setView({ name: 'order', orderId })}
           />
-        ) : (
+        ) : view.name === 'order' ? (
           <OrderScreen
             key={view.orderId}
             orderId={view.orderId}
             device={device}
             me={me}
             onBack={() => setView({ name: 'floor' })}
+            onPay={() => setView({ name: 'pay', orderId: view.orderId, from: 'order' })}
+            onSplit={() => setView({ name: 'split', orderId: view.orderId })}
           />
+        ) : view.name === 'split' ? (
+          <SplitScreen
+            key={view.orderId}
+            orderId={view.orderId}
+            onBack={() => setView({ name: 'order', orderId: view.orderId })}
+            onPay={(target) =>
+              setView({ name: 'pay', orderId: view.orderId, target, from: 'split' })
+            }
+            onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
+          />
+        ) : view.name === 'pay' ? (
+          <PaymentScreen
+            key={`${view.orderId}:${view.target?.label ?? ''}`}
+            orderId={view.orderId}
+            target={view.target}
+            onBack={() =>
+              setView(
+                view.from === 'split'
+                  ? { name: 'split', orderId: view.orderId }
+                  : { name: 'order', orderId: view.orderId },
+              )
+            }
+            onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
+            onDone={() => setView({ name: 'floor' })}
+          />
+        ) : (
+          <ReceiptScreen orderId={view.orderId} onDone={() => setView({ name: 'floor' })} />
         )}
       </div>
     </ShellContext.Provider>

@@ -156,6 +156,23 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   sign-in, floor plan, order screen. It calls the API directly (Vite proxies `/api` to :4000, `VITE_API_PROXY`); the Relay
   joins in phase 2. Staff tokens last 15 min, then the PIN screen returns.
 
+## Payments (slice 5)
+
+- `payments` (tenant table, insert-only: `tably_app` has no UPDATE/DELETE and a trigger refuses them): `method` cash or
+  card, `amount_minor` (towards the bill), cash `tendered_minor` / `change_minor`, card `reference` = the card machine's
+  approval code only (letters/digits, max 12; **never card numbers**), `label` = the split part paid ("Seat 2",
+  "Guest 1", "1 of 3"). Card payments are taken on a separate card machine; the POS only records them.
+- `POST /orders/:id/payments` (`pos:use`): refuses unsent items, more than the balance, a part already paid. When the
+  balance reaches 0 the order becomes `paid` (table freed) and `saleEntry()` posts the sale in the same transaction
+  (cash 1000, card clearing 1010, revenue per line's account or 4000, tax 2100). Orders with payments cannot be cancelled,
+  and no change may take the total below what was paid (409 `BELOW_PAID`). `GET /orders/:id/receipt`: lines before tax,
+  tax per rate, total, payments.
+- Orders carry `payments`, `paidMinor`, `balanceMinor`. Split maths is `splitBill` / `splitBySeat` / `splitEvenly` in
+  `@tably/domain` (net and tax divided with `allocate`, parts add up to the cent; items without a seat are shared).
+- Terminal: Pay / Split bill on the order screen, `PaymentScreen` (cash with `AmountPad`, quick notes, change due; card),
+  `SplitScreen` (by seat, by item, equal), `ReceiptScreen` (print). Split arrangements live on the terminal only.
+- Not yet: tips (chart has 2200 Tips payable), refunds, mobile/house credit, shifts and cash-up, offline payments.
+
 ## Kitchen display (slice 4)
 
 - `apps/kds` is a paired device of kind `kds` (no staff sign-in); dev builds default to the seeded `dev-kds-token`.
@@ -192,5 +209,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Payments, posting sales/purchases/stock to the ledger,
+Tips, refunds, shifts and cash-up, posting purchases/stock to the ledger,
 actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.

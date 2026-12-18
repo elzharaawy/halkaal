@@ -1,4 +1,14 @@
-import type { Floor, Order, PairedDevice, PosMenu, StaffListItem, StaffToken } from '@tably/domain';
+import type {
+  Floor,
+  Order,
+  PairedDevice,
+  Payment,
+  PosMenu,
+  Receipt,
+  StaffListItem,
+  StaffToken,
+  TakePayment,
+} from '@tably/domain';
 
 /**
  * Phase 1 talks to the cloud API directly (relative URLs: Vite proxies /api in development).
@@ -127,6 +137,12 @@ export const api = {
     }),
   cancel: (id: string, version: number) =>
     request<Order>(`/orders/${id}/cancel`, { method: 'POST', body: { version } }),
+  pay: (id: string, body: TakePayment) =>
+    request<{ order: Order; payment: Payment }>(`/orders/${id}/payments`, {
+      method: 'POST',
+      body,
+    }),
+  receipt: (id: string) => request<Receipt>(`/orders/${id}/receipt`),
 };
 
 /** Claims of a staff access token (read only for UI decisions; the API enforces everything). */

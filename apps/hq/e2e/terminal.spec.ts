@@ -59,9 +59,9 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   await add.click();
   await expect(order.getByText('Large, Fresh chilli')).toBeVisible();
   // $9.00 + $23.00 = $32.00, plus 8.875% tax per line ($0.80 + $2.04)
-  await expect(order.getByText('$32.00')).toBeVisible();
-  await expect(order.getByText('$2.84')).toBeVisible();
-  await expect(order.getByText('$34.84')).toBeVisible();
+  await expect(order.getByText('$32.00', { exact: true })).toBeVisible();
+  await expect(order.getByText('$2.84', { exact: true })).toBeVisible();
+  await expect(order.getByText('$34.84', { exact: true })).toBeVisible();
   await expect(order.getByText('Tax 8.875%', { exact: true })).toBeVisible();
   await expect(order.getByText('VAT')).toHaveCount(0);
 
@@ -72,7 +72,7 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   await page.getByRole('button', { name: /^Tiramisu/ }).click();
   await expect(order.getByRole('region', { name: 'Mains' })).toContainText('Tiramisu');
   await expect(order.getByRole('region', { name: 'Mains' })).toContainText('Seat 2');
-  await expect(order.getByText('$45.73')).toBeVisible();
+  await expect(order.getByText('$45.73', { exact: true })).toBeVisible();
 
   // Send: kitchen items share one ticket; the drink goes to the bar.
   await page.getByRole('tab', { name: 'Drinks' }).click();

@@ -8,3 +8,4 @@ export * from './menu-schemas';
 export * from './pricing';
 export * from './order-schemas';
 export * from './courses';
+export * from './payments';

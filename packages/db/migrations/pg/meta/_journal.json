@@ -99,6 +99,27 @@
       "when": 1797625629402,
       "tag": "0013_course_names",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797626634240,
+      "tag": "0014_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797626640953,
+      "tag": "0015_payments_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797626951480,
+      "tag": "0016_payments_immutable",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,866 @@
+import {
+  changeDue,
+  formatRate,
+  parseMajor,
+  quickTenders,
+  splitBill,
+  splitEvenly,
+  toMajor,
+  type BillPart,
+  type Order,
+  type Payment,
+  type PaymentMethod,
+  type Receipt,
+} from '@tably/domain';
+import { AmountPad, Button, Card, cn, Input, SegmentedControl, StatusPill } from '@tably/ui';
+import {
+  Banknote,
+  Check,
+  ChevronLeft,
+  CreditCard,
+  Minus,
+  Plus,
+  Printer,
+  Split,
+  WifiOff,
+} from 'lucide-react';
+import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { api, ApiError } from './api';
+import { formatMoney } from './selection';
+import { ShellContext, TopBar } from './shell';
+
+/** What a payment screen is asked to take: the whole balance, or one part of a split bill. */
+export interface BillTarget {
+  label: string;
+  amountMinor: number;
+  netMinor: number;
+  taxMinor: number;
+}
+
+const timeOf = (iso: string) =>
+  new Date(iso).toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+
+export const orderTitle = (order: Pick<Order, 'tableName' | 'orderNumber'>) =>
+  order.tableName ? `Table ${order.tableName}` : `Takeaway #${order.orderNumber}`;
+
+const taxLabelOf = (order: Order) => {
+  const rates = [
+    ...new Set(
+      order.lines.filter((l) => l.status !== 'void' && l.taxMinor > 0).map((l) => l.taxRatePpm),
+    ),
+  ];
+  return rates.length === 1 ? `Tax ${formatRate(rates[0]!)}` : 'Tax';
+};
+
+const methodLabel = (p: Pick<Payment, 'method'>) => (p.method === 'cash' ? 'Cash' : 'Card');
+
+function useOrder(orderId: string) {
+  const [order, setOrder] = useState<Order | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.order(orderId).then(
+      (o) => live && setOrder(o),
+      (e: unknown) => live && setError(e instanceof ApiError ? e.message : 'Could not load'),
+    );
+    return () => {
+      live = false;
+    };
+  }, [orderId]);
+  return { order, setOrder, error };
+}
+
+/** The top bar with a back button and a title ("Table 12 · Seat 2"). */
+function Bar({ title, onBack }: { title: string; onBack: () => void }) {
+  return (
+    <div className="print:hidden">
+      <TopBar>
+        <button
+          type="button"
+          onClick={onBack}
+          className="flex h-6 items-center gap-0.5 rounded-md px-1 text-title-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          <ChevronLeft className="size-2.5" aria-hidden />
+          {title}
+        </button>
+      </TopBar>
+    </div>
+  );
+}
+
+function Loading({
+  title,
+  error,
+  onBack,
+}: {
+  title: string;
+  error: string | null;
+  onBack: () => void;
+}) {
+  return (
+    <>
+      <Bar title={title} onBack={onBack} />
+      <main className="m-auto text-body-lg">
+        {error ? (
+          <p role="alert" className="text-danger">
+            {error}
+          </p>
+        ) : (
+          <p className="text-muted-foreground">Loading…</p>
+        )}
+      </main>
+    </>
+  );
+}
+
+function MethodTile({
+  icon,
+  title,
+  detail,
+  selected,
+  onClick,
+}: {
+  icon: ReactNode;
+  title: string;
+  detail: string;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className={cn(
+        'flex flex-col items-start gap-1 rounded-xl border-2 bg-surface p-2.5 text-left transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+        selected ? 'border-primary bg-primary-soft' : 'border-border hover:bg-muted',
+      )}
+    >
+      <span className="text-primary">{icon}</span>
+      <span className="text-title font-semibold">{title}</span>
+      <span className="text-body-lg text-muted-foreground">{detail}</span>
+    </button>
+  );
+}
+
+// ─── take payment ────────────────────────────────────────────────────────────
+
+export function PaymentScreen({
+  orderId,
+  target,
+  onBack,
+  onReceipt,
+  onDone,
+}: {
+  orderId: string;
+  /** One part of a split bill; the whole balance when absent. */
+  target?: BillTarget;
+  onBack: () => void;
+  onReceipt: () => void;
+  onDone: () => void;
+}) {
+  const { online } = useContext(ShellContext);
+  const { order, setOrder, error: loadError } = useOrder(orderId);
+  const [method, setMethod] = useState<PaymentMethod>('cash');
+  const [typed, setTyped] = useState('');
+  const [reference, setReference] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [taken, setTaken] = useState<Payment | null>(null);
+
+  const title = order ? [orderTitle(order), target?.label].filter(Boolean).join(' · ') : 'Payment';
+  if (!order) return <Loading title={title} error={loadError} onBack={onBack} />;
+
+  const due = target ? Math.min(target.amountMinor, order.balanceMinor) : order.balanceMinor;
+  const tendered = parseMajor(typed) ?? 0;
+  const amount = method === 'cash' ? Math.min(tendered, due) : due;
+  const change = method === 'cash' ? changeDue(tendered, due) : 0;
+  const canPay = online && !busy && due > 0 && amount > 0;
+
+  const complete = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const label = target?.label ?? null;
+      const result = await api.pay(
+        order.id,
+        method === 'cash'
+          ? { method, version: order.version, amountMinor: amount, tenderedMinor: tendered, label }
+          : {
+              method,
+              version: order.version,
+              amountMinor: amount,
+              reference: reference.trim() || null,
+              label,
+            },
+      );
+      setOrder(result.order);
+      setTaken(result.payment);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') {
+        setOrder(await api.order(order.id).catch(() => order));
+        setError('This order changed on another device. Check the amount and try again.');
+      } else {
+        setError(e instanceof ApiError ? e.message : 'The payment did not go through');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (taken) {
+    const paidInFull = order.status === 'paid';
+    return (
+      <>
+        <Bar title={title} onBack={paidInFull ? onDone : onBack} />
+        <main className="m-auto flex w-full max-w-60 flex-col gap-2 p-3">
+          <Card className="flex flex-col items-center gap-1.5 p-4 text-center" role="status">
+            <span className="flex size-7 items-center justify-center rounded-full bg-success-soft text-success">
+              <Check className="size-3.5" aria-hidden />
+            </span>
+            <h1 className="text-title font-semibold">
+              {formatMoney(taken.amountMinor)} paid by {methodLabel(taken).toLowerCase()}
+            </h1>
+            {taken.method === 'cash' ? (
+              <div className="mt-1 flex w-full items-center justify-between rounded-lg bg-success-soft px-2.5 py-2">
+                <span className="text-title-sm font-semibold text-success">Change due</span>
+                <span className="text-amount-lg font-bold tabular-nums text-success">
+                  {formatMoney(taken.changeMinor)}
+                </span>
+              </div>
+            ) : null}
+            <p className="text-body-lg text-muted-foreground">
+              {paidInFull
+                ? `${orderTitle(order)} is paid in full.`
+                : `${formatMoney(order.balanceMinor)} left to pay on ${orderTitle(order)}.`}
+            </p>
+          </Card>
+          {paidInFull ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button variant="outline" size="lg" onClick={onReceipt}>
+                <Printer aria-hidden /> Receipt
+              </Button>
+              <Button size="lg" onClick={onDone}>
+                Done
+              </Button>
+            </div>
+          ) : (
+            <Button size="lg" onClick={onBack}>
+              Continue
+            </Button>
+          )}
+        </main>
+      </>
+    );
+  }
+
+  const quick = quickTenders(due);
+  return (
+    <>
+      <Bar title={title} onBack={onBack} />
+      <main className="flex min-h-0 flex-1 gap-2 overflow-auto p-2.5">
+        <section className="flex min-w-0 flex-1 flex-col gap-2" aria-label="Payment method">
+          <Card className="flex items-end justify-between gap-2 p-3">
+            <div>
+              <div className="text-body-lg text-muted-foreground">Amount due</div>
+              <div className="text-amount-lg font-bold tabular-nums" aria-label="Amount due">
+                {formatMoney(due)}
+              </div>
+            </div>
+            <dl className="grid grid-cols-[auto_auto] gap-x-1 text-right text-body-lg tabular-nums text-muted-foreground">
+              <dt>Subtotal</dt>
+              <dd>{formatMoney(target?.netMinor ?? order.subtotalMinor)}</dd>
+              <dt>{taxLabelOf(order)}</dt>
+              <dd>{formatMoney(target?.taxMinor ?? order.taxMinor)}</dd>
+              {order.paidMinor > 0 && !target ? (
+                <>
+                  <dt>Paid so far</dt>
+                  <dd>{formatMoney(order.paidMinor)}</dd>
+                </>
+              ) : null}
+            </dl>
+          </Card>
+          <div className="grid grid-cols-2 gap-1.5">
+            <MethodTile
+              icon={<Banknote className="size-3" aria-hidden />}
+              title="Cash"
+              detail="Notes and coins, with change"
+              selected={method === 'cash'}
+              onClick={() => setMethod('cash')}
+            />
+            <MethodTile
+              icon={<CreditCard className="size-3" aria-hidden />}
+              title="Card"
+              detail="On the card machine"
+              selected={method === 'card'}
+              onClick={() => setMethod('card')}
+            />
+          </div>
+          {!online ? (
+            <p className="flex items-center gap-1 rounded-lg bg-warning-soft px-2 py-1.5 text-body-lg text-warning">
+              <WifiOff className="size-2.5 shrink-0" aria-hidden />
+              Offline: payments need the connection until the venue Relay is set up.
+            </p>
+          ) : null}
+          {error ? (
+            <p
+              role="alert"
+              className="rounded-lg bg-danger-soft px-2 py-1.5 text-body-lg text-danger"
+            >
+              {error}
+            </p>
+          ) : null}
+        </section>
+
+        <Card
+          className="flex w-58 shrink-0 flex-col gap-1.5 p-2.5"
+          aria-label={method === 'cash' ? 'Cash' : 'Card'}
+        >
+          {method === 'cash' ? (
+            <>
+              <div className="rounded-lg bg-background px-2 py-1.5 text-right">
+                <div className="text-body-lg text-muted-foreground">Cash tendered</div>
+                <div className="text-amount-lg font-bold tabular-nums" aria-label="Cash tendered">
+                  {formatMoney(tendered)}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <Button variant="outline" size="lg" onClick={() => setTyped(toMajor(due))}>
+                  Exact
+                </Button>
+                {quick.map((q) => (
+                  <Button key={q} variant="outline" size="lg" onClick={() => setTyped(toMajor(q))}>
+                    {formatMoney(q).replace(/\.00$/, '')}
+                  </Button>
+                ))}
+              </div>
+              <AmountPad value={typed} onChange={setTyped} label="Cash tendered keypad" />
+              <div
+                className={cn(
+                  'flex items-center justify-between rounded-lg px-2 py-1.5',
+                  tendered >= due
+                    ? 'bg-success-soft text-success'
+                    : 'bg-muted text-muted-foreground',
+                )}
+              >
+                <span className="text-title-sm font-semibold">
+                  {tendered >= due || tendered === 0 ? 'Change due' : 'Still to pay'}
+                </span>
+                <span className="text-display font-bold tabular-nums" aria-label="Change due">
+                  {formatMoney(tendered >= due || tendered === 0 ? change : due - tendered)}
+                </span>
+              </div>
+              <Button size="lg" disabled={!canPay} onClick={() => void complete()}>
+                {tendered > 0 && tendered < due
+                  ? `Take ${formatMoney(tendered)} cash`
+                  : 'Complete payment'}
+              </Button>
+            </>
+          ) : (
+            <>
+              <div className="rounded-lg bg-background p-2">
+                <div className="text-body-lg text-muted-foreground">Charge on the card machine</div>
+                <div className="text-amount-lg font-bold tabular-nums">{formatMoney(due)}</div>
+              </div>
+              <ol className="grid list-decimal gap-0.5 pl-2.5 text-body-lg text-muted-foreground">
+                <li>Key {formatMoney(due)} into the card machine.</li>
+                <li>Let the guest tap, insert or swipe.</li>
+                <li>When the machine says approved, confirm here.</li>
+              </ol>
+              <label className="grid gap-0.5 text-body-sm text-muted-foreground" htmlFor="approval">
+                Approval code (optional)
+                <Input
+                  id="approval"
+                  value={reference}
+                  maxLength={12}
+                  autoComplete="off"
+                  onChange={(e) => setReference(e.target.value.replace(/[^A-Za-z0-9]/g, ''))}
+                />
+              </label>
+              <p className="text-body-sm text-muted-foreground">
+                Card numbers are never typed or kept here.
+              </p>
+              <Button
+                size="lg"
+                className="mt-auto"
+                disabled={!canPay}
+                onClick={() => void complete()}
+              >
+                <Check aria-hidden /> Card approved
+              </Button>
+            </>
+          )}
+        </Card>
+      </main>
+    </>
+  );
+}
+
+// ─── split the bill ──────────────────────────────────────────────────────────
+
+type SplitMode = 'seat' | 'item' | 'even';
+
+interface SplitState {
+  mode: SplitMode;
+  /** Items moved by hand, per mode: line id -> part key (null = shared). */
+  moves: Record<SplitMode, Record<string, string | null>>;
+  extraSeats: number;
+  guests: number;
+  ways: number | null;
+}
+
+/**
+ * How each order's bill is being split, kept on this terminal while it runs, so going to the payment
+ * screen and back (or to the order) keeps the seats as arranged. Paid parts are on the server.
+ */
+const splitMemory = new Map<string, SplitState>();
+const freshSplit = (): SplitState => ({
+  mode: 'seat',
+  moves: { seat: {}, item: {}, even: {} },
+  extraSeats: 0,
+  guests: 2,
+  ways: null,
+});
+
+const sharedLabel = (n: number) => (n === 2 ? '½' : `1/${n}`);
+
+export function SplitScreen({
+  orderId,
+  onBack,
+  onPay,
+  onReceipt,
+}: {
+  orderId: string;
+  onBack: () => void;
+  onPay: (target: BillTarget) => void;
+  onReceipt: () => void;
+}) {
+  const { order, error } = useOrder(orderId);
+  const [split, setSplit] = useState<SplitState>(() => splitMemory.get(orderId) ?? freshSplit());
+  const { mode, moves, extraSeats, guests, ways } = split;
+  const update = (change: Partial<SplitState>) =>
+    setSplit((st) => {
+      const next = { ...st, ...change };
+      splitMemory.set(orderId, next);
+      return next;
+    });
+  const [selected, setSelected] = useState<string | null>(null);
+
+  const paidBy = useMemo(
+    () => new Map((order?.payments ?? []).flatMap((p) => (p.label ? [[p.label, p]] : []))),
+    [order],
+  );
+
+  const parts: BillPart[] = useMemo(() => {
+    if (!order) return [];
+    const live = order.lines.filter((l) => l.status !== 'void');
+    const moved = moves[mode];
+    if (mode === 'item') {
+      const list = Array.from({ length: guests }, (_, i) => ({
+        key: `guest:${i + 1}`,
+        label: `Guest ${i + 1}`,
+      }));
+      return splitBill(live, list, (l) => moved[l.id] ?? null);
+    }
+    const seats = Math.max(1, order.covers, ...live.map((l) => l.seat ?? 0)) + extraSeats;
+    const list = Array.from({ length: seats }, (_, i) => ({
+      key: `seat:${i + 1}`,
+      label: `Seat ${i + 1}`,
+    }));
+    return splitBill(live, list, (l) =>
+      l.id in moved ? (moved[l.id] ?? null) : l.seat ? `seat:${l.seat}` : null,
+    );
+  }, [order, mode, moves, guests, extraSeats]);
+
+  if (!order) return <Loading title="Split bill" error={error} onBack={onBack} />;
+
+  // Equal split: once a part is paid, the number of ways is fixed.
+  const paidWays = order.payments
+    .map((p) => /^\d+ of (\d+)$/.exec(p.label ?? '')?.[1])
+    .find(Boolean);
+  const n = paidWays ? Number(paidWays) : (ways ?? Math.max(2, order.covers));
+  // Divide what is not covered by payments made another way (e.g. a seat already paid).
+  const evenLabel = /^\d+ of \d+$/;
+  const paidOtherwise = order.payments
+    .filter((p) => !evenLabel.test(p.label ?? ''))
+    .reduce((sum, p) => sum + p.amountMinor, 0);
+  const evenBase = order.totalMinor - paidOtherwise;
+  const even = evenBase > 0 ? splitEvenly(evenBase, n) : [];
+
+  const lockedLines = new Set(
+    parts.filter((p) => paidBy.has(p.label)).flatMap((p) => p.items.map((i) => i.lineId)),
+  );
+  const moveTo = (key: string | null) => {
+    if (!selected) return;
+    update({ moves: { ...moves, [mode]: { ...moves[mode], [selected]: key } } });
+    setSelected(null);
+  };
+
+  const payPart = (p: BillPart) =>
+    onPay({
+      label: p.label,
+      amountMinor: Math.min(p.totalMinor, order.balanceMinor),
+      netMinor: p.netMinor,
+      taxMinor: p.taxMinor,
+    });
+
+  return (
+    <>
+      <Bar title={orderTitle(order)} onBack={onBack} />
+      <main className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-display font-semibold">
+            Split bill · {formatMoney(order.totalMinor)}
+          </h1>
+          <div className="flex items-center gap-2">
+            {order.paidMinor > 0 ? (
+              <span className="text-body-lg text-muted-foreground">
+                Left to pay{' '}
+                <strong className="text-foreground">{formatMoney(order.balanceMinor)}</strong>
+              </span>
+            ) : null}
+            <SegmentedControl
+              label="Split"
+              size="lg"
+              value={mode}
+              onChange={(v) => {
+                update({ mode: v });
+                setSelected(null);
+              }}
+              options={[
+                { value: 'seat', label: 'By seat' },
+                { value: 'item', label: 'By item' },
+                { value: 'even', label: 'Equal split' },
+              ]}
+            />
+          </div>
+        </div>
+
+        {order.balanceMinor === 0 ? (
+          <div className="flex items-center justify-between rounded-lg bg-success-soft px-2 py-1.5 text-success">
+            <span className="text-title-sm font-semibold">The bill is paid in full.</span>
+            <Button variant="outline" onClick={onReceipt}>
+              <Printer aria-hidden /> Receipt
+            </Button>
+          </div>
+        ) : mode !== 'even' ? (
+          <div className="flex items-center gap-1.5 rounded-lg bg-info-soft px-2 py-1.5 text-body-lg">
+            <Split className="size-2.5 shrink-0 text-info" aria-hidden />
+            <span className="flex-1">
+              {selected
+                ? 'Now tap the seat that pays for it, or share it.'
+                : 'Tap an item, then a seat, to move it. Items without a seat are shared evenly.'}
+            </span>
+            {selected ? (
+              <Button variant="outline" onClick={() => moveTo(null)}>
+                Share it
+              </Button>
+            ) : null}
+            <Button
+              variant="outline"
+              onClick={() =>
+                mode === 'item'
+                  ? update({ guests: guests + 1 })
+                  : update({ extraSeats: extraSeats + 1 })
+              }
+            >
+              <Plus aria-hidden /> {mode === 'item' ? 'Add guest' : 'Add seat'}
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 rounded-lg bg-info-soft px-2 py-1.5 text-body-lg">
+            <Split className="size-2.5 shrink-0 text-info" aria-hidden />
+            <span className="flex-1">
+              {paidOtherwise > 0
+                ? `The ${formatMoney(evenBase)} not paid another way, shared equally.`
+                : 'Everyone pays the same; the cents left over go to the first parts.'}
+            </span>
+            <div className="flex items-center gap-1" role="group" aria-label="Ways">
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Fewer ways"
+                disabled={!!paidWays || n <= 2}
+                onClick={() => update({ ways: n - 1 })}
+              >
+                <Minus aria-hidden />
+              </Button>
+              <span className="w-8 text-center text-title-sm font-semibold tabular-nums">
+                {n} ways
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="More ways"
+                disabled={!!paidWays || n >= 20}
+                onClick={() => update({ ways: n + 1 })}
+              >
+                <Plus aria-hidden />
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid auto-cols-[minmax(240px,1fr)] grid-flow-col gap-2 overflow-x-auto pb-1">
+          {mode === 'even'
+            ? even.map((p) => (
+                <PartColumn
+                  key={p.key}
+                  label={p.label}
+                  totalMinor={p.totalMinor}
+                  paid={paidBy.get(p.label)}
+                  onPay={() =>
+                    onPay({
+                      label: p.label,
+                      amountMinor: Math.min(p.totalMinor, order.balanceMinor),
+                      netMinor: Math.round((order.subtotalMinor * p.totalMinor) / order.totalMinor),
+                      taxMinor:
+                        p.totalMinor -
+                        Math.round((order.subtotalMinor * p.totalMinor) / order.totalMinor),
+                    })
+                  }
+                  canPay={order.balanceMinor > 0}
+                />
+              ))
+            : parts.map((p) => {
+                const paid = paidBy.get(p.label);
+                const target = !!selected && !paid;
+                return (
+                  <PartColumn
+                    key={p.key}
+                    label={p.label}
+                    totalMinor={p.totalMinor}
+                    paid={paid}
+                    canPay={order.balanceMinor > 0 && p.totalMinor > 0}
+                    onPay={() => payPart(p)}
+                    dropTarget={target}
+                    onDrop={() => moveTo(p.key)}
+                  >
+                    {p.items.map((i) => {
+                      const locked = lockedLines.has(i.lineId);
+                      return (
+                        <button
+                          key={i.lineId}
+                          type="button"
+                          disabled={locked || !!paid}
+                          aria-pressed={selected === i.lineId}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelected((s) => (s === i.lineId ? null : i.lineId));
+                          }}
+                          className={cn(
+                            'flex h-6 items-center justify-between gap-1 rounded-lg border bg-background px-1.5 text-left text-body-lg',
+                            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                            selected === i.lineId && 'border-primary bg-primary-soft',
+                          )}
+                        >
+                          <span className="truncate">
+                            {i.quantity > 1 ? `${i.quantity}× ` : ''}
+                            {i.name}
+                            {i.sharedBy > 1 ? ` (${sharedLabel(i.sharedBy)})` : ''}
+                          </span>
+                          <span className="tabular-nums">{formatMoney(i.netMinor)}</span>
+                        </button>
+                      );
+                    })}
+                    {p.items.length > 0 ? (
+                      <div className="flex h-6 items-center justify-between rounded-lg border bg-background px-1.5 text-body-lg">
+                        <span>Tax</span>
+                        <span className="tabular-nums">{formatMoney(p.taxMinor)}</span>
+                      </div>
+                    ) : null}
+                  </PartColumn>
+                );
+              })}
+        </div>
+      </main>
+    </>
+  );
+}
+
+function PartColumn({
+  label,
+  totalMinor,
+  paid,
+  canPay,
+  onPay,
+  dropTarget = false,
+  onDrop,
+  children,
+}: {
+  label: string;
+  totalMinor: number;
+  paid?: Payment;
+  canPay: boolean;
+  onPay: () => void;
+  dropTarget?: boolean;
+  onDrop?: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <section
+      aria-label={label}
+      className={cn(
+        'flex flex-col gap-1 rounded-xl border bg-surface p-2',
+        children !== undefined && 'min-h-60',
+        dropTarget && 'border-2 border-dashed border-primary',
+      )}
+    >
+      <header className="flex items-center justify-between">
+        <h2 className="text-title font-semibold">{label}</h2>
+        {paid ? (
+          <StatusPill tone="success">Paid</StatusPill>
+        ) : (
+          <span className="text-title-sm font-semibold tabular-nums">
+            {formatMoney(totalMinor)}
+          </span>
+        )}
+      </header>
+      {children}
+      {dropTarget ? (
+        <button
+          type="button"
+          onClick={onDrop}
+          className="flex min-h-10 flex-1 items-center justify-center rounded-lg bg-primary-soft text-body-lg text-primary"
+        >
+          Move here
+        </button>
+      ) : (
+        <div className="flex-1" />
+      )}
+      {paid ? (
+        <div className="flex h-7 items-center justify-center gap-1 rounded-lg bg-success-soft text-title-sm font-semibold text-success">
+          <Check className="size-2.5" aria-hidden /> {methodLabel(paid)} · {timeOf(paid.createdAt)}
+        </div>
+      ) : (
+        <Button size="lg" disabled={!canPay} onClick={onPay}>
+          Pay {label.replace(/^(Seat|Guest)/, (m) => m.toLowerCase())}
+        </Button>
+      )}
+    </section>
+  );
+}
+
+// ─── receipt ─────────────────────────────────────────────────────────────────
+
+export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: () => void }) {
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.receipt(orderId).then(
+      (r) => live && setReceipt(r),
+      (e: unknown) => live && setError(e instanceof ApiError ? e.message : 'Could not load'),
+    );
+    return () => {
+      live = false;
+    };
+  }, [orderId]);
+  if (!receipt) return <Loading title="Receipt" error={error} onBack={onDone} />;
+
+  const when = new Date(receipt.closedAt ?? receipt.openedAt).toLocaleString('en-US', {
+    timeZone: receipt.timezone,
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    hourCycle: 'h23',
+  });
+  const row = (left: ReactNode, right: ReactNode, className?: string) => (
+    <div className={cn('flex justify-between gap-2 tabular-nums', className)}>
+      <span>{left}</span>
+      <span>{right}</span>
+    </div>
+  );
+
+  return (
+    <>
+      <Bar title="Receipt" onBack={onDone} />
+      <main className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-auto p-3 print:p-0">
+        <article
+          aria-label="Receipt"
+          className="flex w-full max-w-50 flex-col gap-1.5 rounded-lg border bg-surface p-3 text-body-lg print:max-w-none print:border-0 print:p-0"
+        >
+          <header className="text-center">
+            <h1 className="text-title font-bold">{receipt.businessName}</h1>
+            {receipt.legalName && receipt.legalName !== receipt.businessName ? (
+              <div className="text-body text-muted-foreground">{receipt.legalName}</div>
+            ) : null}
+            <div className="text-body text-muted-foreground">{receipt.locationName}</div>
+            {receipt.address.map((a) => (
+              <div key={a} className="text-body text-muted-foreground">
+                {a}
+              </div>
+            ))}
+            {receipt.taxNumber ? (
+              <div className="text-body text-muted-foreground">Tax ID {receipt.taxNumber}</div>
+            ) : null}
+          </header>
+          <div className="border-t border-dashed pt-1 text-body text-muted-foreground">
+            <div>
+              Order #{receipt.orderNumber}
+              {receipt.tableName ? ` · Table ${receipt.tableName}` : ' · Takeaway'}
+            </div>
+            <div>{when}</div>
+            {receipt.serverName ? <div>Served by {receipt.serverName}</div> : null}
+          </div>
+          <div className="grid gap-0.5 border-t border-dashed pt-1">
+            {receipt.lines.map((l, i) => (
+              <div key={i}>
+                {row(`${l.quantity} × ${l.name}`, formatMoney(l.netMinor))}
+                {l.modifiers.length ? (
+                  <div className="pl-2 text-body text-muted-foreground">
+                    {l.modifiers.join(', ')}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          <div className="grid gap-0.5 border-t border-dashed pt-1">
+            {row('Subtotal', formatMoney(receipt.subtotalMinor))}
+            {receipt.taxes.map((t) => (
+              <div key={t.ratePpm}>
+                {row(`Tax ${formatRate(t.ratePpm)}`, formatMoney(t.taxMinor))}
+              </div>
+            ))}
+            {row('Total', formatMoney(receipt.totalMinor), 'text-title font-bold')}
+          </div>
+          <div className="grid gap-0.5 border-t border-dashed pt-1">
+            {receipt.payments.map((p) => (
+              <div key={p.id}>
+                {row(
+                  [methodLabel(p), p.label, p.reference ? `approval ${p.reference}` : null]
+                    .filter(Boolean)
+                    .join(' · '),
+                  formatMoney(
+                    p.method === 'cash' ? (p.tenderedMinor ?? p.amountMinor) : p.amountMinor,
+                  ),
+                )}
+                {p.method === 'cash' && p.changeMinor > 0
+                  ? row('Change', formatMoney(p.changeMinor), 'text-muted-foreground')
+                  : null}
+              </div>
+            ))}
+            {receipt.balanceMinor > 0
+              ? row('Balance due', formatMoney(receipt.balanceMinor), 'font-semibold')
+              : row('Paid in full', formatMoney(receipt.paidMinor), 'font-semibold')}
+          </div>
+          <footer className="border-t border-dashed pt-1 text-center text-body text-muted-foreground">
+            Prices are before tax; sales tax is added on top. Thank you!
+          </footer>
+        </article>
+        <div className="grid w-full max-w-50 grid-cols-2 gap-1.5 print:hidden">
+          <Button variant="outline" size="lg" onClick={() => window.print()}>
+            <Printer aria-hidden /> Print
+          </Button>
+          <Button size="lg" onClick={onDone}>
+            Done
+          </Button>
+        </div>
+      </main>
+    </>
+  );
+}

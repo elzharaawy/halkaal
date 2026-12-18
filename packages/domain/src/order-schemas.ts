@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { paymentSchema } from './payments';
 import { uuidSchema } from './schemas';
 
 export const ORDER_TYPES = ['dine_in', 'takeaway'] as const;
@@ -108,6 +109,10 @@ export const orderSchema = z.object({
   taxMinor: minorSchema,
   totalMinor: minorSchema,
   pendingCount: z.number().int(),
+  payments: z.array(paymentSchema),
+  /** Taken so far, and what is still to pay (total - paid). */
+  paidMinor: minorSchema,
+  balanceMinor: minorSchema,
 });
 export type Order = z.infer<typeof orderSchema>;
 

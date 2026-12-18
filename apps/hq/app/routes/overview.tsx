@@ -63,13 +63,15 @@ export default function Overview({ loaderData }: Route.ComponentProps) {
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-1">
-          {['Sign-in', 'Locations', 'Staff', 'Devices', 'Menu', 'Terminal'].map((s) => (
-            <StatusPill key={s} tone="success">
-              {s}
-            </StatusPill>
-          ))}
-          <StatusPill tone="primary">Kitchen display</StatusPill>
-          <StatusPill>Payments: next</StatusPill>
+          {['Sign-in', 'Locations', 'Staff', 'Devices', 'Menu', 'Terminal', 'Kitchen display'].map(
+            (s) => (
+              <StatusPill key={s} tone="success">
+                {s}
+              </StatusPill>
+            ),
+          )}
+          <StatusPill tone="primary">Payments</StatusPill>
+          <StatusPill>Shifts: next</StatusPill>
         </CardContent>
       </Card>
     </>

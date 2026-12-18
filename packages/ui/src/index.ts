@@ -14,3 +14,4 @@ export * from './components/avatar';
 export * from './components/connection-status';
 export * from './components/tabs';
 export * from './components/stat-tile';
+export * from './components/amount-pad';
