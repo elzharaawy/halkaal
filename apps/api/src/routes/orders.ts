@@ -36,6 +36,7 @@ import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postRefund, postSale } from '../ledger/postings';
+import { assertNotRelayOwned } from '../relay/owned';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import {
@@ -234,6 +235,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
   ): Promise<Order> {
     return withTenant(db, req.user.org, async (tx) => {
       const order = await lockOrder(tx, req, orderId);
+      await assertNotRelayOwned(tx, order.locationId);
       checkChange(order, version);
       await change(tx, order);
       const [updated] = await tx
@@ -460,6 +462,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       try {
         const order = await withTenant(db, req.user.org, async (tx) => {
           const loc = await requireLocation(tx, req, b.locationId);
+          await assertNotRelayOwned(tx, loc.id);
           if (b.tableId) {
             const [table] = await tx
               .select()
@@ -970,6 +973,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       let refundId = '';
       const order = await withTenant(db, req.user.org, async (tx) => {
         const row = await lockOrder(tx, req, req.params.id);
+        await assertNotRelayOwned(tx, row.locationId);
         const current = (await loadOrders(tx, [row]))[0]!;
         const prior = new Map<string, { netMinor: number; taxMinor: number }>();
         if (current.refundedMinor > 0) {

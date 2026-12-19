@@ -286,6 +286,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   its reason and still counts as done, so the stream moves on. The ack carries `held`; HQ lists them at
   `/devices/sync` (`GET /sync-quarantine`, `POST /sync-quarantine/:id/replay`, `devices:manage`): replay retries the
   aggregate's open events in order until one fails again. Rows are never deleted.
+  **One writer**: while a location has an active Relay, the cloud refuses live-data writes for it with 409
+  `RELAY_OWNED` (`assertNotRelayOwned`, `relay/owned.ts`: orders, lines, send, cancel, void, payments, refunds, shifts,
+  cash, count, close, KDS bump/recall/86). Reads and HQ data (menu, tables, staff) stay in the cloud. Event apply is not
+  a route, so it is not affected. A new live-data write route must call it.
   All Relay SQLite access goes through `Store` (one connection): pass `store.alone` to anything that reads or writes.
 
 ## Gotchas

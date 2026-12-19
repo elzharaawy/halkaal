@@ -29,6 +29,7 @@ import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postOverShort } from '../ledger/postings';
+import { assertNotRelayOwned } from '../relay/owned';
 import { drawerCounted, loadOrders } from './orders';
 
 const {
@@ -353,6 +354,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       try {
         const shift = await withTenant(db, req.user.org, async (tx) => {
           const loc = await requireLocation(tx, req, req.params.locationId);
+          await assertNotRelayOwned(tx, loc.id);
           const [row] = await tx
             .insert(shifts)
             .values({
@@ -396,6 +398,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
         b.kind === 'out' ? await authorise(req, 'shifts:manage', b.approval) : null;
       return withTenant(db, req.user.org, async (tx) => {
         const row = await getShift(tx, req, req.params.id, true);
+        await assertNotRelayOwned(tx, row.locationId);
         if (row.status !== 'open') throw conflict('This shift is closed', 'SHIFT_CLOSED');
         if (row.countedAt) throw drawerCounted();
         const now = await drawerCash(tx, row);
@@ -455,6 +458,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       const approvedBy = recount ? await authorise(req, 'shifts:manage', req.body.approval) : null;
       return withTenant(db, req.user.org, async (tx) => {
         const row = await getShift(tx, req, req.params.id, true);
+        await assertNotRelayOwned(tx, row.locationId);
         if (row.status !== 'open') throw conflict('This shift is closed', 'SHIFT_CLOSED');
         if (row.countedAt && !recount)
           throw conflict('Someone else just counted this drawer', 'COUNT_CHANGED');
@@ -505,6 +509,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
         : null;
       return withTenant(db, req.user.org, async (tx) => {
         const row = counted(await getShift(tx, req, req.params.id, true));
+        await assertNotRelayOwned(tx, row.locationId);
         // No cash moves after the count, so the drawer must still hold what was expected then.
         if ((await drawerCash(tx, row)).expectedMinor !== row.expectedMinor)
           throw conflict('The drawer changed after the count. Count again.', 'COUNT_CHANGED');

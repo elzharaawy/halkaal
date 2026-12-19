@@ -693,6 +693,78 @@ describe('relay up-sync', () => {
     expect(staff!.pinLockedUntil).not.toBeNull();
   });
 
+  it('refuses live-data changes sent straight to the cloud while the location has a Relay', async () => {
+    // Before the Relay: a terminal on the cloud opens an order and the drawer.
+    const pin = await ok<{ accessToken: string }>(
+      ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      }),
+    );
+    const terminal = (method: 'GET' | 'POST', url: string, payload?: unknown) =>
+      ctx.app.inject({
+        method,
+        url: `/api/v1${url}`,
+        headers: bearer(pin.accessToken),
+        payload: payload as never,
+      });
+    const order = await ok<{ id: string; version: number }>(
+      terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    const shift = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    await pairedRelay(net);
+    const refused = async (res: ReturnType<typeof terminal>) => {
+      const r = await res;
+      expect(r.statusCode, r.body).toBe(409);
+      expect(r.json().error).toMatchObject({
+        code: 'RELAY_OWNED',
+        message: expect.stringContaining('Back office PC'),
+      });
+    };
+    await refused(terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }));
+    await refused(terminal('POST', `/orders/${order.id}/lines`, { menuItemId: burger, course: 1 }));
+    await refused(terminal('POST', `/orders/${order.id}/cancel`, { version: order.version }));
+    await refused(
+      terminal('POST', `/orders/${order.id}/payments`, {
+        version: order.version,
+        method: 'card',
+        amountMinor: 100,
+        tipMinor: 0,
+      }),
+    );
+    await refused(cloud('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 5_000 }));
+    await refused(
+      cloud('POST', `/shifts/${shift.id}/cash`, { kind: 'in', amountMinor: 500, reason: 'Change' }),
+    );
+    await refused(cloud('POST', `/shifts/${shift.id}/count`, { count: { '10000': 1 } }));
+
+    // Reads keep working, and HQ data (tables, menu) is still edited in the cloud.
+    await ok(terminal('GET', `/orders/${order.id}`));
+    await ok(cloud('GET', `/locations/${loc}/shift`));
+    await ok(cloud('POST', `/locations/${loc}/tables`, { name: 'Patio 1', seats: 2 }), 201);
+
+    // Revoked in HQ: the location is the cloud's again.
+    const relays = await ok<{ devices: { id: string; kind: string; revokedAt: string | null }[] }>(
+      cloud('GET', '/devices'),
+    );
+    const relay = relays.devices.find((d) => d.kind === 'relay' && !d.revokedAt)!;
+    const revoke = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/devices/${relay.id}`,
+      headers: bearer(owner),
+    });
+    expect(revoke.statusCode, revoke.body).toBe(204);
+    await ok(terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }), 201);
+  });
+
   it('refuses a batch that skips events (a gap), naming where to resume', async () => {
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
     const r = await pairedRelay(net);

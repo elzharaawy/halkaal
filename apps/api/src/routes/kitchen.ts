@@ -13,6 +13,7 @@ import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { assertNotRelayOwned } from '../relay/owned';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER, type DeviceContext } from '../plugins/auth';
@@ -226,6 +227,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     async (req) => {
       const d = req.device!;
       return withTenant(db, d.orgId, async (tx) => {
+        await assertNotRelayOwned(tx, d.locationId);
         const ticket = await lockTicket(tx, d, req.params.id);
         const [updated] =
           ticket.status === 'done'
@@ -254,6 +256,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     async (req) => {
       const d = req.device!;
       return withTenant(db, d.orgId, async (tx) => {
+        await assertNotRelayOwned(tx, d.locationId);
         const [last] = await tx
           .select({ ticket: kitchenTickets })
           .from(kitchenTickets)
@@ -350,6 +353,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     async (req) => {
       const d = req.device!;
       return withTenant(db, d.orgId, async (tx) => {
+        await assertNotRelayOwned(tx, d.locationId);
         const [item] = await tx
           .select({ id: menuItems.id })
           .from(menuItems)
