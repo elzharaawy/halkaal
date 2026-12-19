@@ -209,6 +209,8 @@ export const devices = pgTable(
     name: text('name').notNull(),
     kind: text('kind').notNull().default('terminal'),
     tokenHash: text('token_hash').notNull().unique(),
+    /** Relays only: ed25519 public key (SPKI DER, base64) that checks their request signatures. */
+    publicKey: text('public_key'),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -247,6 +249,28 @@ export const devicePairingCodes = pgTable(
     }),
   ],
 );
+
+/**
+ * A Relay asking to be paired (design hq-relay-pairing). Global (no RLS): the Relay has no tenant until an
+ * admin claims its code in HQ. The credential is made when the Relay collects it and only its hash is kept
+ * (on the device row), so nothing secret is stored here.
+ */
+export const relayPairingRequests = pgTable('relay_pairing_requests', {
+  id: id(),
+  codeHash: text('code_hash').notNull().unique(),
+  pollSecretHash: text('poll_secret_hash').notNull(),
+  publicKey: text('public_key').notNull(),
+  relayVersion: text('relay_version').notNull(),
+  network: jsonb('network').$type<{ lanAddresses: string[]; latencyMs: number | null }>().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  /** Set when an admin enters the code: the device row it became, and its organisation. */
+  claimedAt: timestamp('claimed_at', { withTimezone: true }),
+  claimedDeviceId: uuid('claimed_device_id'),
+  claimedOrgId: uuid('claimed_org_id'),
+  /** Set when the Relay has collected its credential: the request cannot be used again. */
+  collectedAt: timestamp('collected_at', { withTimezone: true }),
+  createdAt: createdAt(),
+});
 
 /** Refresh-token sessions for HQ users. Identity table (no RLS); org_id records the active org. */
 export const sessions = pgTable(

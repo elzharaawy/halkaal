@@ -20,9 +20,9 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { Monitor, Plus, Tablet } from 'lucide-react';
+import { Monitor, Plus, Server, Tablet } from 'lucide-react';
 import { useState } from 'react';
-import { useFetcher } from 'react-router';
+import { Link, useFetcher } from 'react-router';
 import {
   Field,
   FormError,
@@ -223,6 +223,7 @@ const ONLINE_MS = 2 * 60_000;
 const KIND = {
   terminal: { label: 'Terminal', detail: 'POS', Icon: Tablet },
   kds: { label: 'Kitchen', detail: 'Kitchen display', Icon: Monitor },
+  relay: { label: 'Relay', detail: 'Venue service (offline mode)', Icon: Server },
 } as const;
 
 function ago(iso: string, now: number) {
@@ -261,6 +262,7 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
     { value: 'all', label: 'All', n: live.length },
     { value: 'terminal', label: 'Terminals', n: count('terminal') },
     { value: 'kds', label: 'Kitchen', n: count('kds') },
+    { value: 'relay', label: 'Relays', n: count('relay') },
   ];
   // Live devices first; revoked ones stay listed below them for the record.
   const shown = devices
@@ -269,16 +271,26 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
   return (
     <>
       <PageHeader
-        description="Every tablet and kitchen screen across your locations."
-        actions={<PairDevice locations={locations} currentLocationId={currentLocationId} />}
+        description="Every tablet, kitchen screen and Relay across your locations."
+        actions={
+          <>
+            <Button variant="outline" asChild>
+              <Link to="/devices/relay">
+                <Server aria-hidden /> Pair a Relay
+              </Link>
+            </Button>
+            <PairDevice locations={locations} currentLocationId={currentLocationId} />
+          </>
+        }
       />
-      <div className="grid gap-2 sm:grid-cols-2">
+      <div className="grid gap-2 sm:grid-cols-3">
         <StatTile
           label="Terminals"
           value={count('terminal')}
           detail={`${online('terminal')} online`}
         />
         <StatTile label="Kitchen screens" value={count('kds')} detail={`${online('kds')} online`} />
+        <StatTile label="Relays" value={count('relay')} detail={`${online('relay')} online`} />
       </div>
       <div className="flex flex-wrap gap-1" role="group" aria-label="Show">
         {filters.map((f) => (

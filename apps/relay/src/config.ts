@@ -14,6 +14,11 @@ const envSchema = z.object({
   RELAY_SYNC_INTERVAL_MS: z.coerce.number().int().min(1000).default(15_000),
   RELAY_TERMINAL_DIST: z.string().default(path.join(appsDir, 'terminal/dist')),
   RELAY_KDS_DIST: z.string().default(path.join(appsDir, 'kds/dist')),
+  RELAY_CONSOLE_DIST: z.string().default(path.join(appsDir, 'relay-console/dist')),
+  /** The address tablets should use, when the Relay picks the wrong network card. */
+  RELAY_LAN_ADDRESS: z.string().optional(),
+  /** How often an unpaired Relay asks whether its code was entered in HQ. */
+  RELAY_PAIRING_POLL_MS: z.coerce.number().int().min(200).default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 

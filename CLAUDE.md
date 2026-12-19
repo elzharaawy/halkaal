@@ -28,21 +28,22 @@ storefront (guest site) ──────────────────�
 
 ## Folder map
 
-| Path                | What it is                                                                                                                                         |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/api`          | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                                                                   |
-| `apps/hq`           | React Router 7 (framework mode, SSR) back office. Port 5173                                                                                        |
-| `apps/storefront`   | React Router 7 guest website (placeholder). Port 5174                                                                                              |
-| `apps/terminal`     | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                                                                              |
-| `apps/kds`          | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                                                                         |
-| `apps/relay`        | Venue service: SQLite (Drizzle), outbox, sync worker, serves terminal+kds. Port 4100                                                               |
-| `packages/domain`   | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                                                                              |
-| `packages/ledger`   | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, `saleEntry()`, US chart template                                                |
-| `packages/pos-core` | Pure POS rules shared by api and relay: `priceLine`, `buildOrder`, `checkPayment`, `planRefund`, `drawerTotals`, `countOutcome`; throws `PosError` |
-| `packages/db`       | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations                                                                            |
-| `packages/ui`       | Design tokens + Tailwind theme + base components                                                                                                   |
-| `packages/config`   | Shared tsconfig bases and ESLint flat config                                                                                                       |
-| `infra/postgres`    | `init.sql`: creates the `tably_app` role and the `tably_test` database                                                                             |
+| Path                 | What it is                                                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/api`           | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                                                                   |
+| `apps/hq`            | React Router 7 (framework mode, SSR) back office. Port 5173                                                                                        |
+| `apps/storefront`    | React Router 7 guest website (placeholder). Port 5174                                                                                              |
+| `apps/terminal`      | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                                                                              |
+| `apps/kds`           | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                                                                         |
+| `apps/relay`         | Venue service: SQLite (Drizzle), outbox, sync worker, pairing; serves terminal, kds and the console. Port 4100                                     |
+| `apps/relay-console` | React + Vite console on the venue PC (pairing code, overview). Port 5177, base `/console/`, served by the Relay                                    |
+| `packages/domain`    | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                                                                              |
+| `packages/ledger`    | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, `saleEntry()`, US chart template                                                |
+| `packages/pos-core`  | Pure POS rules shared by api and relay: `priceLine`, `buildOrder`, `checkPayment`, `planRefund`, `drawerTotals`, `countOutcome`; throws `PosError` |
+| `packages/db`        | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations                                                                            |
+| `packages/ui`        | Design tokens + Tailwind theme + base components                                                                                                   |
+| `packages/config`    | Shared tsconfig bases and ESLint flat config                                                                                                       |
+| `infra/postgres`     | `init.sql`: creates the `tably_app` role and the `tably_test` database                                                                             |
 
 ## Commands
 
@@ -51,7 +52,7 @@ pnpm install
 pnpm db:up           # docker compose: Postgres 18 (host port 5433) + Redis (host port 6380)
 pnpm db:migrate      # apply Postgres migrations (as tably_owner)
 pnpm db:seed         # demo tenant: Harbour Hospitality Group > Nonna's Kitchen > Camden High St (+ demo menu)
-pnpm dev             # everything: api 4000, relay 4100, hq 5173, storefront 5174, terminal 5175, kds 5176
+pnpm dev             # everything: api 4000, relay 4100, hq 5173, storefront 5174, terminal 5175, kds 5176, relay console 5177
 pnpm build | lint | typecheck | test     # all via Turborepo
 pnpm format          # Prettier (CI runs format:check)
 pnpm test:e2e        # Playwright (HQ); first run: pnpm --filter @tably/hq exec playwright install chromium
@@ -80,7 +81,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **New tenant table checklist:** `org_id NOT NULL` (+ `business_id` / `location_id` if scoped); composite FKs
   `(parent_id, org_id)` so rows can't reference another org; add it to the RLS list in a new SQL migration and
   to `TENANT_TABLES` in `packages/db/src/pg/schema.ts` (a test fails if they drift).
-- **Global tables** (no RLS): `users`, `sessions`. A person can belong to several organisations through
+- **Global tables** (no RLS): `users`, `sessions`, `relay_pairing_requests` (a Relay before it belongs to anyone). A person can belong to several organisations through
   `memberships`. Before the tenant is known (login, device lookup) use the `SECURITY DEFINER` functions
   `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads.
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
@@ -239,6 +240,24 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   currency is read-only. Tax rates are under Menu > Categories & tax.
 - Migrations 0008-0012 moved existing data to USD / 8.875% / US chart; `seedDemoMenu` upgrades an untouched demo menu
   to dollar prices in place (it never overwrites prices edited in HQ).
+
+## Relay (phase 2)
+
+- Plan and decisions: `docs/relay-plan.md` (one writer per location, events, conflict rules, slices, and what must be done
+  before a real venue pilot: HTTPS on the LAN and device-token auth on every Relay request).
+- **Pairing** (slice 2): an unpaired Relay makes an ed25519 key pair (kept in `relay_meta`), asks
+  `POST /relay/pairing-requests` for a 6-character code (`RELAY_CODE_ALPHABET`, no 0/O/1/I, 10 min) and shows it on its
+  console and in its log. An admin enters it in HQ (`/devices/relay`, `POST /locations/:id/relays`, `devices:manage`);
+  the Relay polls `POST /relay/pairing-requests/:id/poll` with its poll secret and collects its credential once (only the
+  hash is stored, on a `devices` row of kind `relay` with `public_key`). One active Relay per location (unique index;
+  `replace: true` revokes the old one).
+- **Signed requests**: a paired Relay sends `x-device-token` plus `x-relay-timestamp` and `x-relay-signature` (ed25519 over
+  `relaySignedText(method, path, timestamp, sha256(body))`, window 5 min). The API checks them with `requireRelay` in
+  `routes/relays.ts` (`auth_relay_by_token_hash`). A Relay credential never works as a tablet token
+  (`auth_device_by_token_hash` skips kind `relay`).
+- Once paired, the Relay's cloud check is a signed `GET /relay/me` (HQ shows it online); if HQ revoked it, the Relay forgets
+  the credential and shows a new code. `RELAY_LAN_ADDRESS` overrides the address it reports (it puts virtual network
+  cards last by name and MAC).
 
 ## Gotchas
 

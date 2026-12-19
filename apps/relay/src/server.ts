@@ -7,16 +7,26 @@ import path from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import type { RelayConfig } from './config';
 import { openRelayDb } from './db';
+import { clearPairing, CloudClient, CloudError, loadKeys, loadPairing } from './cloud';
+import { lanAddresses, PairingWorker } from './pairing';
 import { SyncWorker } from './sync-worker';
 
 const APPS = [
   { name: 'terminal', prefix: '/terminal/' },
   { name: 'kds', prefix: '/kds/' },
+  { name: 'console', prefix: '/console/' },
 ] as const;
+
+const distOf = (config: RelayConfig, name: (typeof APPS)[number]['name']) =>
+  name === 'terminal'
+    ? config.RELAY_TERMINAL_DIST
+    : name === 'kds'
+      ? config.RELAY_KDS_DIST
+      : config.RELAY_CONSOLE_DIST;
 
 export async function buildRelay(
   config: RelayConfig,
-  opts: { fetch?: typeof fetch; startSync?: boolean } = {},
+  opts: { fetch?: typeof fetch; startSync?: boolean; startPairing?: boolean } = {},
 ) {
   const app = Fastify({
     logger: config.LOG_LEVEL === 'silent' ? false : { level: config.LOG_LEVEL },
@@ -29,6 +39,59 @@ export async function buildRelay(
     log: app.log,
     fetch: opts.fetch,
   });
+
+  // Pairing: an unpaired Relay shows a code until an admin enters it in HQ.
+  const cloud = new CloudClient(config.RELAY_API_URL, opts.fetch);
+  const keys = await loadKeys(db);
+  const saved = await loadPairing(db);
+  const pairing = new PairingWorker({
+    db,
+    cloud,
+    keys,
+    version: pkg.version,
+    log: app.log,
+    pollMs: config.RELAY_PAIRING_POLL_MS,
+    lanAddress: config.RELAY_LAN_ADDRESS,
+    onPaired: () => void usePairing(),
+  });
+
+  /** Once paired, check the cloud with signed requests; if HQ revoked this Relay, pair again. */
+  async function usePairing() {
+    const current = await loadPairing(db);
+    if (!current) return;
+    sync.probe = async () => {
+      try {
+        await cloud.request('GET', '/relay/me', {
+          signedBy: { keys, credential: current.credential },
+        });
+      } catch (err) {
+        if (err instanceof CloudError && err.code === 'RELAY_UNAUTHORIZED') {
+          app.log.warn('this Relay was revoked in HQ: showing a new pairing code');
+          sync.probe = null;
+          await clearPairing(db);
+          pairing.state = { status: 'waiting', error: 'Revoked in HQ' };
+          pairing.start();
+          throw new Error('This Relay was revoked in HQ: pair it again', { cause: err });
+        }
+        throw err;
+      }
+    };
+  }
+  if (saved) {
+    pairing.state = { status: 'paired', identity: saved.identity };
+    await usePairing();
+  }
+
+  // What the Relay console shows (pairing code, then the location it serves).
+  app.get('/relay/status', async () => ({
+    service: 'tably-relay',
+    version: pkg.version,
+    uptimeSeconds: Math.round(process.uptime()),
+    port: config.RELAY_PORT,
+    lanAddresses: lanAddresses(config.RELAY_LAN_ADDRESS),
+    pairing: pairing.state,
+    sync: sync.status,
+  }));
 
   app.get('/health', async () => {
     let sqliteStatus: 'ok' | 'down' = 'ok';
@@ -65,7 +128,7 @@ export async function buildRelay(
   // Serve the terminal and KDS builds on the LAN, with SPA fallback to index.html.
   const served: string[] = [];
   for (const [i, spa] of APPS.entries()) {
-    const root = spa.name === 'terminal' ? config.RELAY_TERMINAL_DIST : config.RELAY_KDS_DIST;
+    const root = distOf(config, spa.name);
     if (!existsSync(path.join(root, 'index.html'))) {
       app.log.warn(
         { root },
@@ -84,22 +147,25 @@ export async function buildRelay(
   app.setNotFoundHandler((req, reply) => {
     const spa = APPS.find((a) => req.url.startsWith(a.prefix) && served.includes(a.prefix));
     if (spa && req.method === 'GET') {
-      const root = spa.name === 'terminal' ? config.RELAY_TERMINAL_DIST : config.RELAY_KDS_DIST;
+      const root = distOf(config, spa.name);
       return reply.type('text/html').send(readFileSync(path.join(root, 'index.html')));
     }
     return reply
       .code(404)
       .send({ error: { code: 'NOT_FOUND', message: `Route ${req.method} ${req.url} not found` } });
   });
-  app.get('/', async (_req, reply) => reply.redirect('/terminal/'));
+  // The venue PC opens the Relay console; tablets open /terminal/ and kitchen screens /kds/.
+  app.get('/', async (_req, reply) => reply.redirect('/console/'));
 
   app.addHook('onReady', async () => {
     if (opts.startSync !== false) sync.start();
+    if (opts.startPairing !== false && pairing.state.status !== 'paired') pairing.start();
   });
   app.addHook('onClose', async () => {
     sync.stop();
+    pairing.stop();
     close();
   });
 
-  return { app, db, sqlite, sync };
+  return { app, db, sqlite, sync, pairing, keys };
 }

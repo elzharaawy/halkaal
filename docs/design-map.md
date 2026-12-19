@@ -66,22 +66,22 @@ All planned for later phases (back office); none is built.
 
 ## 03 launch screens (HTML source in `source/`, tokens in `tokens.json`)
 
-| Image (`screens/`)                  | Source HTML        | Screen                                                         | App and route                      | Status                                                                                             |
-| ----------------------------------- | ------------------ | -------------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `terminal-01-pin-login.png`         | `Main.dc.html`     | Staff sign-in: who is signing in, 4-digit PIN                  | Terminal `/terminal/` (signed out) | Built (slice 1/3), restyled                                                                        |
-| `terminal-02-floor-plan.png`        | `Floor.dc.html`    | Floor plan with areas, table states, My tables, offline banner | Terminal, floor view               | Built (slice 3), restyled                                                                          |
-| `terminal-03-order.png`             | `Order.dc.html`    | Order screen: lines, totals, category pills, item grid         | Terminal, order view               | Built (slice 3), restyled                                                                          |
-| `terminal-04-modifier-picker.png`   | `Modifier.dc.html` | Modifier picker modal                                          | Terminal, order view (dialog)      | Built (slice 3), restyled                                                                          |
-| `terminal-05-split-bill.png`        | `Split.dc.html`    | Split the bill                                                 | Terminal, Split bill (order)       | Built (slice 5)                                                                                    |
-| `terminal-06-payment.png`           | `Payment.dc.html`  | Take payment                                                   | Terminal, Pay (order / split)      | Built (slice 5)                                                                                    |
-| `terminal-07-manager-override.png`  | `Override.dc.html` | Manager PIN override for a restricted action                   | Terminal, void / refund dialogs    | Built (voids and refunds)                                                                          |
-| `terminal-08-close-shift.png`       | `Shift.dc.html`    | Close shift / cash up                                          | Terminal, Cash drawer > Close      | Built (shifts)                                                                                     |
-| `kitchen-display.png`               | `Kitchen.dc.html`  | Kitchen display: station filters, tickets with timers, bump    | KDS `/kds/`                        | Built (slice 4)                                                                                    |
-| `relay-console-overview.png`        | `Relay.dc.html`    | Relay console overview (on the venue PC)                       | Relay `:4100`, planned             | Planned: phase 2                                                                                   |
-| `hq-devices.png`                    | `Devices.dc.html`  | Devices: counts, filters, device table                         | HQ `/devices`                      | Built (slice 1), restyled; Relays and printers come with phase 2                                   |
-| `hq-relay-pairing.png`              | `Pairing.dc.html`  | Pair a Relay: steps, 6-character code, network check           | HQ `/devices` (planned sub-route)  | Planned: phase 2. Terminals and kitchen screens pair with a 6-digit code in a dialog on `/devices` |
-| `hq-settings-taxes-currency.png`    | `Taxes.dc.html`    | Settings › Taxes & currency                                    | HQ `/settings`                     | Built, restyled (tax rates are edited in Menu › Categories & tax)                                  |
-| `hq-settings-roles-permissions.png` | `Roles.dc.html`    | Settings › Roles & permissions matrix                          | HQ, planned                        | Planned: phase 1 slice 5 (roles are seeded system roles today)                                     |
+| Image (`screens/`)                  | Source HTML        | Screen                                                         | App and route                            | Status                                                                                                  |
+| ----------------------------------- | ------------------ | -------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `terminal-01-pin-login.png`         | `Main.dc.html`     | Staff sign-in: who is signing in, 4-digit PIN                  | Terminal `/terminal/` (signed out)       | Built (slice 1/3), restyled                                                                             |
+| `terminal-02-floor-plan.png`        | `Floor.dc.html`    | Floor plan with areas, table states, My tables, offline banner | Terminal, floor view                     | Built (slice 3), restyled                                                                               |
+| `terminal-03-order.png`             | `Order.dc.html`    | Order screen: lines, totals, category pills, item grid         | Terminal, order view                     | Built (slice 3), restyled                                                                               |
+| `terminal-04-modifier-picker.png`   | `Modifier.dc.html` | Modifier picker modal                                          | Terminal, order view (dialog)            | Built (slice 3), restyled                                                                               |
+| `terminal-05-split-bill.png`        | `Split.dc.html`    | Split the bill                                                 | Terminal, Split bill (order)             | Built (slice 5)                                                                                         |
+| `terminal-06-payment.png`           | `Payment.dc.html`  | Take payment                                                   | Terminal, Pay (order / split)            | Built (slice 5)                                                                                         |
+| `terminal-07-manager-override.png`  | `Override.dc.html` | Manager PIN override for a restricted action                   | Terminal, void / refund dialogs          | Built (voids and refunds)                                                                               |
+| `terminal-08-close-shift.png`       | `Shift.dc.html`    | Close shift / cash up                                          | Terminal, Cash drawer > Close            | Built (shifts)                                                                                          |
+| `kitchen-display.png`               | `Kitchen.dc.html`  | Kitchen display: station filters, tickets with timers, bump    | KDS `/kds/`                              | Built (slice 4)                                                                                         |
+| `relay-console-overview.png`        | `Relay.dc.html`    | Relay console overview (on the venue PC)                       | Relay `/console/` (`apps/relay-console`) | Partly built: shell, pairing code, paired summary (slice 2); overview tiles and sync queue with slice 5 |
+| `hq-devices.png`                    | `Devices.dc.html`  | Devices: counts, filters, device table                         | HQ `/devices`                            | Built (slice 1), restyled; Relays added (Relay slice 2); printers later                                 |
+| `hq-relay-pairing.png`              | `Pairing.dc.html`  | Pair a Relay: steps, 6-character code, network check           | HQ `/devices/relay`                      | Built (Relay slice 2). Terminals and kitchen screens still pair with a 6-digit code in a dialog         |
+| `hq-settings-taxes-currency.png`    | `Taxes.dc.html`    | Settings › Taxes & currency                                    | HQ `/settings`                           | Built, restyled (tax rates are edited in Menu › Categories & tax)                                       |
+| `hq-settings-roles-permissions.png` | `Roles.dc.html`    | Settings › Roles & permissions matrix                          | HQ, planned                              | Planned: phase 1 slice 5 (roles are seeded system roles today)                                          |
 
 Built screens with no image: HQ sign-in (`/login`), HQ locations (`/locations`, shown as a Settings tab as
 the image tabs suggest), HQ staff (`/staff`), menu modifiers (`/menu/modifiers`), menu categories and tax
@@ -247,3 +247,25 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   type, refunds, voids with reasons and approvers, and the drawer (float to over / short).
 - Later: several drawers per location, an HQ shifts page
   (the HQ "Reports" images are for later reports).
+
+**Pair a Relay** (`hq-relay-pairing.png`, built with Relay slice 2)
+
+- Matches: "Devices / Pair a Relay" header, the four steps (Choose location, Install the Relay, Enter pairing code, Add
+  tablets) with ticks and connecting lines, "Enter the code shown on the Relay" with the design's text, six code boxes
+  (typing moves on, Backspace moves back, paste fills them), the blue certificate note, Back and Pair Relay, "Then add
+  tablets" and "Network check" cards.
+- Differs: steps 1 and 2 are real screens (pick the location, install instructions). A Name field and, when the location
+  already has a Relay, a "replace it" checkbox sit under the code. The network check fills in after pairing, from what the
+  Relay reported when it asked for its code (LAN address, latency to the cloud); "Static IP recommended" is always shown
+  as advice (the Relay cannot tell DHCP from a reservation), and "Printer discovery" waits for printing. The QR code
+  card has a QR icon: the real code is on the Relay console when tablet pairing arrives (slice 4).
+- Also built: Devices lists Relays (Relay tile, Relays filter, "Pair a Relay" button).
+
+**Relay console** (`relay-console-overview.png`, partly built with Relay slice 2)
+
+- Built: the shell (Tably Relay, location · RLY-xxxx, Overview item, version · uptime and address in the footer); unpaired,
+  a "Pair this Relay" page with the 6-character code, a countdown to the next code and "On this network" (address for
+  tablets, cloud online/offline); a "Can't reach Tably cloud" warning while it waits; paired, an Overview with "Paired with"
+  and "Cloud connection" tiles and the POS / kitchen screen addresses.
+- Later: Queued changes, Connected tablets and Printers tiles, the Sync queue table, On this network devices, Retry sync
+  now (slice 5); Terminals, Sync, Printing, Software and Logs pages; Test print.

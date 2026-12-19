@@ -47,7 +47,7 @@ side by side.
 1. **Choose location** and **Install the Relay** (HQ steps 1–2: pick the location, download/run the Relay).
 2. The unpaired Relay makes an ed25519 key pair and shows a **6-character code** (no 0/O/1/I) on its console
    and in its log. The code is valid for 10 minutes.
-3. **Enter pairing code** in HQ (`/devices/relay/pair`). The Relay polls the cloud with its code and public key.
+3. **Enter pairing code** in HQ (`/devices/relay`). The Relay polls the cloud with its code and public key.
    When an admin with `devices:manage` enters the code, the cloud creates a `devices` row of kind `relay`
    for that location, stores the public key and returns a long-lived Relay credential. The Relay then
    downloads its first full copy of HQ data. One active Relay per location: pairing a new one revokes the old
@@ -188,8 +188,8 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 
 1. **pos-core** (done): pricing, order totals, payment, refund and drawer rules in `@tably/pos-core`; the API
    uses them, with the same behaviour and tests.
-2. **Pairing**: `devices.kind = 'relay'`, pairing codes, Relay key and credential, Relay console pairing screen,
-   HQ `/devices/relay/pair` (design), Relay rows on `/devices`.
+2. **Pairing** (done): `devices.kind = 'relay'`, pairing codes, Relay key and credential, signed requests, Relay
+   console (`apps/relay-console`) pairing screen, HQ `/devices/relay` (design), Relay rows on `/devices`.
 3. **Down-sync**: `GET /relay/changes`, full copy on first pairing, the HQ-copy tables, revocations first.
 4. **The Relay serves the terminal API** for orders, kitchen and staff sign-in on SQLite through pos-core, with
    events written to the outbox. The terminal and KDS point at the Relay; tablet pairing by QR.

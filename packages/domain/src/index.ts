@@ -10,3 +10,4 @@ export * from './order-schemas';
 export * from './courses';
 export * from './payments';
 export * from './shifts';
+export * from './relay-schemas';

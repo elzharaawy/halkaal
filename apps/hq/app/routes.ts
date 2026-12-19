@@ -7,6 +7,7 @@ export default [
     route('locations', 'routes/locations.tsx'),
     route('staff', 'routes/staff.tsx'),
     route('devices', 'routes/devices.tsx'),
+    route('devices/relay', 'routes/devices-relay.tsx'),
     route('menu', 'routes/menu.tsx'),
     route('menu/modifiers', 'routes/menu-modifiers.tsx'),
     route('menu/setup', 'routes/menu-setup.tsx'),

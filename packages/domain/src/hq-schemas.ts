@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DEVICE_KINDS, SYSTEM_ROLES } from './enums';
+import { DEVICE_KINDS, PAIRABLE_DEVICE_KINDS, SYSTEM_ROLES } from './enums';
 import { emailSchema, passwordSchema, pinSchema, uuidSchema } from './schemas';
 
 /** Request/response schemas for the HQ management API (locations, staff, devices). */
@@ -118,7 +118,7 @@ export type Device = z.infer<typeof deviceSchema>;
 
 export const createPairingCodeSchema = z.object({
   locationId: uuidSchema,
-  kind: z.enum(DEVICE_KINDS),
+  kind: z.enum(PAIRABLE_DEVICE_KINDS),
   name: z.string().trim().min(1).max(80),
 });
 export const pairingCodeSchema = z.object({ code: z.string(), expiresAt: z.string() });
@@ -131,7 +131,7 @@ export const pairedDeviceSchema = z.object({
   device: z.object({
     id: uuidSchema,
     name: z.string(),
-    kind: z.enum(DEVICE_KINDS),
+    kind: z.enum(PAIRABLE_DEVICE_KINDS),
     orgId: uuidSchema,
     businessId: uuidSchema,
     businessName: z.string(),

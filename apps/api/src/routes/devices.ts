@@ -7,6 +7,7 @@ import {
   pairedDeviceSchema,
   pairingCodeSchema,
   uuidSchema,
+  type Device,
 } from '@tably/domain';
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -36,7 +37,7 @@ export const deviceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
       preHandler: manage,
       schema: {
         tags: ['devices'],
-        summary: 'Registered terminals and kitchen displays',
+        summary: 'Registered terminals, kitchen displays and Relays',
         security: bearer,
         response: { 200: z.object({ devices: z.array(deviceSchema) }), ...errors },
       },
@@ -62,7 +63,7 @@ export const deviceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
       return {
         devices: rows.map((r) => ({
           ...r,
-          kind: r.kind as 'terminal' | 'kds',
+          kind: r.kind as Device['kind'],
           lastSeenAt: r.lastSeenAt?.toISOString() ?? null,
           revokedAt: r.revokedAt?.toISOString() ?? null,
           createdAt: r.createdAt.toISOString(),

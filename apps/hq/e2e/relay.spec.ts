@@ -1,0 +1,75 @@
+import { expect, test, type Page } from '@playwright/test';
+import { generateKeyPairSync } from 'node:crypto';
+
+const OWNER = {
+  email: 'owner@harbour.test',
+  password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
+};
+const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
+
+async function signIn(page: Page) {
+  await page.goto('/login');
+  await page.getByLabel('Email').fill(OWNER.email);
+  await page.getByLabel('Password').fill(OWNER.password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+}
+
+test('pair a Relay: steps, the 6-character code, the network check', async ({ page, request }) => {
+  // The Relay side: a new box with its own key asks for a code.
+  const { publicKey } = generateKeyPairSync('ed25519');
+  const created = await (
+    await request.post(`${API}/relay/pairing-requests`, {
+      data: {
+        publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+        version: '0.0.0',
+        network: { lanAddresses: ['192.168.1.20'], latencyMs: 38 },
+      },
+    })
+  ).json();
+  const poll = async () =>
+    (
+      await request.post(`${API}/relay/pairing-requests/${created.requestId}/poll`, {
+        data: { pollSecret: created.pollSecret },
+      })
+    ).json();
+  expect(await poll()).toMatchObject({ status: 'pending' });
+
+  await signIn(page);
+  await page.goto('/devices');
+  await page.getByRole('link', { name: 'Pair a Relay' }).click();
+  await expect(page.getByRole('list', { name: 'Steps' })).toContainText('Choose location');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('button', { name: 'The Relay shows a code' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Enter the code shown on the Relay' }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Pair Relay' })).toBeDisabled();
+
+  // Typed in lower case, one box at a time; boxes move on by themselves.
+  await page.getByLabel('Character 1').focus();
+  await page.keyboard.type(created.code.toLowerCase());
+  await expect(page.getByLabel('Character 6')).toHaveValue(created.code[5]);
+  // An earlier run may have left a Relay here: replace it.
+  const replace = page.getByRole('checkbox');
+  if (await replace.isVisible()) await replace.check();
+  await page.getByRole('button', { name: 'Pair Relay' }).click();
+
+  await expect(page.getByRole('heading', { name: /Relay is paired with/ })).toBeVisible();
+  const check = page.getByRole('region', { name: 'Network check' });
+  await expect(check).toContainText('Relay reachable on LAN192.168.1.20');
+  await expect(check).toContainText('Internet to Tably cloud38 ms');
+
+  // The Relay collects its credential, once.
+  const paired = await poll();
+  expect(paired).toMatchObject({ status: 'paired', relay: { name: 'Relay' } });
+
+  await page.getByRole('link', { name: 'Done' }).click();
+  const row = page.getByRole('row', { name: /Relay Venue service/ }).first();
+  await expect(row).toContainText('Relay');
+
+  // Tidy up: revoke it, so the location is free for the next run.
+  page.once('dialog', (d) => d.accept());
+  await row.getByRole('button', { name: 'Revoke Relay' }).click();
+  await expect(row).toContainText('Revoked');
+});

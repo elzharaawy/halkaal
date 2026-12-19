@@ -169,6 +169,20 @@
       "when": 1797692954102,
       "tag": "0023_blind_count",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797700338570,
+      "tag": "0024_relay_pairing",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797700343819,
+      "tag": "0025_relay_pairing_grants",
+      "breakpoints": true
     }
   ]
 }

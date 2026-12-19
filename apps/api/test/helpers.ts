@@ -50,7 +50,7 @@ export async function resetDatabase(): Promise<void> {
   const { db, pool } = createDb(process.env.DATABASE_OWNER_URL!);
   await db.execute(sql`
     truncate table journal_lines, journal_entries, accounts, sessions, devices, memberships, roles,
-      locations, businesses, users, organisations restart identity cascade`);
+      locations, businesses, users, organisations, relay_pairing_requests restart identity cascade`);
   await seedOrganisation(db, ORG_A);
   await seedOrganisation(db, ORG_B);
   await pool.end();

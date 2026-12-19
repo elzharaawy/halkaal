@@ -31,5 +31,7 @@ export type OutboxStatus = (typeof OUTBOX_STATUSES)[number];
 export const TOKEN_TYPES = ['user', 'staff'] as const;
 export type TokenType = (typeof TOKEN_TYPES)[number];
 
-export const DEVICE_KINDS = ['terminal', 'kds'] as const;
+export const DEVICE_KINDS = ['terminal', 'kds', 'relay'] as const;
 export type DeviceKind = (typeof DEVICE_KINDS)[number];
+/** Kinds paired with a code made in HQ. A Relay pairs the other way round (it shows the code). */
+export const PAIRABLE_DEVICE_KINDS = ['terminal', 'kds'] as const;

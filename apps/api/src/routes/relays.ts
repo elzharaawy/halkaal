@@ -1,0 +1,358 @@
+import { schema } from '@tably/db/pg';
+import {
+  claimedRelaySchema,
+  claimRelaySchema,
+  createRelayPairingSchema,
+  errorResponseSchema,
+  pollRelayPairingSchema,
+  RELAY_CODE_ALPHABET,
+  RELAY_CODE_LENGTH,
+  RELAY_CODE_TTL_MINUTES,
+  RELAY_SIGNATURE_HEADER,
+  RELAY_SIGNATURE_WINDOW_MS,
+  RELAY_TIMESTAMP_HEADER,
+  relayIdentitySchema,
+  relayPairingCreatedSchema,
+  relayPairingPollSchema,
+  relaySignedText,
+  uuidSchema,
+  type RelayIdentity,
+} from '@tably/domain';
+import { and, eq, isNull, lt, sql } from 'drizzle-orm';
+import type { FastifyRequest } from 'fastify';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { createPublicKey, randomInt, verify } from 'node:crypto';
+import { z } from 'zod';
+import { assertLocationAccess, conflict, isUniqueViolation } from '../authz';
+import { randomToken, sha256 } from '../auth/crypto';
+import { withTenant, type Db } from '../db';
+import { AppError, notFound, unauthorized } from '../errors';
+import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
+
+const { devices, relayPairingRequests, locations, businesses } = schema;
+
+const errors = {
+  400: errorResponseSchema,
+  401: errorResponseSchema,
+  403: errorResponseSchema,
+  404: errorResponseSchema,
+  409: errorResponseSchema,
+};
+const bearer = [{ bearerAuth: [] }];
+
+export interface RelayContext {
+  deviceId: string;
+  deviceName: string;
+  orgId: string;
+  businessId: string;
+  locationId: string;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    relay?: RelayContext;
+    /** The exact JSON text of the body, for checking a Relay's signature. */
+    rawBody?: string;
+  }
+}
+
+function relayCode(): string {
+  let code = '';
+  for (let i = 0; i < RELAY_CODE_LENGTH; i++)
+    code += RELAY_CODE_ALPHABET[randomInt(0, RELAY_CODE_ALPHABET.length)];
+  return code;
+}
+
+/** A valid ed25519 SPKI public key, or null. */
+function publicKeyOf(base64: string) {
+  try {
+    const key = createPublicKey({
+      key: Buffer.from(base64, 'base64'),
+      format: 'der',
+      type: 'spki',
+    });
+    return key.asymmetricKeyType === 'ed25519' ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Relay pairing and the signed requests of a paired Relay. A Relay shows a code; an admin claims it in HQ
+ * for a location; the Relay collects a one-time credential by polling. Afterwards each request carries the
+ * credential (x-device-token) plus an ed25519 signature over method, path, timestamp and body.
+ */
+export const relayRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+  // Keep the exact body text (only for the routes in this plugin) so signatures can be checked.
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    const text = typeof body === 'string' ? body : body.toString('utf8');
+    req.rawBody = text;
+    try {
+      done(null, text === '' ? {} : JSON.parse(text));
+    } catch (err) {
+      (err as { statusCode?: number }).statusCode = 400;
+      done(err as Error, undefined);
+    }
+  });
+
+  const lastSeen = new Map<string, number>();
+
+  /** preHandler: a paired Relay with a valid credential and signature. */
+  const requireRelay = async (req: FastifyRequest) => {
+    const token = req.headers[DEVICE_TOKEN_HEADER];
+    const timestamp = req.headers[RELAY_TIMESTAMP_HEADER];
+    const signature = req.headers[RELAY_SIGNATURE_HEADER];
+    if (typeof token !== 'string' || typeof timestamp !== 'string' || typeof signature !== 'string')
+      throw unauthorized('Relay credential and signature required', 'RELAY_UNAUTHORIZED');
+    if (Math.abs(Date.now() - Number(timestamp)) > RELAY_SIGNATURE_WINDOW_MS)
+      throw unauthorized(
+        'The Relay clock is too far from the cloud: check its time',
+        'RELAY_CLOCK_SKEW',
+      );
+    const result = await db.execute<{
+      device_id: string;
+      device_name: string;
+      org_id: string;
+      business_id: string;
+      location_id: string;
+      public_key: string | null;
+    }>(sql`select * from auth_relay_by_token_hash(${sha256(token)})`);
+    const row = result.rows[0];
+    const key = row?.public_key ? publicKeyOf(row.public_key) : null;
+    const text = relaySignedText(req.method, req.url, timestamp, sha256(req.rawBody ?? ''));
+    if (!row || !key || !verify(null, Buffer.from(text), key, Buffer.from(signature, 'base64')))
+      throw unauthorized('Unknown, revoked or unsigned Relay', 'RELAY_UNAUTHORIZED');
+    // "Online · 12s ago" in HQ, recorded at most every 30 s.
+    const now = Date.now();
+    if (now - (lastSeen.get(row.device_id) ?? 0) > 30_000) {
+      lastSeen.set(row.device_id, now);
+      await withTenant(db, row.org_id, (tx) =>
+        tx
+          .update(devices)
+          .set({ lastSeenAt: new Date(now) })
+          .where(eq(devices.id, row.device_id)),
+      );
+    }
+    req.relay = {
+      deviceId: row.device_id,
+      deviceName: row.device_name,
+      orgId: row.org_id,
+      businessId: row.business_id,
+      locationId: row.location_id,
+    };
+  };
+
+  async function identity(orgId: string, deviceId: string): Promise<RelayIdentity> {
+    const [row] = await withTenant(db, orgId, (tx) =>
+      tx
+        .select({
+          deviceId: devices.id,
+          name: devices.name,
+          orgId: devices.orgId,
+          businessId: devices.businessId,
+          businessName: businesses.name,
+          locationId: devices.locationId,
+          locationName: locations.name,
+        })
+        .from(devices)
+        .innerJoin(locations, eq(locations.id, devices.locationId))
+        .innerJoin(businesses, eq(businesses.id, devices.businessId))
+        .where(eq(devices.id, deviceId)),
+    );
+    if (!row) throw notFound('Relay not found');
+    return row;
+  }
+
+  // Public: an unpaired Relay has no identity yet.
+  app.post(
+    '/relay/pairing-requests',
+    {
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+      schema: {
+        tags: ['relays'],
+        summary: 'An unpaired Relay asks for a 6-character code to show (valid 10 minutes)',
+        body: createRelayPairingSchema,
+        response: { 201: relayPairingCreatedSchema, 400: errorResponseSchema },
+      },
+    },
+    async (req, reply) => {
+      if (!publicKeyOf(req.body.publicKey))
+        throw new AppError(400, 'INVALID_PUBLIC_KEY', 'The public key must be an ed25519 SPKI key');
+      // Housekeeping: requests a day past their expiry are of no use to anyone.
+      await db
+        .delete(relayPairingRequests)
+        .where(lt(relayPairingRequests.expiresAt, sql`now() - interval '1 day'`));
+      const pollSecret = randomToken();
+      const expiresAt = new Date(Date.now() + RELAY_CODE_TTL_MINUTES * 60_000);
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const code = relayCode();
+        try {
+          const [row] = await db
+            .insert(relayPairingRequests)
+            .values({
+              codeHash: sha256(code),
+              pollSecretHash: sha256(pollSecret),
+              publicKey: req.body.publicKey,
+              relayVersion: req.body.version,
+              network: req.body.network,
+              expiresAt,
+            })
+            .returning({ id: relayPairingRequests.id });
+          return reply
+            .code(201)
+            .send({ requestId: row!.id, code, pollSecret, expiresAt: expiresAt.toISOString() });
+        } catch (error) {
+          if (!isUniqueViolation(error)) throw error;
+        }
+      }
+      throw new AppError(503, 'PAIRING_CODE_UNAVAILABLE', 'Could not make a code, try again');
+    },
+  );
+
+  // Public, but only the Relay that asked knows the poll secret.
+  app.post(
+    '/relay/pairing-requests/:id/poll',
+    {
+      config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+      schema: {
+        tags: ['relays'],
+        summary:
+          'The Relay checks whether its code was entered in HQ; once paired, it gets its credential (once)',
+        params: z.object({ id: uuidSchema }),
+        body: pollRelayPairingSchema,
+        response: {
+          200: relayPairingPollSchema,
+          400: errorResponseSchema,
+          404: errorResponseSchema,
+        },
+      },
+    },
+    async (req) => {
+      const [row] = await db
+        .select()
+        .from(relayPairingRequests)
+        .where(eq(relayPairingRequests.id, req.params.id));
+      if (!row || row.pollSecretHash !== sha256(req.body.pollSecret) || row.collectedAt)
+        throw notFound('Unknown pairing request');
+      if (!row.claimedAt || !row.claimedDeviceId || !row.claimedOrgId) {
+        return row.expiresAt.getTime() < Date.now()
+          ? { status: 'expired' as const }
+          : { status: 'pending' as const, expiresAt: row.expiresAt.toISOString() };
+      }
+      // Make the credential now and keep only its hash: the request is used up in the same step.
+      const credential = randomToken();
+      const [collected] = await db
+        .update(relayPairingRequests)
+        .set({ collectedAt: new Date() })
+        .where(and(eq(relayPairingRequests.id, row.id), isNull(relayPairingRequests.collectedAt)))
+        .returning({ id: relayPairingRequests.id });
+      if (!collected) throw notFound('Unknown pairing request');
+      await withTenant(db, row.claimedOrgId, (tx) =>
+        tx
+          .update(devices)
+          .set({ tokenHash: sha256(credential) })
+          .where(eq(devices.id, row.claimedDeviceId!)),
+      );
+      return {
+        status: 'paired' as const,
+        credential,
+        relay: await identity(row.claimedOrgId, row.claimedDeviceId),
+      };
+    },
+  );
+
+  app.post(
+    '/locations/:locationId/relays',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary: 'Pair a Relay with this location by the code it shows',
+        security: bearer,
+        params: z.object({ locationId: uuidSchema }),
+        body: claimRelaySchema,
+        response: { 201: claimedRelaySchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const c = req.user;
+      try {
+        const claimed = await withTenant(db, c.org, async (tx) => {
+          const [loc] = await tx
+            .select()
+            .from(locations)
+            .where(eq(locations.id, req.params.locationId));
+          if (!loc) throw notFound('Location not found');
+          assertLocationAccess(c, loc);
+          const [request] = await tx
+            .select()
+            .from(relayPairingRequests)
+            .where(eq(relayPairingRequests.codeHash, sha256(req.body.code)))
+            .for('update');
+          if (!request || request.claimedAt || request.expiresAt.getTime() < Date.now())
+            throw new AppError(
+              404,
+              'INVALID_PAIRING_CODE',
+              'That code is wrong or has expired: check the Relay screen',
+            );
+          const [current] = await tx
+            .select({ id: devices.id })
+            .from(devices)
+            .where(
+              and(
+                eq(devices.locationId, loc.id),
+                eq(devices.kind, 'relay'),
+                isNull(devices.revokedAt),
+              ),
+            );
+          if (current && !req.body.replace)
+            throw conflict(
+              'This location already has a Relay. Replace it to pair this one.',
+              'RELAY_EXISTS',
+            );
+          if (current)
+            await tx
+              .update(devices)
+              .set({ revokedAt: new Date() })
+              .where(eq(devices.id, current.id));
+          const [device] = await tx
+            .insert(devices)
+            .values({
+              orgId: c.org,
+              businessId: loc.businessId,
+              locationId: loc.id,
+              name: req.body.name,
+              kind: 'relay',
+              // Unusable until the Relay collects its credential (only that one's hash is kept).
+              tokenHash: sha256(randomToken()),
+              publicKey: request.publicKey,
+            })
+            .returning({ id: devices.id, name: devices.name, locationId: devices.locationId });
+          await tx
+            .update(relayPairingRequests)
+            .set({ claimedAt: new Date(), claimedDeviceId: device!.id, claimedOrgId: c.org })
+            .where(eq(relayPairingRequests.id, request.id));
+          return { device: device!, version: request.relayVersion, network: request.network };
+        });
+        return reply.code(201).send(claimed);
+      } catch (error) {
+        if (isUniqueViolation(error))
+          throw conflict('This location already has a Relay', 'RELAY_EXISTS');
+        throw error;
+      }
+    },
+  );
+
+  app.get(
+    '/relay/me',
+    {
+      preHandler: requireRelay,
+      schema: {
+        tags: ['relays'],
+        summary: 'The signed-in Relay: which organisation, business and location it serves',
+        response: { 200: relayIdentitySchema, ...errors },
+      },
+    },
+    async (req) => identity(req.relay!.orgId, req.relay!.deviceId),
+  );
+};

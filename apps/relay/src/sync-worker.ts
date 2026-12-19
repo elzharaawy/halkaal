@@ -38,6 +38,12 @@ export class SyncWorker {
     pending: 0,
   };
 
+  /**
+   * How to check the cloud. Unpaired: the public health check. Paired: a signed request, which also proves
+   * the credential still works and lets HQ show the Relay as online.
+   */
+  probe: (() => Promise<void>) | null = null;
+
   constructor(private readonly opts: SyncWorkerOptions) {}
 
   start(): void {
@@ -66,10 +72,13 @@ export class SyncWorker {
     this.status.lastAttemptAt = now.toISOString();
     this.status.pending = await this.countDue(now);
     try {
-      const res = await (this.opts.fetch ?? fetch)(`${this.opts.apiUrl}/api/v1/health`, {
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (!res.ok) throw new Error(`API health returned ${res.status}`);
+      if (this.probe) await this.probe();
+      else {
+        const res = await (this.opts.fetch ?? fetch)(`${this.opts.apiUrl}/api/v1/health`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (!res.ok) throw new Error(`API health returned ${res.status}`);
+      }
       if (this.status.cloud !== 'ok')
         this.opts.log.info({ apiUrl: this.opts.apiUrl }, 'cloud API reachable');
       this.status.cloud = 'ok';
