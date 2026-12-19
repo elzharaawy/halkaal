@@ -1,0 +1,209 @@
+# Relay plan (offline mode)
+
+Status: **draft for review**. No Relay code is written against this plan yet.
+
+Designs: `03 launch screens/screens/relay-console-overview.png` (`Relay.dc.html`) and
+`hq-relay-pairing.png` (`Pairing.dc.html`). Today the docs call this "phase 2"; the work below is the
+Relay phase whatever its number.
+
+## 1. Goal
+
+A venue keeps trading when the internet goes down: tables, orders, kitchen tickets, payments (cash and
+card), refunds, voids, shifts and Z reports all keep working on the local network. When the connection
+returns, everything reaches the cloud in order, exactly once, and the ledger ends up as if the venue had
+never been offline.
+
+Not goals for this phase: tablets working when the **Relay itself** is down, printing, storefront
+orders, several Relays per location.
+
+## 2. The main decision: the Relay owns the location's live data
+
+When a location has a paired Relay, the Relay is the **only writer** of that location's live data, online or
+offline. It is not a cache that takes over during outages.
+
+```
+tablets / KDS ──LAN──► Relay (SQLite)                         Cloud (Postgres)
+                       • live data: orders, payments,  ──events──►  applies events, posts the ledger,
+                         shifts, tickets, counters                  reports, HQ
+                       • copy of HQ data (read-only)   ◄─changes──  menu, staff, PINs, tables, devices
+```
+
+Why: with one writer per location, the hard case (the same order changed in two places) cannot happen,
+online or offline. The behaviour is also the same with and without internet, so the offline path is the
+everyday path and gets tested every day, not only during outages.
+
+Two kinds of data, two directions:
+
+| Data                                                                                                              | Writer     | Relay holds                 | Direction               |
+| ----------------------------------------------------------------------------------------------------------------- | ---------- | --------------------------- | ----------------------- |
+| **Live**: orders, lines, kitchen tickets, payments, refunds, shifts, cash movements, counters, 86'd items         | Relay      | the real data               | Relay → cloud (events)  |
+| **HQ data**: menu (resolved POS menu), tax rates, course names, staff + PIN hashes + permissions, tables, devices | Cloud (HQ) | a read-only copy, versioned | cloud → Relay (changes) |
+
+Locations **without** a Relay keep working as today (tablets call the cloud API directly). Both modes exist
+side by side.
+
+## 3. Pairing (design `hq-relay-pairing.png`)
+
+1. **Choose location** and **Install the Relay** (HQ steps 1–2: pick the location, download/run the Relay).
+2. The unpaired Relay makes an ed25519 key pair and shows a **6-character code** (no 0/O/1/I) on its console
+   and in its log. The code is valid for 10 minutes.
+3. **Enter pairing code** in HQ (`/devices/relay/pair`). The Relay polls the cloud with its code and public key.
+   When an admin with `devices:manage` enters the code, the cloud creates a `devices` row of kind `relay`
+   for that location, stores the public key and returns a long-lived Relay credential. The Relay then
+   downloads its first full copy of HQ data. One active Relay per location: pairing a new one revokes the old
+   one after its queue has been sent (or by force, with a warning that unsent events stay on the old box).
+4. **Add tablets**: the Relay console shows a QR code (Relay LAN address + one-time code). A tablet scans it,
+   gets a name and a role (POS or Kitchen; Bar comes later), and receives a device token **from the Relay**. This
+   works offline. The Relay sends a `device.paired` event. Tablets paired today against the cloud keep their
+   tokens: their hashes come down with the HQ data.
+5. **Network check** panel: Relay on the LAN (its IP), internet to the cloud (latency), static IP advice
+   (DHCP detected). "Printer discovery" stays as "Later" until printing exists.
+
+Relay → cloud requests are signed with the Relay key (request signature header plus the credential), so a
+copied token alone is not enough.
+
+## 4. Tablets talk to the Relay
+
+- The Relay serves the terminal and KDS builds (as it already does) **and** the same `/api/v1` routes the
+  terminal and KDS use today: `auth/pin-login`, `terminal/staff`, `locations/:id/menu|tables|orders|shift`,
+  `orders/**` (lines, send, void, payments, refunds, receipt), `shifts/**`, `kds/**`. The terminal keeps its
+  code and only changes its base URL. Paths, bodies, errors (`VERSION_CONFLICT`, `NO_OPEN_SHIFT`, ...) stay the same.
+- **Staff sign-in offline**: PIN hashes and permissions come down with the HQ data. The Relay checks PINs,
+  counts failures (5 → 15 min lock, as in the cloud) and issues 15-minute staff tokens signed with its own key.
+  Manager approval (`approval: { membershipId, pin }`) is checked on the Relay the same way.
+- **KDS**: still polls `GET /kds/board` (now on the Relay, so it is fast and works offline). Server-sent events
+  come later.
+- **LAN transport**: plain HTTP from the Relay (`http://relay.local:4100/terminal/`). The tablets load the app
+  from the Relay, so they need no service worker to start offline. HTTPS on the LAN (a certificate for a
+  per-Relay hostname) is a later step. Open question 3 below.
+- If the **Relay** cannot be reached, the terminal shows "Relay offline" and blocks changes. Commands already
+  sent stay in the terminal's Dexie outbox and are retried (they are idempotent, see §6). There is no fallback
+  to the cloud in this phase (open question 2).
+
+## 5. One copy of the business rules: `packages/pos-core`
+
+Today pricing, modifier checks, tax, voids, payments, splits, refunds and shift maths live in the API route
+handlers and use Postgres directly. The Relay needs the same rules on SQLite. Plan:
+
+- New pure package **`@tably/pos-core`**: `decide(state, command) → events` and `apply(state, event) → state`
+  for orders, payments/refunds and shifts. It uses `@tably/domain` (`computeTax`, `splitBill`, `allocate`, ...)
+  and does no I/O. It is tested with Vitest and fast-check (totals add up to the cent, refunds never exceed what
+  was paid, expected cash is right).
+- The **API** route handlers are moved onto it first, with no change in behaviour (the existing 117 API tests are
+  the safety net). Then the **Relay** uses the same package with SQLite repositories.
+- The ledger is **not** in pos-core: only the cloud posts journal entries (§7).
+
+## 6. Events and the outbox
+
+Every change on the Relay is one SQLite transaction that writes both the new state and one or more
+**events** into `outbox`, so a change is never saved without its event.
+
+- Event names follow the console design: `order.opened`, `order.items_added`, `order.items_removed`,
+  `order.sent`, `order.line_voided`, `order.cancelled`, `payment.captured`, `refund.issued`, `shift.opened`,
+  `cash.moved`, `shift.counted`, `shift.closed`, `ticket.bumped`, `ticket.recalled`, `item.availability_set`,
+  `device.paired`, `pin.locked`.
+- An event is a **fact with everything needed to replay it**: ids, snapshots of names, prices, tax rates
+  and modifiers, amounts, who did it, who approved it, the reason, `occurredAt`, and the order `version`
+  it produced. The cloud never prices lines again: if a price changed in HQ while the venue was offline, the
+  bill still says what the guest was charged.
+- **Ids**: tablets make the UUIDv7 ids of new things (order, line, payment) and a `commandId` per request. The
+  Relay ignores a `commandId` it has already handled and returns the first result, so retries from the
+  terminal outbox are safe.
+- **Order**: the Relay numbers its events `seq` 1, 2, 3, ... with no gaps. Columns added to `outbox`: `seq`,
+  `type`, `aggregate_id`, `occurred_at`, `size_bytes`.
+- **Sending** (`SyncWorker`, which already has backoff): batches of up to 200 events or 512 KB, oldest first, to
+  `POST /api/v1/relay/events`. The cloud applies them in `seq` order inside transactions, stores the last
+  applied `seq` per Relay (`relay_streams`) and answers with it. The Relay marks everything up to that number
+  sent. Delivery is at least once, applying is idempotent (a `seq` at or below the stored one is skipped), so
+  each event takes effect once. Sent events are kept 30 days for support, then deleted.
+- **Down-sync**: `GET /api/v1/relay/changes?since=<version>` returns HQ data changed since a version (a full copy
+  on first pairing, or when the gap is too big). It is polled every 15 s while online and pulled at once after
+  a push hint. A menu change in HQ reaches the tablets within seconds when online and on reconnect when not.
+- **Console** (`relay-console-overview.png`): Cloud connection (Online / Offline since, retry interval),
+  Queued changes (count, oldest, size), Connected tablets (+ kitchen screens), Sync queue table (event, source
+  device, size, status), On this network (devices, signed-in staff, last seen), **Retry sync now**. Printers
+  and Test print stay hidden until printing exists. HQ gets the sidebar Relay card and the "All locations
+  synced" pill from the same status.
+
+## 7. Order numbers, payments and the ledger offline
+
+- **Order numbers**: the Relay owns the location's `order_counters` (per trading day, `dayRolloverHour`),
+  so numbers keep counting up with no gaps or repeats offline. The cloud stores the number from the event and
+  never makes its own numbers for a location that has a Relay. Orders made in the cloud later (storefront)
+  are sent to the Relay to be numbered, or, when it cannot be reached, get their own series (`W-12`), so the
+  two can never clash. The unique index (location, trading day, number) stays.
+- **Payments**: cash works offline as today (drawer on the Relay, `NO_OPEN_SHIFT` / `DRAWER_COUNTED` rules
+  apply). **Card** payments are taken on the separate card machine, which works on its own; the POS only
+  records amount, tip and the approval code, so recording them offline is safe. Splits, tips, refunds and voids
+  work the same way. Blind count, approvals, close and Z report run on the Relay.
+- **Ledger**: only the cloud posts, when the event arrives: `payment.captured` that pays the bill posts
+  `saleEntry`, `refund.issued` posts `refundEntry`, `cash.moved` posts `cashMovementEntry`, `shift.closed` posts
+  `cashOverShortEntry`. The **entry date is the trading day of `occurredAt`**, not the day it synced, so a
+  Saturday outage synced on Monday still lands on Saturday. Entries still balance and still cannot be changed.
+  The source id (order / refund / movement / shift) plus the unique index on source stops double posting.
+
+## 8. Conflict rules
+
+1. **Live data**: one writer (the Relay), so tablets are the only source of conflicts, handled as today:
+   `orders.version` and 409 `VERSION_CONFLICT`. Two tablets changing the same order offline is the same case as
+   online.
+2. **The cloud refuses direct live-data writes** for a location with an active Relay (409 `RELAY_OWNED`) and
+   tells the client to use the Relay. HQ reads keep working (they may be behind while the venue is offline;
+   HQ shows "last synced 12:07").
+3. **HQ data changed while offline** (price, item archived, new staff member): the Relay gets it on reconnect.
+   Orders already taken keep their snapshots. A new item can't be sold until the change arrives.
+4. **Staff removed or PIN changed in HQ while offline**: the Relay doesn't know yet, so the old PIN still works
+   until the next down-sync. The cloud still accepts that person's events, because the sale happened, and marks
+   them in the audit log. Revocations are pushed first, as soon as the Relay is back online.
+5. **Relay revoked or replaced** while it holds unsent events: the cloud refuses new commands from it but still
+   accepts its queued events up to the revocation time, so money records are never thrown away. A forced
+   replacement shows how many events stayed on the old box.
+6. **An event the cloud can't apply** (an invariant fails, a bug): it goes to `sync_quarantine` with the
+   reason, the cloud acknowledges it so the queue keeps moving, and later events for the **same aggregate**
+   (that order or shift) are quarantined too. HQ and the Relay console show an alert. Quarantined events are
+   fixed and replayed, never deleted.
+7. **Clocks**: `occurredAt` comes from the Relay clock. The cloud also records `receivedAt` and the clock
+   offset it measures on each sync. The console warns when the offset is over 2 minutes, and the trading day
+   always uses the location's time zone.
+8. **Duplicates**: a repeated `commandId` (terminal → Relay) or `seq` (Relay → cloud) is a no-op that returns
+   the first result.
+
+## 9. Relay SQLite schema (`packages/db/src/sqlite`)
+
+- Already there: `outbox`, `relay_meta`. `outbox` gains the columns in §6.
+- **HQ copy**: `hq_snapshot` (kind, version, json: the resolved POS menu, course names, tables), `staff`
+  (membership id, name, PIN hash, permissions, `canApprove`, lockout counters), `devices` (token hash, kind,
+  name, role).
+- **Live data** (the same columns as Postgres where they apply, money as integer cents): `orders`, `order_lines`,
+  `kitchen_tickets`, `order_counters`, `payments`, `refund_lines`, `shifts`, `cash_movements`, `commands` (handled
+  command ids → result).
+- Rows keep `org_id` / `business_id` / `location_id` so events map onto cloud rows without guessing. There is no
+  RLS in SQLite: the Relay holds a single location.
+
+## 10. Slices (each its own commit, all checks green)
+
+1. **pos-core**: pull the order, payment, refund and shift rules out of the API routes into `@tably/pos-core`;
+   the API uses it, with the same behaviour and tests.
+2. **Pairing**: `devices.kind = 'relay'`, pairing codes, Relay key and credential, Relay console pairing screen,
+   HQ `/devices/relay/pair` (design), Relay rows on `/devices`.
+3. **Down-sync**: `GET /relay/changes`, full copy on first pairing, the HQ-copy tables, revocations first.
+4. **The Relay serves the terminal API** for orders, kitchen and staff sign-in on SQLite through pos-core, with
+   events written to the outbox. The terminal and KDS point at the Relay; tablet pairing by QR.
+5. **Up-sync**: `POST /relay/events`, `relay_streams`, cloud apply with ledger posting by `occurredAt`,
+   quarantine, `RELAY_OWNED`. Relay console overview; HQ Relay card and synced pill.
+6. **Money offline**: payments, splits, tips, refunds, voids with approval, shifts, blind count, Z report on the
+   Relay.
+7. **Failure drills** (integration tests): an hour offline with sales, refunds and a shift close, then reconnect
+   and check the cloud data and trial balance match; Relay restart mid-batch; duplicate delivery; clock skew;
+   a quarantined event; HQ price change during the outage.
+
+## 11. Open questions
+
+1. **Single writer**: is it acceptable that a location with a Relay refuses live-data writes made straight to
+   the cloud (§8.2)? Recommended: yes.
+2. **Relay down**: in this phase, tablets stop taking changes when the Relay is unreachable. The alternative
+   (tablets fall back to the cloud, with a lease so there is never more than one writer) is much more work.
+   Recommended: later.
+3. **HTTP on the LAN** in this phase, with HTTPS via a per-Relay certificate later? Recommended: yes.
+4. **Phase number**: the request calls this Phase 3; `CLAUDE.md` and `docs/design-map.md` say phase 2. Should
+   the docs be renamed to phase 3?
