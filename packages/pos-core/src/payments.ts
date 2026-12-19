@@ -1,0 +1,114 @@
+import {
+  computeTax,
+  formatMinor,
+  type Order,
+  type OrderLine,
+  type TakePayment,
+} from '@tably/domain';
+import { badRequest, conflict } from './errors';
+
+export interface PaymentPlan {
+  /** Cash: what is handed back. Card: 0. */
+  readonly changeMinor: number;
+  /** The payment settles the bill: the order becomes paid and the sale is posted. */
+  readonly closesOrder: boolean;
+}
+
+/**
+ * Check a payment against the order: everything sent, something left to pay, no more than the balance,
+ * cash covers amount + tip, and a split part (label) is paid only once.
+ */
+export function checkPayment(order: Order, input: TakePayment): PaymentPlan {
+  if (order.pendingCount > 0)
+    throw conflict('UNSENT_ITEMS', 'Send or remove the new items before taking payment');
+  if (order.balanceMinor <= 0) throw conflict('NOTHING_TO_PAY', 'There is nothing to pay');
+  if (input.amountMinor > order.balanceMinor)
+    throw conflict('MORE_THAN_DUE', `Only ${formatMinor(order.balanceMinor)} is left to pay`);
+  if (input.method === 'cash' && input.tenderedMinor < input.amountMinor + input.tipMinor)
+    throw badRequest('NOT_ENOUGH_CASH', 'Cash handed over must cover the amount and the tip');
+  const label = input.label ?? null;
+  if (label && order.payments.some((p) => p.kind === 'payment' && p.label === label))
+    throw conflict('PART_PAID', `${label} is already paid`);
+  return {
+    changeMinor:
+      input.method === 'cash' ? input.tenderedMinor - input.amountMinor - input.tipMinor : 0,
+    closesOrder: input.amountMinor === order.balanceMinor,
+  };
+}
+
+export interface RefundPart {
+  readonly line: OrderLine;
+  readonly quantity: number;
+  readonly netMinor: number;
+  readonly taxMinor: number;
+}
+
+export interface RefundPlan {
+  readonly parts: readonly RefundPart[];
+  /** Given back towards the bill (net + tax of the parts). */
+  readonly amountMinor: number;
+  readonly tipMinor: number;
+  /** Nothing is left to refund afterwards. */
+  readonly full: boolean;
+  readonly label: 'Full refund' | 'Items';
+}
+
+/**
+ * Work out a refund: the lines and quantities asked for (or everything left), never more than is left
+ * of a line; the last of a line gives back exactly what is left of its net and tax, so refunds never
+ * exceed what was paid. Tips go back only with a full refund.
+ */
+export function planRefund(
+  order: Order,
+  input: {
+    lines?: readonly { lineId: string; quantity: number }[] | undefined;
+    includeTips?: boolean | undefined;
+  },
+  /** Net and tax already refunded, per line id. */
+  prior: ReadonlyMap<string, { netMinor: number; taxMinor: number }> = new Map(),
+): RefundPlan {
+  if (order.status !== 'paid') throw conflict('NOT_PAID', 'Only a paid bill can be refunded');
+  const live = order.lines.filter((l) => l.status !== 'void');
+  const wanted =
+    input.lines ??
+    live
+      .filter((l) => l.quantity > l.refundedQuantity)
+      .map((l) => ({ lineId: l.id, quantity: l.quantity - l.refundedQuantity }));
+  if (new Set(wanted.map((w) => w.lineId)).size !== wanted.length)
+    throw badRequest('DUPLICATE_LINE', 'List each line once');
+
+  const parts = wanted.map((w): RefundPart => {
+    const line = live.find((l) => l.id === w.lineId);
+    if (!line) throw badRequest('UNKNOWN_LINE', 'That item is not on this bill');
+    const remaining = line.quantity - line.refundedQuantity;
+    if (w.quantity > remaining)
+      throw conflict(
+        'ALREADY_REFUNDED',
+        remaining === 0
+          ? `${line.name} has already been refunded`
+          : `Only ${remaining} × ${line.name} can still be refunded`,
+      );
+    const before = prior.get(line.id) ?? { netMinor: 0, taxMinor: 0 };
+    const all = w.quantity === remaining;
+    const netMinor = all ? line.netMinor - before.netMinor : line.unitPriceMinor * w.quantity;
+    const taxMinor = all
+      ? line.taxMinor - before.taxMinor
+      : Math.min(computeTax(netMinor, line.taxRatePpm).taxMinor, line.taxMinor - before.taxMinor);
+    return { line, quantity: w.quantity, netMinor, taxMinor };
+  });
+  const full = live.every((l) => {
+    const p = parts.find((x) => x.line.id === l.id);
+    return l.quantity - l.refundedQuantity - (p?.quantity ?? 0) === 0;
+  });
+  if (input.includeTips && !full)
+    throw badRequest('TIPS_FULL_REFUND_ONLY', 'Tips can only be given back with a full refund');
+  const amountMinor = parts.reduce((s, p) => s + p.netMinor + p.taxMinor, 0);
+  if (amountMinor <= 0) throw conflict('NOTHING_TO_REFUND', 'There is nothing left to refund');
+  return {
+    parts,
+    amountMinor,
+    tipMinor: input.includeTips ? order.tipsMinor - order.refundedTipsMinor : 0,
+    full,
+    label: full && !input.lines ? 'Full refund' : 'Items',
+  };
+}

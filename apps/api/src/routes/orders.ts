@@ -17,7 +17,6 @@ import {
   removeLineQuerySchema,
   sendOrderSchema,
   sendResultSchema,
-  computeTax,
   tradingDay,
   updateLineSchema,
   updateOrderSchema,
@@ -41,6 +40,14 @@ import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
+import {
+  buildOrder,
+  checkPayment,
+  findMenuItem,
+  planRefund,
+  priceLine,
+  type LineRecord,
+} from '@tably/pos-core';
 import { loadPosMenu } from './menu';
 
 /** Cash refused after the blind count: the drawer's cash is fixed until the shift closes. */
@@ -102,8 +109,8 @@ function paymentDto(p: PaymentRow): Payment {
   };
 }
 
-function lineDto(l: LineRow, refundedQuantity = 0): OrderLine {
-  const t = computeTax(l.unitPriceMinor * l.quantity, l.taxRatePpm);
+/** The stored line as pos-core reads it (tax and refunds are worked out there). */
+function lineRecord(l: LineRow): LineRecord {
   return {
     id: l.id,
     menuItemId: l.menuItemId,
@@ -111,9 +118,6 @@ function lineDto(l: LineRow, refundedQuantity = 0): OrderLine {
     quantity: l.quantity,
     unitPriceMinor: l.unitPriceMinor,
     taxRatePpm: l.taxRatePpm,
-    netMinor: t.netMinor,
-    taxMinor: t.taxMinor,
-    grossMinor: t.grossMinor,
     seat: l.seat,
     course: l.course,
     note: l.note,
@@ -125,7 +129,6 @@ function lineDto(l: LineRow, refundedQuantity = 0): OrderLine {
     voidReason: l.voidReason,
     voidedByName: l.voidedByName,
     voidApprovedByName: l.voidApprovedByName,
-    refundedQuantity,
   };
 }
 
@@ -162,46 +165,30 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
   const refundedQty = new Map<string, number>();
   for (const r of refunds) refundedQty.set(r.lineId, (refundedQty.get(r.lineId) ?? 0) + r.quantity);
 
-  return rows.map((o) => {
-    const all = paymentRows.filter((p) => p.orderId === o.id).map(paymentDto);
-    const paid = all.filter((p) => p.kind === 'payment');
-    const given = all.filter((p) => p.kind === 'refund');
-    const paidMinor = paid.reduce((s, p) => s + p.amountMinor, 0);
-    const lines = lineRows
-      .filter((l) => l.orderId === o.id)
-      .map((l) => lineDto(l, refundedQty.get(l.id) ?? 0));
-    const live = lines.filter((l) => l.status !== 'void');
-    const net = live.reduce((s, l) => s + l.netMinor, 0);
-    const tax = live.reduce((s, l) => s + l.taxMinor, 0);
-    return {
-      id: o.id,
-      locationId: o.locationId,
-      orderNumber: o.orderNumber,
-      tradingDay: o.tradingDay,
-      type: o.type as Order['type'],
-      status: o.status as Order['status'],
-      tableId: o.tableId,
-      tableName: o.tableId ? (tableName.get(o.tableId) ?? null) : null,
-      covers: o.covers,
-      note: o.note,
-      version: o.version,
-      currency: o.currency,
-      openedAt: o.openedAt.toISOString(),
-      openedByName: o.openedByName,
-      closedAt: iso(o.closedAt),
-      lines,
-      subtotalMinor: net,
-      taxMinor: tax,
-      totalMinor: net + tax,
-      pendingCount: lines.filter((l) => l.status === 'pending').length,
-      payments: all,
-      paidMinor,
-      tipsMinor: paid.reduce((s, p) => s + p.tipMinor, 0),
-      refundedMinor: given.reduce((s, p) => s + p.amountMinor, 0),
-      refundedTipsMinor: given.reduce((s, p) => s + p.tipMinor, 0),
-      balanceMinor: net + tax - paidMinor,
-    };
-  });
+  return rows.map((o) =>
+    buildOrder({
+      order: {
+        id: o.id,
+        locationId: o.locationId,
+        orderNumber: o.orderNumber,
+        tradingDay: o.tradingDay,
+        type: o.type as Order['type'],
+        status: o.status as Order['status'],
+        tableId: o.tableId,
+        covers: o.covers,
+        note: o.note,
+        version: o.version,
+        currency: o.currency,
+        openedAt: o.openedAt.toISOString(),
+        openedByName: o.openedByName,
+        closedAt: iso(o.closedAt),
+      },
+      lines: lineRows.filter((l) => l.orderId === o.id).map(lineRecord),
+      payments: paymentRows.filter((p) => p.orderId === o.id).map(paymentDto),
+      refundedQuantity: refundedQty,
+      tableName: o.tableId ? tableName.get(o.tableId) : null,
+    }),
+  );
 }
 
 export const orderRoutes: FastifyPluginAsyncZod<{
@@ -597,39 +584,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       const order = await mutate(req, req.params.id, b.version, async (tx, order) => {
         // Price and availability come from the menu as this location sells it, never from the client.
         const menu = await loadPosMenu(tx, order.locationId);
-        const item = menu.categories.flatMap((c) => c.items).find((i) => i.id === b.menuItemId);
-        if (!item) throw new AppError(400, 'ITEM_UNAVAILABLE', 'That item is not on the menu here');
-
-        const chosen = [...new Set(b.modifierOptionIds)];
-        const picked: {
-          optionId: string;
-          groupName: string;
-          name: string;
-          priceDeltaMinor: number;
-        }[] = [];
-        for (const group of item.modifierGroups) {
-          const inGroup = group.options.filter((o) => chosen.includes(o.id));
-          if (inGroup.length < group.minSelect || inGroup.length > group.maxSelect) {
-            throw bad(
-              'MODIFIER_RULE',
-              group.minSelect === group.maxSelect
-                ? `Choose ${group.minSelect} for ${group.name}`
-                : `Choose ${group.minSelect} to ${group.maxSelect} for ${group.name}`,
-            );
-          }
-          for (const o of inGroup)
-            picked.push({
-              optionId: o.id,
-              groupName: group.name,
-              name: o.name,
-              priceDeltaMinor: o.priceDeltaMinor,
-            });
-        }
-        if (picked.length !== chosen.length)
-          throw bad('MODIFIER_RULE', 'One of the chosen options does not belong to this item');
-
-        const unit = item.priceMinor + picked.reduce((s, m) => s + m.priceDeltaMinor, 0);
-        if (unit < 0) throw bad('MODIFIER_RULE', 'The item price cannot be negative');
+        const item = findMenuItem(menu, b.menuItemId);
+        const { unitPriceMinor: unit, modifiers: picked } = priceLine(item, b.modifierOptionIds);
 
         const [tax] = await tx
           .select()
@@ -921,20 +877,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       const b = req.body;
       let paymentId = '';
       const order = await mutate(req, req.params.id, b.version, async (tx, row) => {
-        const current = (await loadOrders(tx, [row]))[0]!;
-        if (current.pendingCount > 0)
-          throw conflict('Send or remove the new items before taking payment', 'UNSENT_ITEMS');
-        if (current.balanceMinor <= 0) throw conflict('There is nothing to pay', 'NOTHING_TO_PAY');
-        if (b.amountMinor > current.balanceMinor)
-          throw conflict(
-            `Only ${formatMinor(current.balanceMinor)} is left to pay`,
-            'MORE_THAN_DUE',
-          );
-        if (b.method === 'cash' && b.tenderedMinor < b.amountMinor + b.tipMinor)
-          throw bad('NOT_ENOUGH_CASH', 'Cash handed over must cover the amount and the tip');
+        const plan = checkPayment((await loadOrders(tx, [row]))[0]!, b);
         const label = b.label ?? null;
-        if (label && current.payments.some((p) => p.kind === 'payment' && p.label === label))
-          throw conflict(`${label} is already paid`, 'PART_PAID');
 
         const [payment] = await tx
           .insert(payments)
@@ -948,7 +892,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             amountMinor: b.amountMinor,
             tipMinor: b.tipMinor,
             tenderedMinor: b.method === 'cash' ? b.tenderedMinor : null,
-            changeMinor: b.method === 'cash' ? b.tenderedMinor - b.amountMinor - b.tipMinor : 0,
+            changeMinor: plan.changeMinor,
             reference: b.method === 'card' ? b.reference || null : null,
             label,
             takenByMembershipId: req.user.mid,
@@ -957,7 +901,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           .returning({ id: payments.id });
         paymentId = payment!.id;
 
-        if (b.amountMinor === current.balanceMinor) {
+        if (plan.closesOrder) {
           await tx
             .update(orders)
             .set({ status: 'paid', closedAt: new Date() })
@@ -1092,10 +1036,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       let refundId = '';
       const order = await withTenant(db, req.user.org, async (tx) => {
         const row = await lockOrder(tx, req, req.params.id);
-        if (row.status !== 'paid') throw conflict('Only a paid bill can be refunded', 'NOT_PAID');
         const current = (await loadOrders(tx, [row]))[0]!;
-        const live = current.lines.filter((l) => l.status !== 'void');
-        const prior = new Map<string, { net: number; tax: number }>();
+        const prior = new Map<string, { netMinor: number; taxMinor: number }>();
         if (current.refundedMinor > 0) {
           const rows = await tx
             .select()
@@ -1103,51 +1045,18 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             .where(
               inArray(
                 refundLines.orderLineId,
-                live.map((l) => l.id),
+                current.lines.map((l) => l.id),
               ),
             );
           for (const r of rows) {
-            const p = prior.get(r.orderLineId) ?? { net: 0, tax: 0 };
-            prior.set(r.orderLineId, { net: p.net + r.netMinor, tax: p.tax + r.taxMinor });
+            const p = prior.get(r.orderLineId) ?? { netMinor: 0, taxMinor: 0 };
+            prior.set(r.orderLineId, {
+              netMinor: p.netMinor + r.netMinor,
+              taxMinor: p.taxMinor + r.taxMinor,
+            });
           }
         }
-        const wanted =
-          b.lines ??
-          live
-            .filter((l) => l.quantity > l.refundedQuantity)
-            .map((l) => ({ lineId: l.id, quantity: l.quantity - l.refundedQuantity }));
-        if (new Set(wanted.map((w) => w.lineId)).size !== wanted.length)
-          throw bad('DUPLICATE_LINE', 'List each line once');
-
-        const parts = wanted.map((w) => {
-          const line = live.find((l) => l.id === w.lineId);
-          if (!line) throw bad('UNKNOWN_LINE', 'That item is not on this bill');
-          const remaining = line.quantity - line.refundedQuantity;
-          if (w.quantity > remaining)
-            throw conflict(
-              remaining === 0
-                ? `${line.name} has already been refunded`
-                : `Only ${remaining} × ${line.name} can still be refunded`,
-              'ALREADY_REFUNDED',
-            );
-          const before = prior.get(line.id) ?? { net: 0, tax: 0 };
-          // The last of a line gives back exactly what is left, so refunds never exceed what was paid.
-          const all = w.quantity === remaining;
-          const net = all ? line.netMinor - before.net : line.unitPriceMinor * w.quantity;
-          const tax = all
-            ? line.taxMinor - before.tax
-            : Math.min(computeTax(net, line.taxRatePpm).taxMinor, line.taxMinor - before.tax);
-          return { line, quantity: w.quantity, net, tax };
-        });
-        const fullAfter = live.every((l) => {
-          const p = parts.find((x) => x.line.id === l.id);
-          return l.quantity - l.refundedQuantity - (p?.quantity ?? 0) === 0;
-        });
-        if (b.includeTips && !fullAfter)
-          throw bad('TIPS_FULL_REFUND_ONLY', 'Tips can only be given back with a full refund');
-        const tip = b.includeTips ? current.tipsMinor - current.refundedTipsMinor : 0;
-        const amount = parts.reduce((s, p) => s + p.net + p.tax, 0);
-        if (amount <= 0) throw conflict('There is nothing left to refund', 'NOTHING_TO_REFUND');
+        const { parts, amountMinor: amount, tipMinor: tip, label } = planRefund(current, b, prior);
 
         const [refund] = await tx
           .insert(payments)
@@ -1164,7 +1073,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             tenderedMinor: null,
             changeMinor: 0,
             reference: b.method === 'card' ? b.reference || null : null,
-            label: fullAfter && !b.lines ? 'Full refund' : 'Items',
+            label,
             reason: b.reason,
             approvedByName: approvedBy,
             takenByMembershipId: req.user.mid,
@@ -1178,8 +1087,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             paymentId: refundId,
             orderLineId: p.line.id,
             quantity: p.quantity,
-            netMinor: p.net,
-            taxMinor: p.tax,
+            netMinor: p.netMinor,
+            taxMinor: p.taxMinor,
           })),
         );
 
@@ -1201,8 +1110,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             taxAccountId: account('2100'),
             lines: parts.map((p) => ({
               revenueAccountId: revenueOf.get(p.line.id) ?? account('4000'),
-              netMinor: p.net,
-              taxMinor: p.tax,
+              netMinor: p.netMinor,
+              taxMinor: p.taxMinor,
             })),
             tenders: [{ accountId: account(tenderAccount(b.method)), amountMinor: amount + tip }],
             tips: tip > 0 ? { accountId: account('2200'), amountMinor: tip } : undefined,

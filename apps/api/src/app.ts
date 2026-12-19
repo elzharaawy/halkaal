@@ -16,6 +16,7 @@ import { createDb, type Db } from './db';
 import { AppError } from './errors';
 import { HealthChecker } from './health';
 import { LedgerService } from './ledger/ledger-service';
+import { PosError } from '@tably/pos-core';
 import authPlugin from './plugins/auth';
 import { startQueues, type Queues } from './queues';
 import { authRoutes } from './routes/auth';
@@ -66,10 +67,15 @@ export async function buildApp(config: Config) {
         },
       });
     }
-    if (error instanceof AppError) {
-      return reply
-        .code(error.statusCode)
-        .send({ error: { code: error.code, message: error.message, details: error.details } });
+    // AppError from the API, PosError from the shared business rules (@tably/pos-core).
+    if (error instanceof AppError || error instanceof PosError) {
+      return reply.code(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          details: error instanceof AppError ? error.details : undefined,
+        },
+      });
     }
     if (error.statusCode === 429) {
       return reply.code(429).send({ error: { code: 'RATE_LIMITED', message: error.message } });

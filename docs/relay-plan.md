@@ -82,15 +82,19 @@ copied token alone is not enough.
 
 ## 5. One copy of the business rules: `packages/pos-core`
 
-Today pricing, modifier checks, tax, voids, payments, splits, refunds and shift maths live in the API route
-handlers and use Postgres directly. The Relay needs the same rules on SQLite. Plan:
+Pricing, modifier checks, tax, payments, refunds and shift maths used to live in the API route handlers on
+Postgres. The Relay needs the same rules on SQLite.
 
-- New pure package **`@tably/pos-core`**: `decide(state, command) → events` and `apply(state, event) → state`
-  for orders, payments/refunds and shifts. It uses `@tably/domain` (`computeTax`, `splitBill`, `allocate`, ...)
-  and does no I/O. It is tested with Vitest and fast-check (totals add up to the cent, refunds never exceed what
-  was paid, expected cash is right).
-- The **API** route handlers are moved onto it first, with no change in behaviour (the existing 117 API tests are
-  the safety net). Then the **Relay** uses the same package with SQLite repositories.
+- **`@tably/pos-core`** (slice 1, built) is pure and has no I/O. It holds `findMenuItem` / `priceLine` (price
+  from the menu, modifier min/max), `buildOrder` (stored records → the `Order` the clients see: line tax,
+  totals, paid, balance, refunds), `checkPayment`, `planRefund` (the last of a line gives back exactly what is
+  left), `drawerTotals` and `countOutcome`. Rules throw `PosError(status, code, message)`, so the API and the
+  Relay answer with the same status and code. Tests cover it with Vitest and fast-check.
+- The API calls these and keeps its own Postgres reads and writes. The Relay calls the same functions with
+  SQLite reads and writes.
+- **Changed from the first draft**: the API is _not_ rewritten as `decide(state, command) → events` in slice 1.
+  Rules move into pos-core as the Relay needs them (send, void and kitchen rules come in slice 4). The event
+  types (§6) are defined in pos-core in slice 4, where the Relay first writes them.
 - The ledger is **not** in pos-core: only the cloud posts journal entries (§7).
 
 ## 6. Events and the outbox
@@ -182,8 +186,8 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 
 ## 10. Slices (each its own commit, all checks green)
 
-1. **pos-core**: pull the order, payment, refund and shift rules out of the API routes into `@tably/pos-core`;
-   the API uses it, with the same behaviour and tests.
+1. **pos-core** (done): pricing, order totals, payment, refund and drawer rules in `@tably/pos-core`; the API
+   uses them, with the same behaviour and tests.
 2. **Pairing**: `devices.kind = 'relay'`, pairing codes, Relay key and credential, Relay console pairing screen,
    HQ `/devices/relay/pair` (design), Relay rows on `/devices`.
 3. **Down-sync**: `GET /relay/changes`, full copy on first pairing, the HQ-copy tables, revocations first.

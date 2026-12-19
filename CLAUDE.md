@@ -28,20 +28,21 @@ storefront (guest site) ──────────────────�
 
 ## Folder map
 
-| Path              | What it is                                                                                          |
-| ----------------- | --------------------------------------------------------------------------------------------------- |
-| `apps/api`        | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                    |
-| `apps/hq`         | React Router 7 (framework mode, SSR) back office. Port 5173                                         |
-| `apps/storefront` | React Router 7 guest website (placeholder). Port 5174                                               |
-| `apps/terminal`   | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                               |
-| `apps/kds`        | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                          |
-| `apps/relay`      | Venue service: SQLite (Drizzle), outbox, sync worker, serves terminal+kds. Port 4100                |
-| `packages/domain` | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                               |
-| `packages/ledger` | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, `saleEntry()`, US chart template |
-| `packages/db`     | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations                             |
-| `packages/ui`     | Design tokens + Tailwind theme + base components                                                    |
-| `packages/config` | Shared tsconfig bases and ESLint flat config                                                        |
-| `infra/postgres`  | `init.sql`: creates the `tably_app` role and the `tably_test` database                              |
+| Path                | What it is                                                                                                                                         |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/api`          | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                                                                   |
+| `apps/hq`           | React Router 7 (framework mode, SSR) back office. Port 5173                                                                                        |
+| `apps/storefront`   | React Router 7 guest website (placeholder). Port 5174                                                                                              |
+| `apps/terminal`     | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                                                                              |
+| `apps/kds`          | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                                                                         |
+| `apps/relay`        | Venue service: SQLite (Drizzle), outbox, sync worker, serves terminal+kds. Port 4100                                                               |
+| `packages/domain`   | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                                                                              |
+| `packages/ledger`   | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, `saleEntry()`, US chart template                                                |
+| `packages/pos-core` | Pure POS rules shared by api and relay: `priceLine`, `buildOrder`, `checkPayment`, `planRefund`, `drawerTotals`, `countOutcome`; throws `PosError` |
+| `packages/db`       | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations                                                                            |
+| `packages/ui`       | Design tokens + Tailwind theme + base components                                                                                                   |
+| `packages/config`   | Shared tsconfig bases and ESLint flat config                                                                                                       |
+| `infra/postgres`    | `init.sql`: creates the `tably_app` role and the `tably_test` database                                                                             |
 
 ## Commands
 
@@ -87,6 +88,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   entries and lines. Reverse with `reverse()`; never edit.
 - **Auth:** HQ = email + argon2id password, 15 min JWT + rotating refresh token (reuse revokes all sessions).
   Terminals = registered device token + tap-your-name + PIN (hashed per membership, 5 failures locks 15 min).
+- **POS rules live in `@tably/pos-core`** (pure, no I/O): the API and the Relay load records, call it, and save the
+  result. A rule that both need goes there, not into a route. It throws `PosError(status, code, message)`, which
+  the API sends like an `AppError`.
 - **API:** routes are Fastify plugins typed with `fastify-type-provider-zod`; schemas live in `@tably/domain`
   when shared. Errors are `{ error: { code, message, details? } }`; throw `AppError`.
 - **Drizzle:** pg-core and sqlite-core can't share table definitions, so `packages/db` keeps `pg/` and `sqlite/`

@@ -6,7 +6,6 @@ import {
   computeTax,
   countResultSchema,
   countShiftSchema,
-  countTotal,
   errorResponseSchema,
   openShiftSchema,
   PAYMENT_METHODS,
@@ -15,11 +14,11 @@ import {
   tradingDay,
   uuidSchema,
   type CurrencyCode,
-  type DrawerCount,
   type Shift,
   type ShiftReport,
 } from '@tably/domain';
 import { cashMovementEntry, cashOverShortEntry } from '@tably/ledger';
+import { countOutcome, drawerTotals } from '@tably/pos-core';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { FastifyRequest } from 'fastify';
@@ -71,30 +70,16 @@ async function drawerCash(tx: Tx, row: ShiftRow) {
     .from(cashMovements)
     .where(eq(cashMovements.shiftId, row.id))
     .orderBy(asc(cashMovements.createdAt));
-  const taken = cash.filter((c) => c.kind === 'payment');
-  const cashSalesMinor = taken.reduce((s, c) => s + c.amount, 0);
-  const cashTipsMinor = taken.reduce((s, c) => s + c.tip, 0);
-  const cashRefundsMinor = cash
-    .filter((c) => c.kind === 'refund')
-    .reduce((s, c) => s + c.amount + c.tip, 0);
-  const paidInMinor = moves.filter((m) => m.kind === 'in').reduce((s, m) => s + m.amountMinor, 0);
-  const paidOutMinor = moves.filter((m) => m.kind === 'out').reduce((s, m) => s + m.amountMinor, 0);
-  const expectedMinor =
-    row.openingFloatMinor +
-    cashSalesMinor +
-    cashTipsMinor -
-    cashRefundsMinor +
-    paidInMinor -
-    paidOutMinor;
-  return {
-    moves,
-    cashSalesMinor,
-    cashTipsMinor,
-    cashRefundsMinor,
-    paidInMinor,
-    paidOutMinor,
-    expectedMinor,
-  };
+  const totals = drawerTotals(
+    row.openingFloatMinor,
+    cash.map((c) => ({
+      kind: c.kind as 'payment' | 'refund',
+      amountMinor: c.amount,
+      tipMinor: c.tip,
+    })),
+    moves.map((m) => ({ kind: m.kind as 'in' | 'out', amountMinor: m.amountMinor })),
+  );
+  return { moves, ...totals };
 }
 
 /**
@@ -456,16 +441,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
     },
   );
 
-  const outcome = (expectedMinor: number, count: DrawerCount) => {
-    const countedMinor = countTotal(count);
-    const differenceMinor = countedMinor - expectedMinor;
-    return {
-      countedMinor,
-      expectedMinor,
-      differenceMinor,
-      needsApproval: Math.abs(differenceMinor) > CASH_TOLERANCE_MINOR,
-    };
-  };
+  const outcome = countOutcome;
   const outsideTolerance = (row: ShiftRow) =>
     Math.abs(row.differenceMinor ?? 0) > CASH_TOLERANCE_MINOR;
 
