@@ -61,7 +61,7 @@ pnpm db:reset        # wipe the dev database, migrate and re-seed
 Run one package: `pnpm --filter @tably/ledger test`. API integration tests need `pnpm db:up` first; they use
 the `tably_test` database and apply migrations themselves.
 
-Dev logins (seed): `owner@harbour.test` / `tably-dev-password`; staff Marco Rossi, PIN `1234`;
+Dev logins (seed): `owner@harbour.test` / `tably-dev-password`; staff Marco Rossi, PIN `1234`; manager Ana Costa, PIN `4321`;
 terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token` (both sent as `x-device-token`).
 
 ## Conventions
@@ -175,6 +175,18 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   The sale entry debits tenders with amount + tip and credits the tips to **2200 Tips payable** (`saleEntry({ tips })`),
   never sales. Terminal Tip row: No tip / 15 / 18 / 20% (`TIP_PRESETS`, `tipForPercent`, % of the amount due incl. tax)
   / Custom. Receipts list each tip, "Tips" and "Total with tips".
+- Voids: `POST /orders/:id/lines/:lineId/void` (sent lines, open orders; reason required). Lines keep `void_reason`,
+  `voided_by_name`, `void_approved_by_name`. The order is not in the ledger yet, so nothing is posted.
+- Manager approval: someone without the permission sends `approval: { membershipId, pin }`; `AuthService.approve()`
+  checks the PIN at the terminal's location (same lockout as sign-in, own transaction) and the permission. A wrong
+  approval PIN is **403** `INVALID_PIN` (the session is fine; 401 would sign the terminal out). `GET /terminal/staff`
+  marks managers with `canApprove`. Terminal: `ApprovalDialog` (reason presets + manager PIN).
+- Refunds: `POST /orders/:id/refunds` (paid bills, `payments:refund` or approval; reason required; `lines` with quantities
+  or everything left; `includeTips` on full refunds). A refund is a new `payments` row with `kind = 'refund'` plus
+  `refund_lines` (both insert-only) and a reversing entry from `refundEntry()` dated the day of the refund (debit sales,
+  2100, 2200; credit 1000 / 1010). The last of a line gives back exactly what is left, so refunds never exceed what was
+  paid. Orders carry `refundedMinor`, `refundedTipsMinor` and per line `refundedQuantity`. `GET /locations/:id/orders`
+  lists the day's closed bills (terminal: Closed bills > Refund screen).
 - Not yet: mobile/house credit, offline payments.
 
 ## Kitchen display (slice 4)
@@ -213,5 +225,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Refunds, shifts and cash-up, posting purchases/stock to the ledger,
+Shifts and cash-up, posting purchases/stock to the ledger,
 actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.

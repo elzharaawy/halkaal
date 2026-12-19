@@ -1,6 +1,6 @@
 import type { Floor, FloorTable, Order, PairedDevice } from '@tably/domain';
 import { Button, cn, Modal, ModalContent, SegmentedControl } from '@tably/ui';
-import { Plus, WifiOff } from 'lucide-react';
+import { Plus, ReceiptText, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { formatMoney } from './selection';
@@ -160,10 +160,12 @@ export function FloorScreen({
   device,
   me,
   onOpen,
+  onClosedBills,
 }: {
   device: PairedDevice['device'];
   me: Staff;
   onOpen: (orderId: string) => void;
+  onClosedBills: () => void;
 }) {
   const { online } = useContext(ShellContext);
   const [floor, setFloor] = useState<Floor | null>(null);
@@ -321,9 +323,14 @@ export function FloorScreen({
 
         <aside aria-label="My tables" className="flex min-h-0 flex-col gap-1.5">
           <MyTables entries={mine} onOpen={onOpen} />
-          <Button variant="outline" size="lg" onClick={() => setPicking('takeaway')}>
-            <Plus aria-hidden /> New takeaway
-          </Button>
+          <div className="grid grid-cols-2 gap-1">
+            <Button variant="outline" size="lg" onClick={() => setPicking('takeaway')}>
+              <Plus aria-hidden /> Takeaway
+            </Button>
+            <Button variant="outline" size="lg" onClick={onClosedBills}>
+              <ReceiptText aria-hidden /> Closed bills
+            </Button>
+          </div>
           <Button size="lg" disabled={!selected} onClick={() => selected && setPicking(selected)}>
             {selected ? `Open table ${selected.name}` : 'Choose a free table'}
           </Button>

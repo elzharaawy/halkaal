@@ -74,7 +74,7 @@ All planned for later phases (back office); none is built.
 | `terminal-04-modifier-picker.png`   | `Modifier.dc.html` | Modifier picker modal                                          | Terminal, order view (dialog)      | Built (slice 3), restyled                                                                          |
 | `terminal-05-split-bill.png`        | `Split.dc.html`    | Split the bill                                                 | Terminal, Split bill (order)       | Built (slice 5)                                                                                    |
 | `terminal-06-payment.png`           | `Payment.dc.html`  | Take payment                                                   | Terminal, Pay (order / split)      | Built (slice 5)                                                                                    |
-| `terminal-07-manager-override.png`  | `Override.dc.html` | Manager PIN override for a restricted action                   | Terminal, planned                  | Planned: phase 1 slice 5 (with "needs manager PIN" permissions)                                    |
+| `terminal-07-manager-override.png`  | `Override.dc.html` | Manager PIN override for a restricted action                   | Terminal, void / refund dialogs    | Built (voids and refunds)                                                                          |
 | `terminal-08-close-shift.png`       | `Shift.dc.html`    | Close shift / cash up                                          | Terminal, planned                  | Planned: phase 1 slice 5                                                                           |
 | `kitchen-display.png`               | `Kitchen.dc.html`  | Kitchen display: station filters, tickets with timers, bump    | KDS `/kds/`                        | Built (slice 4)                                                                                    |
 | `relay-console-overview.png`        | `Relay.dc.html`    | Relay console overview (on the venue PC)                       | Relay `:4100`, planned             | Planned: phase 2                                                                                   |
@@ -209,3 +209,18 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 
 **Receipt** (no image): business, legal name, address, tax ID, order and table, time, lines before tax, Subtotal,
 Tax per rate, Total, payments with change and approval code, "Paid in full"; Print uses the browser's print.
+
+**Manager approval** (`terminal-07-manager-override.png`, built with voids and refunds)
+
+- Matches: lock badge, "Manager approval needed", "Void 1× Rigatoni alla vodka ($16.50) · already sent to kitchen",
+  the six reasons with the chosen one in red, the manager's PIN pad ("Ana C. (Manager) PIN"), Cancel and a red
+  "Approve void".
+- Differs: when several managers can sign in here, their names appear above the PIN pad to pick one. "Other" opens a
+  text box. The note says the void is recorded with the reason, requester and approver: an order is not in the
+  ledger until it is paid, so a void before payment posts nothing (refunds of paid bills post a reversing entry).
+  A manager who voids their own item sees the same dialog without the PIN pad.
+- Later: "Held" lines and the Hold button (course firing).
+
+**Closed bills and refunds** (no image): Closed bills on the floor lists today's paid bills; a bill opens the
+refund screen (quantity per item, Select everything, cash or card, tips back on a full refund), which asks for a
+reason and, for staff, a manager PIN. The receipt lists refunds in red with the reason and approver.

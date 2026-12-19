@@ -3,7 +3,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { LedgerError } from './errors';
 import { post } from './post';
-import { saleEntry, type SaleLine } from './sale';
+import { refundEntry, saleEntry, type SaleLine } from './sale';
 import type { Account } from './types';
 
 const ORG = '01900000-0000-7000-8000-000000000001';
@@ -183,5 +183,26 @@ describe('saleEntry', () => {
         },
       ),
     );
+  });
+
+  it('refunds as the mirror of the sale: sales, tax and tips debited, the tender credited', () => {
+    const ls = lines([{ account: food.id, price: 2000, qty: 1, rate: RATE }]);
+    const entry = post(
+      refundEntry({
+        ...base,
+        refundId: 'refund-1',
+        refundLabel: '#12 item',
+        lines: ls,
+        tenders: [{ accountId: cash.id, amountMinor: 2178 + 400 }],
+        tips: { accountId: tipsPayable.id, amountMinor: 400 },
+      }),
+      chart,
+    );
+    const by = (id: string) => entry.lines.find((l) => l.accountId === id)!;
+    expect(by(food.id)).toMatchObject({ debitMinor: 2000, creditMinor: 0 });
+    expect(by(tax.id)).toMatchObject({ debitMinor: 178, creditMinor: 0 });
+    expect(by(tipsPayable.id)).toMatchObject({ debitMinor: 400, creditMinor: 0 });
+    expect(by(cash.id)).toMatchObject({ debitMinor: 0, creditMinor: 2578 });
+    expect(entry).toMatchObject({ sourceType: 'refund', sourceId: 'refund-1' });
   });
 });

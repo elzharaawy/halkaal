@@ -12,8 +12,12 @@ export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
 const amountSchema = z.number().int().min(1).max(10_000_000);
 
+export const PAYMENT_KINDS = ['payment', 'refund'] as const;
+
 export const paymentSchema = z.object({
   id: uuidSchema,
+  /** A refund is its own reversing record (money given back), never an edit of a payment. */
+  kind: z.enum(PAYMENT_KINDS),
   method: z.enum(PAYMENT_METHODS),
   amountMinor: z.number().int(),
   /** Tip on top of the amount (tips payable, not sales). */
@@ -23,9 +27,65 @@ export const paymentSchema = z.object({
   reference: z.string().nullable(),
   label: z.string().nullable(),
   takenByName: z.string(),
+  reason: z.string().nullable(),
+  approvedByName: z.string().nullable(),
   createdAt: z.string(),
 });
 export type Payment = z.infer<typeof paymentSchema>;
+
+// ─── voids, refunds and manager approval ──────────────────────────────────────
+
+/** A manager's PIN, typed on the terminal, approving something the signed-in person may not do. */
+export const approvalSchema = z.object({
+  membershipId: uuidSchema,
+  pin: z.string().regex(/^\d{4,6}$/),
+});
+export type Approval = z.infer<typeof approvalSchema>;
+
+/** Reasons offered for voids and refunds (design: manager override); "Other" lets staff type one. */
+export const VOID_REASONS = [
+  'Customer changed mind',
+  'Kitchen error',
+  'Spilled or dropped',
+  'Wrong item rung in',
+  'Comp (manager gift)',
+] as const;
+export const REFUND_REASONS = [
+  'Customer complaint',
+  'Wrong item served',
+  'Overcharged',
+  'Charged twice',
+] as const;
+
+const reasonSchema = z.string().trim().min(1).max(200);
+
+export const voidLineSchema = z.object({
+  version: z.number().int().optional(),
+  reason: reasonSchema,
+  approval: approvalSchema.optional(),
+});
+
+export const refundSchema = z.object({
+  method: z.enum(PAYMENT_METHODS),
+  /** Card refunds: the card machine's approval code, never a card number. */
+  reference: z
+    .string()
+    .trim()
+    .max(12)
+    .regex(/^[A-Za-z0-9]*$/, 'Use the approval code from the card machine')
+    .nullish(),
+  reason: reasonSchema,
+  /** Lines and quantities to refund; leave out to refund everything not yet refunded. */
+  lines: z
+    .array(z.object({ lineId: uuidSchema, quantity: z.number().int().min(1).max(999) }))
+    .min(1)
+    .max(200)
+    .optional(),
+  /** Full refunds only: give the tips back too. */
+  includeTips: z.boolean().default(false),
+  approval: approvalSchema.optional(),
+});
+export type RefundRequest = z.infer<typeof refundSchema>;
 
 export const takePaymentSchema = z.discriminatedUnion('method', [
   z.object({
@@ -86,6 +146,8 @@ export const receiptSchema = z.object({
   paidMinor: z.number().int(),
   /** Tips given with the payments, shown under the total; not part of the bill. */
   tipsMinor: z.number().int(),
+  refundedMinor: z.number().int(),
+  refundedTipsMinor: z.number().int(),
   balanceMinor: z.number().int(),
 });
 export type Receipt = z.infer<typeof receiptSchema>;

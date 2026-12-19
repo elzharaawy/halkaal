@@ -14,6 +14,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'ledger:read',
     'orders:void',
     'payments:take',
+    'payments:refund',
     'shifts:manage',
     'reports:read',
     'pos:use',
@@ -45,6 +46,8 @@ export interface OrganisationSeed {
   staffPin: string;
   deviceName: string;
   deviceToken: string;
+  /** Optionally, a manager at the location who approves voids and refunds with a PIN. */
+  manager?: { userId: string; membershipId: string; name: string; pin: string };
   /** Optionally, a kitchen display already paired to the location. */
   kitchenDisplay?: { id: string; name: string; token: string };
 }
@@ -122,6 +125,25 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
       ])
       .onConflictDoNothing();
 
+    if (s.manager) {
+      await tx
+        .insert(schema.users)
+        .values({ id: s.manager.userId, email: null, displayName: s.manager.name })
+        .onConflictDoNothing();
+      await tx
+        .insert(schema.memberships)
+        .values({
+          id: s.manager.membershipId,
+          orgId: ids.org,
+          userId: s.manager.userId,
+          roleId: ids.roles.manager,
+          businessId: ids.business,
+          locationId: ids.location,
+          pinHash: await hashSecret(s.manager.pin),
+        })
+        .onConflictDoNothing();
+    }
+
     await tx
       .insert(schema.devices)
       .values({
@@ -180,6 +202,13 @@ export const DEMO_SEED_IDS: OrganisationSeed['ids'] = {
   staffUser: '019b2a00-0000-7000-8000-000000000022',
   staffMembership: '019b2a00-0000-7000-8000-000000000032',
   device: '019b2a00-0000-7000-8000-000000000041',
+};
+
+/** The demo manager (approves voids and refunds on the terminal). */
+export const DEMO_MANAGER = {
+  userId: '019b2a00-0000-7000-8000-000000000023',
+  membershipId: '019b2a00-0000-7000-8000-000000000033',
+  name: 'Ana Costa',
 };
 
 /** The demo kitchen display (its id is outside `ids` so test organisations need not have one). */

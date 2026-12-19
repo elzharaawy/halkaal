@@ -6,6 +6,7 @@ import { FloorScreen } from './floor';
 import { localDb } from './local-db';
 import { OrderScreen } from './order-screen';
 import { PaymentScreen, ReceiptScreen, SplitScreen, type BillTarget } from './payment';
+import { ClosedBillsScreen, RefundScreen } from './refunds';
 import { ShellContext, TopBar, type Staff } from './shell';
 import { useOnline } from './use-online';
 
@@ -76,6 +77,7 @@ function SignIn({
         membershipId: token.membershipId,
         displayName: token.displayName,
         canVoid: claims.perms.includes('orders:void'),
+        canRefund: claims.perms.includes('payments:refund'),
         locationId: claims.lid ?? '',
       });
     } catch (e) {
@@ -150,7 +152,9 @@ type View =
   | { name: 'order'; orderId: string }
   | { name: 'split'; orderId: string }
   | { name: 'pay'; orderId: string; target?: BillTarget; from: 'order' | 'split' }
-  | { name: 'receipt'; orderId: string };
+  | { name: 'receipt'; orderId: string; from?: 'closed' }
+  | { name: 'closed' }
+  | { name: 'refund'; orderId: string };
 
 export function App() {
   const online = useOnline();
@@ -209,6 +213,7 @@ export function App() {
     online,
     pending: pending ?? 0,
     me,
+    staff: staffList,
     signOut: () => signOut(),
   };
 
@@ -259,6 +264,7 @@ export function App() {
             device={device}
             me={me}
             onOpen={(orderId) => setView({ name: 'order', orderId })}
+            onClosedBills={() => setView({ name: 'closed' })}
           />
         ) : view.name === 'order' ? (
           <OrderScreen
@@ -295,8 +301,24 @@ export function App() {
             onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
             onDone={() => setView({ name: 'floor' })}
           />
+        ) : view.name === 'closed' ? (
+          <ClosedBillsScreen
+            locationId={device.locationId}
+            onBack={() => setView({ name: 'floor' })}
+            onOpen={(orderId) => setView({ name: 'refund', orderId })}
+          />
+        ) : view.name === 'refund' ? (
+          <RefundScreen
+            key={view.orderId}
+            orderId={view.orderId}
+            onBack={() => setView({ name: 'closed' })}
+            onReceipt={() => setView({ name: 'receipt', orderId: view.orderId, from: 'closed' })}
+          />
         ) : (
-          <ReceiptScreen orderId={view.orderId} onDone={() => setView({ name: 'floor' })} />
+          <ReceiptScreen
+            orderId={view.orderId}
+            onDone={() => setView(view.from === 'closed' ? { name: 'closed' } : { name: 'floor' })}
+          />
         )}
       </div>
     </ShellContext.Provider>

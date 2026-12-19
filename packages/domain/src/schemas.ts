@@ -54,6 +54,8 @@ export const staffListItemSchema = z.object({
   membershipId: uuidSchema,
   displayName: z.string(),
   role: z.string(),
+  /** Can approve voids and refunds with their PIN (a manager). */
+  canApprove: z.boolean(),
 });
 export type StaffListItem = z.infer<typeof staffListItemSchema>;
 

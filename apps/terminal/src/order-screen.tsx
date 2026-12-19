@@ -1,4 +1,5 @@
 import {
+  VOID_REASONS,
   courseName,
   formatRate,
   type Order,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from './api';
+import { ApprovalDialog } from './approval';
 import { clock } from './floor';
 import { shortName, TopBar, type Staff } from './shell';
 import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
@@ -208,7 +210,7 @@ function LineDialog({
   line,
   courseNames,
   covers,
-  canVoid,
+  onVoid,
   onClose,
   onSave,
   onRemove,
@@ -216,7 +218,8 @@ function LineDialog({
   line: OrderLine;
   courseNames: readonly string[];
   covers: number;
-  canVoid: boolean;
+  /** Sent lines: ask for a reason (and a manager when needed) to void it. */
+  onVoid: () => void;
   onClose: () => void;
   onSave: (patch: {
     quantity: number;
@@ -224,13 +227,12 @@ function LineDialog({
     course: number;
     note: string | null;
   }) => void;
-  onRemove: (reason?: string) => void;
+  onRemove: () => void;
 }) {
   const [quantity, setQuantity] = useState(line.quantity);
   const [seat, setSeat] = useState<number | null>(line.seat);
   const [course, setCourse] = useState(line.course);
   const [note, setNote] = useState(line.note ?? '');
-  const [reason, setReason] = useState('');
   const sent = line.status === 'sent';
   return (
     <Modal open onOpenChange={(o) => !o && onClose()}>
@@ -243,30 +245,16 @@ function LineDialog({
         }
       >
         {sent ? (
-          canVoid ? (
-            <>
-              <Input
-                aria-label="Reason for the void"
-                placeholder="Reason (required)"
-                value={reason}
-                maxLength={200}
-                onChange={(e) => setReason(e.target.value)}
-              />
-              <ModalFooter>
-                <Button
-                  variant="destructive"
-                  disabled={reason.trim() === ''}
-                  onClick={() => onRemove(reason.trim())}
-                >
-                  <Trash2 aria-hidden /> Void item
-                </Button>
-              </ModalFooter>
-            </>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              Items already sent can only be voided by a manager.
+          <>
+            <p className="text-body-lg text-muted-foreground">
+              Already sent to the kitchen: void it with a reason. Staff need a manager&rsquo;s PIN.
             </p>
-          )
+            <ModalFooter>
+              <Button variant="destructive" size="lg" onClick={onVoid}>
+                <Trash2 aria-hidden /> Void item
+              </Button>
+            </ModalFooter>
+          </>
         ) : (
           <>
             <Stepper value={quantity} onChange={setQuantity} label="Quantity" />
@@ -340,6 +328,12 @@ function LineRow({ line, onClick }: { line: OrderLine; onClick: () => void }) {
             </span>
           ) : null}
           {line.note ? <span className="text-body-lg text-danger">{line.note}</span> : null}
+          {line.status === 'void' && line.voidReason ? (
+            <span className="text-body text-muted-foreground">
+              Void: {line.voidReason}
+              {line.voidApprovedByName ? ` · approved by ${line.voidApprovedByName}` : ''}
+            </span>
+          ) : null}
           <span className="flex flex-wrap items-center gap-0.5">
             <StatusPill tone={pill.tone}>
               {pill.label}
@@ -381,6 +375,7 @@ export function OrderScreen({
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState<PosItem | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [voiding, setVoiding] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -466,6 +461,7 @@ export function OrderScreen({
     );
 
   const editLine = order.lines.find((l) => l.id === editing) ?? null;
+  const voidLine = order.lines.find((l) => l.id === voiding) ?? null;
   const covers = order.covers;
   const title = order.tableName ? `Table ${order.tableName}` : 'Takeaway';
   const hasSent = order.lines.some((l) => l.status === 'sent');
@@ -738,15 +734,38 @@ export function OrderScreen({
           line={editLine}
           courseNames={menu.courseNames}
           covers={covers}
-          canVoid={me.canVoid}
+          onVoid={() => {
+            setEditing(null);
+            setVoiding(editLine.id);
+          }}
           onClose={() => setEditing(null)}
           onSave={(patch) => {
             setEditing(null);
             void run((v) => api.updateLine(order.id, editLine.id, { version: v, ...patch }));
           }}
-          onRemove={(reason) => {
+          onRemove={() => {
             setEditing(null);
-            void run((v) => api.removeLine(order.id, editLine.id, v, reason));
+            void run((v) => api.removeLine(order.id, editLine.id, v));
+          }}
+        />
+      ) : null}
+      {voidLine ? (
+        <ApprovalDialog
+          title={`Void ${voidLine.quantity}× ${voidLine.name} (${formatMoney(voidLine.grossMinor)})`}
+          description="already sent to kitchen"
+          reasons={VOID_REASONS}
+          needsApproval={!me.canVoid}
+          confirmLabel={me.canVoid ? 'Void item' : 'Approve void'}
+          onClose={() => setVoiding(null)}
+          onConfirm={async (reason, approval) => {
+            const updated = await api.voidLine(order.id, voidLine.id, {
+              version: order.version,
+              reason,
+              approval,
+            });
+            setOrder(updated);
+            setVoiding(null);
+            setInfo(`Voided ${voidLine.name}`);
           }}
         />
       ) : null}

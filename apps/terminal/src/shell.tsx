@@ -1,4 +1,4 @@
-import type { PairedDevice } from '@tably/domain';
+import type { PairedDevice, StaffListItem } from '@tably/domain';
 import { Avatar, BrandMark, ConnectionStatus, type ConnectionState } from '@tably/ui';
 import { Lock } from 'lucide-react';
 import { createContext, useContext, type ReactNode } from 'react';
@@ -7,6 +7,7 @@ export interface Staff {
   membershipId: string;
   displayName: string;
   canVoid: boolean;
+  canRefund: boolean;
   locationId: string;
 }
 
@@ -16,6 +17,8 @@ interface Shell {
   /** Changes waiting in the local outbox. */
   pending: number;
   me: Staff | null;
+  /** Who can sign in here; managers among them approve voids and refunds. */
+  staff: StaffListItem[];
   signOut: () => void;
 }
 
@@ -24,6 +27,7 @@ export const ShellContext = createContext<Shell>({
   online: true,
   pending: 0,
   me: null,
+  staff: [],
   signOut: () => {},
 });
 

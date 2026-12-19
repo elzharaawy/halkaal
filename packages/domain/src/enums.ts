@@ -17,6 +17,7 @@ export const PERMISSIONS = [
   'ledger:post',
   'orders:void',
   'payments:take',
+  'payments:refund',
   'shifts:manage',
   'reports:read',
   'pos:use',

@@ -126,7 +126,18 @@ describe('staff PIN on a registered terminal', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().staff).toEqual([
-      { membershipId: ORG_A.ids.staffMembership, displayName: 'Sam Alpha', role: 'staff' },
+      {
+        membershipId: ORG_A.manager!.membershipId,
+        displayName: 'Mia Manager',
+        role: 'manager',
+        canApprove: true,
+      },
+      {
+        membershipId: ORG_A.ids.staffMembership,
+        displayName: 'Sam Alpha',
+        role: 'staff',
+        canApprove: false,
+      },
     ]);
   });
 

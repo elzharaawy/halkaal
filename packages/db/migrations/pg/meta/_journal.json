@@ -127,6 +127,20 @@
       "when": 1797679488070,
       "tag": "0017_payment_tips",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797680264355,
+      "tag": "0018_refunds_and_voids",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797680268531,
+      "tag": "0019_refunds_rls",
+      "breakpoints": true
     }
   ]
 }

@@ -91,10 +91,11 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   expect(new Set(saved.lines.map((l: { ticketId: string }) => l.ticketId)).size).toBe(2);
   expect(saved.totalMinor).toBe(5009);
 
-  // A sent line cannot be edited by staff.
+  // A sent line cannot be edited: staff can only ask a manager to void it.
   await order.getByText('Bruschetta').click();
-  await expect(page.getByText('only be voided by a manager')).toBeVisible();
-  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Void item' }).click();
+  await expect(page.getByRole('dialog', { name: 'Manager approval needed' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
 
   // Back on the floor the table is in "My tables" with its total; clean up through the manager API.
   await page.getByRole('button', { name: 'Floor' }).click();

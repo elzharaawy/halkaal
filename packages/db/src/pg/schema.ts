@@ -767,6 +767,10 @@ export const orderLines = pgTable(
     ticketId: uuid('ticket_id'),
     sentAt: timestamp('sent_at', { withTimezone: true }),
     voidReason: text('void_reason'),
+    voidedAt: timestamp('voided_at', { withTimezone: true }),
+    voidedByName: text('voided_by_name'),
+    /** The manager whose PIN approved the void, when the person voiding could not. */
+    voidApprovedByName: text('void_approved_by_name'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -814,6 +818,8 @@ export const payments = pgTable(
     businessId: uuid('business_id').notNull(),
     locationId: uuid('location_id').notNull(),
     orderId: uuid('order_id').notNull(),
+    /** A refund is a new reversing record, never an edit of the payment it gives back. */
+    kind: text('kind').notNull().default('payment'),
     method: text('method').notNull(),
     /** What this payment puts towards the bill. */
     amountMinor: minor('amount_minor').notNull(),
@@ -828,6 +834,9 @@ export const payments = pgTable(
     label: text('label'),
     takenByMembershipId: uuid('taken_by_membership_id').notNull(),
     takenByName: text('taken_by_name').notNull(),
+    /** Refunds: why, and the manager who approved it. */
+    reason: text('reason'),
+    approvedByName: text('approved_by_name'),
     createdAt: createdAt(),
   },
   (t) => [
@@ -849,13 +858,45 @@ export const payments = pgTable(
       foreignColumns: [memberships.id, memberships.orgId],
     }),
     check('payments_method_check', sql`${t.method} in ('cash', 'card')`),
+    check('payments_kind_check', sql`${t.kind} in ('payment', 'refund')`),
+    check('payments_refund_reason', sql`${t.kind} = 'payment' or ${t.reason} is not null`),
     check('payments_amount_positive', sql`${t.amountMinor} > 0`),
     check('payments_tip_non_negative', sql`${t.tipMinor} >= 0`),
     check(
       'payments_cash_change',
-      sql`(${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.tipMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.method} = 'card' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
+      sql`(${t.kind} = 'refund' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0) or (${t.kind} = 'payment' and ${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.tipMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.kind} = 'payment' and ${t.method} = 'card' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
     ),
     index('payments_order_idx').on(t.orderId),
+  ],
+);
+
+/** What a refund gave back, line by line: quantity, and the net and tax returned for it. */
+export const refundLines = pgTable(
+  'refund_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    paymentId: uuid('payment_id').notNull(),
+    orderLineId: uuid('order_line_id').notNull(),
+    quantity: integer('quantity').notNull(),
+    netMinor: minor('net_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'refund_lines_payment_fk',
+      columns: [t.paymentId, t.orgId],
+      foreignColumns: [payments.id, payments.orgId],
+    }),
+    foreignKey({
+      name: 'refund_lines_order_line_fk',
+      columns: [t.orderLineId, t.orgId],
+      foreignColumns: [orderLines.id, orderLines.orgId],
+    }),
+    check('refund_lines_quantity_positive', sql`${t.quantity} > 0`),
+    check('refund_lines_amounts', sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0`),
+    index('refund_lines_order_line_idx').on(t.orderLineId),
   ],
 );
 
@@ -881,6 +922,7 @@ export const TENANT_TABLES = [
   'kitchen_tickets',
   'order_lines',
   'payments',
+  'refund_lines',
   'journal_entries',
   'journal_lines',
 ] as const;

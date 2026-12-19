@@ -180,7 +180,12 @@ export class AuthService {
   async staffForDevice(device: { orgId: string; businessId: string; locationId: string }) {
     return withTenant(this.db, device.orgId, (tx) =>
       tx
-        .select({ membershipId: memberships.id, displayName: users.displayName, role: roles.key })
+        .select({
+          membershipId: memberships.id,
+          displayName: users.displayName,
+          role: roles.key,
+          canApprove: sql<boolean>`${roles.permissions} @> array['orders:void']::text[]`,
+        })
         .from(memberships)
         .innerJoin(users, eq(users.id, memberships.userId))
         .innerJoin(roles, eq(roles.id, memberships.roleId))
@@ -196,8 +201,12 @@ export class AuthService {
     );
   }
 
-  async pinLogin(
-    device: { deviceId: string; orgId: string; businessId: string; locationId: string },
+  /**
+   * Check a staff PIN at a device's location, counting failures (5 wrong locks it for 15 minutes).
+   * Runs in its own transaction so a failed attempt is recorded even when the caller then fails.
+   */
+  private async checkPin(
+    device: { orgId: string; businessId: string; locationId: string },
     membershipId: string,
     pin: string,
   ) {
@@ -257,9 +266,41 @@ export class AuthService {
       }
       return { ok: true as const, row };
     });
-
     if (!outcome.ok) throw outcome.error;
-    const { row } = outcome;
+    return outcome.row;
+  }
+
+  /**
+   * A manager approving something on a terminal: their PIN at this location, and the permission.
+   * Returns who approved, for the record.
+   */
+  async approve(
+    device: { orgId: string; businessId: string; locationId: string },
+    membershipId: string,
+    pin: string,
+    permission: string,
+  ): Promise<{ membershipId: string; displayName: string }> {
+    // The person asking is signed in: a wrong manager PIN is a refusal (403), not a lost session (401).
+    const row = await this.checkPin(device, membershipId, pin).catch((e: unknown) => {
+      if (e instanceof AppError && e.statusCode === 401)
+        throw new AppError(403, e.code, e.message, e.details);
+      throw e;
+    });
+    if (!row.permissions.includes(permission))
+      throw new AppError(
+        403,
+        'NOT_AN_APPROVER',
+        `${row.displayName} cannot approve this (needs ${permission})`,
+      );
+    return { membershipId: row.membership.id, displayName: row.displayName };
+  }
+
+  async pinLogin(
+    device: { deviceId: string; orgId: string; businessId: string; locationId: string },
+    membershipId: string,
+    pin: string,
+  ) {
+    const row = await this.checkPin(device, membershipId, pin);
     return {
       accessToken: this.signAccess(
         {

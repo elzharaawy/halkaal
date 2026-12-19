@@ -183,11 +183,14 @@ describe('staff', () => {
         .json()
         .staff.map((s: { displayName: string }) => s.displayName)
         .sort(),
-    ).toEqual(['Alice Alpha', 'Sam Alpha']);
+    ).toEqual(['Alice Alpha', 'Mia Manager', 'Sam Alpha']);
     const here = await api('GET', `/staff?locationId=${ORG_A.ids.location}`, owner);
-    expect(here.json().staff.map((s: { displayName: string }) => s.displayName)).toEqual([
-      'Sam Alpha',
-    ]);
+    expect(
+      here
+        .json()
+        .staff.map((s: { displayName: string }) => s.displayName)
+        .sort(),
+    ).toEqual(['Mia Manager', 'Sam Alpha']);
   });
 
   it('resets a PIN, and unlocks a locked one', async () => {
@@ -233,7 +236,10 @@ describe('staff', () => {
       url: '/api/v1/terminal/staff',
       headers: { 'x-device-token': ORG_A.deviceToken },
     });
-    expect(staff.json().staff).toEqual([]);
+    // Only the manager is left on the terminal.
+    expect(staff.json().staff.map((s: { displayName: string }) => s.displayName)).toEqual([
+      'Mia Manager',
+    ]);
   });
 
   it('cannot deactivate yourself', async () => {

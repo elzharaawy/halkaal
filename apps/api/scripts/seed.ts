@@ -2,7 +2,12 @@ import { existsSync } from 'node:fs';
 import { createDb } from '../src/db';
 import { seedDemoFloor } from '../src/seed/seed-floor';
 import { seedDemoMenu } from '../src/seed/seed-menu';
-import { DEMO_KDS_ID, DEMO_SEED_IDS, seedOrganisation } from '../src/seed/seed-organisation';
+import {
+  DEMO_KDS_ID,
+  DEMO_MANAGER,
+  DEMO_SEED_IDS,
+  seedOrganisation,
+} from '../src/seed/seed-organisation';
 
 for (const file of ['.env', '../../.env']) {
   if (existsSync(file)) {
@@ -34,6 +39,7 @@ await seedOrganisation(db, {
   staffPin: '1234',
   deviceName: 'Camden Terminal 1',
   deviceToken,
+  manager: { ...DEMO_MANAGER, pin: '4321' },
   kitchenDisplay: { id: DEMO_KDS_ID, name: 'Camden Kitchen', token: kdsToken },
 });
 const menuResult = await seedDemoMenu(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
@@ -46,7 +52,7 @@ await pool.end();
 
 console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High St
   HQ login:      owner@harbour.test / ${ownerPassword}
-  Staff PIN:     Marco Rossi / 1234
+  Staff PIN:     Marco Rossi / 1234 (staff), Ana Costa / 4321 (manager)
   Device token:  ${deviceToken} (terminal), ${kdsToken} (kitchen display)
   Menu:          ${menuResult === 'created' ? 'demo menu created' : menuResult === 'updated' ? 'demo menu moved to US dollars' : 'demo menu already up to date'}
   Floor plan:    ${floorCreated ? '13 demo tables created' : 'already has tables (left as is)'}`);

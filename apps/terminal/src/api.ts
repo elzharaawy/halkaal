@@ -6,8 +6,10 @@ import type {
   PosMenu,
   Receipt,
   StaffListItem,
+  RefundRequest,
   StaffToken,
   TakePayment,
+  Approval,
 } from '@tably/domain';
 
 /**
@@ -143,6 +145,18 @@ export const api = {
       body,
     }),
   receipt: (id: string) => request<Receipt>(`/orders/${id}/receipt`),
+  voidLine: (
+    id: string,
+    lineId: string,
+    body: { version: number; reason: string; approval?: Approval },
+  ) => request<Order>(`/orders/${id}/lines/${lineId}/void`, { method: 'POST', body }),
+  refund: (id: string, body: RefundRequest) =>
+    request<{ order: Order; refund: Payment }>(`/orders/${id}/refunds`, {
+      method: 'POST',
+      body,
+    }),
+  closedOrders: (locationId: string) =>
+    request<{ day: string; orders: Order[] }>(`/locations/${locationId}/orders`),
 };
 
 /** Claims of a staff access token (read only for UI decisions; the API enforces everything). */

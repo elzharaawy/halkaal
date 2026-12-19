@@ -84,6 +84,10 @@ export const orderLineSchema = z.object({
   ticketId: uuidSchema.nullable(),
   sentAt: z.string().nullable(),
   voidReason: z.string().nullable(),
+  voidedByName: z.string().nullable(),
+  voidApprovedByName: z.string().nullable(),
+  /** How many of this line have been refunded (closed bills). */
+  refundedQuantity: z.number().int(),
 });
 export type OrderLine = z.infer<typeof orderLineSchema>;
 
@@ -114,6 +118,9 @@ export const orderSchema = z.object({
   paidMinor: minorSchema,
   /** Tips given with the payments (on top of the bill). */
   tipsMinor: minorSchema,
+  /** Given back by refunds: bill amounts, and tips. */
+  refundedMinor: minorSchema,
+  refundedTipsMinor: minorSchema,
   balanceMinor: minorSchema,
 });
 export type Order = z.infer<typeof orderSchema>;

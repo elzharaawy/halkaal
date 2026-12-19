@@ -89,3 +89,28 @@ export function saleEntry(input: SaleInput): JournalEntryDraft {
     lines,
   };
 }
+
+export interface RefundInput extends Omit<SaleInput, 'orderLabel'> {
+  readonly refundId: string;
+  readonly refundLabel: string;
+}
+
+/**
+ * The reversing entry for money given back: the mirror of a sale. Debit sales (per revenue account),
+ * sales tax payable and tips payable; credit what paid it out (cash drawer or card clearing).
+ * Built from saleEntry so it balances under the same rules.
+ */
+export function refundEntry(input: RefundInput): JournalEntryDraft {
+  const sale = saleEntry({ ...input, orderLabel: input.refundLabel });
+  return {
+    ...sale,
+    description: `Refund ${input.refundLabel}`,
+    sourceType: 'refund',
+    sourceId: input.refundId,
+    lines: sale.lines.map((l) => ({
+      accountId: l.accountId,
+      ...(l.creditMinor ? { debitMinor: l.creditMinor } : {}),
+      ...(l.debitMinor ? { creditMinor: l.debitMinor } : {}),
+    })),
+  };
+}

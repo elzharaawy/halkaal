@@ -50,7 +50,7 @@ export interface BillTarget {
   taxMinor: number;
 }
 
-const timeOf = (iso: string) =>
+export const timeOf = (iso: string) =>
   new Date(iso).toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
@@ -69,9 +69,9 @@ const taxLabelOf = (order: Order) => {
   return rates.length === 1 ? `Tax ${formatRate(rates[0]!)}` : 'Tax';
 };
 
-const methodLabel = (p: Pick<Payment, 'method'>) => (p.method === 'cash' ? 'Cash' : 'Card');
+export const methodLabel = (p: Pick<Payment, 'method'>) => (p.method === 'cash' ? 'Cash' : 'Card');
 
-function useOrder(orderId: string) {
+export function useOrder(orderId: string) {
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -88,7 +88,7 @@ function useOrder(orderId: string) {
 }
 
 /** The top bar with a back button and a title ("Table 12 · Seat 2"). */
-function Bar({ title, onBack }: { title: string; onBack: () => void }) {
+export function Bar({ title, onBack }: { title: string; onBack: () => void }) {
   return (
     <div className="print:hidden">
       <TopBar>
@@ -105,7 +105,7 @@ function Bar({ title, onBack }: { title: string; onBack: () => void }) {
   );
 }
 
-function Loading({
+export function Loading({
   title,
   error,
   onBack,
@@ -130,7 +130,7 @@ function Loading({
   );
 }
 
-function MethodTile({
+export function MethodTile({
   icon,
   title,
   detail,
@@ -988,26 +988,42 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
             {row('Total', formatMoney(receipt.totalMinor), 'text-title font-bold')}
           </div>
           <div className="grid gap-0.5 border-t border-dashed pt-1">
-            {receipt.payments.map((p) => (
-              <div key={p.id}>
-                {row(
-                  [methodLabel(p), p.label, p.reference ? `approval ${p.reference}` : null]
-                    .filter(Boolean)
-                    .join(' · '),
-                  formatMoney(
-                    p.method === 'cash'
-                      ? (p.tenderedMinor ?? p.amountMinor)
-                      : p.amountMinor + p.tipMinor,
-                  ),
-                )}
-                {p.tipMinor > 0
-                  ? row('Tip', formatMoney(p.tipMinor), 'text-muted-foreground')
-                  : null}
-                {p.method === 'cash' && p.changeMinor > 0
-                  ? row('Change', formatMoney(p.changeMinor), 'text-muted-foreground')
-                  : null}
-              </div>
-            ))}
+            {receipt.payments.map((p) =>
+              p.kind === 'refund' ? (
+                <div key={p.id}>
+                  {row(
+                    ['Refund', methodLabel(p), p.reference ? `approval ${p.reference}` : null]
+                      .filter(Boolean)
+                      .join(' · '),
+                    `−${formatMoney(p.amountMinor + p.tipMinor)}`,
+                    'text-danger',
+                  )}
+                  <div className="text-body text-muted-foreground">
+                    {p.reason}
+                    {p.approvedByName ? ` · approved by ${p.approvedByName}` : ''}
+                  </div>
+                </div>
+              ) : (
+                <div key={p.id}>
+                  {row(
+                    [methodLabel(p), p.label, p.reference ? `approval ${p.reference}` : null]
+                      .filter(Boolean)
+                      .join(' · '),
+                    formatMoney(
+                      p.method === 'cash'
+                        ? (p.tenderedMinor ?? p.amountMinor)
+                        : p.amountMinor + p.tipMinor,
+                    ),
+                  )}
+                  {p.tipMinor > 0
+                    ? row('Tip', formatMoney(p.tipMinor), 'text-muted-foreground')
+                    : null}
+                  {p.method === 'cash' && p.changeMinor > 0
+                    ? row('Change', formatMoney(p.changeMinor), 'text-muted-foreground')
+                    : null}
+                </div>
+              ),
+            )}
             {receipt.balanceMinor > 0
               ? row('Balance due', formatMoney(receipt.balanceMinor), 'font-semibold')
               : row('Paid in full', formatMoney(receipt.paidMinor), 'font-semibold')}
@@ -1021,6 +1037,13 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
                 )}
               </>
             ) : null}
+            {receipt.refundedMinor > 0
+              ? row(
+                  'Refunded',
+                  `−${formatMoney(receipt.refundedMinor + receipt.refundedTipsMinor)}`,
+                  'font-semibold text-danger',
+                )
+              : null}
           </div>
           <footer className="border-t border-dashed pt-1 text-center text-body text-muted-foreground">
             Prices are before tax; sales tax is added on top. Thank you!

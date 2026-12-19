@@ -6,6 +6,7 @@ import { seedOrganisation, type OrganisationSeed } from '../src/seed/seed-organi
 
 export const OWNER_PASSWORD = 'correct-horse-battery';
 export const STAFF_PIN = '2468';
+export const MANAGER_PIN = '1357';
 
 function seedFor(n: 1 | 2): OrganisationSeed {
   const id = (suffix: string) => `019b2a00-000${n}-7000-8000-0000000000${suffix}`;
@@ -32,6 +33,12 @@ function seedFor(n: 1 | 2): OrganisationSeed {
     staffPin: STAFF_PIN,
     deviceName: `Terminal ${n}`,
     deviceToken: `device-token-for-org-${n}`,
+    manager: {
+      userId: id('23'),
+      membershipId: id('33'),
+      name: n === 1 ? 'Mia Manager' : 'Max Manager',
+      pin: MANAGER_PIN,
+    },
   };
 }
 
