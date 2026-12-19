@@ -93,6 +93,88 @@ describe('relay', () => {
     await r.app.close();
   });
 
+  it('sends events in seq order and marks only what the cloud confirmed', async () => {
+    const r = await relay(okFetch);
+    const tenant = { orgId: newId(), businessId: newId(), locationId: newId() };
+    const big = 'x'.repeat(300 * 1024);
+    for (let seq = 1; seq <= 5; seq++)
+      await r.db.insert(schema.outbox).values({
+        id: newId(),
+        ...tenant,
+        kind: 'pin.locked',
+        payload: { n: seq, ...(seq <= 3 ? { big } : {}) },
+        seq,
+        aggregateId: 'a',
+        occurredAt: new Date(Date.UTC(2026, 11, 20, 12, seq)),
+      });
+    const sent: { seqs: number[]; pending: number }[] = [];
+    let confirmUpTo = 2;
+    r.sync.upload = async (batch) => {
+      sent.push({ seqs: batch.events.map((e) => e.seq), pending: batch.queue.pending });
+      const last = batch.events.at(-1)?.seq ?? 0;
+      return {
+        lastSeq: Math.min(last, confirmUpTo),
+        applied: batch.events.length,
+        skipped: 0,
+        quarantined: 0,
+        receivedAt: new Date().toISOString(),
+      };
+    };
+    // 300 KB events: two do not fit a batch (512 KB). The cloud stops at 2, so the tick stops there too.
+    let status = await r.sync.tick();
+    expect(sent).toEqual([
+      { seqs: [1], pending: 4 },
+      { seqs: [2], pending: 3 },
+      { seqs: [3, 4, 5], pending: 0 },
+    ]);
+    const statuses = async () =>
+      (await r.db.select().from(schema.outbox)).map((o) => [o.seq, o.status]).sort();
+    expect(await statuses()).toEqual([
+      [1, 'sent'],
+      [2, 'sent'],
+      [3, 'pending'],
+      [4, 'pending'],
+      [5, 'pending'],
+    ]);
+    expect(status).toMatchObject({ pending: 3, lastSyncedSeq: 2 });
+    expect(status.oldestPendingAt).toBe(new Date(Date.UTC(2026, 11, 20, 12, 3)).toISOString());
+
+    // Next tick: the unconfirmed ones again; then an empty batch is only a heartbeat.
+    sent.length = 0;
+    confirmUpTo = 99;
+    status = await r.sync.tick();
+    expect(sent).toEqual([{ seqs: [3, 4, 5], pending: 0 }]);
+    expect(status).toMatchObject({ pending: 0, pendingBytes: 0, lastSyncedSeq: 5 });
+    sent.length = 0;
+    await r.sync.tick();
+    expect(sent).toEqual([{ seqs: [], pending: 0 }]);
+    await r.app.close();
+  });
+
+  it('keeps everything pending when a batch fails', async () => {
+    const r = await relay(okFetch);
+    await r.db.insert(schema.outbox).values({
+      id: newId(),
+      orgId: newId(),
+      businessId: newId(),
+      locationId: newId(),
+      kind: 'pin.locked',
+      payload: {},
+      seq: 1,
+      aggregateId: 'a',
+      occurredAt: new Date(),
+    });
+    r.sync.upload = async () => {
+      throw new Error('socket hang up');
+    };
+    const status = await r.sync.tick();
+    expect(status).toMatchObject({ cloud: 'down', pending: 1, lastError: 'socket hang up' });
+    expect(status.offlineSince).not.toBeNull();
+    const [row] = await r.db.select().from(schema.outbox);
+    expect(row!.status).toBe('pending');
+    await r.app.close();
+  });
+
   it('serves a built SPA with fallback to index.html', async () => {
     const dir = tempDir();
     const terminal = path.join(dir, 'terminal');

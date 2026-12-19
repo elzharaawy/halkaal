@@ -35,6 +35,7 @@
   },
   "devDependencies": {
     "@tably/config": "workspace:*",
+    "@tably/relay": "workspace:*",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "eslint": "^10.17.0",

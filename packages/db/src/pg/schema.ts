@@ -1015,6 +1015,41 @@ export const refundLines = pgTable(
   ],
 );
 
+/**
+ * Up-sync (Relay plan §6): how far each Relay's event stream has been applied in the cloud. A batch is applied
+ * in seq order in one transaction that also moves `last_seq`, so a seq at or below it is a retry and is skipped.
+ */
+export const relayStreams = pgTable(
+  'relay_streams',
+  {
+    /** The Relay (a `devices` row of kind relay). */
+    deviceId: uuid('device_id')
+      .primaryKey()
+      .references(() => devices.id),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    lastSeq: bigint('last_seq', { mode: 'number' }).notNull().default(0),
+    /** When the last batch (or empty heartbeat batch) arrived. */
+    lastBatchAt: timestamp('last_batch_at', { withTimezone: true }),
+    /** When the last event was applied. */
+    lastAppliedAt: timestamp('last_applied_at', { withTimezone: true }),
+    /** Cloud clock minus the Relay clock, measured on the last batch (positive: the Relay is behind). */
+    clockOffsetMs: integer('clock_offset_ms'),
+    /** What the Relay said was still queued after its last batch (for HQ's Relay card). */
+    queuePending: integer('queue_pending').notNull().default(0),
+    queueOldestAt: timestamp('queue_oldest_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'relay_streams_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check('relay_streams_last_seq_check', sql`${t.lastSeq} >= 0`),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1042,4 +1077,5 @@ export const TENANT_TABLES = [
   'refund_lines',
   'journal_entries',
   'journal_lines',
+  'relay_streams',
 ] as const;

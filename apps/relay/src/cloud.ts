@@ -85,7 +85,11 @@ export class CloudClient {
   async request<T>(
     method: string,
     path: string,
-    opts: { body?: unknown; signedBy?: { keys: RelayKeys; credential: string } } = {},
+    opts: {
+      body?: unknown;
+      signedBy?: { keys: RelayKeys; credential: string };
+      timeoutMs?: number;
+    } = {},
   ): Promise<T> {
     const body = opts.body === undefined ? '' : JSON.stringify(opts.body);
     const url = `/api/v1${path}`;
@@ -105,7 +109,7 @@ export class CloudClient {
       method,
       headers,
       body: body || undefined,
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
     });
     const text = await res.text();
     const json = text ? (JSON.parse(text) as unknown) : null;

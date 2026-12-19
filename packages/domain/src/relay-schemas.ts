@@ -138,7 +138,14 @@ export const relayStatusSchema = z.object({
     lastSuccessAt: z.string().nullable(),
     lastError: z.string().nullable(),
     consecutiveFailures: z.number().int(),
+    /** Events waiting for the cloud: how many, the oldest one's time, their size in bytes. */
     pending: z.number().int(),
+    oldestPendingAt: z.string().nullable(),
+    pendingBytes: z.number().int(),
+    lastSyncedSeq: z.number().int(),
+    lastUploadAt: z.string().nullable(),
+    offlineSince: z.string().nullable(),
+    nextAttemptInMs: z.number().int(),
   }),
 });
 export type RelayStatus = z.infer<typeof relayStatusSchema>;
@@ -241,3 +248,47 @@ export const relayTabletSchema = z.object({
   lastSeenAt: z.string().nullable(),
 });
 export type RelayTablet = z.infer<typeof relayTabletSchema>;
+
+// ─── up-sync: the Relay's events to the cloud (slice 5) ──────────────────────
+
+/** A batch holds at most this many events and this many bytes of payload (plan §6). */
+export const RELAY_BATCH_MAX_EVENTS = 200;
+export const RELAY_BATCH_MAX_BYTES = 512 * 1024;
+
+/**
+ * One outbox event as sent: its gap-free number on this Relay, what it is about, when it happened (Relay clock)
+ * and the event itself. The payload is checked when it is applied, so one bad event can be set aside
+ * (quarantine) without refusing the whole batch.
+ */
+export const relayEventEnvelopeSchema = z.object({
+  seq: z.number().int().positive(),
+  type: z.string().min(1).max(60),
+  aggregateId: z.string().max(80),
+  occurredAt: z.iso.datetime({ offset: true }),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type RelayEventEnvelope = z.infer<typeof relayEventEnvelopeSchema>;
+
+export const relayEventBatchSchema = z.object({
+  /** Consecutive seqs, oldest first. Empty: only report the queue (the Relay's heartbeat). */
+  events: z.array(relayEventEnvelopeSchema).max(RELAY_BATCH_MAX_EVENTS),
+  /** When the Relay sent it (its clock): the cloud measures the clock offset from it. */
+  sentAt: z.iso.datetime({ offset: true }),
+  /** What is still waiting on the Relay after this batch, for HQ's Relay card. */
+  queue: z.object({
+    pending: z.number().int().min(0),
+    oldestAt: z.iso.datetime({ offset: true }).nullable(),
+  }),
+});
+export type RelayEventBatch = z.infer<typeof relayEventBatchSchema>;
+
+export const relayEventAckSchema = z.object({
+  /** Every event up to and including this seq has taken effect (applied or set aside) in the cloud. */
+  lastSeq: z.number().int().min(0),
+  applied: z.number().int(),
+  /** Already applied before (a retry after a lost answer): nothing happened again. */
+  skipped: z.number().int(),
+  quarantined: z.number().int(),
+  receivedAt: z.string(),
+});
+export type RelayEventAck = z.infer<typeof relayEventAckSchema>;

@@ -270,6 +270,15 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   the credential and the copy and shows a new code. `RELAY_LAN_ADDRESS` overrides the address it reports (it puts virtual network
   cards last by name and MAC).
 
+- **Up-sync** (slice 5): `SyncWorker` sends the outbox oldest first in batches (200 events / 512 KB) to the signed
+  `POST /relay/events`; with nothing pending an empty batch is the heartbeat (it reports the queue for HQ). The cloud
+  (`apps/api/src/relay/apply.ts`, payloads checked by `relay/event-schemas.ts`) applies a batch in one transaction in
+  seq order, skips seqs at or below `relay_streams.last_seq` and answers the new `lastSeq`; the Relay marks only
+  confirmed events sent. So a lost answer or a dropped line just resends, and each event takes effect once
+  (`apps/api/test/relay-sync.test.ts` runs the real Relay against the API and cuts the line mid-sync). A batch
+  starting past `last_seq + 1` is 409 `SEQ_GAP`. Order events carry the whole order, so applying one is an overwrite.
+  All Relay SQLite access goes through `Store` (one connection): pass `store.alone` to anything that reads or writes.
+
 ## Gotchas
 
 - This machine may already run a local Postgres on 5432 and Redis on 6379, so Compose maps the containers to

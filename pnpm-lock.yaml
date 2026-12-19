@@ -258,6 +258,9 @@ importers:
       '@tably/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@tably/relay':
+        specifier: workspace:*
+        version: link:../relay
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12

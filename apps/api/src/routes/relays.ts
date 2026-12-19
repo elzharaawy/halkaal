@@ -11,6 +11,8 @@ import {
   RELAY_SIGNATURE_HEADER,
   RELAY_SIGNATURE_WINDOW_MS,
   RELAY_TIMESTAMP_HEADER,
+  relayEventAckSchema,
+  relayEventBatchSchema,
   relayIdentitySchema,
   relayPairingCreatedSchema,
   relayPairingPollSchema,
@@ -31,6 +33,7 @@ import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db } from '../db';
 import { AppError, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
+import { applyEvent, ApplyError } from '../relay/apply';
 import { loadPosMenu } from './menu';
 
 const {
@@ -45,6 +48,7 @@ const {
   menuItems,
   menuCategories,
   itemLocationOverrides,
+  relayStreams,
 } = schema;
 
 const errors = {
@@ -53,6 +57,7 @@ const errors = {
   403: errorResponseSchema,
   404: errorResponseSchema,
   409: errorResponseSchema,
+  422: errorResponseSchema,
 };
 const bearer = [{ bearerAuth: [] }];
 
@@ -501,5 +506,94 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       },
     },
     async (req) => identity(req.relay!.orgId, req.relay!.deviceId),
+  );
+  app.post(
+    '/relay/events',
+    {
+      preHandler: requireRelay,
+      // A batch is at most 512 KB of events (plus their envelopes).
+      bodyLimit: 2 * 1024 * 1024,
+      config: { rateLimit: { max: 600, timeWindow: '1 minute' } },
+      schema: {
+        tags: ['relays'],
+        summary:
+          "Up-sync: the Relay's next events, in seq order. Applied once each (a seq already applied is skipped), so a batch can be sent again safely.",
+        body: relayEventBatchSchema,
+        response: { 200: relayEventAckSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const relay = req.relay!;
+      const { events, sentAt, queue } = req.body;
+      const receivedAt = new Date();
+      for (const [i, e] of events.entries())
+        if (e.seq !== events[0]!.seq + i)
+          throw new AppError(
+            400,
+            'BATCH_NOT_CONSECUTIVE',
+            'Events in a batch must have consecutive seqs',
+          );
+      return withTenant(db, relay.orgId, async (tx) => {
+        await tx
+          .insert(relayStreams)
+          .values({ deviceId: relay.deviceId, orgId: relay.orgId, locationId: relay.locationId })
+          .onConflictDoNothing({ target: relayStreams.deviceId });
+        // One batch at a time per Relay: a retry that overlaps a slow first attempt waits, then skips.
+        const [stream] = await tx
+          .select()
+          .from(relayStreams)
+          .where(eq(relayStreams.deviceId, relay.deviceId))
+          .for('update');
+        let last = stream!.lastSeq;
+        const first = events[0];
+        if (first && first.seq > last + 1)
+          throw new AppError(
+            409,
+            'SEQ_GAP',
+            `The cloud has events up to ${last}; send from ${last + 1}`,
+            { lastSeq: last },
+          );
+        let applied = 0;
+        let skipped = 0;
+        for (const event of events) {
+          if (event.seq <= last) {
+            skipped += 1;
+            continue;
+          }
+          try {
+            await applyEvent(tx, relay, event);
+          } catch (error) {
+            if (error instanceof ApplyError)
+              throw new AppError(
+                422,
+                'EVENT_REJECTED',
+                `Event ${event.seq} (${event.type}): ${error.message}`,
+                { seq: event.seq, reason: error.code },
+              );
+            throw error;
+          }
+          last = event.seq;
+          applied += 1;
+        }
+        await tx
+          .update(relayStreams)
+          .set({
+            lastSeq: last,
+            lastBatchAt: receivedAt,
+            ...(applied ? { lastAppliedAt: receivedAt } : {}),
+            clockOffsetMs: receivedAt.getTime() - Date.parse(sentAt),
+            queuePending: queue.pending,
+            queueOldestAt: queue.oldestAt ? new Date(queue.oldestAt) : null,
+          })
+          .where(eq(relayStreams.deviceId, relay.deviceId));
+        return {
+          lastSeq: last,
+          applied,
+          skipped,
+          quarantined: 0,
+          receivedAt: receivedAt.toISOString(),
+        };
+      });
+    },
   );
 };

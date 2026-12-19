@@ -14,9 +14,10 @@ import { HqData } from './hq-data';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { registerPosRoutes } from './pos-routes';
 import { Store } from './store';
-import { registerTabletRoutes } from './tablet-routes';
+import { consoleOnly, registerTabletRoutes } from './tablet-routes';
 import { lanAddresses, PairingWorker } from './pairing';
-import { SyncWorker } from './sync-worker';
+import { SyncWorker, type SyncWorkerOptions } from './sync-worker';
+import { type RelayEventAck } from '@tably/domain';
 
 const APPS = [
   { name: 'terminal', prefix: '/terminal/' },
@@ -33,22 +34,29 @@ const distOf = (config: RelayConfig, name: (typeof APPS)[number]['name']) =>
 
 export async function buildRelay(
   config: RelayConfig,
-  opts: { fetch?: typeof fetch; startSync?: boolean; startPairing?: boolean } = {},
+  opts: {
+    fetch?: typeof fetch;
+    startSync?: boolean;
+    startPairing?: boolean;
+    sync?: Pick<SyncWorkerOptions, 'batchSize' | 'maxBatchesPerTick'>;
+  } = {},
 ) {
   const app = Fastify({
     logger: config.LOG_LEVEL === 'silent' ? false : { level: config.LOG_LEVEL },
   });
   const { db, sqlite, close } = await openRelayDb(config.RELAY_DB_PATH);
+  // Live data: one writer, one transaction per change with its events (plan §6).
+  const store = new Store(db, sqlite);
+
   const sync = new SyncWorker({
     db,
     apiUrl: config.RELAY_API_URL,
     intervalMs: config.RELAY_SYNC_INTERVAL_MS,
     log: app.log,
     fetch: opts.fetch,
+    alone: (fn) => store.alone(fn),
+    ...opts.sync,
   });
-
-  // Live data: one writer, one transaction per change with its events (plan §6).
-  const store = new Store(db, sqlite);
 
   // HQ data (menu, staff, tablets) the location runs on, as last downloaded.
   const hq = new HqData(db, (fn) => store.alone(fn));
@@ -76,14 +84,23 @@ export async function buildRelay(
   async function usePairing() {
     const current = await loadPairing(db);
     if (!current) return;
+    const signedBy = { keys, credential: current.credential };
+    // Up-sync: the outbox goes to the cloud in seq order (plan §6).
+    sync.upload = (batch) =>
+      cloud.request<RelayEventAck>('POST', '/relay/events', {
+        body: batch,
+        signedBy,
+        timeoutMs: 30_000,
+      });
     sync.probe = async () => {
       try {
-        if (await hq.pull(cloud, { keys, credential: current.credential }))
+        if (await hq.pull(cloud, signedBy))
           app.log.info({ version: hq.version }, 'HQ data updated');
       } catch (err) {
         if (err instanceof CloudError && err.code === 'RELAY_UNAUTHORIZED') {
           app.log.warn('this Relay was revoked in HQ: showing a new pairing code');
           sync.probe = null;
+          sync.upload = null;
           await clearPairing(db);
           await hq.clear();
           pairing.state = { status: 'waiting', error: 'Revoked in HQ' };
@@ -142,6 +159,12 @@ export async function buildRelay(
     hqData: hq.summary(),
     sync: sync.status,
   }));
+
+  // "Retry sync now" on the console (the venue PC only, like the tablet codes).
+  app.post('/relay/sync', async (req) => {
+    consoleOnly(req);
+    return sync.now();
+  });
 
   app.get('/health', async () => {
     let sqliteStatus: 'ok' | 'down' = 'ok';

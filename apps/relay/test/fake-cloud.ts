@@ -72,6 +72,9 @@ export function fakeCloud(data: RelaySnapshot = snapshot) {
     signedOk: 0,
     snapshotVersion: 'v1',
     snapshotsSent: 0,
+    /** Up-sync: the last event applied, and every batch received. */
+    lastSeq: 0,
+    batches: [] as { seqs: number[]; pending: number }[],
   };
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -98,14 +101,20 @@ export function fakeCloud(data: RelaySnapshot = snapshot) {
           ? { status: 'paired', credential: 'relay-credential', relay: identity }
           : { status: 'pending', expiresAt: new Date(Date.now() + 600_000).toISOString() },
       );
-    if (url.pathname === '/api/v1/relay/me' || url.pathname === '/api/v1/relay/snapshot') {
+    if (
+      url.pathname === '/api/v1/relay/me' ||
+      url.pathname === '/api/v1/relay/snapshot' ||
+      url.pathname === '/api/v1/relay/events'
+    ) {
       // Check the signature exactly as the API does.
       const headers = new Headers(init?.headers);
       const text = relaySignedText(
         init?.method ?? 'GET',
         url.pathname + url.search, // the API signs req.url, query included
         headers.get('x-relay-timestamp')!,
-        createHash('sha256').update('').digest('hex'),
+        createHash('sha256')
+          .update(init?.body ? String(init.body) : '')
+          .digest('hex'),
       );
       const key = createPublicKey({
         key: Buffer.from(state.publicKey, 'base64'),
@@ -122,8 +131,21 @@ export function fakeCloud(data: RelaySnapshot = snapshot) {
           Buffer.from(headers.get('x-relay-signature')!, 'base64'),
         );
       if (!ok) return json({ error: { code: 'RELAY_UNAUTHORIZED', message: 'no' } }, 401);
-      state.signedOk += 1;
+      if (!url.pathname.endsWith('/events')) state.signedOk += 1;
       if (url.pathname.endsWith('/me')) return json(identity);
+      if (url.pathname.endsWith('/events')) {
+        const seqs = (body.events as { seq: number }[]).map((e) => e.seq);
+        state.batches.push({ seqs, pending: body.queue.pending });
+        const applied = seqs.filter((s) => s > state.lastSeq);
+        state.lastSeq = Math.max(state.lastSeq, ...seqs);
+        return json({
+          lastSeq: state.lastSeq,
+          applied: applied.length,
+          skipped: seqs.length - applied.length,
+          quarantined: 0,
+          receivedAt: new Date().toISOString(),
+        });
+      }
       if (url.searchParams.get('since') === state.snapshotVersion)
         return json({ changed: false, version: state.snapshotVersion });
       state.snapshotsSent += 1;

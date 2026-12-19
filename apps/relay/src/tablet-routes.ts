@@ -21,7 +21,7 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
  * The console runs on the venue PC: making pairing codes and listing tablets answer only there, not to
  * other machines on the venue network.
  */
-function consoleOnly(req: FastifyRequest) {
+export function consoleOnly(req: FastifyRequest) {
   if (!LOOPBACK.has(req.socket.remoteAddress ?? ''))
     throw new RelayError(403, 'CONSOLE_ONLY', 'Open the Relay console on the venue PC');
 }

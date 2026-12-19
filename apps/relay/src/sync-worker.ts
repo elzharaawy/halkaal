@@ -1,5 +1,11 @@
 import { schema } from '@tably/db/sqlite';
-import { and, count, eq, isNull, lte, or } from 'drizzle-orm';
+import {
+  RELAY_BATCH_MAX_BYTES,
+  RELAY_BATCH_MAX_EVENTS,
+  type RelayEventAck,
+  type RelayEventBatch,
+} from '@tably/domain';
+import { and, asc, count, eq, isNotNull, lt, lte, min, sql, sum } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import type { RelayDb } from './db';
 
@@ -9,7 +15,17 @@ export interface SyncStatus {
   lastSuccessAt: string | null;
   lastError: string | null;
   consecutiveFailures: number;
+  /** Events waiting to be sent, the oldest one's time and their size. */
   pending: number;
+  oldestPendingAt: string | null;
+  pendingBytes: number;
+  /** The last seq the cloud confirmed, and when events last went up. */
+  lastSyncedSeq: number;
+  lastUploadAt: string | null;
+  /** When the cloud stopped answering (null while online). */
+  offlineSince: string | null;
+  /** Wait before the next attempt (the interval, doubled per failure). */
+  nextAttemptInMs: number;
 }
 
 export interface SyncWorkerOptions {
@@ -19,16 +35,27 @@ export interface SyncWorkerOptions {
   log: Pick<FastifyBaseLogger, 'info' | 'warn' | 'debug'>;
   fetch?: typeof fetch;
   maxBackoffMs?: number;
+  /** Runs a database step when no request is using the connection (the Store's queue). */
+  alone?: <T>(fn: () => Promise<T>) => Promise<T>;
+  /** Batches per tick, so a long backlog does not hold the loop forever (the next tick goes on). */
+  maxBatchesPerTick?: number;
+  /** Events per batch (tests use small batches; default 200). */
+  batchSize?: number;
 }
 
+/** Sent events are kept this long for support, then deleted (plan §6). */
+const KEEP_SENT_MS = 30 * 24 * 60 * 60_000;
+
 /**
- * Pushes the outbox to the cloud API. Phase 0 stub: checks the API is reachable (GET /health)
- * with exponential backoff and counts what is due; sending batches arrives with the first synced
- * feature.
+ * Pushes the outbox to the cloud (plan §6). Each tick checks the cloud (`probe`: the signed HQ data pull once
+ * paired), then sends the pending events oldest first in batches of at most 200 events / 512 KB to `upload`.
+ * Only the events the cloud confirms (`lastSeq`) are marked sent, so a dropped connection, a lost answer or a
+ * restart just sends them again, and the cloud skips what it already applied: every event takes effect once.
  */
 export class SyncWorker {
   private timer: NodeJS.Timeout | undefined;
   private stopped = true;
+  private running: Promise<SyncStatus> | null = null;
   readonly status: SyncStatus = {
     cloud: 'unknown',
     lastAttemptAt: null,
@@ -36,6 +63,12 @@ export class SyncWorker {
     lastError: null,
     consecutiveFailures: 0,
     pending: 0,
+    oldestPendingAt: null,
+    pendingBytes: 0,
+    lastSyncedSeq: 0,
+    lastUploadAt: null,
+    offlineSince: null,
+    nextAttemptInMs: 0,
   };
 
   /**
@@ -44,7 +77,16 @@ export class SyncWorker {
    */
   probe: (() => Promise<void>) | null = null;
 
-  constructor(private readonly opts: SyncWorkerOptions) {}
+  /** Send a batch (set once paired). */
+  upload: ((batch: RelayEventBatch) => Promise<RelayEventAck>) | null = null;
+
+  constructor(private readonly opts: SyncWorkerOptions) {
+    this.status.nextAttemptInMs = opts.intervalMs;
+  }
+
+  private alone<T>(fn: () => Promise<T>): Promise<T> {
+    return this.opts.alone ? this.opts.alone(fn) : fn();
+  }
 
   start(): void {
     this.stopped = false;
@@ -54,6 +96,14 @@ export class SyncWorker {
   stop(): void {
     this.stopped = true;
     clearTimeout(this.timer);
+  }
+
+  /** "Retry sync now": run a tick at once and start the schedule again from it. */
+  async now(): Promise<SyncStatus> {
+    clearTimeout(this.timer);
+    const status = await this.tick();
+    if (!this.stopped) this.timer = setTimeout(() => void this.loop(), this.nextDelayMs());
+    return status;
   }
 
   /** Delay before the next run: the interval, doubled per consecutive failure, capped. */
@@ -67,10 +117,15 @@ export class SyncWorker {
     if (!this.stopped) this.timer = setTimeout(() => void this.loop(), this.nextDelayMs());
   }
 
-  async tick(): Promise<SyncStatus> {
+  /** One run; a run already going is joined, never doubled. */
+  tick(): Promise<SyncStatus> {
+    this.running ??= this.run().finally(() => (this.running = null));
+    return this.running;
+  }
+
+  private async run(): Promise<SyncStatus> {
     const now = new Date();
     this.status.lastAttemptAt = now.toISOString();
-    this.status.pending = await this.countDue(now);
     try {
       if (this.probe) await this.probe();
       else {
@@ -79,18 +134,14 @@ export class SyncWorker {
         });
         if (!res.ok) throw new Error(`API health returned ${res.status}`);
       }
+      if (this.upload) await this.flush(this.upload);
       if (this.status.cloud !== 'ok')
         this.opts.log.info({ apiUrl: this.opts.apiUrl }, 'cloud API reachable');
       this.status.cloud = 'ok';
-      this.status.lastSuccessAt = now.toISOString();
+      this.status.lastSuccessAt = new Date().toISOString();
       this.status.lastError = null;
       this.status.consecutiveFailures = 0;
-      if (this.status.pending > 0) {
-        this.opts.log.debug(
-          { pending: this.status.pending },
-          'outbox items due (sending not implemented in phase 0)',
-        );
-      }
+      this.status.offlineSince = null;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (this.status.cloud !== 'down')
@@ -98,21 +149,113 @@ export class SyncWorker {
       this.status.cloud = 'down';
       this.status.lastError = message;
       this.status.consecutiveFailures += 1;
+      this.status.offlineSince ??= now.toISOString();
     }
+    await this.refreshQueue();
+    this.status.nextAttemptInMs = this.nextDelayMs();
     return this.status;
   }
 
-  private async countDue(now: Date): Promise<number> {
+  /**
+   * Send what is pending, batch after batch. With nothing pending, one empty batch still goes up: it tells HQ
+   * the queue is empty and when the Relay last synced.
+   */
+  private async flush(upload: NonNullable<SyncWorker['upload']>): Promise<void> {
     const { outbox } = schema;
-    const [row] = await this.opts.db
-      .select({ n: count() })
+    const max = this.opts.maxBatchesPerTick ?? 50;
+    for (let i = 0; i < max; i++) {
+      const batch = await this.alone(() => this.nextBatch());
+      const ack = await upload(batch);
+      const confirmed = ack.lastSeq;
+      if (confirmed > 0)
+        await this.alone(() =>
+          this.opts.db
+            .update(outbox)
+            .set({ status: 'sent', sentAt: new Date(), lastError: null })
+            .where(
+              and(eq(outbox.status, 'pending'), isNotNull(outbox.seq), lte(outbox.seq, confirmed)),
+            ),
+        );
+      this.status.lastSyncedSeq = confirmed;
+      if (batch.events.length) this.status.lastUploadAt = new Date().toISOString();
+      const last = batch.events.at(-1)?.seq ?? 0;
+      // The cloud stopped short of the batch: try again next tick rather than loop.
+      if (batch.events.length === 0 || confirmed < last || batch.queue.pending === 0) break;
+    }
+    await this.alone(() =>
+      this.opts.db
+        .delete(outbox)
+        .where(
+          and(eq(outbox.status, 'sent'), lt(outbox.sentAt, new Date(Date.now() - KEEP_SENT_MS))),
+        ),
+    );
+  }
+
+  /** The oldest pending events, up to 200 or 512 KB (always at least one), plus what stays queued after them. */
+  private async nextBatch(): Promise<RelayEventBatch> {
+    const { outbox } = schema;
+    const rows = await this.opts.db
+      .select({
+        seq: outbox.seq,
+        kind: outbox.kind,
+        aggregateId: outbox.aggregateId,
+        occurredAt: outbox.occurredAt,
+        createdAt: outbox.createdAt,
+        payload: outbox.payload,
+      })
+      .from(outbox)
+      .where(and(eq(outbox.status, 'pending'), isNotNull(outbox.seq)))
+      .orderBy(asc(outbox.seq))
+      .limit(this.opts.batchSize ?? RELAY_BATCH_MAX_EVENTS);
+    const events: RelayEventBatch['events'] = [];
+    let bytes = 0;
+    for (const r of rows) {
+      const size = JSON.stringify(r.payload).length;
+      if (events.length > 0 && bytes + size > RELAY_BATCH_MAX_BYTES) break;
+      bytes += size;
+      events.push({
+        seq: r.seq!,
+        type: r.kind,
+        aggregateId: r.aggregateId ?? '',
+        occurredAt: (r.occurredAt ?? r.createdAt).toISOString(),
+        payload: r.payload as Record<string, unknown>,
+      });
+    }
+    const [left] = await this.opts.db
+      .select({ n: count(), oldest: min(outbox.occurredAt) })
       .from(outbox)
       .where(
         and(
           eq(outbox.status, 'pending'),
-          or(isNull(outbox.nextAttemptAt), lte(outbox.nextAttemptAt, now)),
+          isNotNull(outbox.seq),
+          events.length ? sql`${outbox.seq} > ${events.at(-1)!.seq}` : undefined,
         ),
       );
-    return row?.n ?? 0;
+    return {
+      events,
+      sentAt: new Date().toISOString(),
+      queue: {
+        pending: left?.n ?? 0,
+        oldestAt: left?.oldest ? new Date(left.oldest).toISOString() : null,
+      },
+    };
+  }
+
+  /** Pending count, oldest and size, for the console. */
+  private async refreshQueue(): Promise<void> {
+    const { outbox } = schema;
+    const [row] = await this.alone(() =>
+      this.opts.db
+        .select({
+          n: count(),
+          oldest: min(sql<number>`coalesce(${outbox.occurredAt}, ${outbox.createdAt})`),
+          bytes: sum(sql`length(${outbox.payload})`),
+        })
+        .from(outbox)
+        .where(eq(outbox.status, 'pending')),
+    );
+    this.status.pending = row?.n ?? 0;
+    this.status.oldestPendingAt = row?.oldest ? new Date(Number(row.oldest)).toISOString() : null;
+    this.status.pendingBytes = Number(row?.bytes ?? 0);
   }
 }
