@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import { post, type Account, type JournalEntryDraft, type PostedJournalEntry } from '@tably/ledger';
 import { eq } from 'drizzle-orm';
+import { conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { forbidden } from '../errors';
 
@@ -24,6 +25,20 @@ export class LedgerService {
       currency: r.currency as Account['currency'],
       isActive: r.isActive,
     }));
+  }
+
+  /** The business's account ids by code; a missing one means the chart is not set up (409). */
+  async accountsByCode(tx: Tx, businessId: string): Promise<(code: string) => string> {
+    const chart = await tx
+      .select({ id: accounts.id, code: accounts.code })
+      .from(accounts)
+      .where(eq(accounts.businessId, businessId));
+    const byCode = new Map(chart.map((a) => [a.code, a.id]));
+    return (code: string) => {
+      const id = byCode.get(code);
+      if (!id) throw conflict(`The chart of accounts has no account ${code}`, 'LEDGER_NOT_READY');
+      return id;
+    };
   }
 
   /** Validate and write an entry inside the caller's tenant. */

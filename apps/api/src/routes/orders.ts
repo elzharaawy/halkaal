@@ -44,7 +44,6 @@ import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { loadPosMenu } from './menu';
 
 const {
-  accounts,
   payments,
   shifts,
   refundLines,
@@ -826,20 +825,6 @@ export const orderRoutes: FastifyPluginAsyncZod<{
 
   // ─── payments ──────────────────────────────────────────────────────────────
 
-  /** Post the paid order to the ledger: debit cash / card clearing, credit sales and sales tax. */
-  /** The business's accounts by code; a missing one means the chart is not set up. */
-  async function chartOf(tx: Tx, businessId: string) {
-    const chart = await tx
-      .select({ id: accounts.id, code: accounts.code })
-      .from(accounts)
-      .where(eq(accounts.businessId, businessId));
-    const byCode = new Map(chart.map((a) => [a.code, a.id]));
-    return (code: string) => {
-      const id = byCode.get(code);
-      if (!id) throw conflict(`The chart of accounts has no account ${code}`, 'LEDGER_NOT_READY');
-      return id;
-    };
-  }
   const tenderAccount = (method: string) => (method === 'cash' ? '1000' : '1010');
 
   async function revenueAccounts(tx: Tx, orderId: string) {
@@ -870,8 +855,9 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     return shift?.id ?? null;
   }
 
+  /** Post the paid order to the ledger: debit cash / card clearing, credit sales and sales tax. */
   async function postSale(tx: Tx, row: OrderRow, order: Order) {
-    const account = await chartOf(tx, row.businessId);
+    const account = await ledger.accountsByCode(tx, row.businessId);
     const revenueOf = new Map(
       (
         await tx
@@ -1191,7 +1177,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           })),
         );
 
-        const account = await chartOf(tx, row.businessId);
+        const account = await ledger.accountsByCode(tx, row.businessId);
         const revenueOf = await revenueAccounts(tx, row.id);
         const loc = await locationOf(tx, row.locationId);
         await ledger.postInTx(

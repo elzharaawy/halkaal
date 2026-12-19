@@ -203,8 +203,12 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `GET /shifts/:id/report` (X while open, Z when closed: sales, tax per rate, tips, payments by type, refunds, voids, cash).
 - Terminal: Cash drawer (floor) > open with a float, cash in / out, X report, Close shift (design terminal-08: blind count
   by `DENOMINATIONS`, then expected vs counted and over/short), Z report (print).
-- Not yet: over/short and paid outs are not posted to the ledger (they need cash over/short and expense accounts in the
-  chart); several drawers per location; HQ shift history.
+- Ledger (`cashMovementEntry` / `cashOverShortEntry` in `@tably/ledger`, posted in the same transaction): cash in debits
+  1000 and credits **1020 Cash in transit** (from the safe or bank; the bookkeeper clears it), a paid out debits
+  **6200 Paid outs** and credits 1000 (source `cash_movement`); at close an over debits 1000 / credits **6100 Cash
+  over/short**, a short the reverse (source `shift_close`, nothing when the drawer balances). Migration 0022 adds the
+  three accounts to existing charts.
+- Not yet: several drawers per location; HQ shift history.
 
 ## Kitchen display (slice 4)
 
@@ -219,7 +223,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Currency, tax and the chart of accounts
 
-- `@tably/ledger` has one starter chart, `US_HOSPITALITY_CHART` (2100 "Sales tax payable"). `saleEntry()` builds the paid-order
+- `@tably/ledger` has one starter chart, `US_HOSPITALITY_CHART` (2100 "Sales tax payable", 1020 / 6100 / 6200 for drawer cash). `saleEntry()` builds the paid-order
   journal entry (debit tenders; credit sales per revenue account and sales tax payable); it balances to the cent, which
   property tests check.
 - HQ **Settings** edits the business name, legal name and tax ID (`PATCH /businesses/:id`, `business:manage`); the
@@ -242,5 +246,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Posting cash over/short, paid outs, purchases and stock to the ledger,
+Posting purchases and stock to the ledger,
 actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.

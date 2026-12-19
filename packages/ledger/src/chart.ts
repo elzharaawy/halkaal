@@ -10,6 +10,7 @@ export interface ChartTemplateAccount {
 export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '1000', name: 'Cash on hand', type: 'asset' },
   { code: '1010', name: 'Card clearing', type: 'asset' },
+  { code: '1020', name: 'Cash in transit', type: 'asset' },
   { code: '1100', name: 'Bank checking account', type: 'asset' },
   { code: '1200', name: 'Inventory - food', type: 'asset' },
   { code: '1210', name: 'Inventory - beverage', type: 'asset' },
@@ -22,4 +23,6 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '5000', name: 'Cost of sales - food', type: 'expense' },
   { code: '5010', name: 'Cost of sales - beverage', type: 'expense' },
   { code: '5100', name: 'Waste and spoilage', type: 'expense' },
+  { code: '6100', name: 'Cash over/short', type: 'expense' },
+  { code: '6200', name: 'Paid outs', type: 'expense' },
 ];

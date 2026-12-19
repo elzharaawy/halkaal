@@ -155,6 +155,13 @@
       "when": 1797681828657,
       "tag": "0021_shifts_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797691857405,
+      "tag": "0022_cash_accounts",
+      "breakpoints": true
     }
   ]
 }

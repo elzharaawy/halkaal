@@ -12,11 +12,14 @@ import {
   PAYMENT_METHODS,
   shiftReportSchema,
   shiftSchema,
+  tradingDay,
   uuidSchema,
+  type CurrencyCode,
   type DrawerCount,
   type Shift,
   type ShiftReport,
 } from '@tably/domain';
+import { cashMovementEntry, cashOverShortEntry } from '@tably/ledger';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { FastifyRequest } from 'fastify';
@@ -27,6 +30,7 @@ import type { AuthService } from '../auth/service';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
+import type { LedgerService } from '../ledger/ledger-service';
 import { loadOrders } from './orders';
 
 const {
@@ -114,10 +118,11 @@ async function shiftDto(tx: Tx, row: ShiftRow): Promise<Shift> {
   };
 }
 
-export const shiftRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService }> = async (
-  app,
-  { db, auth },
-) => {
+export const shiftRoutes: FastifyPluginAsyncZod<{
+  db: Db;
+  auth: AuthService;
+  ledger: LedgerService;
+}> = async (app, { db, auth, ledger }) => {
   const authorise = makeAuthorise(auth);
   const usePos = async (req: FastifyRequest) => {
     await app.requireAuth(req);
@@ -149,6 +154,28 @@ export const shiftRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService }> =
       .innerJoin(users, eq(users.id, memberships.userId))
       .where(eq(memberships.id, membershipId));
     return row?.name ?? 'Staff';
+  }
+
+  /** What a drawer entry needs: account ids by code, today's trading day and the currency. */
+  async function ledgerContext(tx: Tx, row: ShiftRow) {
+    const [place] = await tx
+      .select({ location: locations, currency: businesses.currency })
+      .from(locations)
+      .innerJoin(businesses, eq(businesses.id, locations.businessId))
+      .where(eq(locations.id, row.locationId));
+    if (!place) throw notFound('Location not found');
+    const account = await ledger.accountsByCode(tx, row.businessId);
+    return {
+      base: {
+        orgId: row.orgId,
+        businessId: row.businessId,
+        locationId: row.locationId,
+        entryDate: tradingDay(new Date(), place.location.timezone, place.location.dayRolloverHour),
+        currency: place.currency as CurrencyCode,
+        cashAccountId: account('1000'),
+      },
+      account,
+    };
   }
 
   /** X report while open, Z report once closed. */
@@ -357,15 +384,32 @@ export const shiftRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService }> =
         const now = await shiftDto(tx, row);
         if (b.kind === 'out' && b.amountMinor > now.expectedMinor)
           throw conflict('There is not that much cash in the drawer', 'NOT_ENOUGH_CASH');
-        await tx.insert(cashMovements).values({
-          orgId: row.orgId,
-          shiftId: row.id,
-          kind: b.kind,
-          amountMinor: b.amountMinor,
-          reason: b.reason,
-          createdByName: await whoAmI(tx, req.user.mid),
-          approvedByName: approvedBy,
-        });
+        const [move] = await tx
+          .insert(cashMovements)
+          .values({
+            orgId: row.orgId,
+            shiftId: row.id,
+            kind: b.kind,
+            amountMinor: b.amountMinor,
+            reason: b.reason,
+            createdByName: await whoAmI(tx, req.user.mid),
+            approvedByName: approvedBy,
+          })
+          .returning({ id: cashMovements.id });
+        // Cash in: debit cash on hand, credit cash in transit. Paid out: debit paid outs, credit cash.
+        const { base, account } = await ledgerContext(tx, row);
+        await ledger.postInTx(
+          tx,
+          cashMovementEntry({
+            ...base,
+            movementId: move!.id,
+            kind: b.kind,
+            amountMinor: b.amountMinor,
+            reason: b.reason,
+            cashInAccountId: account('1020'),
+            paidOutAccountId: account('6200'),
+          }),
+        );
         return shiftDto(tx, row);
       });
     },
@@ -452,6 +496,16 @@ export const shiftRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService }> =
           })
           .where(eq(shifts.id, row.id))
           .returning();
+        // Over or short goes to cash over/short; a drawer that balances posts nothing.
+        const { base, account } = await ledgerContext(tx, row);
+        const overShort = cashOverShortEntry({
+          ...base,
+          shiftId: row.id,
+          drawerName: row.drawerName,
+          differenceMinor: result.differenceMinor,
+          overShortAccountId: account('6100'),
+        });
+        if (overShort) await ledger.postInTx(tx, overShort);
         return { shift: await shiftDto(tx, closed!), report: await report(tx, closed!) };
       });
     },

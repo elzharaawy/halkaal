@@ -1,4 +1,7 @@
+import { schema } from '@tably/db/pg';
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDb, withTenant } from '../src/db';
 import {
   bearer,
   createTestApp,
@@ -104,6 +107,29 @@ const pay = (orderId: string, body: object, token = staff) =>
 
 const approval = { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN };
 
+/** Journal lines (account code, debit, credit) posted for a source id. */
+async function journal(sourceId: string) {
+  const { db, pool } = createDb(process.env.DATABASE_URL!);
+  try {
+    return await withTenant(db, ORG_A.ids.org, (tx) =>
+      tx
+        .select({
+          code: schema.accounts.code,
+          debit: schema.journalLines.debitMinor,
+          credit: schema.journalLines.creditMinor,
+          sourceType: schema.journalEntries.sourceType,
+        })
+        .from(schema.journalLines)
+        .innerJoin(schema.journalEntries, eq(schema.journalEntries.id, schema.journalLines.entryId))
+        .innerJoin(schema.accounts, eq(schema.accounts.id, schema.journalLines.accountId))
+        .where(eq(schema.journalEntries.sourceId, sourceId))
+        .orderBy(schema.journalLines.lineNo),
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
 async function openDrawer(float = 15_000) {
   return ok(api('POST', `/locations/${loc}/shifts`, staff, { openingFloatMinor: float }), 201);
 }
@@ -192,6 +218,15 @@ describe('shifts and cash-up', () => {
       expectedMinor: expected,
     });
     expect(now.movements[1]).toMatchObject({ reason: 'Milk', approvedByName: ORG_A.manager!.name });
+    // Each movement posts a balanced entry: cash in from cash in transit, paid outs from cash.
+    expect(await journal(now.movements[0].id)).toEqual([
+      { code: '1000', debit: 2000, credit: 0, sourceType: 'cash_movement' },
+      { code: '1020', debit: 0, credit: 2000, sourceType: 'cash_movement' },
+    ]);
+    expect(await journal(now.movements[1].id)).toEqual([
+      { code: '6200', debit: 890, credit: 0, sourceType: 'cash_movement' },
+      { code: '1000', debit: 0, credit: 890, sourceType: 'cash_movement' },
+    ]);
 
     // Blind count: $1 short is within the $5 tolerance.
     const count = { '1': expected - 100 };
@@ -214,6 +249,11 @@ describe('shifts and cash-up', () => {
       differenceMinor: -100,
       closedByName: ORG_A.staffName,
     });
+    // $1 short: debit cash over/short, credit cash on hand.
+    expect(await journal(shift.id)).toEqual([
+      { code: '6100', debit: 100, credit: 0, sourceType: 'shift_close' },
+      { code: '1000', debit: 0, credit: 100, sourceType: 'shift_close' },
+    ]);
     const z = closed.report;
     expect(z.kind).toBe('Z');
     expect(z.orders).toBe(2);
@@ -256,5 +296,17 @@ describe('shifts and cash-up', () => {
       differenceMinor: -1000,
       closeApprovedByName: ORG_A.manager!.name,
     });
+  });
+
+  it('posts an over to cash over/short, and nothing when the drawer balances', async () => {
+    const over = await openDrawer(10_000);
+    await ok(api('POST', `/shifts/${over.id}/close`, staff, { count: { '1': 10_250 } }));
+    expect(await journal(over.id)).toEqual([
+      { code: '1000', debit: 250, credit: 0, sourceType: 'shift_close' },
+      { code: '6100', debit: 0, credit: 250, sourceType: 'shift_close' },
+    ]);
+    const even = await openDrawer(10_000);
+    await ok(api('POST', `/shifts/${even.id}/close`, staff, { count: { '100': 100 } }));
+    expect(await journal(even.id)).toEqual([]);
   });
 });
