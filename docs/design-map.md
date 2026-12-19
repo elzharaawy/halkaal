@@ -281,3 +281,12 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   screen ("Relay offline", what to check, "closes by itself when the Relay is back"), so no change starts half-way.
   Decision 2 of `docs/relay-plan.md`: no cloud fallback yet. The pairing screens say to use the Relay console's QR
   code when the app is served by a Relay.
+
+**Relay sync** (HQ `/devices/sync`, Relay slice 5; no design)
+
+- Lists Relay changes the cloud could not apply (plan §8.6, `sync_quarantine`): what it was ("Payment",
+  `payment.captured #41`), when it happened at the venue, which Relay, and the reason (error code and message, or
+  "Waiting for an earlier change" for events held behind the first one of their order or drawer). **Retry** replays
+  that order's or drawer's held changes in order once the cause is fixed. "Recently fixed" keeps who retried them.
+  Built from the HQ card, table and status pill patterns. Devices shows a warning banner with **Review** while any
+  are waiting.

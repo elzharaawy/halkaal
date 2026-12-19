@@ -11,8 +11,11 @@ import {
   RELAY_SIGNATURE_HEADER,
   RELAY_SIGNATURE_WINDOW_MS,
   RELAY_TIMESTAMP_HEADER,
+  quarantinedEventSchema,
+  quarantineQuerySchema,
   relayEventAckSchema,
   relayEventBatchSchema,
+  replayResultSchema,
   relayIdentitySchema,
   relayPairingCreatedSchema,
   relayPairingPollSchema,
@@ -28,12 +31,13 @@ import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { createPublicKey, randomInt, verify } from 'node:crypto';
 import { z } from 'zod';
-import { assertLocationAccess, conflict, isUniqueViolation } from '../authz';
+import { assertLocationAccess, canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
-import { withTenant, type Db } from '../db';
+import { withTenant, type Db, type Tx } from '../db';
 import { AppError, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
-import { applyEvent, ApplyError } from '../relay/apply';
+import { type ApplyContext } from '../relay/apply';
+import { applyOrQuarantine, heldCount, replay } from '../relay/quarantine';
 import type { LedgerService } from '../ledger/ledger-service';
 import { loadPosMenu } from './menu';
 
@@ -50,6 +54,7 @@ const {
   menuCategories,
   itemLocationOverrides,
   relayStreams,
+  syncQuarantine,
 } = schema;
 
 const errors = {
@@ -58,7 +63,6 @@ const errors = {
   403: errorResponseSchema,
   404: errorResponseSchema,
   409: errorResponseSchema,
-  422: errorResponseSchema,
 };
 const bearer = [{ bearerAuth: [] }];
 
@@ -511,6 +515,116 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
     },
     async (req) => identity(req.relay!.orgId, req.relay!.deviceId),
   );
+  /** What applying a Relay's events needs: its location's clock and currency, and the ledger. */
+  async function applyContext(
+    tx: Tx,
+    relay: { deviceId: string; locationId: string },
+  ): Promise<ApplyContext> {
+    const [place] = await tx
+      .select({
+        orgId: locations.orgId,
+        businessId: locations.businessId,
+        timezone: locations.timezone,
+        dayRolloverHour: locations.dayRolloverHour,
+        currency: businesses.currency,
+      })
+      .from(locations)
+      .innerJoin(businesses, eq(businesses.id, locations.businessId))
+      .where(eq(locations.id, relay.locationId));
+    if (!place) throw notFound('Location not found');
+    return { ...place, deviceId: relay.deviceId, locationId: relay.locationId, ledger };
+  }
+
+  app.get(
+    '/sync-quarantine',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary:
+          'Relay events the cloud could not apply (and those held behind them), oldest first',
+        security: bearer,
+        querystring: quarantineQuerySchema,
+        response: { 200: z.object({ events: z.array(quarantinedEventSchema) }), ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      const rows = await withTenant(db, c.org, async (tx) => {
+        const list = await tx
+          .select({ q: syncQuarantine, relayName: devices.name, loc: locations })
+          .from(syncQuarantine)
+          .innerJoin(devices, eq(devices.id, syncQuarantine.deviceId))
+          .innerJoin(locations, eq(locations.id, syncQuarantine.locationId))
+          .where(
+            and(
+              req.query.locationId
+                ? eq(syncQuarantine.locationId, req.query.locationId)
+                : undefined,
+              req.query.status === 'all' ? undefined : eq(syncQuarantine.status, req.query.status),
+            ),
+          )
+          .orderBy(asc(syncQuarantine.occurredAt), asc(syncQuarantine.seq))
+          .limit(500);
+        return list.filter((r) => canAccessLocation(c, r.loc));
+      });
+      const iso = (d: Date | null) => (d ? d.toISOString() : null);
+      return {
+        events: rows.map(({ q, relayName }) => ({
+          id: q.id,
+          locationId: q.locationId,
+          relayId: q.deviceId,
+          relayName,
+          seq: q.seq,
+          type: q.type,
+          aggregateId: q.aggregateId,
+          occurredAt: q.occurredAt.toISOString(),
+          reasonCode: q.reasonCode,
+          reason: q.reason,
+          status: q.status as 'open' | 'replayed',
+          quarantinedAt: q.quarantinedAt.toISOString(),
+          lastTriedAt: iso(q.lastTriedAt),
+          resolvedAt: iso(q.resolvedAt),
+          resolvedByName: q.resolvedByName,
+        })),
+      };
+    },
+  );
+
+  app.post(
+    '/sync-quarantine/:id/replay',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary:
+          'Apply a quarantined event again once its cause is fixed: it and the events held behind it go in order, until one fails again',
+        security: bearer,
+        params: z.object({ id: uuidSchema }),
+        response: { 200: replayResultSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      return withTenant(db, c.org, async (tx) => {
+        const [row] = await tx
+          .select({ q: syncQuarantine, loc: locations })
+          .from(syncQuarantine)
+          .innerJoin(locations, eq(locations.id, syncQuarantine.locationId))
+          .where(eq(syncQuarantine.id, req.params.id));
+        if (!row) throw notFound('Quarantined event not found');
+        assertLocationAccess(c, row.loc);
+        if (row.q.status !== 'open')
+          throw conflict('This event was already replayed', 'ALREADY_REPLAYED');
+        const [me] = await tx
+          .select({ name: users.displayName })
+          .from(users)
+          .where(eq(users.id, c.sub));
+        return replay(tx, (r) => applyContext(tx, r), row.q, me?.name ?? 'HQ');
+      });
+    },
+  );
+
   app.post(
     '/relay/events',
     {
@@ -548,17 +662,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
           .from(relayStreams)
           .where(eq(relayStreams.deviceId, relay.deviceId))
           .for('update');
-        const [place] = await tx
-          .select({
-            timezone: locations.timezone,
-            dayRolloverHour: locations.dayRolloverHour,
-            currency: businesses.currency,
-          })
-          .from(locations)
-          .innerJoin(businesses, eq(businesses.id, locations.businessId))
-          .where(eq(locations.id, relay.locationId));
-        if (!place) throw notFound('Location not found');
-        const ctx = { ...relay, ...place, ledger };
+        const ctx = await applyContext(tx, relay);
         let last = stream!.lastSeq;
         const first = events[0];
         if (first && first.seq > last + 1)
@@ -570,32 +674,24 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
           );
         let applied = 0;
         let skipped = 0;
+        let quarantined = 0;
         for (const event of events) {
           if (event.seq <= last) {
             skipped += 1;
             continue;
           }
-          try {
-            await applyEvent(tx, ctx, event);
-          } catch (error) {
-            if (error instanceof ApplyError)
-              throw new AppError(
-                422,
-                'EVENT_REJECTED',
-                `Event ${event.seq} (${event.type}): ${error.message}`,
-                { seq: event.seq, reason: error.code },
-              );
-            throw error;
-          }
+          if (await applyOrQuarantine(tx, ctx, event)) {
+            quarantined += 1;
+            req.log.warn({ seq: event.seq, type: event.type }, 'relay event quarantined');
+          } else applied += 1;
           last = event.seq;
-          applied += 1;
         }
         await tx
           .update(relayStreams)
           .set({
             lastSeq: last,
             lastBatchAt: receivedAt,
-            ...(applied ? { lastAppliedAt: receivedAt } : {}),
+            ...(applied || quarantined ? { lastAppliedAt: receivedAt } : {}),
             clockOffsetMs: receivedAt.getTime() - Date.parse(sentAt),
             queuePending: queue.pending,
             queueOldestAt: queue.oldestAt ? new Date(queue.oldestAt) : null,
@@ -605,7 +701,8 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
           lastSeq: last,
           applied,
           skipped,
-          quarantined: 0,
+          quarantined,
+          held: await heldCount(tx, relay.deviceId),
           receivedAt: receivedAt.toISOString(),
         };
       });

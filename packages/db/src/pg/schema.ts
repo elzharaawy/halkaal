@@ -1050,6 +1050,49 @@ export const relayStreams = pgTable(
   ],
 );
 
+/**
+ * Relay events the cloud could not apply (plan §8.6): kept with the reason, acknowledged so the queue keeps
+ * moving, and later events of the same aggregate (order, shift) are held here behind them. They are fixed and
+ * replayed from HQ, never deleted.
+ */
+export const syncQuarantine = pgTable(
+  'sync_quarantine',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    /** The Relay that sent it, and its number in that Relay's stream. */
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => devices.id),
+    seq: bigint('seq', { mode: 'number' }).notNull(),
+    type: text('type').notNull(),
+    aggregateId: text('aggregate_id').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    /** Why: an error code (or HELD_BEHIND when an earlier event of the aggregate is here) and a message. */
+    reasonCode: text('reason_code').notNull(),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('open'),
+    quarantinedAt: timestamp('quarantined_at', { withTimezone: true }).notNull().defaultNow(),
+    lastTriedAt: timestamp('last_tried_at', { withTimezone: true }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    resolvedByName: text('resolved_by_name'),
+  },
+  (t) => [
+    unique('sync_quarantine_device_seq_unique').on(t.deviceId, t.seq),
+    foreignKey({
+      name: 'sync_quarantine_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check('sync_quarantine_status_check', sql`${t.status} in ('open', 'replayed')`),
+    index('sync_quarantine_open_idx')
+      .on(t.locationId, t.aggregateId)
+      .where(sql`${t.status} = 'open'`),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1078,4 +1121,5 @@ export const TENANT_TABLES = [
   'journal_entries',
   'journal_lines',
   'relay_streams',
+  'sync_quarantine',
 ] as const;

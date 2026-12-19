@@ -281,6 +281,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   the Relay writes them from slice 6) post the ledger through `ledger/postings.ts` (shared with the routes) dated
   `dayOf(occurredAt)`: the location's trading day when it happened, never the sync day. The journal source unique index
   backs up the seq check against double posting.
+  **Quarantine**: each event is applied in a savepoint (`relay/quarantine.ts`, deferred checks forced before it ends);
+  one that fails, or whose order/shift already has an open quarantine (`HELD_BEHIND`), goes to `sync_quarantine` with
+  its reason and still counts as done, so the stream moves on. The ack carries `held`; HQ lists them at
+  `/devices/sync` (`GET /sync-quarantine`, `POST /sync-quarantine/:id/replay`, `devices:manage`): replay retries the
+  aggregate's open events in order until one fails again. Rows are never deleted.
   All Relay SQLite access goes through `Store` (one connection): pass `store.alone` to anything that reads or writes.
 
 ## Gotchas

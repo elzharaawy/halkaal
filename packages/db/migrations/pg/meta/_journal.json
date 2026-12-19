@@ -197,6 +197,20 @@
       "when": 1797709870571,
       "tag": "0027_relay_streams_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797711193668,
+      "tag": "0028_sync_quarantine",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797711197650,
+      "tag": "0029_sync_quarantine_rls",
+      "breakpoints": true
     }
   ]
 }

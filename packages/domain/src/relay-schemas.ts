@@ -144,6 +144,8 @@ export const relayStatusSchema = z.object({
     pendingBytes: z.number().int(),
     lastSyncedSeq: z.number().int(),
     lastUploadAt: z.string().nullable(),
+    /** Events the cloud set aside (quarantine) and HQ has not replayed yet. */
+    held: z.number().int(),
     offlineSince: z.string().nullable(),
     nextAttemptInMs: z.number().int(),
   }),
@@ -288,7 +290,46 @@ export const relayEventAckSchema = z.object({
   applied: z.number().int(),
   /** Already applied before (a retry after a lost answer): nothing happened again. */
   skipped: z.number().int(),
+  /** Set aside in this batch (the cloud could not apply them, or an earlier event of theirs is held). */
   quarantined: z.number().int(),
+  /** Events of this Relay waiting in quarantine in all (the console shows an alert while there are any). */
+  held: z.number().int(),
   receivedAt: z.string(),
 });
 export type RelayEventAck = z.infer<typeof relayEventAckSchema>;
+
+/** Why an event is held behind an earlier event of the same order or shift. */
+export const HELD_BEHIND = 'HELD_BEHIND';
+
+export const quarantinedEventSchema = z.object({
+  id: uuidSchema,
+  locationId: uuidSchema,
+  relayId: uuidSchema,
+  relayName: z.string(),
+  seq: z.number().int(),
+  type: z.string(),
+  aggregateId: z.string(),
+  occurredAt: z.string(),
+  reasonCode: z.string(),
+  reason: z.string(),
+  status: z.enum(['open', 'replayed']),
+  quarantinedAt: z.string(),
+  lastTriedAt: z.string().nullable(),
+  resolvedAt: z.string().nullable(),
+  resolvedByName: z.string().nullable(),
+});
+export type QuarantinedEvent = z.infer<typeof quarantinedEventSchema>;
+
+export const quarantineQuerySchema = z.object({
+  locationId: uuidSchema.optional(),
+  status: z.enum(['open', 'replayed', 'all']).default('open'),
+});
+
+export const replayResultSchema = z.object({
+  /** Applied now, in seq order (the event and those held behind it). */
+  replayed: z.number().int(),
+  /** Still in quarantine; `error` says why the first of them failed again. */
+  stillHeld: z.number().int(),
+  error: z.object({ code: z.string(), message: z.string() }).nullable(),
+});
+export type ReplayResult = z.infer<typeof replayResultSchema>;

@@ -117,6 +117,7 @@ describe('relay', () => {
         applied: batch.events.length,
         skipped: 0,
         quarantined: 0,
+        held: 0,
         receivedAt: new Date().toISOString(),
       };
     };

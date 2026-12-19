@@ -260,7 +260,7 @@ function money(r: Relay) {
       return shift;
     },
     /** Pay the whole bill in cash; returns what was paid. */
-    async pay(orderId: string, at: string, shiftId: string): Promise<number> {
+    async pay(orderId: string, at: string, shiftId: string, tipMinor = 0): Promise<number> {
       const before = await current(orderId);
       const total = orderOf(before, () => null).totalMinor;
       const order: OrderState = {
@@ -281,8 +281,8 @@ function money(r: Relay) {
           kind: 'payment',
           method: 'cash',
           amountMinor: total,
-          tipMinor: 0,
-          tenderedMinor: total,
+          tipMinor,
+          tenderedMinor: total + tipMinor,
           changeMinor: 0,
           reference: null,
           label: null,
@@ -568,6 +568,129 @@ describe('relay up-sync', () => {
       cloud('GET', `/orders/${orderId}/receipt`),
     );
     expect(receipt).toMatchObject({ paidMinor: paid, refundedMinor: given });
+  });
+
+  it('sets aside an event it cannot apply, holds the rest of that order, and replays them after the fix', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const pos = await staffOn(r);
+    const [a, b] = [await trade(pos), await trade(pos)];
+    const m = money(r);
+    const shift = await m.openShift('2026-12-19T17:00:00Z');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // Someone removed Tips payable from the chart: a tip cannot be posted.
+    const [tips] = await owners.db
+      .delete(schema.accounts)
+      .where(eq(schema.accounts.code, '2200'))
+      .returning();
+    expect(tips!.businessId).toBe(biz);
+    await m.pay(a, '2026-12-19T20:00:00Z', shift.id, 300);
+    await m.refundOne(a, '2026-12-19T20:30:00Z', shift.id);
+    const paidB = await m.pay(b, '2026-12-19T21:00:00Z', shift.id);
+
+    // The queue keeps moving: everything is acknowledged, B is in the books, A's two events wait.
+    const status = await r.sync.tick();
+    expect(status).toMatchObject({ cloud: 'ok', pending: 0, held: 2 });
+    const all = await outbox(r);
+    expect(all.every((e) => e.status === 'sent')).toBe(true);
+    expect((await cloudState()).stream!.lastSeq).toBe(all.at(-1)!.seq);
+    const held = await ok<{
+      events: {
+        id: string;
+        type: string;
+        reasonCode: string;
+        reason: string;
+        aggregateId: string;
+        relayName: string;
+      }[];
+    }>(cloud('GET', `/sync-quarantine?locationId=${loc}`));
+    expect(held.events.map((e) => [e.type, e.reasonCode, e.aggregateId])).toEqual([
+      ['payment.captured', 'LEDGER_NOT_READY', a],
+      ['refund.issued', 'HELD_BEHIND', a],
+    ]);
+    expect(held.events[0]!.reason).toMatch(/2200/);
+    expect(held.events[0]!.relayName).toBe('Back office PC');
+    const { orders } = await cloudState();
+    expect(orders.find((o) => o.id === a)!.status).toBe('open');
+    expect(orders.find((o) => o.id === b)!.status).toBe('paid');
+    let books = await journal();
+    expect(books.entries.map((e) => e.sourceId)).toEqual([b]);
+    expect((await owners.db.select().from(schema.payments)).map((p) => p.orderId)).toEqual([b]);
+
+    // Replaying before the fix fails again, the same way, and changes nothing.
+    const again = await ok<{ replayed: number; stillHeld: number; error: { code: string } }>(
+      cloud('POST', `/sync-quarantine/${held.events[1]!.id}/replay`),
+    );
+    expect(again).toMatchObject({ replayed: 0, stillHeld: 2, error: { code: 'LEDGER_NOT_READY' } });
+
+    // Fixed: the account is back. Replaying (from either event) applies both, in order, dated when they happened.
+    await owners.db.insert(schema.accounts).values(tips!);
+    const done = await ok(cloud('POST', `/sync-quarantine/${held.events[1]!.id}/replay`));
+    expect(done).toEqual({ replayed: 2, stillHeld: 0, error: null });
+    books = await journal();
+    expect(books.entries.map((e) => [e.sourceType, e.sourceId, e.entryDate])).toEqual([
+      ['order', b, '2026-12-19'],
+      ['order', a, '2026-12-19'],
+      ['refund', expect.any(String), '2026-12-19'],
+    ]);
+    expect(books.debits).toBe(books.credits);
+    expect((await cloudState()).orders.find((o) => o.id === a)!.status).toBe('paid');
+    expect(paidB).toBeGreaterThan(0);
+
+    // Kept, never deleted: open is empty, and the history says who replayed them.
+    expect((await ok<{ events: unknown[] }>(cloud('GET', '/sync-quarantine'))).events).toEqual([]);
+    const history = await ok<{ events: { status: string; resolvedByName: string }[] }>(
+      cloud('GET', '/sync-quarantine?status=all'),
+    );
+    expect(history.events.map((e) => [e.status, e.resolvedByName])).toEqual([
+      ['replayed', ORG_A.ownerName],
+      ['replayed', ORG_A.ownerName],
+    ]);
+    // The Relay hears it at its next sync.
+    expect((await r.sync.tick()).held).toBe(0);
+  });
+
+  it('sets aside a malformed event and keeps going', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const at = new Date().toISOString();
+    const ack = await r.sync.upload!({
+      events: [
+        {
+          seq: 1,
+          type: 'order.opened',
+          aggregateId: 'x',
+          occurredAt: at,
+          payload: { nonsense: true },
+        },
+        {
+          seq: 2,
+          type: 'pin.locked',
+          aggregateId: ORG_A.ids.staffMembership,
+          occurredAt: at,
+          payload: {
+            type: 'pin.locked',
+            occurredAt: at,
+            by: { membershipId: null, name: null, deviceId: ORG_A.ids.device },
+            membershipId: ORG_A.ids.staffMembership,
+            lockedUntil: new Date(Date.now() + 15 * 60_000).toISOString(),
+          },
+        },
+      ],
+      sentAt: at,
+      queue: { pending: 0, oldestAt: null },
+    });
+    expect(ack).toMatchObject({ lastSeq: 2, applied: 1, quarantined: 1, held: 1 });
+    const held = await ok<{ events: { reasonCode: string; seq: number }[] }>(
+      cloud('GET', '/sync-quarantine'),
+    );
+    expect(held.events).toMatchObject([{ seq: 1, reasonCode: 'INVALID_EVENT' }]);
+    const [staff] = await owners.db
+      .select()
+      .from(schema.memberships)
+      .where(eq(schema.memberships.id, ORG_A.ids.staffMembership));
+    expect(staff!.pinLockedUntil).not.toBeNull();
   });
 
   it('refuses a batch that skips events (a gap), naming where to resume', async () => {

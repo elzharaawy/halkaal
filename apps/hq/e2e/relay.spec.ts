@@ -73,3 +73,11 @@ test('pair a Relay: steps, the 6-character code, the network check', async ({ pa
   await row.getByRole('button', { name: 'Revoke Relay' }).click();
   await expect(row).toContainText('Revoked');
 });
+
+test('Relay sync: changes the cloud could not apply are listed under Devices', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/devices/sync');
+  await expect(page.getByRole('heading', { name: 'Relay sync' })).toBeVisible();
+  // The seeded venue has no quarantined changes (the API tests cover listing and retrying them).
+  await expect(page.getByText('Every change from your Relays has been applied.')).toBeVisible();
+});

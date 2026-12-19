@@ -22,6 +22,8 @@ export interface SyncStatus {
   /** The last seq the cloud confirmed, and when events last went up. */
   lastSyncedSeq: number;
   lastUploadAt: string | null;
+  /** Events of this Relay the cloud set aside (quarantine), as of the last batch: HQ must look at them. */
+  held: number;
   /** When the cloud stopped answering (null while online). */
   offlineSince: string | null;
   /** Wait before the next attempt (the interval, doubled per failure). */
@@ -67,6 +69,7 @@ export class SyncWorker {
     pendingBytes: 0,
     lastSyncedSeq: 0,
     lastUploadAt: null,
+    held: 0,
     offlineSince: null,
     nextAttemptInMs: 0,
   };
@@ -177,6 +180,7 @@ export class SyncWorker {
             ),
         );
       this.status.lastSyncedSeq = confirmed;
+      this.status.held = ack.held;
       if (batch.events.length) this.status.lastUploadAt = new Date().toISOString();
       const last = batch.events.at(-1)?.seq ?? 0;
       // The cloud stopped short of the batch: try again next tick rather than loop.

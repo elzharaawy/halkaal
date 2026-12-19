@@ -1,6 +1,7 @@
-import type { Device, Location } from '@tably/domain';
+import type { Device, Location, QuarantinedEvent } from '@tably/domain';
 import {
   Button,
+  Card,
   Modal,
   ModalClose,
   ModalContent,
@@ -20,7 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { Monitor, Plus, Server, Tablet } from 'lucide-react';
+import { Monitor, Plus, Server, Tablet, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import {
@@ -41,10 +42,11 @@ export const meta: Route.MetaFunction = () => [{ title: 'Devices · Tably HQ' }]
 export const handle: PageHandle = { section: 'Devices', title: 'Devices' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const [locs, devices, saved] = await Promise.all([
+  const [locs, devices, saved, held] = await Promise.all([
     apiOrThrow<{ locations: Location[] }>(context, '/locations'),
     apiOrThrow<{ devices: Device[] }>(context, '/devices'),
     readLocationId(request),
+    apiOrThrow<{ events: QuarantinedEvent[] }>(context, '/sync-quarantine'),
   ]);
   const currentLocationId =
     locs.locations.length === 1
@@ -60,6 +62,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     devices: devices.devices.filter(
       (d) => !currentLocationId || d.locationId === currentLocationId,
     ),
+    held: held.events.filter((e) => !currentLocationId || e.locationId === currentLocationId)
+      .length,
   };
 }
 
@@ -250,7 +254,7 @@ function DeviceStatus({ device, now }: { device: Device; now: number }) {
 type Filter = 'all' | Device['kind'];
 
 export default function Devices({ loaderData }: Route.ComponentProps) {
-  const { devices, locations, currentLocationId, now } = loaderData;
+  const { devices, locations, currentLocationId, now, held } = loaderData;
   const [filter, setFilter] = useState<Filter>('all');
   const live = devices.filter((d) => !d.revokedAt);
   const online = (kind: Device['kind']) =>
@@ -283,6 +287,20 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
           </>
         }
       />
+      {held > 0 ? (
+        <Card role="alert" className="flex items-center gap-1.5 border-0 bg-warning-soft p-2.5">
+          <TriangleAlert className="size-2.5 shrink-0 text-warning" aria-hidden />
+          <p className="flex-1 text-body-lg">
+            <strong>
+              {held} Relay change{held === 1 ? '' : 's'} could not be applied.
+            </strong>{' '}
+            Nothing is lost: they wait until the cause is fixed.
+          </p>
+          <Button variant="outline" asChild>
+            <Link to="/devices/sync">Review</Link>
+          </Button>
+        </Card>
+      ) : null}
       <div className="grid gap-2 sm:grid-cols-3">
         <StatTile
           label="Terminals"

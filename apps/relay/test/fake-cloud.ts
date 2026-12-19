@@ -143,6 +143,7 @@ export function fakeCloud(data: RelaySnapshot = snapshot) {
           applied: applied.length,
           skipped: seqs.length - applied.length,
           quarantined: 0,
+          held: 0,
           receivedAt: new Date().toISOString(),
         });
       }
