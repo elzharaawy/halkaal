@@ -34,6 +34,7 @@ import { withTenant, type Db } from '../db';
 import { AppError, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { applyEvent, ApplyError } from '../relay/apply';
+import type { LedgerService } from '../ledger/ledger-service';
 import { loadPosMenu } from './menu';
 
 const {
@@ -103,7 +104,10 @@ function publicKeyOf(base64: string) {
  * for a location; the Relay collects a one-time credential by polling. Afterwards each request carries the
  * credential (x-device-token) plus an ed25519 signature over method, path, timestamp and body.
  */
-export const relayRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }> = async (
+  app,
+  { db, ledger },
+) => {
   // Keep the exact body text (only for the routes in this plugin) so signatures can be checked.
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     const text = typeof body === 'string' ? body : body.toString('utf8');
@@ -544,6 +548,17 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           .from(relayStreams)
           .where(eq(relayStreams.deviceId, relay.deviceId))
           .for('update');
+        const [place] = await tx
+          .select({
+            timezone: locations.timezone,
+            dayRolloverHour: locations.dayRolloverHour,
+            currency: businesses.currency,
+          })
+          .from(locations)
+          .innerJoin(businesses, eq(businesses.id, locations.businessId))
+          .where(eq(locations.id, relay.locationId));
+        if (!place) throw notFound('Location not found');
+        const ctx = { ...relay, ...place, ledger };
         let last = stream!.lastSeq;
         const first = events[0];
         if (first && first.seq > last + 1)
@@ -561,7 +576,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
             continue;
           }
           try {
-            await applyEvent(tx, relay, event);
+            await applyEvent(tx, ctx, event);
           } catch (error) {
             if (error instanceof ApplyError)
               throw new AppError(

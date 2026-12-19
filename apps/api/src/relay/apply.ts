@@ -1,11 +1,16 @@
 import { schema } from '@tably/db/pg';
-import { type RelayEventEnvelope } from '@tably/domain';
+import { formatMinor, tradingDay, type RelayEventEnvelope } from '@tably/domain';
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
+import type { LedgerService } from '../ledger/ledger-service';
+import { postCashMovement, postOverShort, postRefund, postSale } from '../ledger/postings';
+import { loadOrders } from '../routes/orders';
 import {
   relayEventSchema,
   type OrderStatePayload,
+  type PaymentRecordPayload,
   type RelayEventPayload,
+  type ShiftStatePayload,
   type TicketStatePayload,
 } from './event-schemas';
 
@@ -18,6 +23,10 @@ const {
   menuItems,
   devices,
   memberships,
+  payments,
+  refundLines,
+  shifts,
+  cashMovements,
 } = schema;
 
 /** The Relay a batch came from: every event must be about its own location. */
@@ -26,6 +35,14 @@ export interface RelayScope {
   orgId: string;
   businessId: string;
   locationId: string;
+}
+
+/** What applying needs besides the Relay: the location's clock (for trading days), currency and the ledger. */
+export interface ApplyContext extends RelayScope {
+  timezone: string;
+  dayRolloverHour: number;
+  currency: string;
+  ledger: LedgerService;
 }
 
 /** Why an event cannot be applied (it is set aside; see quarantine). */
@@ -212,14 +229,214 @@ async function applyTicket(tx: Tx, relay: RelayScope, t: TicketStatePayload) {
   if (!saved) throw new ApplyError('WRONG_LOCATION', 'That ticket id belongs to another location');
 }
 
+/**
+ * The trading day an event belongs to: when it happened on the Relay, in the location's time zone, not when it
+ * reached the cloud. A Saturday outage synced on Monday still posts to Saturday (plan §7).
+ */
+export const dayOf = (ctx: ApplyContext, occurredAt: string) =>
+  tradingDay(new Date(occurredAt), ctx.timezone, ctx.dayRolloverHour);
+
+async function loadOrder(tx: Tx, id: string) {
+  const [row] = await tx.select().from(orders).where(eq(orders.id, id));
+  if (!row) throw new ApplyError('UNKNOWN_ORDER', 'The order is not in the cloud');
+  return { row, order: (await loadOrders(tx, [row]))[0]! };
+}
+
+async function insertPayment(tx: Tx, ctx: ApplyContext, orderId: string, p: PaymentRecordPayload) {
+  if (p.shiftId) {
+    const [shift] = await tx
+      .select({ locationId: shifts.locationId })
+      .from(shifts)
+      .where(eq(shifts.id, p.shiftId));
+    if (shift?.locationId !== ctx.locationId)
+      throw new ApplyError('UNKNOWN_SHIFT', 'The drawer shift of the payment is not in the cloud');
+  } else if (p.method === 'cash')
+    throw new ApplyError('NO_OPEN_SHIFT', 'A cash payment must belong to a drawer shift');
+  await tx.insert(payments).values({
+    id: p.id,
+    orgId: ctx.orgId,
+    businessId: ctx.businessId,
+    locationId: ctx.locationId,
+    orderId,
+    shiftId: p.shiftId,
+    kind: p.kind,
+    method: p.method,
+    amountMinor: p.amountMinor,
+    tipMinor: p.tipMinor,
+    tenderedMinor: p.tenderedMinor,
+    changeMinor: p.changeMinor,
+    reference: p.reference,
+    label: p.label,
+    takenByMembershipId: p.takenByMembershipId,
+    takenByName: p.takenByName,
+    reason: p.reason,
+    approvedByName: p.approvedByName,
+    createdAt: new Date(p.createdAt),
+  });
+}
+
+/** Write the shift as the event says it now is. A closed shift is never changed again. */
+async function applyShiftState(tx: Tx, ctx: ApplyContext, s: ShiftStatePayload) {
+  sameLocation(ctx, s);
+  const state = {
+    status: s.status,
+    countedAt: at(s.countedAt),
+    countedByName: s.countedByName,
+    expectedMinor: s.expectedMinor,
+    countedMinor: s.countedMinor,
+    differenceMinor: s.differenceMinor,
+    countDetail: s.countDetail,
+    closedByName: s.closedByName,
+    closeApprovedByName: s.closeApprovedByName,
+    closedAt: at(s.closedAt),
+  };
+  const [saved] = await tx
+    .insert(shifts)
+    .values({
+      id: s.id,
+      orgId: ctx.orgId,
+      businessId: ctx.businessId,
+      locationId: ctx.locationId,
+      drawerName: s.drawerName,
+      openingFloatMinor: s.openingFloatMinor,
+      openedByMembershipId: s.openedByMembershipId,
+      openedByName: s.openedByName,
+      openedAt: new Date(s.openedAt),
+      ...state,
+    })
+    .onConflictDoUpdate({
+      target: shifts.id,
+      set: state,
+      setWhere: and(eq(shifts.locationId, ctx.locationId), eq(shifts.status, 'open')),
+    })
+    .returning();
+  if (!saved)
+    throw new ApplyError('SHIFT_CLOSED', 'The shift is closed (or belongs to another location)');
+  return saved;
+}
+
+async function applyMoney(
+  tx: Tx,
+  ctx: ApplyContext,
+  e: Extract<RelayEventPayload, { type: 'payment.captured' | 'refund.issued' }>,
+) {
+  if (e.orderId !== e.order.id)
+    throw new ApplyError('INVALID_EVENT', 'The event names another order than it carries');
+  await applyOrderState(tx, ctx, e.order);
+  const day = dayOf(ctx, e.occurredAt);
+  if (e.type === 'payment.captured') {
+    await insertPayment(tx, ctx, e.order.id, e.payment);
+    if (e.order.status !== 'paid') return;
+    // The payment that pays the bill posts the sale, once (the entry's source is the order).
+    const { row, order } = await loadOrder(tx, e.order.id);
+    if (order.balanceMinor !== 0)
+      throw new ApplyError(
+        'UNBALANCED',
+        `The order is marked paid, but ${formatMinor(order.balanceMinor)} is still owed`,
+      );
+    await postSale(tx, ctx.ledger, row, order, day);
+    return;
+  }
+  const lineIds = new Set(e.order.lines.map((l) => l.id));
+  if (e.lines.some((l) => !lineIds.has(l.orderLineId)))
+    throw new ApplyError('INVALID_EVENT', 'The refund gives back a line of another order');
+  await insertPayment(tx, ctx, e.order.id, e.refund);
+  await tx.insert(refundLines).values(
+    e.lines.map((l) => ({
+      orgId: ctx.orgId,
+      paymentId: e.refund.id,
+      orderLineId: l.orderLineId,
+      quantity: l.quantity,
+      netMinor: l.netMinor,
+      taxMinor: l.taxMinor,
+      createdAt: new Date(e.refund.createdAt),
+    })),
+  );
+  const { row, order } = await loadOrder(tx, e.order.id);
+  if (order.refundedMinor > order.paidMinor || order.refundedTipsMinor > order.tipsMinor)
+    throw new ApplyError('OVER_REFUND', 'The refunds would give back more than was paid');
+  if (e.lines.reduce((n, l) => n + l.netMinor + l.taxMinor, 0) !== e.refund.amountMinor)
+    throw new ApplyError('INVALID_EVENT', 'The refund lines do not add up to the refund');
+  await postRefund(tx, ctx.ledger, {
+    row,
+    refundId: e.refund.id,
+    method: e.refund.method,
+    amountMinor: e.refund.amountMinor,
+    tipMinor: e.refund.tipMinor,
+    parts: e.lines.map((l) => ({
+      lineId: l.orderLineId,
+      netMinor: l.netMinor,
+      taxMinor: l.taxMinor,
+    })),
+    entryDate: day,
+  });
+}
+
+async function applyDrawer(
+  tx: Tx,
+  ctx: ApplyContext,
+  e: Extract<
+    RelayEventPayload,
+    { type: 'shift.opened' | 'shift.counted' | 'shift.closed' | 'cash.moved' }
+  >,
+) {
+  const day = dayOf(ctx, e.occurredAt);
+  if (e.type === 'shift.opened' && e.shift.status !== 'open')
+    throw new ApplyError('INVALID_EVENT', 'An opened shift must be open');
+  if (
+    e.type === 'shift.closed' &&
+    (e.shift.status !== 'closed' || e.shift.differenceMinor === null)
+  )
+    throw new ApplyError('INVALID_EVENT', 'A closed shift must be closed, with its count');
+  const shift = await applyShiftState(tx, ctx, e.shift);
+  if (e.type === 'cash.moved') {
+    const m = e.movement;
+    await tx.insert(cashMovements).values({
+      id: m.id,
+      orgId: ctx.orgId,
+      shiftId: shift.id,
+      kind: m.kind,
+      amountMinor: m.amountMinor,
+      reason: m.reason,
+      createdByName: m.createdByName,
+      approvedByName: m.approvedByName,
+      createdAt: new Date(m.createdAt),
+    });
+    await postCashMovement(tx, ctx.ledger, {
+      shift,
+      currency: ctx.currency,
+      movementId: m.id,
+      kind: m.kind,
+      amountMinor: m.amountMinor,
+      reason: m.reason,
+      entryDate: day,
+    });
+  } else if (e.type === 'shift.closed') {
+    await postOverShort(tx, ctx.ledger, {
+      shift,
+      currency: ctx.currency,
+      differenceMinor: e.shift.differenceMinor ?? 0,
+      entryDate: day,
+    });
+  }
+}
+
 /** Apply one event inside the batch transaction. Throws ApplyError (or a database error) when it cannot. */
 export async function applyEvent(
   tx: Tx,
-  relay: RelayScope,
+  relay: ApplyContext,
   envelope: RelayEventEnvelope,
 ): Promise<void> {
   const e = parseEvent(envelope);
   switch (e.type) {
+    case 'payment.captured':
+    case 'refund.issued':
+      return applyMoney(tx, relay, e);
+    case 'shift.opened':
+    case 'shift.counted':
+    case 'shift.closed':
+    case 'cash.moved':
+      return applyDrawer(tx, relay, e);
     case 'ticket.bumped':
     case 'ticket.recalled':
       return applyTicket(tx, relay, e.ticket);

@@ -1,6 +1,9 @@
 import { schema as sqlite } from '@tably/db/sqlite';
 import { schema } from '@tably/db/pg';
+import { computeTax, newId } from '@tably/domain';
+import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
 import { loadRelayConfig } from '@tably/relay/src/config';
+import { loadState, orderOf } from '@tably/relay/src/pos-routes';
 import { buildRelay } from '@tably/relay/src/server';
 import { asc, eq } from 'drizzle-orm';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -205,6 +208,181 @@ async function cloudState() {
   return { orders, lines, tickets, stream };
 }
 
+/**
+ * Money on the Relay arrives with slice 6; until then the test writes the events slice 6 will write, through
+ * the Relay's own store (the change and its event in one transaction), so they travel the real outbox.
+ */
+function money(r: Relay) {
+  const { identity } = r.auth.venue();
+  const by = {
+    membershipId: ORG_A.ids.staffMembership,
+    name: ORG_A.staffName,
+    deviceId: ORG_A.ids.device,
+  };
+  const states = new Map<string, OrderState>();
+
+  async function change(state: OrderState, event: RelayEvent) {
+    states.set(state.id, state);
+    await r.store.write(identity, async (w) => {
+      await w.db
+        .update(sqlite.liveOrders)
+        .set({ status: state.status, version: state.version, data: state })
+        .where(eq(sqlite.liveOrders.id, state.id));
+      w.emit(event);
+    });
+  }
+  const current = async (orderId: string) =>
+    states.get(orderId) ?? (await r.store.read((db) => loadState(db, orderId)))!;
+  const emit = (event: RelayEvent) => r.store.write(identity, async (w) => w.emit(event));
+
+  return {
+    async openShift(at: string, floatMinor = 10_000): Promise<ShiftState> {
+      const shift: ShiftState = {
+        id: newId(),
+        locationId: loc,
+        drawerName: 'Drawer 1',
+        status: 'open',
+        openingFloatMinor: floatMinor,
+        openedByMembershipId: ORG_A.ids.staffMembership,
+        openedByName: ORG_A.staffName,
+        openedAt: at,
+        countedAt: null,
+        countedByName: null,
+        expectedMinor: null,
+        countedMinor: null,
+        differenceMinor: null,
+        countDetail: null,
+        closedByName: null,
+        closeApprovedByName: null,
+        closedAt: null,
+      };
+      await emit({ type: 'shift.opened', occurredAt: at, by, shift });
+      return shift;
+    },
+    /** Pay the whole bill in cash; returns what was paid. */
+    async pay(orderId: string, at: string, shiftId: string): Promise<number> {
+      const before = await current(orderId);
+      const total = orderOf(before, () => null).totalMinor;
+      const order: OrderState = {
+        ...before,
+        status: 'paid',
+        closedAt: at,
+        version: before.version + 1,
+      };
+      await change(order, {
+        type: 'payment.captured',
+        occurredAt: at,
+        by,
+        orderId,
+        version: order.version,
+        order,
+        payment: {
+          id: newId(),
+          kind: 'payment',
+          method: 'cash',
+          amountMinor: total,
+          tipMinor: 0,
+          tenderedMinor: total,
+          changeMinor: 0,
+          reference: null,
+          label: null,
+          shiftId,
+          takenByMembershipId: ORG_A.ids.staffMembership,
+          takenByName: ORG_A.staffName,
+          reason: null,
+          approvedByName: null,
+          createdAt: at,
+        },
+      });
+      return total;
+    },
+    /** Give back one of the first line in cash; returns what was given back. */
+    async refundOne(orderId: string, at: string, shiftId: string): Promise<number> {
+      const before = await current(orderId);
+      const line = before.lines.find((l) => l.status === 'sent')!;
+      const t = computeTax(line.unitPriceMinor, line.taxRatePpm);
+      const order: OrderState = { ...before, version: before.version + 1 };
+      await change(order, {
+        type: 'refund.issued',
+        occurredAt: at,
+        by,
+        orderId,
+        version: order.version,
+        order,
+        refund: {
+          id: newId(),
+          kind: 'refund',
+          method: 'cash',
+          amountMinor: t.grossMinor,
+          tipMinor: 0,
+          tenderedMinor: null,
+          changeMinor: 0,
+          reference: null,
+          label: null,
+          shiftId,
+          takenByMembershipId: ORG_A.ids.staffMembership,
+          takenByName: ORG_A.staffName,
+          reason: 'Cold',
+          approvedByName: 'Mia Manager',
+          createdAt: at,
+        },
+        lines: [{ orderLineId: line.id, quantity: 1, netMinor: t.netMinor, taxMinor: t.taxMinor }],
+      });
+      return t.grossMinor;
+    },
+    async paidOut(shift: ShiftState, at: string, amountMinor: number) {
+      await emit({
+        type: 'cash.moved',
+        occurredAt: at,
+        by,
+        shift,
+        movement: {
+          id: newId(),
+          kind: 'out',
+          amountMinor,
+          reason: 'Milk',
+          createdByName: ORG_A.staffName,
+          approvedByName: 'Mia Manager',
+          createdAt: at,
+        },
+      });
+    },
+    async close(shift: ShiftState, at: string, expectedMinor: number, countedMinor: number) {
+      const counted: ShiftState = {
+        ...shift,
+        countedAt: at,
+        countedByName: ORG_A.staffName,
+        expectedMinor,
+        countedMinor,
+        differenceMinor: countedMinor - expectedMinor,
+        countDetail: { '10000': 1 },
+      };
+      await emit({ type: 'shift.counted', occurredAt: at, by, shift: counted });
+      const closed: ShiftState = {
+        ...counted,
+        status: 'closed',
+        closedAt: at,
+        closedByName: ORG_A.staffName,
+        closeApprovedByName: null,
+      };
+      await emit({ type: 'shift.closed', occurredAt: at, by, shift: closed });
+    },
+  };
+}
+
+async function journal() {
+  const entries = await owners.db
+    .select()
+    .from(schema.journalEntries)
+    .orderBy(asc(schema.journalEntries.entryDate), asc(schema.journalEntries.postedAt));
+  const lines = await owners.db.select().from(schema.journalLines);
+  const debits = lines.reduce((n, l) => n + l.debitMinor, 0);
+  const credits = lines.reduce((n, l) => n + l.creditMinor, 0);
+  const debitOf = (entryId: string) =>
+    lines.filter((l) => l.entryId === entryId).reduce((n, l) => n + l.debitMinor, 0);
+  return { entries, debits, credits, debitOf };
+}
+
 describe('relay up-sync', () => {
   it('sends the outbox in seq order and the cloud holds the same orders', async () => {
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
@@ -259,6 +437,11 @@ describe('relay up-sync', () => {
     const pos = await staffOn(r);
     const ids: string[] = [];
     for (let i = 0; i < 3; i++) ids.push(await trade(pos));
+    // ... and takes the money (cash, so the drawer shift travels too).
+    const m = money(r);
+    const shift = await m.openShift(new Date().toISOString());
+    let takings = 0;
+    for (const id of ids) takings += await m.pay(id, new Date().toISOString(), shift.id);
     expect((await r.sync.tick()).cloud).toBe('down');
     const all = await outbox(r);
     const lastSeq = all.at(-1)!.seq!;
@@ -312,6 +495,14 @@ describe('relay up-sync', () => {
     }
     expect(lines).toHaveLength(6);
     expect(tickets).toHaveLength(3);
+    expect(orders.every((o) => o.status === 'paid')).toBe(true);
+
+    // Each sale was posted exactly once, and the books balance.
+    const books = await journal();
+    expect(books.entries.map((e) => e.sourceType)).toEqual(['order', 'order', 'order']);
+    expect(books.entries.map((e) => e.sourceId).sort()).toEqual([...ids].sort());
+    expect(books.debits).toBe(books.credits);
+    expect(books.debits).toBe(takings);
 
     // Sending everything again (a Relay restored from a backup, say) changes nothing.
     const again = await send({
@@ -326,6 +517,57 @@ describe('relay up-sync', () => {
       queue: { pending: 0, oldestAt: null },
     });
     expect(again).toMatchObject({ lastSeq, applied: 0, skipped: all.length });
+    expect((await journal()).entries).toHaveLength(3);
+  });
+
+  it('posts the ledger on the trading day each event happened, not the day it synced', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const pos = await staffOn(r);
+    const orderId = await trade(pos);
+    const m = money(r);
+    // Saturday 12 December in London (the location's time zone). 02:30 on Sunday is still Saturday's trading
+    // day (the day rolls over at 04:00).
+    const shift = await m.openShift('2026-12-12T17:00:00Z');
+    const paid = await m.pay(orderId, '2026-12-13T02:30:00Z', shift.id);
+    await m.paidOut(shift, '2026-12-13T03:00:00Z', 2_000);
+    // Monday 14 December: a refund and the drawer closed $1.00 short.
+    const given = await m.refundOne(orderId, '2026-12-14T12:00:00Z', shift.id);
+    const expected = 10_000 + paid - 2_000 - given;
+    await m.close(shift, '2026-12-14T22:00:00Z', expected, expected - 100);
+
+    // Synced on Sunday 20 December.
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0 });
+    const books = await journal();
+    expect(books.entries.map((e) => [e.sourceType, e.entryDate, books.debitOf(e.id)])).toEqual([
+      ['order', '2026-12-12', paid],
+      ['cash_movement', '2026-12-12', 2_000],
+      ['refund', '2026-12-14', given],
+      ['shift_close', '2026-12-14', 100],
+    ]);
+    expect(books.debits).toBe(books.credits);
+    expect(books.entries.every((e) => e.locationId === loc)).toBe(true);
+
+    // The money records keep the Relay's times, so the cloud's reports put them where they happened.
+    const [cloudShift] = await owners.db.select().from(schema.shifts);
+    expect(cloudShift).toMatchObject({
+      id: shift.id,
+      status: 'closed',
+      differenceMinor: -100,
+      closedAt: new Date('2026-12-14T22:00:00Z'),
+    });
+    const moneyRows = await owners.db
+      .select()
+      .from(schema.payments)
+      .orderBy(asc(schema.payments.createdAt));
+    expect(moneyRows.map((p) => [p.kind, p.amountMinor, p.createdAt.toISOString()])).toEqual([
+      ['payment', paid, '2026-12-13T02:30:00.000Z'],
+      ['refund', given, '2026-12-14T12:00:00.000Z'],
+    ]);
+    const receipt = await ok<{ refundedMinor: number; paidMinor: number }>(
+      cloud('GET', `/orders/${orderId}/receipt`),
+    );
+    expect(receipt).toMatchObject({ paidMinor: paid, refundedMinor: given });
   });
 
   it('refuses a batch that skips events (a gap), naming where to resume', async () => {

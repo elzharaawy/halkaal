@@ -21,13 +21,11 @@ import {
   updateOrderSchema,
   uuidSchema,
   type Floor,
-  type CurrencyCode,
   type Order,
   type OrderLine,
   type Payment,
   type Receipt,
 } from '@tably/domain';
-import { refundEntry, saleEntry } from '@tably/ledger';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -37,6 +35,7 @@ import { withTenant, type Db, type Tx } from '../db';
 import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
+import { postRefund, postSale } from '../ledger/postings';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import {
@@ -777,19 +776,6 @@ export const orderRoutes: FastifyPluginAsyncZod<{
 
   // ─── payments ──────────────────────────────────────────────────────────────
 
-  const tenderAccount = (method: string) => (method === 'cash' ? '1000' : '1010');
-
-  async function revenueAccounts(tx: Tx, orderId: string) {
-    return new Map(
-      (
-        await tx
-          .select({ id: orderLines.id, revenueAccountId: orderLines.revenueAccountId })
-          .from(orderLines)
-          .where(eq(orderLines.orderId, orderId))
-      ).map((l) => [l.id, l.revenueAccountId]),
-    );
-  }
-
   const authorise = makeAuthorise(auth);
 
   /**
@@ -807,48 +793,6 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     // The drawer was counted for closing: its cash is fixed until the shift closes.
     if (shift?.countedAt && method === 'cash') throw drawerCounted();
     return shift?.id ?? null;
-  }
-
-  /** Post the paid order to the ledger: debit cash / card clearing, credit sales and sales tax. */
-  async function postSale(tx: Tx, row: OrderRow, order: Order) {
-    const account = await ledger.accountsByCode(tx, row.businessId);
-    const revenueOf = new Map(
-      (
-        await tx
-          .select({ id: orderLines.id, revenueAccountId: orderLines.revenueAccountId })
-          .from(orderLines)
-          .where(eq(orderLines.orderId, row.id))
-      ).map((l) => [l.id, l.revenueAccountId]),
-    );
-    const tenders = new Map<string, number>();
-    for (const p of order.payments.filter((x) => x.kind === 'payment')) {
-      const accountId = account(tenderAccount(p.method));
-      // The drawer / card machine took the amount and the tip.
-      tenders.set(accountId, (tenders.get(accountId) ?? 0) + p.amountMinor + p.tipMinor);
-    }
-    const draft = saleEntry({
-      orgId: row.orgId,
-      businessId: row.businessId,
-      locationId: row.locationId,
-      entryDate: row.tradingDay,
-      currency: row.currency as CurrencyCode,
-      orderId: row.id,
-      orderLabel: `#${row.orderNumber} ${row.tradingDay}`,
-      taxAccountId: account('2100'),
-      lines: order.lines
-        .filter((l) => l.status !== 'void')
-        .map((l) => ({
-          revenueAccountId: revenueOf.get(l.id) ?? account('4000'),
-          netMinor: l.netMinor,
-          taxMinor: l.taxMinor,
-        })),
-      tenders: [...tenders].map(([accountId, amountMinor]) => ({ accountId, amountMinor })),
-      tips:
-        order.tipsMinor > 0
-          ? { accountId: account('2200'), amountMinor: order.tipsMinor }
-          : undefined,
-    });
-    await ledger.postInTx(tx, draft);
   }
 
   app.post(
@@ -898,7 +842,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             .update(orders)
             .set({ status: 'paid', closedAt: new Date() })
             .where(eq(orders.id, row.id));
-          await postSale(tx, row, (await loadOrders(tx, [row]))[0]!);
+          await postSale(tx, ledger, row, (await loadOrders(tx, [row]))[0]!, row.tradingDay);
         }
       });
       const payment = order.payments.find((p) => p.id === paymentId)!;
@@ -1082,31 +1026,21 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           })),
         );
 
-        const account = await ledger.accountsByCode(tx, row.businessId);
-        const revenueOf = await revenueAccounts(tx, row.id);
         const loc = await locationOf(tx, row.locationId);
-        await ledger.postInTx(
-          tx,
-          refundEntry({
-            orgId: row.orgId,
-            businessId: row.businessId,
-            locationId: row.locationId,
-            // A refund belongs to the trading day it happens on, not the day of the sale.
-            entryDate: tradingDay(new Date(), loc.timezone, loc.dayRolloverHour),
-            currency: row.currency as CurrencyCode,
-            orderId: row.id,
-            refundId,
-            refundLabel: `#${row.orderNumber} ${row.tradingDay}`,
-            taxAccountId: account('2100'),
-            lines: parts.map((p) => ({
-              revenueAccountId: revenueOf.get(p.line.id) ?? account('4000'),
-              netMinor: p.netMinor,
-              taxMinor: p.taxMinor,
-            })),
-            tenders: [{ accountId: account(tenderAccount(b.method)), amountMinor: amount + tip }],
-            tips: tip > 0 ? { accountId: account('2200'), amountMinor: tip } : undefined,
-          }),
-        );
+        await postRefund(tx, ledger, {
+          row,
+          refundId,
+          method: b.method,
+          amountMinor: amount,
+          tipMinor: tip,
+          parts: parts.map((p) => ({
+            lineId: p.line.id,
+            netMinor: p.netMinor,
+            taxMinor: p.taxMinor,
+          })),
+          // A refund belongs to the trading day it happens on, not the day of the sale.
+          entryDate: tradingDay(new Date(), loc.timezone, loc.dayRolloverHour),
+        });
         const [updated] = await tx
           .update(orders)
           .set({ version: row.version + 1 })

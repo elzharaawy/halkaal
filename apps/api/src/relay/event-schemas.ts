@@ -135,11 +135,107 @@ export const pinLockedEventSchema = z.object({
   lockedUntil: iso,
 });
 
+export const paymentRecordSchema = z.object({
+  id: uuidSchema,
+  kind: z.enum(['payment', 'refund']),
+  method: z.enum(['cash', 'card']),
+  amountMinor: z.number().int().positive(),
+  tipMinor: minor,
+  tenderedMinor: minor.nullable(),
+  changeMinor: minor,
+  reference: z
+    .string()
+    .regex(/^[A-Za-z0-9]{1,12}$/)
+    .nullable(),
+  label: z.string().max(60).nullable(),
+  shiftId: uuidSchema.nullable(),
+  takenByMembershipId: uuidSchema,
+  takenByName: z.string().min(1),
+  reason: z.string().nullable(),
+  approvedByName: z.string().nullable(),
+  createdAt: iso,
+});
+export type PaymentRecordPayload = z.infer<typeof paymentRecordSchema>;
+
+export const paymentCapturedEventSchema = z.object({
+  ...base,
+  type: z.literal('payment.captured'),
+  orderId: uuidSchema,
+  version: z.number().int().positive(),
+  order: orderStateSchema,
+  payment: paymentRecordSchema.extend({ kind: z.literal('payment') }),
+});
+
+export const refundIssuedEventSchema = z.object({
+  ...base,
+  type: z.literal('refund.issued'),
+  orderId: uuidSchema,
+  version: z.number().int().positive(),
+  order: orderStateSchema,
+  refund: paymentRecordSchema.extend({ kind: z.literal('refund'), reason: z.string().min(1) }),
+  lines: z
+    .array(
+      z.object({
+        orderLineId: uuidSchema,
+        quantity: z.number().int().positive(),
+        netMinor: minor,
+        taxMinor: minor,
+      }),
+    )
+    .min(1),
+});
+
+export const shiftStateSchema = z.object({
+  id: uuidSchema,
+  locationId: uuidSchema,
+  drawerName: z.string().min(1),
+  status: z.enum(['open', 'closed']),
+  openingFloatMinor: minor,
+  openedByMembershipId: uuidSchema,
+  openedByName: z.string().min(1),
+  openedAt: iso,
+  countedAt: iso.nullable(),
+  countedByName: z.string().nullable(),
+  expectedMinor: z.number().int().nullable(),
+  countedMinor: z.number().int().nullable(),
+  differenceMinor: z.number().int().nullable(),
+  countDetail: z.record(z.string(), z.number().int()).nullable(),
+  closedByName: z.string().nullable(),
+  closeApprovedByName: z.string().nullable(),
+  closedAt: iso.nullable(),
+});
+export type ShiftStatePayload = z.infer<typeof shiftStateSchema>;
+
+export const shiftEventSchema = z.object({
+  ...base,
+  type: z.enum(['shift.opened', 'shift.counted', 'shift.closed']),
+  shift: shiftStateSchema,
+});
+
+export const cashMovedEventSchema = z.object({
+  ...base,
+  type: z.literal('cash.moved'),
+  shift: shiftStateSchema,
+  movement: z.object({
+    id: uuidSchema,
+    kind: z.enum(['in', 'out']),
+    amountMinor: z.number().int().positive(),
+    reason: z.string().min(1),
+    createdByName: z.string().min(1),
+    approvedByName: z.string().nullable(),
+    createdAt: iso,
+  }),
+});
+
 export const relayEventSchema = z.discriminatedUnion('type', [
   orderEventSchema,
   ticketEventSchema,
   availabilityEventSchema,
   devicePairedEventSchema,
   pinLockedEventSchema,
+  paymentCapturedEventSchema,
+  refundIssuedEventSchema,
+  shiftEventSchema,
+  cashMovedEventSchema,
 ]);
 export type RelayEventPayload = z.infer<typeof relayEventSchema>;

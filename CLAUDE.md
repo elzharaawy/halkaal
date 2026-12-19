@@ -277,6 +277,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   confirmed events sent. So a lost answer or a dropped line just resends, and each event takes effect once
   (`apps/api/test/relay-sync.test.ts` runs the real Relay against the API and cuts the line mid-sync). A batch
   starting past `last_seq + 1` is 409 `SEQ_GAP`. Order events carry the whole order, so applying one is an overwrite.
+  Money events (`payment.captured`, `refund.issued`, `shift.opened|counted|closed`, `cash.moved`; types in pos-core,
+  the Relay writes them from slice 6) post the ledger through `ledger/postings.ts` (shared with the routes) dated
+  `dayOf(occurredAt)`: the location's trading day when it happened, never the sync day. The journal source unique index
+  backs up the seq check against double posting.
   All Relay SQLite access goes through `Store` (one connection): pass `store.alone` to anything that reads or writes.
 
 ## Gotchas

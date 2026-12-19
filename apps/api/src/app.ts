@@ -126,7 +126,7 @@ export async function buildApp(config: Config) {
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });
-      await api.register(relayRoutes, { db });
+      await api.register(relayRoutes, { db, ledger });
     },
     { prefix: API_PREFIX },
   );

@@ -86,8 +86,106 @@ export interface PinLockedEvent extends Base<'pin.locked'> {
   lockedUntil: string;
 }
 
+// ─── money (the cloud applies these from slice 5; the Relay writes them from slice 6) ──────────
+
+/** A payment or refund as the Relay records it (insert-only, like the cloud's `payments`). */
+export interface PaymentRecord {
+  id: string;
+  kind: 'payment' | 'refund';
+  method: 'cash' | 'card';
+  /** Towards the bill (refunds: given back from it). */
+  amountMinor: number;
+  tipMinor: number;
+  /** Cash payments: handed over (amount + tip + change). */
+  tenderedMinor: number | null;
+  changeMinor: number;
+  /** The card machine's approval code, never a card number. */
+  reference: string | null;
+  label: string | null;
+  /** The drawer shift it belongs to (required for cash). */
+  shiftId: string | null;
+  takenByMembershipId: string;
+  takenByName: string;
+  /** Refunds: why, and the manager who approved it. */
+  reason: string | null;
+  approvedByName: string | null;
+  createdAt: string;
+}
+
+/** A payment taken. When it pays the bill in full the order state says `paid` and the cloud posts the sale. */
+export interface PaymentCapturedEvent extends Base<'payment.captured'> {
+  orderId: string;
+  version: number;
+  order: OrderState;
+  payment: PaymentRecord;
+}
+
+/** What a refund gave back for one line. */
+export interface RefundLineRecord {
+  orderLineId: string;
+  quantity: number;
+  netMinor: number;
+  taxMinor: number;
+}
+
+export interface RefundIssuedEvent extends Base<'refund.issued'> {
+  orderId: string;
+  version: number;
+  order: OrderState;
+  refund: PaymentRecord;
+  lines: RefundLineRecord[];
+}
+
+/** A drawer shift as it is after the change (the cloud's `shifts` row). */
+export interface ShiftState {
+  id: string;
+  locationId: string;
+  drawerName: string;
+  status: 'open' | 'closed';
+  openingFloatMinor: number;
+  openedByMembershipId: string;
+  openedByName: string;
+  openedAt: string;
+  countedAt: string | null;
+  countedByName: string | null;
+  expectedMinor: number | null;
+  countedMinor: number | null;
+  differenceMinor: number | null;
+  countDetail: Record<string, number> | null;
+  closedByName: string | null;
+  closeApprovedByName: string | null;
+  closedAt: string | null;
+}
+
+export interface ShiftEvent extends Base<'shift.opened' | 'shift.counted' | 'shift.closed'> {
+  shift: ShiftState;
+}
+
+export interface CashMovementRecord {
+  id: string;
+  kind: 'in' | 'out';
+  amountMinor: number;
+  reason: string;
+  createdByName: string;
+  approvedByName: string | null;
+  createdAt: string;
+}
+
+export interface CashMovedEvent extends Base<'cash.moved'> {
+  shift: ShiftState;
+  movement: CashMovementRecord;
+}
+
 export type RelayEvent =
-  OrderEvent | TicketEvent | AvailabilityEvent | DevicePairedEvent | PinLockedEvent;
+  | OrderEvent
+  | TicketEvent
+  | AvailabilityEvent
+  | DevicePairedEvent
+  | PinLockedEvent
+  | PaymentCapturedEvent
+  | RefundIssuedEvent
+  | ShiftEvent
+  | CashMovedEvent;
 
 export type RelayEventType = RelayEvent['type'];
 
@@ -103,6 +201,11 @@ export function aggregateOf(event: RelayEvent): string {
       return event.device.id;
     case 'pin.locked':
       return event.membershipId;
+    case 'shift.opened':
+    case 'shift.counted':
+    case 'shift.closed':
+    case 'cash.moved':
+      return event.shift.id;
     default:
       return event.orderId;
   }
