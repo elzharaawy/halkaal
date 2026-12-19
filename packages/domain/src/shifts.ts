@@ -55,15 +55,23 @@ export const shiftSchema = z.object({
   openedAt: z.string(),
   openedByName: z.string(),
   openingFloatMinor: z.number().int(),
-  /** Cash taken for bills, cash tips, cash given back by refunds. */
-  cashSalesMinor: z.number().int(),
-  cashTipsMinor: z.number().int(),
-  cashRefundsMinor: z.number().int(),
+  /**
+   * Cash taken for bills, cash tips, cash given back by refunds, and what the drawer should hold.
+   * Blind count: null while the shift is open and its count has not been submitted.
+   */
+  cashSalesMinor: z.number().int().nullable(),
+  cashTipsMinor: z.number().int().nullable(),
+  cashRefundsMinor: z.number().int().nullable(),
   paidInMinor: z.number().int(),
   paidOutMinor: z.number().int(),
   movements: z.array(cashMovementSchema),
-  expectedMinor: z.number().int(),
+  expectedMinor: z.number().int().nullable(),
+  /** When the blind count was submitted; after it no cash moves and the shift can close. */
+  countedAt: z.string().nullable(),
+  countedByName: z.string().nullable(),
   countedMinor: z.number().int().nullable(),
+  /** Pieces counted per denomination. */
+  countDetail: drawerCountSchema.nullable(),
   /** Counted - expected: negative is short, positive is over. */
   differenceMinor: z.number().int().nullable(),
   closedAt: z.string().nullable(),
@@ -85,15 +93,19 @@ export const cashMovementInputSchema = z.object({
   approval: approvalSchema.optional(),
 });
 
-export const countShiftSchema = z.object({ count: drawerCountSchema });
-
-export const closeShiftSchema = z.object({
+export const countShiftSchema = z.object({
   count: drawerCountSchema,
+  /** A recount (the expected cash has been seen) needs shifts:manage, or a manager's PIN. */
+  approval: approvalSchema.optional(),
+});
+
+/** Close with the submitted count. */
+export const closeShiftSchema = z.object({
   /** Needed when the count is outside the tolerance and the closer may not confirm it. */
   approval: approvalSchema.optional(),
 });
 
-/** The answer to a blind count: only now is the expected amount shown. */
+/** The answer to a blind count: only now is the expected amount shown. Also `countResult(shift)`. */
 export const countResultSchema = z.object({
   countedMinor: z.number().int(),
   expectedMinor: z.number().int(),
@@ -102,6 +114,18 @@ export const countResultSchema = z.object({
   needsApproval: z.boolean(),
 });
 export type CountResult = z.infer<typeof countResultSchema>;
+
+/** The submitted count of a shift as a CountResult, or null before the count. */
+export function countResult(shift: Shift): CountResult | null {
+  if (shift.countedMinor === null || shift.expectedMinor === null || shift.differenceMinor === null)
+    return null;
+  return {
+    countedMinor: shift.countedMinor,
+    expectedMinor: shift.expectedMinor,
+    differenceMinor: shift.differenceMinor,
+    needsApproval: Math.abs(shift.differenceMinor) > CASH_TOLERANCE_MINOR,
+  };
+}
 
 /** X report (shift still open) or Z report (closed): what happened during the shift. */
 export const shiftReportSchema = z.object({

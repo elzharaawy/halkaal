@@ -43,6 +43,10 @@ import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { loadPosMenu } from './menu';
 
+/** Cash refused after the blind count: the drawer's cash is fixed until the shift closes. */
+export const drawerCounted = () =>
+  conflict('The drawer has been counted: close the shift before moving cash', 'DRAWER_COUNTED');
+
 const {
   payments,
   shifts,
@@ -846,12 +850,14 @@ export const orderRoutes: FastifyPluginAsyncZod<{
    */
   async function openShift(tx: Tx, locationId: string, method: string) {
     const [shift] = await tx
-      .select({ id: shifts.id })
+      .select({ id: shifts.id, countedAt: shifts.countedAt })
       .from(shifts)
       .where(and(eq(shifts.locationId, locationId), eq(shifts.status, 'open')))
       .for('share');
     if (!shift && method === 'cash')
       throw conflict('Open the cash drawer (start a shift) before taking cash', 'NO_OPEN_SHIFT');
+    // The drawer was counted for closing: its cash is fixed until the shift closes.
+    if (shift?.countedAt && method === 'cash') throw drawerCounted();
     return shift?.id ?? null;
   }
 

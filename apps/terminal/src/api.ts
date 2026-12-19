@@ -170,12 +170,18 @@ export const api = {
     shiftId: string,
     body: { kind: 'in' | 'out'; amountMinor: number; reason: string; approval?: Approval },
   ) => request<Shift>(`/shifts/${shiftId}/cash`, { method: 'POST', body }),
-  countShift: (shiftId: string, count: DrawerCount) =>
-    request<CountResult>(`/shifts/${shiftId}/count`, { method: 'POST', body: { count } }),
-  closeShift: (shiftId: string, count: DrawerCount, approval?: Approval) =>
-    request<{ shift: Shift; report: ShiftReport }>(`/shifts/${shiftId}/close`, {
+  shift: (shiftId: string) => request<Shift>(`/shifts/${shiftId}`),
+  /** Blind count: saved by the API; a recount needs a manager (`approval`). */
+  countShift: (shiftId: string, count: DrawerCount, approval?: Approval) =>
+    request<CountResult>(`/shifts/${shiftId}/count`, {
       method: 'POST',
       body: { count, approval },
+    }),
+  /** Close with the submitted count. */
+  closeShift: (shiftId: string, approval?: Approval) =>
+    request<{ shift: Shift; report: ShiftReport }>(`/shifts/${shiftId}/close`, {
+      method: 'POST',
+      body: { approval },
     }),
   shiftReport: (shiftId: string) => request<ShiftReport>(`/shifts/${shiftId}/report`),
   closedOrders: (locationId: string) =>

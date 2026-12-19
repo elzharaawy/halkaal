@@ -1,5 +1,6 @@
 import {
   CASH_TOLERANCE_MINOR,
+  countResult,
   countTotal,
   DENOMINATIONS,
   formatRate,
@@ -182,6 +183,7 @@ export function DrawerScreen({
   }
 
   const amountMinor = parseMajor(amount) ?? 0;
+  const counted = shift.countedAt !== null;
   return (
     <>
       <Bar title={`Cash drawer · ${shift.drawerName}`} onBack={onBack} />
@@ -189,7 +191,11 @@ export function DrawerScreen({
         <Card className="grid gap-1 p-3" role="region" aria-label="Drawer">
           <div className="flex items-center justify-between">
             <h1 className="text-title font-semibold">{shift.drawerName}</h1>
-            <StatusPill tone="success">Open</StatusPill>
+            {counted ? (
+              <StatusPill tone="warning">Counted</StatusPill>
+            ) : (
+              <StatusPill tone="success">Open</StatusPill>
+            )}
           </div>
           <Row
             label="Opened"
@@ -205,7 +211,9 @@ export function DrawerScreen({
             />
           ))}
           <p className="pt-1 text-body text-muted-foreground">
-            The expected cash stays hidden until the drawer is counted at close.
+            {counted
+              ? 'The drawer has been counted. Close the shift to take cash again.'
+              : 'The expected cash stays hidden until the drawer is counted at close.'}
           </p>
         </Card>
         {error ? (
@@ -214,13 +222,20 @@ export function DrawerScreen({
           </p>
         ) : null}
         <div className="grid grid-cols-2 gap-1.5">
-          <Button variant="outline" size="lg" onClick={() => setMoving('in')}>
+          <Button variant="outline" size="lg" disabled={counted} onClick={() => setMoving('in')}>
             <ArrowDownToLine aria-hidden /> Cash in
           </Button>
-          <Button variant="outline" size="lg" onClick={() => setMoving('out')}>
+          <Button variant="outline" size="lg" disabled={counted} onClick={() => setMoving('out')}>
             <ArrowUpFromLine aria-hidden /> Cash out
           </Button>
-          <Button variant="outline" size="lg" onClick={() => onReport(shift.id)}>
+          {/* Blind count: before the count only a manager may see the drawer's cash. */}
+          <Button
+            variant="outline"
+            size="lg"
+            disabled={!counted && !me?.canManageShifts}
+            title={!counted && !me?.canManageShifts ? 'A manager runs the X report' : undefined}
+            onClick={() => onReport(shift.id)}
+          >
             <FileText aria-hidden /> X report
           </Button>
           <Button size="lg" onClick={() => onClose(shift.id)}>
@@ -351,55 +366,70 @@ export function CloseShiftScreen({
   onClosed: (shiftId: string) => void;
 }) {
   const { me } = useContext(ShellContext);
+  const [shift, setShift] = useState<Shift | null>(null);
   const [count, setCount] = useState<DrawerCount>({});
   const [result, setResult] = useState<CountResult | null>(null);
+  // The X report (cash breakdown, card totals) can only be read once the drawer is counted.
   const [report, setReport] = useState<ShiftReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [approving, setApproving] = useState(false);
+  const [approving, setApproving] = useState<'close' | 'recount' | null>(null);
 
   useEffect(() => {
     let live = true;
-    api.shiftReport(shiftId).then(
-      (r) => live && setReport(r),
+    (async () => {
+      const s = await api.shift(shiftId);
+      // Already counted (e.g. the terminal reloaded): show that count.
+      const done = countResult(s);
+      const r = done ? await api.shiftReport(shiftId) : null;
+      if (!live) return;
+      setShift(s);
+      setCount(s.countDetail ?? {});
+      setResult(done);
+      setReport(r);
+    })().catch(
       (e: unknown) => live && setError(e instanceof ApiError ? e.message : 'Could not load'),
     );
     return () => {
       live = false;
     };
   }, [shiftId]);
-  if (!report) return <Loading title="Close shift" error={error} onBack={onBack} />;
+  if (!shift) return <Loading title="Close shift" error={error} onBack={onBack} />;
 
-  const shift = report.shift;
   const counted = countTotal(count);
+  // After a count the expected cash has been seen: counting again needs a manager.
+  const recount = shift.countedAt !== null;
   const set = (minor: number, n: number) => {
     setCount((c) => ({ ...c, [String(minor)]: n }));
     setResult(null);
   };
 
-  const submit = async () => {
+  const submit = async (approval?: Parameters<typeof api.countShift>[2]) => {
     setBusy(true);
     setError(null);
     try {
-      const [r, latest] = await Promise.all([
-        api.countShift(shiftId, count),
-        api.shiftReport(shiftId),
-      ]);
+      const r = await api.countShift(shiftId, count, approval);
+      const [latest, x] = await Promise.all([api.shift(shiftId), api.shiftReport(shiftId)]);
       setResult(r);
-      setReport(latest);
+      setShift(latest);
+      setReport(x);
+      setApproving(null);
     } catch (e) {
+      // The approval dialog shows its own errors.
+      if (approval) throw e;
       setError(e instanceof ApiError ? e.message : 'Could not check the count');
     } finally {
       setBusy(false);
     }
   };
 
-  const close = async (approval?: Parameters<typeof api.closeShift>[2]) => {
-    const closed = await api.closeShift(shiftId, count, approval);
+  const close = async (approval?: Parameters<typeof api.closeShift>[1]) => {
+    const closed = await api.closeShift(shiftId, approval);
     onClosed(closed.shift.id);
   };
 
-  const card = report.payments.find((p) => p.method === 'card');
+  const breakdown = report?.shift;
+  const card = report?.payments.find((p) => p.method === 'card');
   const outside = result?.needsApproval ?? false;
   return (
     <>
@@ -431,14 +461,14 @@ export function CloseShiftScreen({
               value={`${timeOf(shift.openedAt)} by ${shortName(shift.openedByName)}`}
             />
             <Row label="Opening float" value={formatMoney(shift.openingFloatMinor)} />
-            {result ? (
+            {result && breakdown ? (
               <>
-                <Row label="Cash sales" value={formatMoney(shift.cashSalesMinor)} />
-                {shift.cashTipsMinor > 0 ? (
-                  <Row label="Cash tips" value={formatMoney(shift.cashTipsMinor)} />
+                <Row label="Cash sales" value={formatMoney(breakdown.cashSalesMinor ?? 0)} />
+                {(breakdown.cashTipsMinor ?? 0) > 0 ? (
+                  <Row label="Cash tips" value={formatMoney(breakdown.cashTipsMinor ?? 0)} />
                 ) : null}
-                {shift.cashRefundsMinor > 0 ? (
-                  <Row label="Cash refunds" value={signed(-shift.cashRefundsMinor)} />
+                {(breakdown.cashRefundsMinor ?? 0) > 0 ? (
+                  <Row label="Cash refunds" value={signed(-(breakdown.cashRefundsMinor ?? 0))} />
                 ) : null}
                 {shift.movements.map((m) => (
                   <Row
@@ -482,7 +512,7 @@ export function CloseShiftScreen({
             </Card>
           ) : null}
 
-          {result ? (
+          {result && report ? (
             <Card className="grid gap-0.75 p-2.5" role="region" aria-label="Card and other tenders">
               <h2 className="text-title-sm font-semibold">Card and other tenders</h2>
               <Row
@@ -508,7 +538,7 @@ export function CloseShiftScreen({
                   size="lg"
                   disabled={busy}
                   onClick={() => {
-                    if (outside && !me?.canManageShifts) setApproving(true);
+                    if (outside && !me?.canManageShifts) setApproving('close');
                     else
                       void close().catch((e: unknown) =>
                         setError(e instanceof ApiError ? e.message : 'Could not close the shift'),
@@ -523,22 +553,37 @@ export function CloseShiftScreen({
                 size="lg"
                 className="col-span-2"
                 disabled={busy}
-                onClick={() => void submit()}
+                onClick={() => {
+                  if (recount && !me?.canManageShifts) setApproving('recount');
+                  else void submit();
+                }}
               >
-                Submit count
+                {recount ? 'Submit recount' : 'Submit count'}
               </Button>
             )}
           </div>
         </div>
       </main>
-      {approving && result ? (
+      {approving === 'recount' ? (
+        <ApprovalDialog
+          title={`Recount ${shift.drawerName}`}
+          description={`new count ${formatMoney(counted)}`}
+          reasons={['Miscounted', 'Found more cash', 'Notes stuck together']}
+          needsApproval
+          confirmLabel="Approve recount"
+          note="The expected cash has been shown, so a manager approves the recount. The new count replaces the first."
+          onClose={() => setApproving(null)}
+          onConfirm={async (_reason, approval) => submit(approval)}
+        />
+      ) : null}
+      {approving === 'close' && result ? (
         <ApprovalDialog
           title={`Close with ${signed(result.differenceMinor)} ${result.differenceMinor < 0 ? 'short' : 'over'}`}
           description={shift.drawerName}
           reasons={['Counted twice', 'Cash went to the safe', 'Unexplained difference']}
           needsApproval
           confirmLabel="Approve and close"
-          onClose={() => setApproving(false)}
+          onClose={() => setApproving(null)}
           onConfirm={async (_reason, approval) => close(approval)}
         />
       ) : null}
@@ -680,14 +725,14 @@ export function ShiftReportScreen({ shiftId, onDone }: { shiftId: string; onDone
             'Cash drawer',
             <>
               {line('Opening float', formatMoney(s.openingFloatMinor))}
-              {line('Cash sales', formatMoney(s.cashSalesMinor))}
-              {line('Cash tips', formatMoney(s.cashTipsMinor))}
-              {line('Cash refunds', signed(-s.cashRefundsMinor))}
+              {line('Cash sales', formatMoney(s.cashSalesMinor ?? 0))}
+              {line('Cash tips', formatMoney(s.cashTipsMinor ?? 0))}
+              {line('Cash refunds', signed(-(s.cashRefundsMinor ?? 0)))}
               {line('Paid in', formatMoney(s.paidInMinor))}
               {line('Paid out', signed(-s.paidOutMinor))}
               {report.kind === 'Z' ? (
                 <>
-                  {line('Expected', formatMoney(s.expectedMinor), 'font-semibold')}
+                  {line('Expected', formatMoney(s.expectedMinor ?? 0), 'font-semibold')}
                   {line('Counted', formatMoney(s.countedMinor ?? 0), 'font-semibold')}
                   {line(
                     'Over / short',

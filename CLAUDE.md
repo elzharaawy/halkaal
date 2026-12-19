@@ -192,17 +192,22 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 ## Shifts and cash-up
 
 - `shifts` (one open drawer per location, partial unique index; closed shifts cannot change, a trigger refuses it):
-  float, then at close `expected_minor`, `counted_minor`, `difference_minor` (counted - expected), `count_detail`
-  (pieces per denomination), who closed and who approved. `cash_movements` (insert-only): paid in / paid out with a reason.
+  float, then at the count `counted_at` / `counted_by_name`, `expected_minor`, `counted_minor`, `difference_minor`
+  (counted - expected), `count_detail` (pieces per denomination), and at close who closed and who approved. `cash_movements` (insert-only): paid in / paid out with a reason.
 - **Cash needs an open shift**: cash payments and cash refunds get `payments.shift_id` (409 `NO_OPEN_SHIFT` otherwise;
   the check is `NOT VALID` so older rows pass). Card payments join the open shift when there is one.
   Expected = float + cash amounts + cash tips - cash refunds + paid in - paid out.
-- API (`routes/shifts.ts`): `GET /locations/:id/shift`, `POST /locations/:id/shifts` (float), `POST /shifts/:id/cash`
-  (out needs `shifts:manage` or approval), `POST /shifts/:id/count` (blind count: returns expected and difference),
-  `POST /shifts/:id/close` (outside `CASH_TOLERANCE_MINOR` = $5.00 needs `shifts:manage` or approval),
-  `GET /shifts/:id/report` (X while open, Z when closed: sales, tax per rate, tips, payments by type, refunds, voids, cash).
+- **Blind count is enforced by the API**: until the count is submitted, the shift's `expectedMinor`, `cashSalesMinor`,
+  `cashTipsMinor` and `cashRefundsMinor` are `null` in every response, and the X report needs `shifts:manage`.
+  `POST /shifts/:id/count` saves the count and only then returns expected and difference; a recount needs
+  `shifts:manage` or approval (recorded in `counted_by_name`). After the count no cash moves (409 `DRAWER_COUNTED`
+  for cash in/out, cash payments and cash refunds) and close uses the saved count (409 `NOT_COUNTED` before it).
+- API (`routes/shifts.ts`): `GET /locations/:id/shift`, `GET /shifts/:id`, `POST /locations/:id/shifts` (float),
+  `POST /shifts/:id/cash` (out needs `shifts:manage` or approval), `POST /shifts/:id/count`, `POST /shifts/:id/close`
+  (outside `CASH_TOLERANCE_MINOR` = $5.00 needs `shifts:manage` or approval), `GET /shifts/:id/report` (X while open,
+  Z when closed: sales, tax per rate, tips, payments by type, refunds, voids, cash).
 - Terminal: Cash drawer (floor) > open with a float, cash in / out, X report, Close shift (design terminal-08: blind count
-  by `DENOMINATIONS`, then expected vs counted and over/short), Z report (print).
+  by `DENOMINATIONS`, then expected vs counted and over/short; Recount asks a manager), Z report (print).
 - Ledger (`cashMovementEntry` / `cashOverShortEntry` in `@tably/ledger`, posted in the same transaction): cash in debits
   1000 and credits **1020 Cash in transit** (from the safe or bank; the bookkeeper clears it), a paid out debits
   **6200 Paid outs** and credits 1000 (source `cash_movement`); at close an over debits 1000 / credits **6100 Cash

@@ -31,7 +31,7 @@ import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
-import { loadOrders } from './orders';
+import { drawerCounted, loadOrders } from './orders';
 
 const {
   businesses,
@@ -60,8 +60,8 @@ const locationParam = z.object({ locationId: uuidSchema });
 type ShiftRow = typeof shifts.$inferSelect;
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-/** The shift with its cash so far: expected = float + cash taken - cash refunded + in - out. */
-async function shiftDto(tx: Tx, row: ShiftRow): Promise<Shift> {
+/** The drawer's cash so far: expected = float + cash taken - cash refunded + in - out. */
+async function drawerCash(tx: Tx, row: ShiftRow) {
   const cash = await tx
     .select({ kind: payments.kind, amount: payments.amountMinor, tip: payments.tipMinor })
     .from(payments)
@@ -79,13 +79,32 @@ async function shiftDto(tx: Tx, row: ShiftRow): Promise<Shift> {
     .reduce((s, c) => s + c.amount + c.tip, 0);
   const paidInMinor = moves.filter((m) => m.kind === 'in').reduce((s, m) => s + m.amountMinor, 0);
   const paidOutMinor = moves.filter((m) => m.kind === 'out').reduce((s, m) => s + m.amountMinor, 0);
-  const expected =
+  const expectedMinor =
     row.openingFloatMinor +
     cashSalesMinor +
     cashTipsMinor -
     cashRefundsMinor +
     paidInMinor -
     paidOutMinor;
+  return {
+    moves,
+    cashSalesMinor,
+    cashTipsMinor,
+    cashRefundsMinor,
+    paidInMinor,
+    paidOutMinor,
+    expectedMinor,
+  };
+}
+
+/**
+ * The shift as the API shows it. Blind count: while the shift is open and not yet counted, the
+ * expected cash and the cash takings it is made of are null (`reveal` is for a manager's X report).
+ */
+async function shiftDto(tx: Tx, row: ShiftRow, reveal = false): Promise<Shift> {
+  const cash = await drawerCash(tx, row);
+  const blind = row.status === 'open' && row.countedAt === null && !reveal;
+  const hidden = (n: number) => (blind ? null : n);
   return {
     id: row.id,
     locationId: row.locationId,
@@ -94,12 +113,12 @@ async function shiftDto(tx: Tx, row: ShiftRow): Promise<Shift> {
     openedAt: row.openedAt.toISOString(),
     openedByName: row.openedByName,
     openingFloatMinor: row.openingFloatMinor,
-    cashSalesMinor,
-    cashTipsMinor,
-    cashRefundsMinor,
-    paidInMinor,
-    paidOutMinor,
-    movements: moves.map((m) => ({
+    cashSalesMinor: hidden(cash.cashSalesMinor),
+    cashTipsMinor: hidden(cash.cashTipsMinor),
+    cashRefundsMinor: hidden(cash.cashRefundsMinor),
+    paidInMinor: cash.paidInMinor,
+    paidOutMinor: cash.paidOutMinor,
+    movements: cash.moves.map((m) => ({
       id: m.id,
       kind: m.kind as 'in' | 'out',
       amountMinor: m.amountMinor,
@@ -108,9 +127,12 @@ async function shiftDto(tx: Tx, row: ShiftRow): Promise<Shift> {
       approvedByName: m.approvedByName,
       createdAt: m.createdAt.toISOString(),
     })),
-    // A closed shift keeps what was expected when it closed.
-    expectedMinor: row.expectedMinor ?? expected,
+    // Once counted, the shift keeps what was expected at the count (no cash moves after it).
+    expectedMinor: hidden(row.expectedMinor ?? cash.expectedMinor),
+    countedAt: iso(row.countedAt),
+    countedByName: row.countedByName,
     countedMinor: row.countedMinor,
+    countDetail: row.countDetail,
     differenceMinor: row.differenceMinor,
     closedAt: iso(row.closedAt),
     closedByName: row.closedByName,
@@ -254,7 +276,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       timezone: place.location.timezone,
       from: from.toISOString(),
       to: to.toISOString(),
-      shift: await shiftDto(tx, row),
+      shift: await shiftDto(tx, row, true),
       orders: paid.length,
       covers: paid.reduce((s, o) => s + o.covers, 0),
       netSalesMinor,
@@ -320,6 +342,24 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       }),
   );
 
+  app.get(
+    '/shifts/:id',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['shifts'],
+        summary: 'One drawer shift (blind: no expected cash until it is counted)',
+        security: bearer,
+        params: idParam,
+        response: { 200: shiftSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) =>
+        shiftDto(tx, await getShift(tx, req, req.params.id)),
+      ),
+  );
+
   app.post(
     '/locations/:locationId/shifts',
     {
@@ -381,7 +421,8 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       return withTenant(db, req.user.org, async (tx) => {
         const row = await getShift(tx, req, req.params.id, true);
         if (row.status !== 'open') throw conflict('This shift is closed', 'SHIFT_CLOSED');
-        const now = await shiftDto(tx, row);
+        if (row.countedAt) throw drawerCounted();
+        const now = await drawerCash(tx, row);
         if (b.kind === 'out' && b.amountMinor > now.expectedMinor)
           throw conflict('There is not that much cash in the drawer', 'NOT_ENOUGH_CASH');
         const [move] = await tx
@@ -415,16 +456,18 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
     },
   );
 
-  const outcome = (shift: Shift, count: DrawerCount) => {
+  const outcome = (expectedMinor: number, count: DrawerCount) => {
     const countedMinor = countTotal(count);
-    const differenceMinor = countedMinor - shift.expectedMinor;
+    const differenceMinor = countedMinor - expectedMinor;
     return {
       countedMinor,
-      expectedMinor: shift.expectedMinor,
+      expectedMinor,
       differenceMinor,
       needsApproval: Math.abs(differenceMinor) > CASH_TOLERANCE_MINOR,
     };
   };
+  const outsideTolerance = (row: ShiftRow) =>
+    Math.abs(row.differenceMinor ?? 0) > CASH_TOLERANCE_MINOR;
 
   app.post(
     '/shifts/:id/count',
@@ -432,19 +475,43 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       preHandler: usePos,
       schema: {
         tags: ['shifts'],
-        summary: 'Submit a blind count: only then is the expected amount and the difference shown',
+        summary:
+          'Submit the blind count: it is saved, and only now are the expected amount and the difference shown. A recount needs a manager.',
         security: bearer,
         params: idParam,
         body: countShiftSchema,
         response: { 200: countResultSchema, ...errors },
       },
     },
-    async (req) =>
-      withTenant(db, req.user.org, async (tx) => {
+    async (req) => {
+      // The counter has seen the expected cash after a count: counting again needs a manager.
+      const recount = await withTenant(db, req.user.org, async (tx) => {
         const row = await getShift(tx, req, req.params.id);
         if (row.status !== 'open') throw conflict('This shift is closed', 'SHIFT_CLOSED');
-        return outcome(await shiftDto(tx, row), req.body.count);
-      }),
+        return row.countedAt !== null;
+      });
+      const approvedBy = recount ? await authorise(req, 'shifts:manage', req.body.approval) : null;
+      return withTenant(db, req.user.org, async (tx) => {
+        const row = await getShift(tx, req, req.params.id, true);
+        if (row.status !== 'open') throw conflict('This shift is closed', 'SHIFT_CLOSED');
+        if (row.countedAt && !recount)
+          throw conflict('Someone else just counted this drawer', 'COUNT_CHANGED');
+        const result = outcome((await drawerCash(tx, row)).expectedMinor, req.body.count);
+        const who = await whoAmI(tx, req.user.mid);
+        await tx
+          .update(shifts)
+          .set({
+            countedAt: new Date(),
+            countedByName: approvedBy ? `${who} (recount approved by ${approvedBy})` : who,
+            expectedMinor: result.expectedMinor,
+            countedMinor: result.countedMinor,
+            differenceMinor: result.differenceMinor,
+            countDetail: req.body.count,
+          })
+          .where(eq(shifts.id, row.id));
+        return result;
+      });
+    },
   );
 
   app.post(
@@ -454,7 +521,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['shifts'],
         summary:
-          'Close the drawer with the counted cash; over or short beyond the tolerance needs a manager',
+          'Close the drawer with the submitted count; over or short beyond the tolerance needs a manager',
         security: bearer,
         params: idParam,
         body: closeShiftSchema,
@@ -462,26 +529,30 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req) => {
-      // Approval is checked before the shift is locked: the PIN check has its own transaction.
-      const preview = await withTenant(db, req.user.org, async (tx) => {
-        const row = await getShift(tx, req, req.params.id);
+      const counted = (row: ShiftRow) => {
         if (row.status !== 'open') throw conflict('This shift is closed', 'SHIFT_CLOSED');
-        return outcome(await shiftDto(tx, row), req.body.count);
-      });
-      const approvedBy = preview.needsApproval
+        if (!row.countedAt) throw conflict('Count the drawer before closing', 'NOT_COUNTED');
+        return row;
+      };
+      // Approval is checked before the shift is locked: the PIN check has its own transaction.
+      const preview = await withTenant(db, req.user.org, async (tx) =>
+        counted(await getShift(tx, req, req.params.id)),
+      );
+      const approvedBy = outsideTolerance(preview)
         ? await authorise(req, 'shifts:manage', req.body.approval)
         : null;
       return withTenant(db, req.user.org, async (tx) => {
-        const row = await getShift(tx, req, req.params.id, true);
-        if (row.status !== 'open') throw conflict('This shift is closed', 'SHIFT_CLOSED');
-        const result = outcome(await shiftDto(tx, row), req.body.count);
-        // Cash may have moved since the preview: confirm the approval still covers it.
+        const row = counted(await getShift(tx, req, req.params.id, true));
+        // No cash moves after the count, so the drawer must still hold what was expected then.
+        if ((await drawerCash(tx, row)).expectedMinor !== row.expectedMinor)
+          throw conflict('The drawer changed after the count. Count again.', 'COUNT_CHANGED');
+        // A recount may have happened since the preview: confirm the approval still covers it.
         if (
-          result.needsApproval &&
+          outsideTolerance(row) &&
           approvedBy === null &&
           !req.user.perms.includes('shifts:manage')
         )
-          throw conflict('The drawer changed while counting. Count again.', 'COUNT_CHANGED');
+          throw conflict('The count changed. Close again.', 'COUNT_CHANGED');
         const [closed] = await tx
           .update(shifts)
           .set({
@@ -489,10 +560,6 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
             closedAt: new Date(),
             closedByName: await whoAmI(tx, req.user.mid),
             closeApprovedByName: approvedBy,
-            expectedMinor: result.expectedMinor,
-            countedMinor: result.countedMinor,
-            differenceMinor: result.differenceMinor,
-            countDetail: req.body.count,
           })
           .where(eq(shifts.id, row.id))
           .returning();
@@ -502,7 +569,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
           ...base,
           shiftId: row.id,
           drawerName: row.drawerName,
-          differenceMinor: result.differenceMinor,
+          differenceMinor: row.differenceMinor ?? 0,
           overShortAccountId: account('6100'),
         });
         if (overShort) await ledger.postInTx(tx, overShort);
@@ -525,8 +592,15 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req) =>
-      withTenant(db, req.user.org, async (tx) =>
-        report(tx, await getShift(tx, req, req.params.id)),
-      ),
+      withTenant(db, req.user.org, async (tx) => {
+        const row = await getShift(tx, req, req.params.id);
+        // Blind count: before the drawer is counted, only a manager may see its cash.
+        if (row.status === 'open' && !row.countedAt && !req.user.perms.includes('shifts:manage'))
+          throw forbidden(
+            'Only a manager can run an X report before the drawer is counted',
+            'MISSING_PERMISSION',
+          );
+        return report(tx, row);
+      }),
   );
 };

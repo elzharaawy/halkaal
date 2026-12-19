@@ -145,10 +145,13 @@ describe('shifts and cash-up', () => {
     await ok(pay(order.id, { method: 'card', amountMinor: 100 }), 201);
     expect((await ok(api('GET', `/locations/${loc}/shift`, staff))).shift).toBeNull();
     const shift = await openDrawer();
+    // Blind count: the expected cash is hidden until the drawer is counted.
     expect(shift).toMatchObject({
       status: 'open',
       openingFloatMinor: 15_000,
-      expectedMinor: 15_000,
+      expectedMinor: null,
+      cashSalesMinor: null,
+      countedAt: null,
     });
     await fails(
       api('POST', `/locations/${loc}/shifts`, staff, { openingFloatMinor: 0 }),
@@ -209,12 +212,27 @@ describe('shifts and cash-up', () => {
       }),
     );
     const expected = 15_000 + a.totalMinor + 300 - refund.refund.amountMinor + 2000 - 890;
-    expect(now).toMatchObject({
+    // Nothing tells the counter what the drawer should hold before the count.
+    const blind = {
+      paidInMinor: 2000,
+      paidOutMinor: 890,
+      cashSalesMinor: null,
+      cashTipsMinor: null,
+      cashRefundsMinor: null,
+      expectedMinor: null,
+    };
+    expect(now).toMatchObject(blind);
+    expect(await ok(api('GET', `/shifts/${shift.id}`, staff))).toMatchObject(blind);
+    expect((await ok(api('GET', `/locations/${loc}/shift`, staff))).shift).toMatchObject(blind);
+    await fails(api('GET', `/shifts/${shift.id}/report`, staff), 403, 'MISSING_PERMISSION');
+    await fails(api('POST', `/shifts/${shift.id}/close`, staff, {}), 409, 'NOT_COUNTED');
+    // A manager's X report shows it.
+    const x = await ok(api('GET', `/shifts/${shift.id}/report`, owner));
+    expect(x.kind).toBe('X');
+    expect(x.shift).toMatchObject({
       cashSalesMinor: a.totalMinor,
       cashTipsMinor: 300,
       cashRefundsMinor: refund.refund.amountMinor,
-      paidInMinor: 2000,
-      paidOutMinor: 890,
       expectedMinor: expected,
     });
     expect(now.movements[1]).toMatchObject({ reason: 'Milk', approvedByName: ORG_A.manager!.name });
@@ -228,21 +246,47 @@ describe('shifts and cash-up', () => {
       { code: '1000', debit: 0, credit: 890, sourceType: 'cash_movement' },
     ]);
 
-    // Blind count: $1 short is within the $5 tolerance.
-    const count = { '1': expected - 100 };
-    const counted = await ok(api('POST', `/shifts/${shift.id}/count`, staff, { count }));
-    expect(counted).toEqual({
-      countedMinor: expected - 100,
+    // Blind count: a first count of $2 short, then a recount (needs a manager) of $1 short.
+    const first = await ok(
+      api('POST', `/shifts/${shift.id}/count`, staff, { count: { '1': expected - 200 } }),
+    );
+    expect(first).toEqual({
+      countedMinor: expected - 200,
       expectedMinor: expected,
-      differenceMinor: -100,
+      differenceMinor: -200,
       needsApproval: false,
     });
+    const count = { '1': expected - 100 };
+    await fails(
+      api('POST', `/shifts/${shift.id}/count`, staff, { count }),
+      403,
+      'APPROVAL_REQUIRED',
+    );
+    const counted = await ok(api('POST', `/shifts/${shift.id}/count`, staff, { count, approval }));
+    expect(counted).toMatchObject({ differenceMinor: -100, needsApproval: false });
+    // Once counted, the shift shows it, and no cash moves until it closes.
+    expect(await ok(api('GET', `/shifts/${shift.id}`, staff))).toMatchObject({
+      expectedMinor: expected,
+      cashSalesMinor: a.totalMinor,
+      countedMinor: expected - 100,
+      differenceMinor: -100,
+      countedByName: `${ORG_A.staffName} (recount approved by ${ORG_A.manager!.name})`,
+    });
+    expect((await ok(api('GET', `/shifts/${shift.id}/report`, staff))).kind).toBe('X');
+    await fails(
+      api('POST', `/shifts/${shift.id}/cash`, staff, { kind: 'in', amountMinor: 1, reason: 'x' }),
+      409,
+      'DRAWER_COUNTED',
+    );
+    const late = await sentOrder();
+    await fails(
+      pay(late.id, { method: 'cash', amountMinor: 100, tenderedMinor: 100 }),
+      409,
+      'DRAWER_COUNTED',
+    );
+    await ok(pay(late.id, { method: 'card', amountMinor: late.totalMinor }), 201);
 
-    // An X report while open.
-    const x = await ok(api('GET', `/shifts/${shift.id}/report`, staff));
-    expect(x.kind).toBe('X');
-
-    const closed = await ok(api('POST', `/shifts/${shift.id}/close`, staff, { count }));
+    const closed = await ok(api('POST', `/shifts/${shift.id}/close`, staff, {}));
     expect(closed.shift).toMatchObject({
       status: 'closed',
       countedMinor: expected - 100,
@@ -256,14 +300,21 @@ describe('shifts and cash-up', () => {
     ]);
     const z = closed.report;
     expect(z.kind).toBe('Z');
-    expect(z.orders).toBe(2);
-    expect(z.netSalesMinor).toBe(a.subtotalMinor + afterVoid.subtotalMinor);
-    expect(z.taxMinor).toBe(a.taxMinor + afterVoid.taxMinor);
-    expect(z.taxes).toEqual([{ ratePpm: 88_750, taxMinor: a.taxMinor + afterVoid.taxMinor }]);
+    expect(z.orders).toBe(3);
+    expect(z.netSalesMinor).toBe(a.subtotalMinor + afterVoid.subtotalMinor + late.subtotalMinor);
+    expect(z.taxMinor).toBe(a.taxMinor + afterVoid.taxMinor + late.taxMinor);
+    expect(z.taxes).toEqual([
+      { ratePpm: 88_750, taxMinor: a.taxMinor + afterVoid.taxMinor + late.taxMinor },
+    ]);
     expect(z.tipsMinor).toBe(500);
     expect(z.payments).toEqual([
       { method: 'cash', count: 1, amountMinor: a.totalMinor, tipMinor: 300 },
-      { method: 'card', count: 1, amountMinor: afterVoid.totalMinor, tipMinor: 200 },
+      {
+        method: 'card',
+        count: 2,
+        amountMinor: afterVoid.totalMinor + late.totalMinor,
+        tipMinor: 200,
+      },
     ]);
     expect(z.refunds).toMatchObject({ count: 1, amountMinor: refund.refund.amountMinor });
     expect(z.voids).toMatchObject({ count: 1, amountMinor: voided.grossMinor });
@@ -273,7 +324,8 @@ describe('shifts and cash-up', () => {
     });
 
     // A closed shift is final; cash then needs a new drawer.
-    await fails(api('POST', `/shifts/${shift.id}/close`, staff, { count }), 409, 'SHIFT_CLOSED');
+    await fails(api('POST', `/shifts/${shift.id}/close`, staff, {}), 409, 'SHIFT_CLOSED');
+    await fails(api('POST', `/shifts/${shift.id}/count`, staff, { count }), 409, 'SHIFT_CLOSED');
     await fails(
       api('POST', `/shifts/${shift.id}/cash`, owner, { kind: 'in', amountMinor: 1, reason: 'x' }),
       409,
@@ -286,12 +338,8 @@ describe('shifts and cash-up', () => {
     const count = { '100': 90 }; // $90: $10 short
     const result = await ok(api('POST', `/shifts/${shift.id}/count`, staff, { count }));
     expect(result).toMatchObject({ differenceMinor: -1000, needsApproval: true });
-    await fails(
-      api('POST', `/shifts/${shift.id}/close`, staff, { count }),
-      403,
-      'APPROVAL_REQUIRED',
-    );
-    const closed = await ok(api('POST', `/shifts/${shift.id}/close`, staff, { count, approval }));
+    await fails(api('POST', `/shifts/${shift.id}/close`, staff, {}), 403, 'APPROVAL_REQUIRED');
+    const closed = await ok(api('POST', `/shifts/${shift.id}/close`, staff, { approval }));
     expect(closed.shift).toMatchObject({
       differenceMinor: -1000,
       closeApprovedByName: ORG_A.manager!.name,
@@ -300,13 +348,15 @@ describe('shifts and cash-up', () => {
 
   it('posts an over to cash over/short, and nothing when the drawer balances', async () => {
     const over = await openDrawer(10_000);
-    await ok(api('POST', `/shifts/${over.id}/close`, staff, { count: { '1': 10_250 } }));
+    await ok(api('POST', `/shifts/${over.id}/count`, staff, { count: { '1': 10_250 } }));
+    await ok(api('POST', `/shifts/${over.id}/close`, staff, {}));
     expect(await journal(over.id)).toEqual([
       { code: '1000', debit: 250, credit: 0, sourceType: 'shift_close' },
       { code: '6100', debit: 0, credit: 250, sourceType: 'shift_close' },
     ]);
     const even = await openDrawer(10_000);
-    await ok(api('POST', `/shifts/${even.id}/close`, staff, { count: { '100': 100 } }));
+    await ok(api('POST', `/shifts/${even.id}/count`, staff, { count: { '100': 100 } }));
+    await ok(api('POST', `/shifts/${even.id}/close`, staff, {}));
     expect(await journal(even.id)).toEqual([]);
   });
 });

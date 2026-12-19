@@ -822,7 +822,12 @@ export const shifts = pgTable(
     openedByMembershipId: uuid('opened_by_membership_id').notNull(),
     openedByName: text('opened_by_name').notNull(),
     openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
-    /** At close: what the drawer should hold, what was counted (and how), and the difference. */
+    /**
+     * Blind count, saved when it is submitted (the API hides the expected cash until then); no cash moves
+     * after it and close uses it. What the drawer should hold, what was counted (and how), the difference.
+     */
+    countedAt: timestamp('counted_at', { withTimezone: true }),
+    countedByName: text('counted_by_name'),
     expectedMinor: minor('expected_minor'),
     countedMinor: minor('counted_minor'),
     differenceMinor: minor('difference_minor'),
