@@ -255,6 +255,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `relaySignedText(method, path, timestamp, sha256(body))`, window 5 min). The API checks them with `requireRelay` in
   `routes/relays.ts` (`auth_relay_by_token_hash`). A Relay credential never works as a tablet token
   (`auth_device_by_token_hash` skips kind `relay`).
+- **Tablets on the Relay** (slice 4): the Relay answers the terminal and KDS API (`pos-routes.ts`, `kitchen-routes.ts`)
+  like the cloud, on SQLite through pos-core rules (`checkChange`, `ticketsToSend`, ...; the API uses them too). Orders
+  are JSON records in `live_orders` (pos-core `OrderState`); every change writes events (pos-core `events.ts`) to the
+  outbox in the same transaction (`Store.write`, numbered `seq`). PINs are checked against the snapshot's hashes
+  (`hash-wasm`), staff tokens are signed by the Relay. Payments, refunds and shifts answer 501 `NOT_ON_RELAY_YET` until
+  slice 6. Tablets pair from the console's Terminals page (QR of `/terminal/?pair=<6 digits>`); the apps call
+  `GET /api/v1/venue` to learn they are on a Relay (`createRelayLink` in `@tably/ui`) and block with "Relay offline"
+  when it stops answering.
 - **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows
   it online): the location's whole HQ copy (menu, revenue accounts, tables, staff with PIN hashes, device token hashes),
   version = SHA-256 of it, `{ changed: false }` when unchanged. Stored in SQLite `hq_snapshot` (`HqData` in

@@ -193,7 +193,7 @@ describe('signed relay requests', () => {
 });
 
 describe('HQ data for the Relay (snapshot)', () => {
-  const hq = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) =>
+  const hq = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: object) =>
     ctx.app.inject({ method, url: `/api/v1${url}`, headers: bearer(owner), payload });
 
   it('holds the menu, tables, staff with PIN hashes and tablets, versioned by content', async () => {
@@ -258,6 +258,22 @@ describe('HQ data for the Relay (snapshot)', () => {
     expect(next.version).not.toBe(version);
     expect(next.snapshot.menu.categories[0].items[0].priceMinor).toBe(1350);
     expect(next.snapshot.devices).toEqual([]);
+    expect(next.snapshot.unavailableItemIds).toEqual([]);
+
+    // 86'd in HQ: the item stays in the copy (the kitchen can bring it back) and is listed as unavailable.
+    await hq('PUT', `/menu-items/${burger.id}/overrides/${loc}`, {
+      priceMinor: null,
+      isAvailable: false,
+    });
+    const sold = (
+      await signed(
+        relay.credential,
+        relay.privateKey,
+        `/api/v1/relay/snapshot?since=${next.version}`,
+      )
+    ).json();
+    expect(sold.snapshot.menu.categories[0].items[0].id).toBe(burger.id);
+    expect(sold.snapshot.unavailableItemIds).toEqual([burger.id]);
   });
 
   it('is only for a signed, paired Relay', async () => {

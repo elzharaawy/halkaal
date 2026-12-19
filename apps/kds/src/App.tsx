@@ -8,10 +8,11 @@ import {
   Modal,
   ModalContent,
   PinPad,
+  useRelayLink,
 } from '@tably/ui';
-import { RotateCcw, X } from 'lucide-react';
+import { RotateCcw, ServerOff, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, deviceToken } from './api';
+import { api, ApiError, deviceToken, relayLink } from './api';
 import {
   byCourse,
   elapsedSeconds,
@@ -93,7 +94,7 @@ function useColumns() {
   return [ref, columns] as const;
 }
 
-function PairScreen({ onPaired }: { onPaired: () => void }) {
+function PairScreen({ onPaired, onRelay }: { onPaired: () => void; onRelay: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -104,8 +105,9 @@ function PairScreen({ onPaired }: { onPaired: () => void }) {
           <div>
             <h1 className="text-title font-semibold">Pair this kitchen display</h1>
             <p className="text-body text-muted-foreground">
-              In HQ, open Devices, choose Pair a device, pick Kitchen display and enter the code
-              here.
+              {onRelay
+                ? 'On the venue PC, open the Relay console, go to Terminals and choose “Add a tablet” (Kitchen screen). Scan the QR code, or enter its code here.'
+                : 'In HQ, open Devices, choose Pair a device, pick Kitchen display and enter the code here.'}
             </p>
           </div>
         </div>
@@ -326,6 +328,8 @@ function EightySixDialog({
 
 function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   const online = useOnline();
+  const link = useRelayLink(relayLink);
+  const relayDown = link.onRelay && !link.reachable;
   const now = useNow();
   const [board, setBoard] = useState<KitchenBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -472,7 +476,10 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
               <span className="size-1.5 rounded-sm bg-danger" aria-hidden /> 15 min
             </li>
           </ul>
-          <ConnectionStatus state={online && !error ? 'online' : 'offline'} size="lg" />
+          <ConnectionStatus
+            state={relayDown ? 'relay-offline' : online && !error ? 'online' : 'offline'}
+            size="lg"
+          />
           <time className="text-amount-lg font-bold tabular-nums">{clock(now)}</time>
         </div>
       </header>
@@ -528,12 +535,67 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   );
 }
 
+/** The screen cannot reach its Relay: bumps and 86s stop until it answers again. */
+function RelayOffline() {
+  return (
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="relay-offline-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm"
+    >
+      <Card className="flex w-full max-w-70 flex-col items-center gap-2 p-4 text-center">
+        <span className="flex size-8 items-center justify-center rounded-full bg-danger-soft text-danger">
+          <ServerOff className="size-4" aria-hidden />
+        </span>
+        <h1 id="relay-offline-title" className="text-display font-semibold">
+          Relay offline
+        </h1>
+        <p className="text-body-lg text-muted-foreground">
+          This screen can't reach the Relay on the venue PC, so new tickets won't show. Check that
+          the venue PC is on and connected to the network. This closes by itself when the Relay is
+          back.
+        </p>
+      </Card>
+    </div>
+  );
+}
+
 export function App() {
+  const [ready, setReady] = useState(false);
   const [paired, setPaired] = useState(() => deviceToken.get() !== null);
+  const link = useRelayLink(relayLink);
   const unpair = useCallback(() => setPaired(false), []);
-  return paired ? (
-    <BoardScreen onUnpaired={unpair} />
-  ) : (
-    <PairScreen onPaired={() => setPaired(true)} />
+  useEffect(() => {
+    void (async () => {
+      await relayLink.detect();
+      // Opened from the Relay console's QR code: /kds/?pair=123456 pairs this screen.
+      const url = new URL(window.location.href);
+      const code = url.searchParams.get('pair');
+      if (code) {
+        url.searchParams.delete('pair');
+        window.history.replaceState(null, '', url);
+        if (/^\d{6}$/.test(code)) {
+          try {
+            deviceToken.set((await api.pair(code)).deviceToken);
+            setPaired(true);
+          } catch {
+            // A used or expired code: the pairing screen lets them type a new one.
+          }
+        }
+      }
+      setReady(true);
+    })();
+  }, []);
+  if (!ready) return null;
+  return (
+    <>
+      {paired ? (
+        <BoardScreen onUnpaired={unpair} />
+      ) : (
+        <PairScreen onRelay={link.onRelay} onPaired={() => setPaired(true)} />
+      )}
+      {link.onRelay && !link.reachable ? <RelayOffline /> : null}
+    </>
   );
 }

@@ -17,7 +17,11 @@ interface Held {
 export class HqData {
   private held: Held | null = null;
 
-  constructor(private readonly db: RelayDb) {}
+  constructor(
+    private readonly db: RelayDb,
+    /** Writes take their turn with the live data's transactions (Store.alone). */
+    private readonly alone: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn(),
+  ) {}
 
   /** Load what was stored, at start-up. */
   async load(): Promise<void> {
@@ -58,20 +62,22 @@ export class HqData {
     );
     if (!res.changed) return false;
     const receivedAt = new Date();
-    await this.db
-      .insert(schema.hqSnapshot)
-      .values({ id: 1, version: res.version, data: res.snapshot, receivedAt })
-      .onConflictDoUpdate({
-        target: schema.hqSnapshot.id,
-        set: { version: res.version, data: res.snapshot, receivedAt },
-      });
+    await this.alone(() =>
+      this.db
+        .insert(schema.hqSnapshot)
+        .values({ id: 1, version: res.version, data: res.snapshot, receivedAt })
+        .onConflictDoUpdate({
+          target: schema.hqSnapshot.id,
+          set: { version: res.version, data: res.snapshot, receivedAt },
+        }),
+    );
     this.held = { version: res.version, snapshot: res.snapshot, receivedAt };
     return true;
   }
 
   /** Forget it (the Relay was revoked or paired elsewhere). */
   async clear(): Promise<void> {
-    await this.db.delete(schema.hqSnapshot);
+    await this.alone(() => this.db.delete(schema.hqSnapshot));
     this.held = null;
   }
 }

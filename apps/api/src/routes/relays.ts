@@ -44,6 +44,7 @@ const {
   roles,
   menuItems,
   menuCategories,
+  itemLocationOverrides,
 } = schema;
 
 const errors = {
@@ -368,7 +369,18 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
         .where(eq(locations.id, relay.locationId));
       if (!place) throw notFound('Location not found');
       const { location: loc, business: biz } = place;
-      const menu = await loadPosMenu(tx, loc.id);
+      // Items 86'd here stay in the copy, so the kitchen screen can bring them back offline.
+      const menu = await loadPosMenu(tx, loc.id, { includeUnavailable: true });
+      const unavailable = await tx
+        .select({ id: itemLocationOverrides.itemId })
+        .from(itemLocationOverrides)
+        .where(
+          and(
+            eq(itemLocationOverrides.locationId, loc.id),
+            eq(itemLocationOverrides.isAvailable, false),
+          ),
+        )
+        .orderBy(asc(itemLocationOverrides.itemId));
       const itemIds = menu.categories.flatMap((c) => c.items.map((i) => i.id)).sort();
       const accounts = itemIds.length
         ? await tx
@@ -440,6 +452,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           currency: biz.currency,
         },
         menu,
+        unavailableItemIds: unavailable.map((u) => u.id).filter((id) => itemIds.includes(id)),
         revenueAccounts: Object.fromEntries(itemIds.map((id) => [id, accountOf.get(id) ?? null])),
         tables: tables.map((t) => ({
           id: t.id,

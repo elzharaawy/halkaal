@@ -1,0 +1,89 @@
+import { useSyncExternalStore } from 'react';
+
+/** What a floor device knows about its link to the venue Relay. */
+export interface RelayLinkState {
+  /** The app was served by a Relay (it answered GET /venue), so all changes go through it. */
+  onRelay: boolean;
+  /** The Relay answers. When false on a Relay, the tablet stops taking changes. */
+  reachable: boolean;
+}
+
+const HEARTBEAT_MS = 5_000;
+
+/**
+ * Detects whether the app talks to a Relay or to the cloud API, and watches the Relay: any network
+ * failure marks it unreachable, any answer (or the 5 s heartbeat) marks it back. Remembered per app in
+ * localStorage, so a reload while the Relay is down still knows it is on a Relay.
+ */
+export function createRelayLink(apiBase: string, storageKey: string) {
+  let state: RelayLinkState = {
+    onRelay: typeof localStorage !== 'undefined' && localStorage.getItem(storageKey) === '1',
+    reachable: true,
+  };
+  const listeners = new Set<() => void>();
+  let timer: ReturnType<typeof setInterval> | null = null;
+
+  const set = (next: Partial<RelayLinkState>) => {
+    const merged = { ...state, ...next };
+    if (merged.onRelay === state.onRelay && merged.reachable === state.reachable) return;
+    state = merged;
+    for (const l of listeners) l();
+  };
+
+  async function ping(): Promise<boolean> {
+    try {
+      const res = await fetch(`${apiBase}/venue`, { signal: AbortSignal.timeout(3_000) });
+      if (res.ok) {
+        const body = (await res.json().catch(() => null)) as { mode?: string } | null;
+        return body?.mode === 'relay';
+      }
+      // 503: a Relay that is not ready (unpaired, or no HQ data yet) cannot take changes either.
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function heartbeat() {
+    if (timer) return;
+    timer = setInterval(() => void ping().then((ok) => set({ reachable: ok })), HEARTBEAT_MS);
+  }
+
+  return {
+    get: () => state,
+    subscribe(fn: () => void) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    /** Once at start-up. */
+    async detect(): Promise<RelayLinkState> {
+      try {
+        const res = await fetch(`${apiBase}/venue`, { signal: AbortSignal.timeout(3_000) });
+        const body = res.ok ? ((await res.json()) as { mode?: string }) : null;
+        if (body?.mode === 'relay' || res.status === 503) {
+          localStorage.setItem(storageKey, '1');
+          set({ onRelay: true, reachable: res.ok });
+        } else {
+          localStorage.removeItem(storageKey);
+          set({ onRelay: false, reachable: true });
+        }
+      } catch {
+        // Nothing answered: if this tablet was on a Relay before, the Relay is down.
+        set({ reachable: !state.onRelay });
+      }
+      if (state.onRelay) heartbeat();
+      return state;
+    },
+    /** Called by the API client after each request: did anything answer? */
+    report(answered: boolean, notReady = false) {
+      if (!state.onRelay) return;
+      set({ reachable: answered && !notReady });
+    },
+  };
+}
+
+export type RelayLink = ReturnType<typeof createRelayLink>;
+
+export function useRelayLink(link: RelayLink): RelayLinkState {
+  return useSyncExternalStore(link.subscribe, link.get, link.get);
+}

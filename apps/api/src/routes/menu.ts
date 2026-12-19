@@ -173,7 +173,12 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
 }
 
 /** The menu a location sells: active things only, prices resolved through location overrides. */
-export async function loadPosMenu(tx: Tx, locationId: string): Promise<PosMenu> {
+export async function loadPosMenu(
+  tx: Tx,
+  locationId: string,
+  /** The Relay's copy keeps items 86'd at this location (it lists them in unavailableItemIds). */
+  opts: { includeUnavailable?: boolean } = {},
+): Promise<PosMenu> {
   const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
   if (!loc) throw notFound('Location not found');
   const [biz] = await tx
@@ -201,7 +206,7 @@ export async function loadPosMenu(tx: Tx, locationId: string): Promise<PosMenu> 
           .filter((i) => i.categoryId === c.id && i.isActive && taxById.has(i.taxCategoryId))
           .flatMap((i) => {
             const override = i.overrides.find((o) => o.locationId === locationId);
-            if (override && !override.isAvailable) return [];
+            if (override && !override.isAvailable && !opts.includeUnavailable) return [];
             return [
               {
                 id: i.id,

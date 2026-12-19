@@ -1,7 +1,11 @@
-import { RefreshCw, Wifi, WifiOff } from 'lucide-react';
+import { RefreshCw, ServerOff, Wifi, WifiOff } from 'lucide-react';
 import { cn } from '../lib/cn';
 
-export type ConnectionState = 'online' | 'offline' | 'syncing';
+/**
+ * `offline`: no internet, the venue keeps working through the Relay. `relay-offline`: this tablet cannot
+ * reach the Relay, so it cannot take changes (plan decision: no cloud fallback yet).
+ */
+export type ConnectionState = 'online' | 'offline' | 'syncing' | 'relay-offline';
 
 export interface ConnectionStatusProps {
   state: ConnectionState;
@@ -16,11 +20,12 @@ const look = {
   online: { tone: 'bg-success-soft text-success', Icon: Wifi },
   offline: { tone: 'bg-warning-soft text-warning', Icon: WifiOff },
   syncing: { tone: 'bg-info-soft text-info', Icon: RefreshCw },
+  'relay-offline': { tone: 'bg-danger-soft text-danger', Icon: ServerOff },
 } as const;
 
 /**
  * Always visible on floor devices. Offline is a normal working state, not an error, so it is
- * amber, never red (design: "Connection status").
+ * amber, never red (design: "Connection status"). Relay offline stops the tablet, so it is red.
  */
 export function ConnectionStatus({
   state,
@@ -34,7 +39,9 @@ export function ConnectionStatus({
       ? 'Online'
       : state === 'offline'
         ? 'Offline · working locally'
-        : `Syncing ${pending}`;
+        : state === 'relay-offline'
+          ? 'Relay offline'
+          : `Syncing ${pending}`;
   return (
     <span
       role="status"

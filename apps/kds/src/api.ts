@@ -1,4 +1,5 @@
 import type { KitchenBoard, KitchenItem, KitchenTicket, PairedDevice } from '@tably/domain';
+import { createRelayLink } from '@tably/ui';
 
 /**
  * The kitchen display signs in as a paired device (no staff PIN). Phase 1 calls the cloud API
@@ -6,6 +7,9 @@ import type { KitchenBoard, KitchenItem, KitchenTicket, PairedDevice } from '@ta
  */
 const BASE = `${import.meta.env.VITE_API_URL ?? ''}/api/v1`;
 const DEVICE_KEY = 'tably.kdsDeviceToken';
+
+/** Served by a venue Relay, and can it be reached? */
+export const relayLink = createRelayLink(BASE, 'tably.kdsOnRelay');
 
 export class ApiError extends Error {
   constructor(
@@ -48,8 +52,10 @@ async function request<T>(
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
+    relayLink.report(false);
     throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check the connection.');
   }
+  relayLink.report(true, res.status === 503);
   const text = await res.text();
   const json = text ? (JSON.parse(text) as unknown) : null;
   if (!res.ok) {

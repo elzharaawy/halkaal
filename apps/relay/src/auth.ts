@@ -1,0 +1,250 @@
+import { schema } from '@tably/db/sqlite';
+import { type Approval, type RelayIdentity, type RelaySnapshot } from '@tably/domain';
+import { eq } from 'drizzle-orm';
+import type { FastifyRequest } from 'fastify';
+import { argon2Verify } from 'hash-wasm';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { HqData } from './hq-data';
+import { getMeta, setMeta } from './meta';
+import type { Store } from './store';
+
+/** An error the Relay answers with, in the API's shape: `{ error: { code, message, details? } }`. */
+export class RelayError extends Error {
+  constructor(
+    readonly statusCode: number,
+    readonly code: string,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+  }
+}
+
+export const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+export const DEVICE_TOKEN_HEADER = 'x-device-token';
+
+/** The location this Relay runs, with the HQ data it runs it on. */
+export interface Venue {
+  identity: RelayIdentity;
+  snapshot: RelaySnapshot;
+}
+
+export interface DeviceContext {
+  deviceId: string;
+  name: string;
+  kind: 'terminal' | 'kds';
+}
+
+/** Claims of a staff token issued on the Relay: the same shape as the cloud's, so the terminal reads both. */
+export interface StaffClaims {
+  sub: string;
+  typ: 'staff';
+  org: string;
+  mid: string;
+  bid: string;
+  lid: string;
+  role: string;
+  perms: string[];
+  did: string;
+  iat: number;
+  exp: number;
+}
+
+const MAX_PIN_ATTEMPTS = 5;
+const PIN_LOCK_MINUTES = 15;
+export const STAFF_TOKEN_TTL_SECONDS = 15 * 60;
+
+const b64url = (v: Buffer | string) => Buffer.from(v).toString('base64url');
+
+export class RelayAuth {
+  private secret: Buffer | null = null;
+
+  constructor(
+    private readonly store: Store,
+    private readonly hq: HqData,
+    private readonly identity: () => RelayIdentity | null,
+  ) {}
+
+  /** The paired location and its HQ copy, or 503 while the Relay has neither. */
+  venue(): Venue {
+    const identity = this.identity();
+    const snapshot = this.hq.snapshot;
+    if (!identity || !snapshot)
+      throw new RelayError(
+        503,
+        'RELAY_NOT_READY',
+        'This Relay is not paired yet, or has not downloaded its HQ data',
+      );
+    return { identity, snapshot };
+  }
+
+  /** A tablet or kitchen screen of this location: paired in HQ (from the copy) or on this Relay. */
+  async device(req: FastifyRequest): Promise<DeviceContext> {
+    const { snapshot } = this.venue();
+    const token = req.headers[DEVICE_TOKEN_HEADER];
+    if (typeof token !== 'string' || !token)
+      throw new RelayError(401, 'DEVICE_UNAUTHORIZED', 'Device token required');
+    const hash = sha256(token);
+    const fromHq = snapshot.devices.find((d) => d.tokenHash === hash);
+    if (fromHq) return { deviceId: fromHq.id, name: fromHq.name, kind: fromHq.kind };
+    const local = await this.store.read(async (db) => {
+      const [row] = await db
+        .select()
+        .from(schema.tablets)
+        .where(eq(schema.tablets.tokenHash, hash));
+      if (row)
+        await db
+          .update(schema.tablets)
+          .set({ lastSeenAt: new Date() })
+          .where(eq(schema.tablets.id, row.id));
+      return row;
+    });
+    if (local) return { deviceId: local.id, name: local.name, kind: local.kind };
+    throw new RelayError(401, 'DEVICE_UNAUTHORIZED', 'Unknown or revoked device');
+  }
+
+  private async key(): Promise<Buffer> {
+    if (this.secret) return this.secret;
+    const db = this.store.db;
+    let value = await this.store.alone(() => getMeta(db, 'staff_token_secret'));
+    if (!value) {
+      value = randomBytes(32).toString('base64');
+      await this.store.alone(() => setMeta(db, 'staff_token_secret', value!));
+    }
+    this.secret = Buffer.from(value, 'base64');
+    return this.secret;
+  }
+
+  /** A 15-minute staff token (HS256 with the Relay's own secret, which never leaves it). */
+  async sign(claims: Omit<StaffClaims, 'iat' | 'exp' | 'typ'>): Promise<string> {
+    const iat = Math.floor(Date.now() / 1000);
+    const body: StaffClaims = { ...claims, typ: 'staff', iat, exp: iat + STAFF_TOKEN_TTL_SECONDS };
+    const head = `${b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64url(JSON.stringify(body))}`;
+    return `${head}.${createHmac('sha256', await this.key())
+      .update(head)
+      .digest('base64url')}`;
+  }
+
+  /** The signed-in person (Bearer staff token issued by this Relay). */
+  async staff(req: FastifyRequest): Promise<StaffClaims> {
+    const { identity } = this.venue();
+    const header = req.headers.authorization;
+    const token = header?.startsWith('Bearer ') ? header.slice(7) : null;
+    const fail = () => new RelayError(401, 'UNAUTHORIZED', 'Sign in again');
+    if (!token) throw fail();
+    const [h, p, s] = token.split('.');
+    if (!h || !p || !s) throw fail();
+    const expected = createHmac('sha256', await this.key())
+      .update(`${h}.${p}`)
+      .digest();
+    const given = Buffer.from(s, 'base64url');
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw fail();
+    let claims: StaffClaims;
+    try {
+      claims = JSON.parse(Buffer.from(p, 'base64url').toString()) as StaffClaims;
+    } catch {
+      throw fail();
+    }
+    if (
+      claims.typ !== 'staff' ||
+      claims.exp * 1000 <= Date.now() ||
+      claims.lid !== identity.locationId
+    )
+      throw fail();
+    // Removed in HQ since sign-in (and the copy has caught up): the token stops working.
+    if (!this.venue().snapshot.staff.some((m) => m.membershipId === claims.mid)) throw fail();
+    return claims;
+  }
+
+  /** pos:use, the permission every terminal route needs. */
+  async pos(req: FastifyRequest): Promise<StaffClaims> {
+    const claims = await this.staff(req);
+    if (!claims.perms.includes('pos:use'))
+      throw new RelayError(403, 'MISSING_PERMISSION', 'Missing permission pos:use');
+    return claims;
+  }
+
+  /**
+   * Check a PIN against the HQ copy, counting failures on the Relay (5 wrong locks it for 15 minutes).
+   * Returns the person, or null when the PIN was wrong; throws PIN_LOCKED while locked.
+   */
+  async checkPin(
+    membershipId: string,
+    pin: string,
+    deviceId: string,
+  ): Promise<RelaySnapshot['staff'][number]> {
+    const { snapshot, identity } = this.venue();
+    const person = snapshot.staff.find((m) => m.membershipId === membershipId);
+    const db = this.store.db;
+    const { pinAttempts } = schema;
+    const [attempts] = await this.store.read(() =>
+      db.select().from(pinAttempts).where(eq(pinAttempts.membershipId, membershipId)),
+    );
+    if (attempts?.lockedUntil && attempts.lockedUntil.getTime() > Date.now())
+      throw new RelayError(
+        423,
+        'PIN_LOCKED',
+        'Too many attempts. Ask a manager or try again later.',
+        {
+          lockedUntil: attempts.lockedUntil.toISOString(),
+        },
+      );
+    if (!person) throw new RelayError(401, 'INVALID_PIN', 'Incorrect PIN');
+    if (!(await argon2Verify({ password: pin, hash: person.pinHash }))) {
+      const failed = (attempts?.failed ?? 0) + 1;
+      const lock = failed >= MAX_PIN_ATTEMPTS;
+      const lockedUntil = lock ? new Date(Date.now() + PIN_LOCK_MINUTES * 60_000) : null;
+      await this.store.write(identity, async (w) => {
+        await w.db
+          .insert(pinAttempts)
+          .values({ membershipId, failed: lock ? 0 : failed, lockedUntil })
+          .onConflictDoUpdate({
+            target: pinAttempts.membershipId,
+            set: { failed: lock ? 0 : failed, lockedUntil },
+          });
+        if (lockedUntil)
+          w.emit({
+            type: 'pin.locked',
+            occurredAt: new Date().toISOString(),
+            by: { membershipId: null, name: null, deviceId },
+            membershipId,
+            lockedUntil: lockedUntil.toISOString(),
+          });
+      });
+      throw new RelayError(401, 'INVALID_PIN', 'Incorrect PIN');
+    }
+    if (attempts && (attempts.failed > 0 || attempts.lockedUntil))
+      await this.store.read(() =>
+        db.delete(pinAttempts).where(eq(pinAttempts.membershipId, membershipId)),
+      );
+    return person;
+  }
+
+  /**
+   * Who may do something needing `permission`: the signed-in person, or a manager approving with their
+   * PIN on this terminal (a wrong PIN is 403: the session is fine). Returns the approver's name.
+   */
+  async authorise(
+    claims: StaffClaims,
+    permission: string,
+    approval: Approval | undefined,
+  ): Promise<string | null> {
+    if (claims.perms.includes(permission)) return null;
+    if (!approval)
+      throw new RelayError(403, 'APPROVAL_REQUIRED', 'A manager must approve this with their PIN');
+    const approver = await this.checkPin(approval.membershipId, approval.pin, claims.did).catch(
+      (e: unknown) => {
+        if (e instanceof RelayError && e.statusCode === 401)
+          throw new RelayError(403, e.code, e.message, e.details);
+        throw e;
+      },
+    );
+    if (!approver.permissions.includes(permission))
+      throw new RelayError(
+        403,
+        'NOT_AN_APPROVER',
+        `${approver.displayName} cannot approve this (needs ${permission})`,
+      );
+    return approver.displayName;
+  }
+}

@@ -1,0 +1,81 @@
+import { schema } from '@tably/db/sqlite';
+import { newId } from '@tably/domain';
+import { aggregateOf, type RelayEvent } from '@tably/pos-core';
+import { max } from 'drizzle-orm';
+import type { DatabaseSync } from 'node:sqlite';
+import type { RelayDb } from './db';
+
+export interface Tenant {
+  orgId: string;
+  businessId: string;
+  locationId: string;
+}
+
+export interface Writer {
+  db: RelayDb;
+  /** Queue an event; it is written to the outbox in the same transaction as the change. */
+  emit: (event: RelayEvent) => void;
+}
+
+/**
+ * The Relay's live data access. There is one SQLite connection, so requests take turns: a change and its
+ * events are one transaction that no other request can see half-done (plan §6: a change is never saved
+ * without its event).
+ */
+export class Store {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    readonly db: RelayDb,
+    private readonly sqlite: DatabaseSync,
+  ) {}
+
+  /** Run `fn` when no other read or write is running. */
+  alone<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(fn, fn);
+    this.tail = run.catch(() => undefined);
+    return run;
+  }
+
+  read<T>(fn: (db: RelayDb) => Promise<T>): Promise<T> {
+    return this.alone(() => fn(this.db));
+  }
+
+  /** A change for `tenant`: everything `fn` writes, plus the events it emits, commits together or not at all. */
+  write<T>(tenant: Tenant, fn: (w: Writer) => Promise<T>): Promise<T> {
+    return this.alone(async () => {
+      this.sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const events: RelayEvent[] = [];
+        const result = await fn({ db: this.db, emit: (e) => events.push(e) });
+        await this.append(tenant, events);
+        this.sqlite.exec('COMMIT');
+        return result;
+      } catch (err) {
+        this.sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    });
+  }
+
+  /** Number the events after the last one (1, 2, 3, ... with no gaps) and add them to the outbox. */
+  private async append(tenant: Tenant, events: RelayEvent[]): Promise<void> {
+    if (events.length === 0) return;
+    const { outbox } = schema;
+    const [row] = await this.db.select({ last: max(outbox.seq) }).from(outbox);
+    let seq = row?.last ?? 0;
+    for (const event of events) {
+      seq += 1;
+      await this.db.insert(outbox).values({
+        id: newId(),
+        ...tenant,
+        kind: event.type,
+        payload: event,
+        seq,
+        aggregateId: aggregateOf(event),
+        occurredAt: new Date(event.occurredAt),
+        deviceId: event.by.deviceId,
+      });
+    }
+  }
+}

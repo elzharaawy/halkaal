@@ -1,7 +1,8 @@
 import type { PairedDevice, StaffListItem } from '@tably/domain';
-import { Avatar, Button, Card, cn, PinPad } from '@tably/ui';
+import { Avatar, Button, Card, cn, PinPad, useRelayLink } from '@tably/ui';
+import { ServerOff } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, deviceToken, session, tokenClaims } from './api';
+import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './api';
 import { FloorScreen } from './floor';
 import { localDb } from './local-db';
 import { OrderScreen } from './order-screen';
@@ -14,7 +15,38 @@ import { useOnline } from './use-online';
 type Device = PairedDevice['device'];
 export type { Staff } from './shell';
 
-function PairScreen({ onPaired }: { onPaired: () => void }) {
+/**
+ * The tablet cannot reach its Relay: it stops taking changes until the Relay answers again (plan decision 2:
+ * no cloud fallback yet). Covers the screen so nothing can be tapped half-way.
+ */
+function RelayOffline() {
+  return (
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="relay-offline-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-3 backdrop-blur-sm"
+    >
+      <Card className="flex w-full max-w-70 flex-col items-center gap-2 p-4 text-center">
+        <span className="flex size-8 items-center justify-center rounded-full bg-danger-soft text-danger">
+          <ServerOff className="size-4" aria-hidden />
+        </span>
+        <h1 id="relay-offline-title" className="text-display font-semibold">
+          Relay offline
+        </h1>
+        <p className="text-body-lg text-muted-foreground">
+          This tablet can't reach the Relay on the venue PC, so it can't take orders right now.
+          Check that the venue PC is on and connected to the network.
+        </p>
+        <p className="text-body text-muted-foreground">
+          Nothing is lost. This screen closes by itself when the Relay is back.
+        </p>
+      </Card>
+    </div>
+  );
+}
+
+function PairScreen({ onPaired, onRelay }: { onPaired: () => void; onRelay: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return (
@@ -23,7 +55,9 @@ function PairScreen({ onPaired }: { onPaired: () => void }) {
         <div className="grid gap-1 text-center">
           <h1 className="text-display font-semibold">Pair this terminal</h1>
           <p className="text-body-lg text-muted-foreground">
-            In HQ, open Devices, choose “Pair a device” and enter the 6-digit code here.
+            {onRelay
+              ? 'On the venue PC, open the Relay console, go to Terminals and choose “Add a tablet”. Scan the QR code, or enter its 6-digit code here.'
+              : 'In HQ, open Devices, choose “Pair a device” and enter the 6-digit code here.'}
           </p>
         </div>
         <PinPad
@@ -163,6 +197,8 @@ type View =
 
 export function App() {
   const online = useOnline();
+  const link = useRelayLink(relayLink);
+  const relayDown = link.onRelay && !link.reachable;
   const [pending, setPending] = useState<number | null>(null);
   const [device, setDevice] = useState<Device | null>(null);
   const [staffList, setStaffList] = useState<StaffListItem[]>([]);
@@ -198,9 +234,36 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const first = setTimeout(() => void loadDevice(), 0);
+    const first = setTimeout(() => {
+      void (async () => {
+        await relayLink.detect();
+        // Opened from the Relay console's QR code: /terminal/?pair=123456 pairs this tablet.
+        const url = new URL(window.location.href);
+        const code = url.searchParams.get('pair');
+        if (code) {
+          url.searchParams.delete('pair');
+          window.history.replaceState(null, '', url);
+          if (/^\d{6}$/.test(code)) {
+            try {
+              deviceToken.set((await api.pair(code)).deviceToken);
+            } catch {
+              // A used or expired code: the pairing screen lets them type a new one.
+            }
+          }
+        }
+        await loadDevice();
+      })();
+    }, 0);
     return () => clearTimeout(first);
   }, [loadDevice]);
+
+  // The Relay is back after it stopped answering during start-up: load again.
+  useEffect(() => {
+    if (link.reachable && phase === 'error') {
+      const again = setTimeout(() => void loadDevice(), 0);
+      return () => clearTimeout(again);
+    }
+  }, [link.reachable, phase, loadDevice]);
 
   const signOut = useCallback((message: string | null = null) => {
     session.set(null);
@@ -216,6 +279,7 @@ export function App() {
   const shell = {
     device,
     online,
+    relayDown,
     pending: pending ?? 0,
     me,
     staff: staffList,
@@ -236,6 +300,7 @@ export function App() {
           <p className="m-auto text-body-lg text-muted-foreground">Loading…</p>
         ) : phase === 'unpaired' ? (
           <PairScreen
+            onRelay={link.onRelay}
             onPaired={() => {
               setPhase('loading');
               void loadDevice();
@@ -342,6 +407,7 @@ export function App() {
           />
         )}
       </div>
+      {relayDown ? <RelayOffline /> : null}
     </ShellContext.Provider>
   );
 }

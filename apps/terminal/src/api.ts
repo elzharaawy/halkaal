@@ -15,12 +15,16 @@ import type {
   Shift,
   ShiftReport,
 } from '@tably/domain';
+import { createRelayLink } from '@tably/ui';
 
 /**
- * Phase 1 talks to the cloud API directly (relative URLs: Vite proxies /api in development).
- * Phase 2 routes this through the venue Relay so the POS keeps working offline.
+ * Relative URLs: served by a venue Relay, the POS talks to the Relay (which keeps working without
+ * internet); otherwise to the cloud API (Vite proxies /api in development).
  */
 const BASE = `${import.meta.env.VITE_API_URL ?? ''}/api/v1`;
+
+/** On a Relay, and can it be reached? (A tablet that cannot reach its Relay stops taking changes.) */
+export const relayLink = createRelayLink(BASE, 'tably.onRelay');
 const DEVICE_KEY = 'tably.deviceToken';
 
 export class ApiError extends Error {
@@ -72,8 +76,10 @@ async function request<T>(path: string, { method = 'GET', body, as = 'staff', si
     });
   } catch (error) {
     if (signal?.aborted) throw error;
+    relayLink.report(false);
     throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check the connection.');
   }
+  relayLink.report(true, res.status === 503);
   const text = await res.text();
   const json = text ? (JSON.parse(text) as unknown) : null;
   if (!res.ok) {

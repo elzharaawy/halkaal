@@ -16,6 +16,8 @@ export interface Staff {
 interface Shell {
   device: PairedDevice['device'] | null;
   online: boolean;
+  /** Served by a Relay that does not answer: changes are blocked until it is back. */
+  relayDown: boolean;
   /** Changes waiting in the local outbox. */
   pending: number;
   me: Staff | null;
@@ -27,6 +29,7 @@ interface Shell {
 export const ShellContext = createContext<Shell>({
   device: null,
   online: true,
+  relayDown: false,
   pending: 0,
   me: null,
   staff: [],
@@ -45,8 +48,14 @@ export const shortName = (name: string) => {
  * specific middle (device name, floor areas, "Ordering"), connection status and the user chip.
  */
 export function TopBar({ children }: { children?: ReactNode }) {
-  const { device, online, pending, me, signOut } = useContext(ShellContext);
-  const state: ConnectionState = !online ? 'offline' : pending > 0 ? 'syncing' : 'online';
+  const { device, online, relayDown, pending, me, signOut } = useContext(ShellContext);
+  const state: ConnectionState = relayDown
+    ? 'relay-offline'
+    : !online
+      ? 'offline'
+      : pending > 0
+        ? 'syncing'
+        : 'online';
   return (
     <header className="flex h-9 shrink-0 items-center gap-3 border-b bg-surface px-2">
       <div className="flex items-center gap-1.5">

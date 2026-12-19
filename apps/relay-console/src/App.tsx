@@ -9,9 +9,10 @@ import {
   StatTile,
   StatusPill,
 } from '@tably/ui';
-import { CloudOff, LayoutGrid, Server } from 'lucide-react';
+import { CloudOff, LayoutGrid, Server, Tablet } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { countdown, relayShortId, relayUrl, uptime } from './format';
+import { Terminals } from './terminals';
 
 /** Poll the Relay's status every 2 s (it is on the same machine, so this is cheap). */
 function useRelayStatus() {
@@ -56,6 +57,10 @@ export function App() {
   const { status, error } = useRelayStatus();
   const pairing = status?.pairing;
   const identity = pairing?.status === 'paired' ? pairing.identity : null;
+  // Two pages: the Relay serves index.html for every /console/ path.
+  const page = window.location.pathname.replace(/\/$/, '').endsWith('/terminals')
+    ? 'terminals'
+    : 'overview';
   return (
     <div className="flex h-dvh bg-background text-foreground">
       <Sidebar className="w-36">
@@ -71,9 +76,22 @@ export function App() {
           </div>
         </SidebarHeader>
         <SidebarNav>
-          <SidebarItem href="/console/" active icon={<LayoutGrid aria-hidden />}>
+          <SidebarItem
+            href="/console/"
+            active={page === 'overview'}
+            icon={<LayoutGrid aria-hidden />}
+          >
             Overview
           </SidebarItem>
+          {identity ? (
+            <SidebarItem
+              href="/console/terminals"
+              active={page === 'terminals'}
+              icon={<Tablet aria-hidden />}
+            >
+              Terminals
+            </SidebarItem>
+          ) : null}
         </SidebarNav>
         {status ? (
           <SidebarFooter className="text-body-sm text-muted-foreground">
@@ -92,7 +110,11 @@ export function App() {
           </p>
         ) : null}
         {!status || !pairing ? null : pairing.status === 'paired' ? (
-          <Paired status={status} />
+          page === 'terminals' ? (
+            <Terminals />
+          ) : (
+            <Paired status={status} />
+          )
         ) : (
           <Pairing status={status} />
         )}

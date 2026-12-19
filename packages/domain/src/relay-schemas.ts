@@ -165,8 +165,10 @@ export const relaySnapshotSchema = z.object({
     taxId: z.string().nullable(),
     currency: z.string(),
   }),
-  /** The location's POS menu (archived and unavailable items already left out). */
+  /** The location's POS menu (archived items left out; items 86'd here kept, see unavailableItemIds). */
   menu: posMenuSchema,
+  /** Items 86'd at this location in HQ (the Relay's own 86s, made on its kitchen screen, come on top). */
+  unavailableItemIds: z.array(uuidSchema),
   /** Revenue account per menu item (from its category), copied onto order lines for the ledger. */
   revenueAccounts: z.record(z.string(), uuidSchema.nullable()),
   tables: z.array(diningTableSchema),
@@ -201,3 +203,41 @@ export const relaySnapshotResponseSchema = z.discriminatedUnion('changed', [
   z.object({ changed: z.literal(true), version: z.string(), snapshot: relaySnapshotSchema }),
 ]);
 export type RelaySnapshotResponse = z.infer<typeof relaySnapshotResponseSchema>;
+
+// ─── tablets on the Relay (slice 4) ──────────────────────────────────────────
+
+/** Where the POS / kitchen app is talking to: the cloud API (404 there) or a venue Relay. */
+export const venueInfoSchema = z.object({
+  mode: z.literal('relay'),
+  relayName: z.string(),
+  locationId: uuidSchema,
+  locationName: z.string(),
+});
+export type VenueInfo = z.infer<typeof venueInfoSchema>;
+
+export const TABLET_KINDS = ['terminal', 'kds'] as const;
+
+/** The Relay console asks for a one-time code (shown as a QR code) to pair a tablet. */
+export const relayTabletCodeRequestSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  kind: z.enum(TABLET_KINDS),
+});
+export const relayTabletCodeSchema = z.object({
+  code: z.string().regex(/^\d{6}$/),
+  name: z.string(),
+  kind: z.enum(TABLET_KINDS),
+  expiresAt: z.string(),
+  /** What the QR code holds: the app on the Relay, with the code to pair. */
+  url: z.string(),
+});
+export type RelayTabletCode = z.infer<typeof relayTabletCodeSchema>;
+
+/** A tablet or kitchen screen the Relay knows: paired in HQ (from the copy) or on the Relay. */
+export const relayTabletSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  kind: z.enum(TABLET_KINDS),
+  pairedOn: z.enum(['hq', 'relay']),
+  lastSeenAt: z.string().nullable(),
+});
+export type RelayTablet = z.infer<typeof relayTabletSchema>;

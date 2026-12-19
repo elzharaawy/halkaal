@@ -196,8 +196,32 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
    console (`apps/relay-console`) pairing screen, HQ `/devices/relay` (design), Relay rows on `/devices`.
 3. **Down-sync** (done): signed `GET /relay/snapshot?since=` (whole copy, content-hash version), `hq_snapshot` on
    the Relay, "HQ data" on the Relay console.
-4. **The Relay serves the terminal API** for orders, kitchen and staff sign-in on SQLite through pos-core, with
-   events written to the outbox. The terminal and KDS point at the Relay; tablet pairing by QR.
+4. **The Relay serves the terminal API** (done) for orders, kitchen and staff sign-in on SQLite through pos-core, with
+   events written to the outbox. The terminal and KDS point at the Relay; tablet pairing by QR. As built:
+   - Routes (`apps/relay/src/pos-routes.ts`, `kitchen-routes.ts`): `venue`, `terminal/device|staff`, `auth/pin-login`,
+     `locations/:id/menu|floor|shift|orders`, `orders` (open, get, patch, lines add/edit/remove, send, cancel, void
+     with approval) and `kds/**`, with the cloud's paths, bodies, answers and error codes. Payments, refunds,
+     receipts and shifts answer 501 `NOT_ON_RELAY_YET` until slice 6 (`GET /locations/:id/shift` is `{ shift: null }`).
+   - The order rules the routes need moved into pos-core (`checkNewOrder`, `checkChange`, `checkEditable`,
+     `removalOf`, `checkVoidable`, `ticketsToSend`, `checkCancel`, `checkNotBelowPaid`); the API uses them too.
+   - **Live data storage differs from §9's first draft**: an order with its lines is one JSON record
+     (`live_orders.data`, the pos-core `OrderState`) with the columns it is looked up by (status, table, trading
+     day, number; one open order per table and unique numbers are indexes). Tickets, counters, PIN attempts, local
+     86s, Relay-paired tablets and their codes are plain tables. One SQLite connection, so requests take turns
+     (`Store`); a change and its events are one transaction.
+   - **Events** (types in pos-core `events.ts`) carry the resulting order state, not a delta, so the cloud can apply
+     them without the earlier ones' details; outbox rows get `seq` (gap-free), `aggregate_id`, `occurred_at` and
+     `device_id`.
+   - Staff sign-in checks the argon2id PIN hashes from the snapshot (`hash-wasm`, no native module), counts failures
+     on the Relay (5 → 15 min, `pin.locked` event) and issues 15-minute staff tokens (HS256 with a secret kept in
+     `relay_meta`, the cloud's claim shape). Manager approval works the same way.
+   - 86: a kitchen screen's 86 on the Relay wins over HQ's for that item (`item_availability`); the snapshot keeps
+     86'd items (`unavailableItemIds`) so they can be brought back offline.
+   - Tablets: the console's Terminals page makes a one-time 6-digit code (10 min) shown as a QR code of
+     `http://<relay>:4100/terminal/?pair=<code>` (or `/kds/`); the app pairs itself from the link, or the code is typed
+     on the usual pairing screen. Making codes and listing tablets answer only on the venue PC (loopback).
+   - The terminal and KDS find out at start-up whether they are on a Relay (`GET /api/v1/venue`; the cloud answers 404) and remember it. On a Relay, a request that cannot reach it, or the 5 s heartbeat failing, shows a
+     blocking "Relay offline" screen and a red status pill until it answers again (decision 2).
 5. **Up-sync**: `POST /relay/events`, `relay_streams`, cloud apply with ledger posting by `occurredAt`,
    quarantine, `RELAY_OWNED`. Relay console overview; HQ Relay card and synced pill.
 6. **Money offline**: payments, splits, tips, refunds, voids with approval, shifts, blind count, Z report on the
@@ -222,7 +246,10 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   for a per-Relay hostname that resolves to its LAN address. No plain HTTP outside development.
 - **Device-token auth on every Relay request**: every request from a tablet or kitchen screen carries its
   device token (`x-device-token`), checked by the Relay, including reads, the menu and the KDS board, not only
-  sign-in. Staff tokens come on top of it, not instead of it.
+  sign-in. Staff tokens come on top of it, not instead of it. (Slice 4: the Relay checks the device token on the
+  device routes, the kitchen routes and sign-in; staff routes check the staff token, which names its device.)
+- **Relay console sign-in**: the console has no login; slice 4 only lets the venue PC itself (loopback) make tablet
+  codes and list tablets. A pilot needs a console PIN (a manager's) before anything else is added to it.
 - **PIN hashes on the Relay disk** (intended, so staff can sign in offline): the snapshot carries argon2id PIN
   hashes and device-token hashes, stored in the Relay's SQLite file. Before a pilot the venue PC needs disk
   encryption and an OS account only the venue manager uses; revoking a Relay in HQ already makes it delete its

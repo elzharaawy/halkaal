@@ -1,6 +1,13 @@
 import { OUTBOX_STATUSES } from '@tably/domain';
 import { sql } from 'drizzle-orm';
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 
 /*
  * Relay-local SQLite schema. The relay keeps the venue running offline and pushes changes to the
@@ -28,8 +35,18 @@ export const outbox = sqliteTable(
     lastError: text('last_error'),
     createdAt: createdAt(),
     sentAt: integer('sent_at', { mode: 'timestamp_ms' }),
+    /** Relay events (plan §6): numbered 1, 2, 3, ... with no gaps, sent to the cloud in this order. */
+    seq: integer('seq'),
+    /** The order, ticket, item, device or membership the event is about. */
+    aggregateId: text('aggregate_id'),
+    occurredAt: integer('occurred_at', { mode: 'timestamp_ms' }),
+    /** The tablet or kitchen screen the change came from. */
+    deviceId: text('device_id'),
   },
-  (t) => [index('outbox_status_next_idx').on(t.status, t.nextAttemptAt)],
+  (t) => [
+    index('outbox_status_next_idx').on(t.status, t.nextAttemptAt),
+    uniqueIndex('outbox_seq_idx').on(t.seq),
+  ],
 );
 
 /** Small key/value store for relay state (device registration, last sync time, ...). */
@@ -48,4 +65,93 @@ export const hqSnapshot = sqliteTable('hq_snapshot', {
   version: text('version').notNull(),
   data: text('data', { mode: 'json' }).notNull(),
   receivedAt: integer('received_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
+// ─── live data (the Relay is the only writer for its location, plan §2) ─────────────────────────
+
+/**
+ * Orders of this location. The order with its lines is stored as one record (`data`, the pos-core
+ * `OrderState`); the columns are what the Relay looks orders up by.
+ */
+export const liveOrders = sqliteTable(
+  'live_orders',
+  {
+    id: text('id').primaryKey(),
+    locationId: text('location_id').notNull(),
+    status: text('status').notNull(),
+    tableId: text('table_id'),
+    tradingDay: text('trading_day').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    version: integer('version').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    openedAt: integer('opened_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    // One open order per table, as in Postgres.
+    uniqueIndex('live_orders_open_table_idx')
+      .on(t.tableId)
+      .where(sql`status = 'open' and table_id is not null`),
+    uniqueIndex('live_orders_number_idx').on(t.locationId, t.tradingDay, t.orderNumber),
+    index('live_orders_status_idx').on(t.status),
+  ],
+);
+
+/** One ticket per station per send; its lines are the order lines with its id. */
+export const liveTickets = sqliteTable(
+  'live_tickets',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull(),
+    locationId: text('location_id').notNull(),
+    stationId: text('station_id'),
+    status: text('status', { enum: ['new', 'done'] }).notNull(),
+    sentAt: integer('sent_at', { mode: 'timestamp_ms' }).notNull(),
+    doneAt: integer('done_at', { mode: 'timestamp_ms' }),
+  },
+  (t) => [index('live_tickets_status_idx').on(t.status, t.sentAt)],
+);
+
+/** Order numbers restart each trading day; the Relay owns the location's counter. */
+export const orderCounters = sqliteTable(
+  'order_counters',
+  {
+    locationId: text('location_id').notNull(),
+    tradingDay: text('trading_day').notNull(),
+    lastNumber: integer('last_number').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.locationId, t.tradingDay] })],
+);
+
+/** Wrong PINs counted on the Relay (5 locks the person out for 15 minutes, as in the cloud). */
+export const pinAttempts = sqliteTable('pin_attempts', {
+  membershipId: text('membership_id').primaryKey(),
+  failed: integer('failed').notNull().default(0),
+  lockedUntil: integer('locked_until', { mode: 'timestamp_ms' }),
+});
+
+/** Items 86'd (or brought back) on this Relay's kitchen screens; they win over the HQ copy. */
+export const itemAvailability = sqliteTable('item_availability', {
+  itemId: text('item_id').primaryKey(),
+  isAvailable: integer('is_available', { mode: 'boolean' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
+/** Tablets and kitchen screens paired on this Relay (by QR code); HQ learns of them from events. */
+export const tablets = sqliteTable('tablets', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  kind: text('kind', { enum: ['terminal', 'kds'] }).notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  pairedAt: integer('paired_at', { mode: 'timestamp_ms' }).notNull(),
+  lastSeenAt: integer('last_seen_at', { mode: 'timestamp_ms' }),
+});
+
+/** One-time codes the Relay console shows (as a QR code) to pair a tablet; 10 minutes. */
+export const tabletCodes = sqliteTable('tablet_codes', {
+  codeHash: text('code_hash').primaryKey(),
+  name: text('name').notNull(),
+  kind: text('kind', { enum: ['terminal', 'kds'] }).notNull(),
+  expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+  usedAt: integer('used_at', { mode: 'timestamp_ms' }),
 });

@@ -81,6 +81,12 @@ describe('ConnectionStatus', () => {
     expect(pill.textContent).toBe('Offline · working locally');
     expect(pill.className).toContain('text-warning');
   });
+  it('says plainly when the tablet cannot reach the Relay, in red', () => {
+    render(<ConnectionStatus state="relay-offline" />);
+    const pill = screen.getByRole('status');
+    expect(pill.textContent).toBe('Relay offline');
+    expect(pill.className).toContain('text-danger');
+  });
   it('counts what is waiting to sync', () => {
     render(<ConnectionStatus state="syncing" pending={12} />);
     expect(screen.getByRole('status').textContent).toBe('Syncing 12');

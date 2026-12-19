@@ -6,7 +6,6 @@ import {
   diningTableSchema,
   errorResponseSchema,
   floorSchema,
-  formatMinor,
   orderSchema,
   pairedDeviceSchema,
   paymentSchema,
@@ -42,7 +41,16 @@ import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import {
   buildOrder,
+  checkCancel,
+  checkChange,
+  checkEditable,
+  checkNewOrder,
+  checkNotBelowPaid,
   checkPayment,
+  checkVoidable,
+  removalOf,
+  requireReason,
+  ticketsToSend,
   findMenuItem,
   planRefund,
   priceLine,
@@ -84,7 +92,6 @@ const idParam = z.object({ id: uuidSchema });
 const locationParam = z.object({ locationId: uuidSchema });
 const lineParam = z.object({ id: uuidSchema, lineId: uuidSchema });
 
-const bad = (code: string, message: string) => new AppError(400, code, message);
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 type OrderRow = typeof orders.$inferSelect;
@@ -228,12 +235,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
   ): Promise<Order> {
     return withTenant(db, req.user.org, async (tx) => {
       const order = await lockOrder(tx, req, orderId);
-      if (order.status !== 'open') throw conflict('This order is closed', 'ORDER_CLOSED');
-      if (version !== undefined && version !== order.version)
-        throw conflict(
-          'This order changed on another device. Refresh and try again.',
-          'VERSION_CONFLICT',
-        );
+      checkChange(order, version);
       await change(tx, order);
       const [updated] = await tx
         .update(orders)
@@ -241,12 +243,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         .where(eq(orders.id, order.id))
         .returning();
       const result = (await loadOrders(tx, [updated!]))[0]!;
-      // Payments are never undone here: a change may not leave the bill below what was paid.
-      if (result.balanceMinor < 0)
-        throw conflict(
-          `${formatMinor(result.paidMinor)} has already been paid; the bill cannot go below that`,
-          'BELOW_PAID',
-        );
+      checkNotBelowPaid(result);
       return result;
     });
   }
@@ -460,8 +457,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     },
     async (req, reply) => {
       const b = req.body;
-      if (b.type === 'dine_in' && !b.tableId) throw bad('TABLE_REQUIRED', 'Choose a table');
-      if (b.type === 'takeaway' && b.tableId) throw bad('INVALID_ORDER', 'Takeaway has no table');
+      checkNewOrder(b);
       try {
         const order = await withTenant(db, req.user.org, async (tx) => {
           const loc = await requireLocation(tx, req, b.locationId);
@@ -641,8 +637,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     async (req) =>
       mutate(req, req.params.id, req.body.version, async (tx, order) => {
         const line = await lockLine(tx, order, req.params.lineId);
-        if (line.status !== 'pending')
-          throw conflict('That line was already sent to the kitchen', 'LINE_SENT');
+        checkEditable(line);
         const { version: _v, ...fields } = req.body;
         const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
         if (Object.keys(set).length > 0)
@@ -666,8 +661,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     async (req) =>
       mutate(req, req.params.id, req.query.version, async (tx, order) => {
         const line = await lockLine(tx, order, req.params.lineId);
-        if (line.status === 'void') throw conflict('That line is already void', 'LINE_VOID');
-        if (line.status === 'pending') {
+        if (removalOf(line) === 'delete') {
           await tx.delete(orderLines).where(eq(orderLines.id, line.id));
           return;
         }
@@ -676,12 +670,12 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             'A manager must void items already sent to the kitchen',
             'MISSING_PERMISSION',
           );
-        if (!req.query.reason) throw bad('REASON_REQUIRED', 'Give a reason for the void');
+        const reason = requireReason(req.query.reason);
         await tx
           .update(orderLines)
           .set({
             status: 'void',
-            voidReason: req.query.reason,
+            voidReason: reason,
             voidedAt: new Date(),
             voidedByName: await whoAmI(tx, req.user.mid),
           })
@@ -709,10 +703,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           .select()
           .from(orderLines)
           .where(and(eq(orderLines.orderId, order.id), eq(orderLines.status, 'pending')));
-        if (pending.length === 0) throw bad('NOTHING_TO_SEND', 'There is nothing new to send');
-        const stations = [...new Set(pending.map((l) => l.stationId))];
         const now = new Date();
-        for (const stationId of stations) {
+        for (const { stationId } of ticketsToSend(pending)) {
           const [ticket] = await tx
             .insert(kitchenTickets)
             .values({
@@ -767,8 +759,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           .from(payments)
           .where(eq(payments.orderId, order.id))
           .limit(1);
-        if (paid) throw conflict('This order has payments; it cannot be cancelled', 'HAS_PAYMENTS');
-        if (sent && !req.user.perms.includes('orders:void'))
+        const { needsVoidPermission } = checkCancel({ hasPayments: !!paid, hasSent: !!sent });
+        if (needsVoidPermission && !req.user.perms.includes('orders:void'))
           throw forbidden(
             'A manager must cancel an order already sent to the kitchen',
             'MISSING_PERMISSION',
@@ -999,9 +991,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       const approvedBy = await authorise(req, 'orders:void', req.body.approval);
       return mutate(req, req.params.id, req.body.version, async (tx, order) => {
         const line = await lockLine(tx, order, req.params.lineId);
-        if (line.status === 'void') throw conflict('That line is already void', 'LINE_VOID');
-        if (line.status === 'pending')
-          throw conflict('New items are removed, not voided', 'LINE_PENDING');
+        checkVoidable(line);
         await tx
           .update(orderLines)
           .set({
