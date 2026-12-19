@@ -216,8 +216,11 @@ Tax per rate, Total, payments with change and approval code, "Paid in full"; Pri
   the six reasons with the chosen one in red, the manager's PIN pad ("Ana C. (Manager) PIN"), Cancel and a red
   "Approve void".
 - Differs: when several managers can sign in here, their names appear above the PIN pad to pick one. "Other" opens a
-  text box. The note says the void is recorded with the reason, requester and approver: an order is not in the
-  ledger until it is paid, so a void before payment posts nothing (refunds of paid bills post a reversing entry).
+  text box. The design's note reads "Posted to the ledger as a reversal"; that is wrong for voids. Voids only happen
+  on unpaid bills, and an order is not in the ledger until it is paid, so the void note says the void takes the item
+  off the bill and posts nothing, and that it stays on record with the reason, requester and approver. Refunds of
+  paid bills do post a reversing entry, so the refund dialog keeps the design's wording; paid outs and closing
+  outside the tolerance show "Recorded with this reason, who asked and who approved".
   A manager who voids their own item sees the same dialog without the PIN pad.
 - Later: "Held" lines and the Hold button (course firing).
 

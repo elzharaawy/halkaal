@@ -8,6 +8,7 @@ import { ShellContext } from './shell';
 /**
  * Manager approval (design: terminal-07-manager-override): a reason, and when the signed-in person
  * may not do it themselves, a manager's PIN. `onConfirm` does the work; its errors show here.
+ * `note` says what confirming does (the design's "Posted to the ledger as a reversal" only fits refunds).
  */
 export function ApprovalDialog({
   title,
@@ -15,6 +16,7 @@ export function ApprovalDialog({
   reasons,
   needsApproval,
   confirmLabel,
+  note = 'Recorded with this reason, who asked and who approved.',
   onConfirm,
   onClose,
 }: {
@@ -23,6 +25,7 @@ export function ApprovalDialog({
   reasons: readonly string[];
   needsApproval: boolean;
   confirmLabel: string;
+  note?: string;
   onConfirm: (reason: string, approval?: Approval) => Promise<void>;
   onClose: () => void;
 }) {
@@ -98,9 +101,7 @@ export function ApprovalDialog({
                 onChange={(e) => setOther(e.target.value)}
               />
             ) : null}
-            <p className="text-body text-muted-foreground">
-              Recorded with this reason, who asked and who approved.
-            </p>
+            <p className="text-body text-muted-foreground">{note}</p>
           </div>
           {needsApproval ? (
             <div className="grid content-start justify-items-center gap-1">

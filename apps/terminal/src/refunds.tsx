@@ -321,6 +321,7 @@ export function RefundScreen({
           reasons={REFUND_REASONS}
           needsApproval={!me?.canRefund}
           confirmLabel={me?.canRefund ? 'Refund' : 'Approve refund'}
+          note="Posted to the ledger as a reversal with this reason, the requester and the approver."
           onClose={() => setApproving(false)}
           onConfirm={async (reason, approval) => {
             const result = await api.refund(order.id, {

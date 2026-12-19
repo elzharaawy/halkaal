@@ -756,6 +756,7 @@ export function OrderScreen({
           reasons={VOID_REASONS}
           needsApproval={!me.canVoid}
           confirmLabel={me.canVoid ? 'Void item' : 'Approve void'}
+          note="The bill is not paid yet, so the void takes the item off it and posts nothing to the ledger. It stays on record with this reason, who asked and who approved."
           onClose={() => setVoiding(null)}
           onConfirm={async (reason, approval) => {
             const updated = await api.voidLine(order.id, voidLine.id, {
