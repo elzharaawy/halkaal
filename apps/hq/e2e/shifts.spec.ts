@@ -31,7 +31,10 @@ async function session(request: APIRequestContext) {
   };
 }
 
-/** Close whatever drawer earlier tests left open, counting exactly what is expected. */
+/**
+ * Close whatever drawer earlier tests left open, counting exactly what is expected. Blind count: the
+ * shift hides the expected cash, so read it from the owner's X report (managers may run one).
+ */
 async function closeOpenDrawer(
   request: APIRequestContext,
   owner: Record<string, string>,
@@ -41,10 +44,14 @@ async function closeOpenDrawer(
     await request.get(`${API}/locations/${locationId}/shift`, { headers: owner })
   ).json();
   if (!shift) return;
-  await request.post(`${API}/shifts/${shift.id}/close`, {
+  const x = await (
+    await request.get(`${API}/shifts/${shift.id}/report`, { headers: owner })
+  ).json();
+  await request.post(`${API}/shifts/${shift.id}/count`, {
     headers: owner,
-    data: { count: { '1': shift.expectedMinor } },
+    data: { count: { '1': x.shift.expectedMinor } },
   });
+  await request.post(`${API}/shifts/${shift.id}/close`, { headers: owner, data: {} });
 }
 
 test('open the drawer, pay out with a manager, close with a blind count and a Z report', async ({
@@ -121,10 +128,25 @@ test('open the drawer, pay out with a manager, close with a blind count and a Z 
   ).toBeVisible();
   const summary = page.getByRole('region', { name: 'Shift summary' });
   await expect(summary).not.toContainText('Expected in drawer');
-  await page.getByLabel('$1 pieces').fill(String(Math.floor(counted / 100)));
+  // A first count $1 lower ($30.00 short), then a recount, which needs Ana once expected was shown.
+  await page.getByLabel('$1 pieces').fill(String(Math.floor(counted / 100) - 1));
   await page.getByLabel('1¢ pieces').fill(String(counted % 100));
-  await expect(summary).toContainText(`Counted${money(counted)}`);
+  await expect(summary).toContainText(`Counted${money(counted - 100)}`);
   await page.getByRole('button', { name: 'Submit count' }).click();
+  await expect(summary).toContainText(`Expected in drawer${money(expected)}`);
+  await expect(page.getByLabel('Over or short')).toHaveText('−$30.00');
+  await page.getByRole('button', { name: 'Recount' }).click();
+  await page.getByLabel('$1 pieces').fill(String(Math.floor(counted / 100)));
+  await expect(summary).not.toContainText('Expected in drawer');
+  await page.getByRole('button', { name: 'Submit recount' }).click();
+  const recount = page.getByRole('dialog', { name: 'Manager approval needed' });
+  await expect(recount).toContainText('a manager approves the recount');
+  await recount.getByRole('radio', { name: 'Miscounted' }).click();
+  await recount.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
+  await page.keyboard.type('4321');
+  await recount.getByRole('button', { name: 'Approve recount' }).click();
+  await expect(recount).toBeHidden();
+  await expect(summary).toContainText(`Counted${money(counted)}`);
   await expect(summary).toContainText(`Expected in drawer${money(expected)}`);
   await expect(summary).toContainText('Paid out (milk)−$8.90');
   await expect(page.getByLabel('Over or short')).toHaveText('−$29.00');

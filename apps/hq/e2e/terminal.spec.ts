@@ -94,7 +94,11 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   // A sent line cannot be edited: staff can only ask a manager to void it.
   await order.getByText('Bruschetta').click();
   await page.getByRole('button', { name: 'Void item' }).click();
-  await expect(page.getByRole('dialog', { name: 'Manager approval needed' })).toBeVisible();
+  const voidDialog = page.getByRole('dialog', { name: 'Manager approval needed' });
+  await expect(voidDialog).toBeVisible();
+  // The bill is unpaid, so the note says the void posts nothing (not "a reversal").
+  await expect(voidDialog).toContainText('posts nothing to the ledger');
+  await expect(voidDialog).not.toContainText('reversal');
   await page.getByRole('button', { name: 'Cancel' }).click();
 
   // Back on the floor the table is in "My tables" with its total; clean up through the manager API.
