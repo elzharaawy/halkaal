@@ -126,11 +126,24 @@ test('split by seat: seat 1 pays cash with change, seat 2 by card, then the rece
   await expect(seat1.getByText('Paid')).toBeVisible();
   await expect(seat1).toContainText('Cash ·');
   await seat2.getByRole('button', { name: 'Pay seat 2' }).click();
+  const seat2Due = Math.round(
+    Number(
+      (await page.getByLabel('Amount due', { exact: true }).textContent())!.replace(/[$,]/g, ''),
+    ) * 100,
+  );
+  // An 18% tip on seat 2, charged with it on the card machine.
+  const tip = Math.round(seat2Due * 0.18);
+  await page.getByRole('group', { name: 'Tip' }).getByRole('button', { name: /^18%/ }).click();
+  await expect(page.getByLabel('Total with tip')).toHaveText(money(seat2Due + tip));
   await page.getByRole('button', { name: /^Card/ }).click();
+  await expect(page.getByLabel('Charge', { exact: true })).toHaveText(money(seat2Due + tip));
   await page.getByLabel('Approval code (optional)').fill('AB 12-34');
   await expect(page.getByLabel('Approval code (optional)')).toHaveValue('AB1234');
   await page.getByRole('button', { name: 'Card approved' }).click();
   await expect(page.getByRole('main').getByRole('status')).toContainText('is paid in full');
+  await expect(page.getByRole('main').getByRole('status')).toContainText(
+    `Plus a ${money(tip)} tip`,
+  );
 
   // The receipt: dollars, tax per rate, both payments.
   await page.getByRole('button', { name: 'Receipt' }).click();
@@ -142,6 +155,8 @@ test('split by seat: seat 1 pays cash with change, seat 2 by card, then the rece
   await expect(receipt).toContainText('Cash · Seat 1$50.00');
   await expect(receipt).toContainText('Card · Seat 2 · approval AB1234');
   await expect(receipt).toContainText(`Paid in full${money(order.totalMinor)}`);
+  await expect(receipt).toContainText(`Tip${money(tip)}`);
+  await expect(receipt).toContainText(`Total with tips${money(order.totalMinor + tip)}`);
   await expect(receipt).not.toContainText('VAT');
   await page.getByRole('button', { name: 'Done' }).click();
 

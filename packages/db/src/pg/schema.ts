@@ -817,7 +817,9 @@ export const payments = pgTable(
     method: text('method').notNull(),
     /** What this payment puts towards the bill. */
     amountMinor: minor('amount_minor').notNull(),
-    /** Cash handed over (cash only). */
+    /** Tip given with this payment: on top of the amount, held for staff (tips payable), not sales. */
+    tipMinor: minor('tip_minor').notNull().default(0),
+    /** Cash handed over (cash only): amount + tip + change. */
     tenderedMinor: minor('tendered_minor'),
     changeMinor: minor('change_minor').notNull().default(0),
     /** Approval code from the card machine, if staff typed it. */
@@ -848,9 +850,10 @@ export const payments = pgTable(
     }),
     check('payments_method_check', sql`${t.method} in ('cash', 'card')`),
     check('payments_amount_positive', sql`${t.amountMinor} > 0`),
+    check('payments_tip_non_negative', sql`${t.tipMinor} >= 0`),
     check(
       'payments_cash_change',
-      sql`(${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.method} = 'card' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
+      sql`(${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.tipMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.method} = 'card' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
     ),
     index('payments_order_idx').on(t.orderId),
   ],

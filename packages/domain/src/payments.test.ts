@@ -1,6 +1,13 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { changeDue, quickTenders, splitBill, splitBySeat, splitEvenly } from './payments';
+import {
+  changeDue,
+  quickTenders,
+  splitBill,
+  splitBySeat,
+  splitEvenly,
+  tipForPercent,
+} from './payments';
 import { computeTax } from './pricing';
 
 const line = (id: string, net: number, seat: number | null, status = 'sent' as const) => {
@@ -112,5 +119,14 @@ describe('cash', () => {
     expect(quickTenders(3457)).toEqual([4000, 5000]);
     expect(quickTenders(4000)).toEqual([5000, 10_000]);
     expect(quickTenders(899)).toEqual([1000, 2000]);
+  });
+});
+
+describe('tips', () => {
+  it('works out percentage tips to the cent', () => {
+    expect(tipForPercent(3457, 18)).toBe(622);
+    expect(tipForPercent(1000, 15)).toBe(150);
+    expect(tipForPercent(2500, 20)).toBe(500);
+    expect(tipForPercent(0, 20)).toBe(0);
   });
 });

@@ -80,6 +80,7 @@ function paymentDto(p: PaymentRow): Payment {
     id: p.id,
     method: p.method as Payment['method'],
     amountMinor: p.amountMinor,
+    tipMinor: p.tipMinor,
     tenderedMinor: p.tenderedMinor,
     changeMinor: p.changeMinor,
     reference: p.reference,
@@ -163,6 +164,7 @@ async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
       pendingCount: lines.filter((l) => l.status === 'pending').length,
       payments: paid,
       paidMinor,
+      tipsMinor: paid.reduce((s, p) => s + p.tipMinor, 0),
       balanceMinor: net + tax - paidMinor,
     };
   });
@@ -810,7 +812,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
     const tenders = new Map<string, number>();
     for (const p of order.payments) {
       const accountId = account(p.method === 'cash' ? '1000' : '1010');
-      tenders.set(accountId, (tenders.get(accountId) ?? 0) + p.amountMinor);
+      // The drawer / card machine took the amount and the tip.
+      tenders.set(accountId, (tenders.get(accountId) ?? 0) + p.amountMinor + p.tipMinor);
     }
     const draft = saleEntry({
       orgId: row.orgId,
@@ -829,6 +832,10 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
           taxMinor: l.taxMinor,
         })),
       tenders: [...tenders].map(([accountId, amountMinor]) => ({ accountId, amountMinor })),
+      tips:
+        order.tipsMinor > 0
+          ? { accountId: account('2200'), amountMinor: order.tipsMinor }
+          : undefined,
     });
     await ledger.postInTx(tx, draft);
   }
@@ -860,8 +867,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
             `Only ${formatMinor(current.balanceMinor)} is left to pay`,
             'MORE_THAN_DUE',
           );
-        if (b.method === 'cash' && b.tenderedMinor < b.amountMinor)
-          throw bad('NOT_ENOUGH_CASH', 'Cash handed over must cover the amount');
+        if (b.method === 'cash' && b.tenderedMinor < b.amountMinor + b.tipMinor)
+          throw bad('NOT_ENOUGH_CASH', 'Cash handed over must cover the amount and the tip');
         const label = b.label ?? null;
         if (label && current.payments.some((p) => p.label === label))
           throw conflict(`${label} is already paid`, 'PART_PAID');
@@ -875,8 +882,9 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
             orderId: row.id,
             method: b.method,
             amountMinor: b.amountMinor,
+            tipMinor: b.tipMinor,
             tenderedMinor: b.method === 'cash' ? b.tenderedMinor : null,
-            changeMinor: b.method === 'cash' ? b.tenderedMinor - b.amountMinor : 0,
+            changeMinor: b.method === 'cash' ? b.tenderedMinor - b.amountMinor - b.tipMinor : 0,
             reference: b.method === 'card' ? b.reference || null : null,
             label,
             takenByMembershipId: req.user.mid,
@@ -955,6 +963,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
           totalMinor: order.totalMinor,
           payments: order.payments,
           paidMinor: order.paidMinor,
+          tipsMinor: order.tipsMinor,
           balanceMinor: order.balanceMinor,
         };
       }),

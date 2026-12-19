@@ -248,6 +248,59 @@ describe('payments', () => {
     await fails(api('GET', `/orders/${order.id}/receipt`, other), 404);
   });
 
+  it('keeps tips out of sales: tips payable in the ledger, on the receipt', async () => {
+    const order = await sentOrder();
+    const half = Math.floor(order.totalMinor / 2);
+    // Cash must cover the amount and the tip.
+    await fails(
+      pay(order.id, { method: 'cash', amountMinor: half, tipMinor: 300, tenderedMinor: half }),
+      400,
+      'NOT_ENOUGH_CASH',
+    );
+    const cash = await ok(
+      pay(order.id, { method: 'cash', amountMinor: half, tipMinor: 300, tenderedMinor: 5000 }),
+      201,
+    );
+    expect(cash.payment).toMatchObject({ tipMinor: 300, changeMinor: 5000 - half - 300 });
+    // A tip never pays the bill: the balance only drops by the amount.
+    expect(cash.order.balanceMinor).toBe(order.totalMinor - half);
+    const card = await ok(
+      pay(order.id, { method: 'card', amountMinor: order.totalMinor - half, tipMinor: 450 }),
+      201,
+    );
+    expect(card.order).toMatchObject({ status: 'paid', tipsMinor: 750 });
+
+    const { db, pool } = createDb(process.env.DATABASE_URL!);
+    try {
+      const lines = await withTenant(db, ORG_A.ids.org, (tx) =>
+        tx
+          .select({
+            code: schema.accounts.code,
+            debit: schema.journalLines.debitMinor,
+            credit: schema.journalLines.creditMinor,
+          })
+          .from(schema.journalLines)
+          .innerJoin(
+            schema.journalEntries,
+            eq(schema.journalEntries.id, schema.journalLines.entryId),
+          )
+          .innerJoin(schema.accounts, eq(schema.accounts.id, schema.journalLines.accountId))
+          .where(eq(schema.journalEntries.sourceId, order.id)),
+      );
+      const by = (code: string) => lines.find((l) => l.code === code);
+      expect(by('1000')?.debit).toBe(half + 300);
+      expect(by('1010')?.debit).toBe(order.totalMinor - half + 450);
+      expect(by('2200')?.credit).toBe(750);
+      expect(by('4000')?.credit).toBe(order.subtotalMinor);
+    } finally {
+      await pool.end();
+    }
+
+    const receipt = await ok(api('GET', `/orders/${order.id}/receipt`, staff));
+    expect(receipt).toMatchObject({ tipsMinor: 750, totalMinor: order.totalMinor });
+    expect(receipt.payments.map((p: { tipMinor: number }) => p.tipMinor)).toEqual([300, 450]);
+  });
+
   it('never lets the app change or delete a payment', async () => {
     const order = await sentOrder();
     await ok(pay(order.id, { method: 'card', amountMinor: 100 }), 201);

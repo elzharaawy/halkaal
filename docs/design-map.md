@@ -193,7 +193,9 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   tiles, Cash tendered display, Exact and next-note buttons, 72px amount keypad, green Change due, Complete payment.
 - Differs: Card shows the steps for the separate card machine and an optional approval code (no card numbers), and a
   "Card approved" button. Cash less than the amount due takes a part payment ("Take $20.00 cash").
-- Later: Tip row (No tip / 15% / 18% / 20% / Custom; needs tips payable posting), Mobile and House credit tiles,
+- Tip row: No tip / 15% / 18% / 20% / Custom as in the image, with each preset's amount under it; percentages are of
+  the amount due (tax included). A custom tip opens a keypad dialog. Cash part payments are only allowed without a tip.
+- Later: Mobile and House credit tiles,
   "Drawer 1" (shifts and cash drawers), offline card payments through the Relay (phase 2). Offline, payments are
   disabled with a notice.
 

@@ -171,7 +171,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `@tably/domain` (net and tax divided with `allocate`, parts add up to the cent; items without a seat are shared).
 - Terminal: Pay / Split bill on the order screen, `PaymentScreen` (cash with `AmountPad`, quick notes, change due; card),
   `SplitScreen` (by seat, by item, equal), `ReceiptScreen` (print). Split arrangements live on the terminal only.
-- Not yet: tips (chart has 2200 Tips payable), refunds, mobile/house credit, shifts and cash-up, offline payments.
+- Tips: `payments.tip_minor` on top of the amount (never reduces the balance). Cash tendered = amount + tip + change.
+  The sale entry debits tenders with amount + tip and credits the tips to **2200 Tips payable** (`saleEntry({ tips })`),
+  never sales. Terminal Tip row: No tip / 15 / 18 / 20% (`TIP_PRESETS`, `tipForPercent`, % of the amount due incl. tax)
+  / Custom. Receipts list each tip, "Tips" and "Total with tips".
+- Not yet: mobile/house credit, offline payments.
 
 ## Kitchen display (slice 4)
 
@@ -209,5 +213,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Tips, refunds, shifts and cash-up, posting purchases/stock to the ledger,
+Refunds, shifts and cash-up, posting purchases/stock to the ledger,
 actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.

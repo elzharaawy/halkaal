@@ -4,6 +4,8 @@ import {
   parseMajor,
   quickTenders,
   splitBill,
+  TIP_PRESETS,
+  tipForPercent,
   splitEvenly,
   toMajor,
   type BillPart,
@@ -12,7 +14,18 @@ import {
   type PaymentMethod,
   type Receipt,
 } from '@tably/domain';
-import { AmountPad, Button, Card, cn, Input, SegmentedControl, StatusPill } from '@tably/ui';
+import {
+  AmountPad,
+  Button,
+  Card,
+  cn,
+  Input,
+  Modal,
+  ModalContent,
+  ModalFooter,
+  SegmentedControl,
+  StatusPill,
+} from '@tably/ui';
 import {
   Banknote,
   Check,
@@ -148,6 +161,73 @@ function MethodTile({
   );
 }
 
+type TipChoice =
+  { kind: 'none' } | { kind: 'percent'; percent: number } | { kind: 'custom'; minor: number };
+
+function TipButton({
+  selected,
+  onClick,
+  detail,
+  children,
+}: {
+  selected: boolean;
+  onClick: () => void;
+  detail?: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className={cn(
+        'flex h-7 flex-col items-center justify-center rounded-lg border-2 text-title-sm font-semibold transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+        selected ? 'border-primary bg-primary-soft' : 'border-border bg-surface hover:bg-muted',
+      )}
+    >
+      {children}
+      {detail ? (
+        <span className="text-caption font-normal text-muted-foreground">{detail}</span>
+      ) : null}
+    </button>
+  );
+}
+
+function CustomTipDialog({
+  open,
+  onClose,
+  onSet,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSet: (minor: number) => void;
+}) {
+  const [typed, setTyped] = useState('');
+  const minor = parseMajor(typed) ?? 0;
+  return (
+    <Modal open={open} onOpenChange={(o) => !o && onClose()}>
+      <ModalContent title="Custom tip" className="max-w-50">
+        <div className="rounded-lg bg-background px-2 py-1.5 text-right">
+          <div className="text-body-lg text-muted-foreground">Tip</div>
+          <div className="text-amount-lg font-bold tabular-nums" aria-label="Custom tip amount">
+            {formatMoney(minor)}
+          </div>
+        </div>
+        <AmountPad value={typed} onChange={setTyped} label="Tip keypad" />
+        <ModalFooter>
+          <Button variant="ghost" size="lg" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button size="lg" onClick={() => onSet(minor)}>
+            Set tip
+          </Button>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}
+
 // ─── take payment ────────────────────────────────────────────────────────────
 
 export function PaymentScreen({
@@ -172,15 +252,26 @@ export function PaymentScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [taken, setTaken] = useState<Payment | null>(null);
+  const [tipChoice, setTipChoice] = useState<TipChoice>({ kind: 'none' });
+  const [customOpen, setCustomOpen] = useState(false);
 
   const title = order ? [orderTitle(order), target?.label].filter(Boolean).join(' · ') : 'Payment';
   if (!order) return <Loading title={title} error={loadError} onBack={onBack} />;
 
   const due = target ? Math.min(target.amountMinor, order.balanceMinor) : order.balanceMinor;
+  const tip =
+    tipChoice.kind === 'percent'
+      ? tipForPercent(due, tipChoice.percent)
+      : tipChoice.kind === 'custom'
+        ? tipChoice.minor
+        : 0;
+  const toCollect = due + tip;
   const tendered = parseMajor(typed) ?? 0;
-  const amount = method === 'cash' ? Math.min(tendered, due) : due;
-  const change = method === 'cash' ? changeDue(tendered, due) : 0;
-  const canPay = online && !busy && due > 0 && amount > 0;
+  // Part payments in cash only without a tip: a tip goes with paying the amount due in full.
+  const amount = method === 'cash' && tip === 0 ? Math.min(tendered, due) : due;
+  const change = method === 'cash' ? changeDue(tendered, toCollect) : 0;
+  const enoughCash = tip === 0 ? tendered > 0 : tendered >= toCollect;
+  const canPay = online && !busy && due > 0 && amount > 0 && (method === 'card' || enoughCash);
 
   const complete = async () => {
     setBusy(true);
@@ -190,11 +281,19 @@ export function PaymentScreen({
       const result = await api.pay(
         order.id,
         method === 'cash'
-          ? { method, version: order.version, amountMinor: amount, tenderedMinor: tendered, label }
+          ? {
+              method,
+              version: order.version,
+              amountMinor: amount,
+              tipMinor: tip,
+              tenderedMinor: tendered,
+              label,
+            }
           : {
               method,
               version: order.version,
               amountMinor: amount,
+              tipMinor: tip,
               reference: reference.trim() || null,
               label,
             },
@@ -226,6 +325,11 @@ export function PaymentScreen({
             <h1 className="text-title font-semibold">
               {formatMoney(taken.amountMinor)} paid by {methodLabel(taken).toLowerCase()}
             </h1>
+            {taken.tipMinor > 0 ? (
+              <p className="text-body-lg text-muted-foreground">
+                Plus a {formatMoney(taken.tipMinor)} tip. Thank you!
+              </p>
+            ) : null}
             {taken.method === 'cash' ? (
               <div className="mt-1 flex w-full items-center justify-between rounded-lg bg-success-soft px-2.5 py-2">
                 <span className="text-title-sm font-semibold text-success">Change due</span>
@@ -259,7 +363,7 @@ export function PaymentScreen({
     );
   }
 
-  const quick = quickTenders(due);
+  const quick = quickTenders(toCollect);
   return (
     <>
       <Bar title={title} onBack={onBack} />
@@ -283,6 +387,16 @@ export function PaymentScreen({
                   <dd>{formatMoney(order.paidMinor)}</dd>
                 </>
               ) : null}
+              {tip > 0 ? (
+                <>
+                  <dt>Tip</dt>
+                  <dd>{formatMoney(tip)}</dd>
+                  <dt className="font-semibold text-foreground">With tip</dt>
+                  <dd className="font-semibold text-foreground" aria-label="Total with tip">
+                    {formatMoney(toCollect)}
+                  </dd>
+                </>
+              ) : null}
             </dl>
           </Card>
           <div className="grid grid-cols-2 gap-1.5">
@@ -301,6 +415,42 @@ export function PaymentScreen({
               onClick={() => setMethod('card')}
             />
           </div>
+          <Card className="grid gap-1.5 p-2.5" role="group" aria-label="Tip">
+            <h2 className="text-title-sm font-semibold">Tip</h2>
+            <div className="grid grid-cols-5 gap-1.5">
+              <TipButton
+                selected={tipChoice.kind === 'none'}
+                onClick={() => setTipChoice({ kind: 'none' })}
+              >
+                No tip
+              </TipButton>
+              {TIP_PRESETS.map((percent) => (
+                <TipButton
+                  key={percent}
+                  selected={tipChoice.kind === 'percent' && tipChoice.percent === percent}
+                  onClick={() => setTipChoice({ kind: 'percent', percent })}
+                  detail={formatMoney(tipForPercent(due, percent))}
+                >
+                  {percent}%
+                </TipButton>
+              ))}
+              <TipButton
+                selected={tipChoice.kind === 'custom'}
+                onClick={() => setCustomOpen(true)}
+                detail={tipChoice.kind === 'custom' ? formatMoney(tipChoice.minor) : undefined}
+              >
+                Custom
+              </TipButton>
+            </div>
+          </Card>
+          <CustomTipDialog
+            open={customOpen}
+            onClose={() => setCustomOpen(false)}
+            onSet={(minor) => {
+              setTipChoice(minor > 0 ? { kind: 'custom', minor } : { kind: 'none' });
+              setCustomOpen(false);
+            }}
+          />
           {!online ? (
             <p className="flex items-center gap-1 rounded-lg bg-warning-soft px-2 py-1.5 text-body-lg text-warning">
               <WifiOff className="size-2.5 shrink-0" aria-hidden />
@@ -330,7 +480,7 @@ export function PaymentScreen({
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-1.5">
-                <Button variant="outline" size="lg" onClick={() => setTyped(toMajor(due))}>
+                <Button variant="outline" size="lg" onClick={() => setTyped(toMajor(toCollect))}>
                   Exact
                 </Button>
                 {quick.map((q) => (
@@ -343,20 +493,22 @@ export function PaymentScreen({
               <div
                 className={cn(
                   'flex items-center justify-between rounded-lg px-2 py-1.5',
-                  tendered >= due
+                  tendered >= toCollect
                     ? 'bg-success-soft text-success'
                     : 'bg-muted text-muted-foreground',
                 )}
               >
                 <span className="text-title-sm font-semibold">
-                  {tendered >= due || tendered === 0 ? 'Change due' : 'Still to pay'}
+                  {tendered >= toCollect || tendered === 0 ? 'Change due' : 'Still to pay'}
                 </span>
                 <span className="text-display font-bold tabular-nums" aria-label="Change due">
-                  {formatMoney(tendered >= due || tendered === 0 ? change : due - tendered)}
+                  {formatMoney(
+                    tendered >= toCollect || tendered === 0 ? change : toCollect - tendered,
+                  )}
                 </span>
               </div>
               <Button size="lg" disabled={!canPay} onClick={() => void complete()}>
-                {tendered > 0 && tendered < due
+                {tendered > 0 && tendered < toCollect && tip === 0
                   ? `Take ${formatMoney(tendered)} cash`
                   : 'Complete payment'}
               </Button>
@@ -365,10 +517,17 @@ export function PaymentScreen({
             <>
               <div className="rounded-lg bg-background p-2">
                 <div className="text-body-lg text-muted-foreground">Charge on the card machine</div>
-                <div className="text-amount-lg font-bold tabular-nums">{formatMoney(due)}</div>
+                <div className="text-amount-lg font-bold tabular-nums" aria-label="Charge">
+                  {formatMoney(toCollect)}
+                </div>
+                {tip > 0 ? (
+                  <div className="text-body text-muted-foreground">
+                    {formatMoney(due)} + {formatMoney(tip)} tip
+                  </div>
+                ) : null}
               </div>
               <ol className="grid list-decimal gap-0.5 pl-2.5 text-body-lg text-muted-foreground">
-                <li>Key {formatMoney(due)} into the card machine.</li>
+                <li>Key {formatMoney(toCollect)} into the card machine.</li>
                 <li>Let the guest tap, insert or swipe.</li>
                 <li>When the machine says approved, confirm here.</li>
               </ol>
@@ -836,9 +995,14 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
                     .filter(Boolean)
                     .join(' · '),
                   formatMoney(
-                    p.method === 'cash' ? (p.tenderedMinor ?? p.amountMinor) : p.amountMinor,
+                    p.method === 'cash'
+                      ? (p.tenderedMinor ?? p.amountMinor)
+                      : p.amountMinor + p.tipMinor,
                   ),
                 )}
+                {p.tipMinor > 0
+                  ? row('Tip', formatMoney(p.tipMinor), 'text-muted-foreground')
+                  : null}
                 {p.method === 'cash' && p.changeMinor > 0
                   ? row('Change', formatMoney(p.changeMinor), 'text-muted-foreground')
                   : null}
@@ -847,6 +1011,16 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
             {receipt.balanceMinor > 0
               ? row('Balance due', formatMoney(receipt.balanceMinor), 'font-semibold')
               : row('Paid in full', formatMoney(receipt.paidMinor), 'font-semibold')}
+            {receipt.tipsMinor > 0 ? (
+              <>
+                {row('Tips', formatMoney(receipt.tipsMinor))}
+                {row(
+                  'Total with tips',
+                  formatMoney(receipt.paidMinor + receipt.tipsMinor),
+                  'font-semibold',
+                )}
+              </>
+            ) : null}
           </div>
           <footer className="border-t border-dashed pt-1 text-center text-body text-muted-foreground">
             Prices are before tax; sales tax is added on top. Thank you!

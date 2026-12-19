@@ -112,6 +112,8 @@ export const orderSchema = z.object({
   payments: z.array(paymentSchema),
   /** Taken so far, and what is still to pay (total - paid). */
   paidMinor: minorSchema,
+  /** Tips given with the payments (on top of the bill). */
+  tipsMinor: minorSchema,
   balanceMinor: minorSchema,
 });
 export type Order = z.infer<typeof orderSchema>;

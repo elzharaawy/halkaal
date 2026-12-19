@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { allocate, money } from './money';
+import { allocate, money, multiply } from './money';
 import type { OrderLine } from './order-schemas';
 import { uuidSchema } from './schemas';
 
@@ -16,6 +16,8 @@ export const paymentSchema = z.object({
   id: uuidSchema,
   method: z.enum(PAYMENT_METHODS),
   amountMinor: z.number().int(),
+  /** Tip on top of the amount (tips payable, not sales). */
+  tipMinor: z.number().int(),
   tenderedMinor: z.number().int().nullable(),
   changeMinor: z.number().int(),
   reference: z.string().nullable(),
@@ -31,9 +33,11 @@ export const takePaymentSchema = z.discriminatedUnion('method', [
     version: z.number().int().optional(),
     /** What goes towards the bill. */
     amountMinor: amountSchema,
-    /** Cash handed over: at least the amount; the difference is change. */
+    /** Cash handed over: at least the amount plus any tip; the difference is change. */
     tenderedMinor: amountSchema,
     label: z.string().trim().min(1).max(40).nullish(),
+    /** Tip on top of the amount. */
+    tipMinor: z.number().int().min(0).max(10_000_000).default(0),
   }),
   z.object({
     method: z.literal('card'),
@@ -47,6 +51,8 @@ export const takePaymentSchema = z.discriminatedUnion('method', [
       .regex(/^[A-Za-z0-9]*$/, 'Use the approval code from the card machine')
       .nullish(),
     label: z.string().trim().min(1).max(40).nullish(),
+    /** Tip on top of the amount. */
+    tipMinor: z.number().int().min(0).max(10_000_000).default(0),
   }),
 ]);
 export type TakePayment = z.infer<typeof takePaymentSchema>;
@@ -78,6 +84,8 @@ export const receiptSchema = z.object({
   totalMinor: z.number().int(),
   payments: z.array(paymentSchema),
   paidMinor: z.number().int(),
+  /** Tips given with the payments, shown under the total; not part of the bill. */
+  tipsMinor: z.number().int(),
   balanceMinor: z.number().int(),
 });
 export type Receipt = z.infer<typeof receiptSchema>;
@@ -209,3 +217,12 @@ export function quickTenders(dueMinor: number, count = 2): number[] {
   }
   return out.sort((a, b) => a - b).slice(0, count);
 }
+
+// ─── tips ─────────────────────────────────────────────────────────────────────
+
+/** Tip buttons on the payment screen (design: No tip, 15%, 18%, 20%, Custom). */
+export const TIP_PRESETS = [15, 18, 20] as const;
+
+/** A percentage tip on the amount being paid, to the cent (half-even). */
+export const tipForPercent = (amountMinor: number, percent: number): number =>
+  multiply(money(amountMinor), percent / 100).amountMinor;

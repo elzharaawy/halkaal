@@ -120,6 +120,13 @@
       "when": 1797626951480,
       "tag": "0016_payments_immutable",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797679488070,
+      "tag": "0017_payment_tips",
+      "breakpoints": true
     }
   ]
 }

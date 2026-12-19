@@ -23,7 +23,8 @@ const card = acc('card', '1010', 'asset');
 const tax = acc('tax', '2100', 'liability');
 const food = acc('food', '4000', 'revenue');
 const drink = acc('drink', '4010', 'revenue');
-const chart = [cash, card, tax, food, drink];
+const tipsPayable = acc('tips', '2200', 'liability');
+const chart = [cash, card, tax, tipsPayable, food, drink];
 
 const RATE = 88_750; // 8.875%
 
@@ -128,6 +129,57 @@ describe('saleEntry', () => {
           expect(total).toBe(
             items.reduce((s, i) => s + i.price * i.qty, 0) + ls.reduce((s, l) => s + l.taxMinor, 0),
           );
+        },
+      ),
+    );
+  });
+
+  it('credits tips to tips payable, never to sales', () => {
+    const ls = lines([{ account: food.id, price: 2000, qty: 1, rate: RATE }]); // $21.78
+    const entry = post(
+      saleEntry({
+        ...base,
+        lines: ls,
+        tenders: [{ accountId: card.id, amountMinor: 2178 + 400 }],
+        tips: { accountId: tipsPayable.id, amountMinor: 400 },
+      }),
+      chart,
+    );
+    const credit = (id: string) => entry.lines.find((l) => l.accountId === id)?.creditMinor;
+    expect(credit(tipsPayable.id)).toBe(400);
+    expect(credit(food.id)).toBe(2000);
+    expect(credit(tax.id)).toBe(178);
+    // Tenders must cover the tips as well.
+    expect(() =>
+      saleEntry({
+        ...base,
+        lines: ls,
+        tenders: [{ accountId: card.id, amountMinor: 2178 }],
+        tips: { accountId: tipsPayable.id, amountMinor: 400 },
+      }),
+    ).toThrow(/plus tips/);
+  });
+
+  it('balances with any tip', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 500_000 }),
+        fc.integer({ min: 0, max: 100_000 }),
+        (price, tip) => {
+          const ls = lines([{ account: food.id, price, qty: 1, rate: RATE }]);
+          const posted = post(
+            saleEntry({
+              ...base,
+              lines: ls,
+              tenders: [{ accountId: cash.id, amountMinor: gross(ls) + tip }],
+              tips: { accountId: tipsPayable.id, amountMinor: tip },
+            }),
+            chart,
+          );
+          const debits = posted.lines.reduce((s, l) => s + l.debitMinor, 0);
+          const credits = posted.lines.reduce((s, l) => s + l.creditMinor, 0);
+          expect(debits).toBe(credits);
+          expect(debits).toBe(gross(ls) + tip);
         },
       ),
     );

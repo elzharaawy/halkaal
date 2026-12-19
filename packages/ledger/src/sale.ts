@@ -28,6 +28,11 @@ export interface SaleInput {
   readonly taxAccountId: string;
   readonly lines: readonly SaleLine[];
   readonly tenders: readonly SaleTender[];
+  /**
+   * Tips taken with the payments: held for staff in a liability account (tips payable), never sales.
+   * Tenders then add up to the sale total plus the tips.
+   */
+  readonly tips?: { readonly accountId: string; readonly amountMinor: number };
 }
 
 /**
@@ -49,12 +54,17 @@ export function saleEntry(input: SaleInput): JournalEntryDraft {
     gross += line.netMinor + line.taxMinor;
   }
   const received = input.tenders.reduce((s, t) => s + t.amountMinor, 0);
+  const tips = input.tips?.amountMinor ?? 0;
+  if (!Number.isSafeInteger(tips) || tips < 0)
+    throw new LedgerError('INVALID_AMOUNT', 'Tips must be a non-negative integer amount');
   if (gross <= 0)
     throw new LedgerError('INVALID_AMOUNT', 'There is nothing to post for a zero sale');
-  if (received !== gross)
+  if (received !== gross + tips)
     throw new LedgerError(
       'UNBALANCED',
-      `Payments (${received}) must equal the sale total (${gross})`,
+      tips
+        ? `Payments (${received}) must equal the sale total (${gross}) plus tips (${tips})`
+        : `Payments (${received}) must equal the sale total (${gross})`,
     );
 
   const lines: JournalLineDraft[] = [];
@@ -65,6 +75,7 @@ export function saleEntry(input: SaleInput): JournalEntryDraft {
     if (net > 0) lines.push({ accountId, creditMinor: net });
   }
   if (tax > 0) lines.push({ accountId: input.taxAccountId, creditMinor: tax });
+  if (tips > 0) lines.push({ accountId: input.tips!.accountId, creditMinor: tips });
 
   return {
     orgId: input.orgId,
