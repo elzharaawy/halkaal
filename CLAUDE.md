@@ -255,8 +255,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `relaySignedText(method, path, timestamp, sha256(body))`, window 5 min). The API checks them with `requireRelay` in
   `routes/relays.ts` (`auth_relay_by_token_hash`). A Relay credential never works as a tablet token
   (`auth_device_by_token_hash` skips kind `relay`).
-- Once paired, the Relay's cloud check is a signed `GET /relay/me` (HQ shows it online); if HQ revoked it, the Relay forgets
-  the credential and shows a new code. `RELAY_LAN_ADDRESS` overrides the address it reports (it puts virtual network
+- **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows
+  it online): the location's whole HQ copy (menu, revenue accounts, tables, staff with PIN hashes, device token hashes),
+  version = SHA-256 of it, `{ changed: false }` when unchanged. Stored in SQLite `hq_snapshot` (`HqData` in
+  `apps/relay/src/hq-data.ts`), so the Relay starts offline with its last copy. If HQ revoked it, the Relay forgets
+  the credential and the copy and shows a new code. `RELAY_LAN_ADDRESS` overrides the address it reports (it puts virtual network
   cards last by name and MAC).
 
 ## Gotchas

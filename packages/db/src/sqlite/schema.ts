@@ -38,3 +38,14 @@ export const relayMeta = sqliteTable('relay_meta', {
   value: text('value').notNull(),
   updatedAt: createdAt(),
 });
+
+/**
+ * The HQ data the Relay runs its location on (menu, tables, staff with PIN hashes, tablets), downloaded from
+ * the cloud as one snapshot and replaced whole when its version changes. One row (id 1).
+ */
+export const hqSnapshot = sqliteTable('hq_snapshot', {
+  id: integer('id').primaryKey(),
+  version: text('version').notNull(),
+  data: text('data', { mode: 'json' }).notNull(),
+  receivedAt: integer('received_at', { mode: 'timestamp_ms' }).notNull(),
+});

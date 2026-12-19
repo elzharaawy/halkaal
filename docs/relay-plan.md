@@ -120,9 +120,14 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   applied `seq` per Relay (`relay_streams`) and answers with it. The Relay marks everything up to that number
   sent. Delivery is at least once, applying is idempotent (a `seq` at or below the stored one is skipped), so
   each event takes effect once. Sent events are kept 30 days for support, then deleted.
-- **Down-sync**: `GET /api/v1/relay/changes?since=<version>` returns HQ data changed since a version (a full copy
-  on first pairing, or when the gap is too big). It is polled every 15 s while online and pulled at once after
-  a push hint. A menu change in HQ reaches the tablets within seconds when online and on reconnect when not.
+- **Down-sync** (built in slice 3, simpler than first planned): `GET /api/v1/relay/snapshot?since=<version>`
+  (signed) returns the location's whole HQ copy (location, business, POS menu, revenue account per item, tables,
+  staff who can sign in here with PIN hashes and permissions, tablet and kitchen-screen token hashes). The
+  version is the SHA-256 of the snapshot, so `since` = the current version answers `{ changed: false }` and
+  nothing is sent. It replaces the per-row change feed: one location's HQ data is small, a whole copy can never
+  drift, and a revoked tablet or removed staff member simply disappears from the next copy. The Relay stores it
+  in `hq_snapshot` (kept across restarts, so it starts offline with the last copy) and pulls it every 15 s
+  (`RELAY_SYNC_INTERVAL_MS`); that signed pull is also its cloud check. A push hint can come later.
 - **Console** (`relay-console-overview.png`): Cloud connection (Online / Offline since, retry interval),
   Queued changes (count, oldest, size), Connected tablets (+ kitchen screens), Sync queue table (event, source
   device, size, status), On this network (devices, signed-in staff, last seen), **Retry sync now**. Printers
@@ -175,9 +180,8 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 ## 9. Relay SQLite schema (`packages/db/src/sqlite`)
 
 - Already there: `outbox`, `relay_meta`. `outbox` gains the columns in §6.
-- **HQ copy**: `hq_snapshot` (kind, version, json: the resolved POS menu, course names, tables), `staff`
-  (membership id, name, PIN hash, permissions, `canApprove`, lockout counters), `devices` (token hash, kind,
-  name, role).
+- **HQ copy**: `hq_snapshot` (one row: version, the snapshot JSON of §6, received at). PIN lockout counters
+  live with the live data (slice 4), since they change on the Relay.
 - **Live data** (the same columns as Postgres where they apply, money as integer cents): `orders`, `order_lines`,
   `kitchen_tickets`, `order_counters`, `payments`, `refund_lines`, `shifts`, `cash_movements`, `commands` (handled
   command ids → result).
@@ -190,7 +194,8 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
    uses them, with the same behaviour and tests.
 2. **Pairing** (done): `devices.kind = 'relay'`, pairing codes, Relay key and credential, signed requests, Relay
    console (`apps/relay-console`) pairing screen, HQ `/devices/relay` (design), Relay rows on `/devices`.
-3. **Down-sync**: `GET /relay/changes`, full copy on first pairing, the HQ-copy tables, revocations first.
+3. **Down-sync** (done): signed `GET /relay/snapshot?since=` (whole copy, content-hash version), `hq_snapshot` on
+   the Relay, "HQ data" on the Relay console.
 4. **The Relay serves the terminal API** for orders, kitchen and staff sign-in on SQLite through pos-core, with
    events written to the outbox. The terminal and KDS point at the Relay; tablet pairing by QR.
 5. **Up-sync**: `POST /relay/events`, `relay_streams`, cloud apply with ledger posting by `occurredAt`,
@@ -218,3 +223,7 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 - **Device-token auth on every Relay request**: every request from a tablet or kitchen screen carries its
   device token (`x-device-token`), checked by the Relay, including reads, the menu and the KDS board, not only
   sign-in. Staff tokens come on top of it, not instead of it.
+- **PIN hashes on the Relay disk** (intended, so staff can sign in offline): the snapshot carries argon2id PIN
+  hashes and device-token hashes, stored in the Relay's SQLite file. Before a pilot the venue PC needs disk
+  encryption and an OS account only the venue manager uses; revoking a Relay in HQ already makes it delete its
+  copy at its next cloud check.

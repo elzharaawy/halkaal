@@ -1,7 +1,8 @@
 import { relaySignedText } from '@tably/domain';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { verify as verifyArgon } from '@node-rs/argon2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase } from './helpers';
+import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase, STAFF_PIN } from './helpers';
 
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
 let owner: string;
@@ -188,5 +189,83 @@ describe('signed relay requests', () => {
     });
     expect(res.statusCode).toBe(401);
     expect(res.json().error.code).toBe('DEVICE_UNAUTHORIZED');
+  });
+});
+
+describe('HQ data for the Relay (snapshot)', () => {
+  const hq = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) =>
+    ctx.app.inject({ method, url: `/api/v1${url}`, headers: bearer(owner), payload });
+
+  it('holds the menu, tables, staff with PIN hashes and tablets, versioned by content', async () => {
+    const biz = ORG_A.ids.business;
+    const tax = (
+      await hq('POST', `/businesses/${biz}/tax-categories`, { name: 'Sales tax', ratePpm: 88_750 })
+    ).json();
+    const cat = (await hq('POST', `/businesses/${biz}/menu-categories`, { name: 'Mains' })).json();
+    const burger = (
+      await hq('POST', `/businesses/${biz}/menu-items`, {
+        categoryId: cat.id,
+        taxCategoryId: tax.id,
+        name: 'Burger',
+        basePriceMinor: 1200,
+      })
+    ).json();
+    await hq('POST', `/locations/${loc}/tables`, { name: '12', seats: 4 });
+
+    const relay = await paired();
+    const first = await signed(relay.credential, relay.privateKey, '/api/v1/relay/snapshot');
+    expect(first.statusCode, first.body).toBe(200);
+    const { changed, version, snapshot } = first.json();
+    expect(changed).toBe(true);
+    expect(snapshot.location).toMatchObject({ id: loc, name: ORG_A.locationName });
+    expect(snapshot.business).toMatchObject({ id: biz, name: ORG_A.businessName, currency: 'USD' });
+    expect(snapshot.menu.categories[0].items[0]).toMatchObject({ id: burger.id, priceMinor: 1200 });
+    expect(snapshot.revenueAccounts).toHaveProperty(burger.id);
+    expect(snapshot.tables).toEqual([expect.objectContaining({ name: '12', seats: 4 })]);
+    // Staff and the manager have PINs; the PIN hash checks offline.
+    const sam = snapshot.staff.find(
+      (m: { displayName: string }) => m.displayName === ORG_A.staffName,
+    );
+    expect(await verifyArgon(sam.pinHash, STAFF_PIN)).toBe(true);
+    expect(snapshot.staff.map((m: { membershipId: string }) => m.membershipId)).toContain(
+      ORG_A.manager!.membershipId,
+    );
+    // Tablets only (token hashes), never the Relay itself.
+    expect(snapshot.devices).toEqual([
+      {
+        id: ORG_A.ids.device,
+        name: ORG_A.deviceName,
+        kind: 'terminal',
+        tokenHash: sha(ORG_A.deviceToken),
+      },
+    ]);
+
+    // Asking with the version it holds: nothing to download.
+    const same = await signed(
+      relay.credential,
+      relay.privateKey,
+      `/api/v1/relay/snapshot?since=${version}`,
+    );
+    expect(same.json()).toEqual({ changed: false, version });
+
+    // A price change in HQ and a revoked tablet show up as a new version.
+    await hq('PATCH', `/menu-items/${burger.id}`, { basePriceMinor: 1350 });
+    await hq('DELETE', `/devices/${ORG_A.ids.device}`);
+    const next = (
+      await signed(relay.credential, relay.privateKey, `/api/v1/relay/snapshot?since=${version}`)
+    ).json();
+    expect(next.changed).toBe(true);
+    expect(next.version).not.toBe(version);
+    expect(next.snapshot.menu.categories[0].items[0].priceMinor).toBe(1350);
+    expect(next.snapshot.devices).toEqual([]);
+  });
+
+  it('is only for a signed, paired Relay', async () => {
+    const res = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relay/snapshot',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+    });
+    expect(res.statusCode).toBe(401);
   });
 });

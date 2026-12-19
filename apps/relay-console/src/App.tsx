@@ -168,7 +168,7 @@ function Paired({ status }: { status: RelayStatus }) {
   return (
     <>
       <h1 className="text-display font-semibold">Overview</h1>
-      <div className="grid max-w-200 grid-cols-2 gap-2">
+      <div className="grid max-w-200 grid-cols-3 gap-2">
         <StatTile
           label="Paired with"
           value={identity.locationName}
@@ -181,6 +181,15 @@ function Paired({ status }: { status: RelayStatus }) {
             status.sync.lastSuccessAt
               ? `Last contact ${new Date(status.sync.lastSuccessAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
               : 'Not contacted yet'
+          }
+        />
+        <StatTile
+          label="HQ data"
+          value={status.hqData ? `${status.hqData.items} items` : 'Not downloaded yet'}
+          detail={
+            status.hqData
+              ? `${status.hqData.staff} staff · ${status.hqData.tables} tables · updated ${new Date(status.hqData.receivedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
+              : 'Menu, staff and tables arrive once the cloud is reached'
           }
         />
       </div>

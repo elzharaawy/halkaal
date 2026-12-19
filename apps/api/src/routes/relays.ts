@@ -15,10 +15,13 @@ import {
   relayPairingCreatedSchema,
   relayPairingPollSchema,
   relaySignedText,
+  relaySnapshotQuerySchema,
+  relaySnapshotResponseSchema,
   uuidSchema,
   type RelayIdentity,
+  type RelaySnapshot,
 } from '@tably/domain';
-import { and, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { createPublicKey, randomInt, verify } from 'node:crypto';
@@ -28,8 +31,20 @@ import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db } from '../db';
 import { AppError, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
+import { loadPosMenu } from './menu';
 
-const { devices, relayPairingRequests, locations, businesses } = schema;
+const {
+  devices,
+  relayPairingRequests,
+  locations,
+  businesses,
+  diningTables,
+  memberships,
+  users,
+  roles,
+  menuItems,
+  menuCategories,
+} = schema;
 
 const errors = {
   400: errorResponseSchema,
@@ -340,6 +355,125 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           throw conflict('This location already has a Relay', 'RELAY_EXISTS');
         throw error;
       }
+    },
+  );
+
+  /** The HQ data the Relay runs its location on (see relaySnapshotSchema). Deterministic order. */
+  async function snapshotOf(relay: RelayContext): Promise<RelaySnapshot> {
+    return withTenant(db, relay.orgId, async (tx) => {
+      const [place] = await tx
+        .select({ location: locations, business: businesses })
+        .from(locations)
+        .innerJoin(businesses, eq(businesses.id, locations.businessId))
+        .where(eq(locations.id, relay.locationId));
+      if (!place) throw notFound('Location not found');
+      const { location: loc, business: biz } = place;
+      const menu = await loadPosMenu(tx, loc.id);
+      const itemIds = menu.categories.flatMap((c) => c.items.map((i) => i.id)).sort();
+      const accounts = itemIds.length
+        ? await tx
+            .select({ id: menuItems.id, account: menuCategories.revenueAccountId })
+            .from(menuItems)
+            .innerJoin(menuCategories, eq(menuCategories.id, menuItems.categoryId))
+            .where(inArray(menuItems.id, itemIds))
+        : [];
+      const accountOf = new Map(accounts.map((a) => [a.id, a.account]));
+      const tables = await tx
+        .select()
+        .from(diningTables)
+        .where(eq(diningTables.locationId, loc.id))
+        .orderBy(asc(diningTables.name), asc(diningTables.id));
+      const staff = await tx
+        .select({
+          membershipId: memberships.id,
+          userId: users.id,
+          displayName: users.displayName,
+          roleKey: roles.key,
+          permissions: roles.permissions,
+          pinHash: memberships.pinHash,
+        })
+        .from(memberships)
+        .innerJoin(users, eq(users.id, memberships.userId))
+        .innerJoin(roles, eq(roles.id, memberships.roleId))
+        .where(
+          and(
+            eq(memberships.isActive, true),
+            eq(users.isActive, true),
+            isNotNull(memberships.pinHash),
+            or(
+              eq(memberships.locationId, loc.id),
+              and(
+                isNull(memberships.locationId),
+                or(isNull(memberships.businessId), eq(memberships.businessId, loc.businessId)),
+              ),
+            ),
+          ),
+        )
+        .orderBy(asc(memberships.id));
+      const tablets = await tx
+        .select({
+          id: devices.id,
+          name: devices.name,
+          kind: devices.kind,
+          tokenHash: devices.tokenHash,
+        })
+        .from(devices)
+        .where(
+          and(eq(devices.locationId, loc.id), isNull(devices.revokedAt), ne(devices.kind, 'relay')),
+        )
+        .orderBy(asc(devices.id));
+      return {
+        location: {
+          id: loc.id,
+          name: loc.name,
+          timezone: loc.timezone,
+          dayRolloverHour: loc.dayRolloverHour,
+          address: [loc.addressLine1, [loc.city, loc.postcode].filter(Boolean).join(' ')].filter(
+            (x): x is string => !!x,
+          ),
+        },
+        business: {
+          id: biz.id,
+          name: biz.name,
+          legalName: biz.legalName,
+          taxId: biz.taxNumber,
+          currency: biz.currency,
+        },
+        menu,
+        revenueAccounts: Object.fromEntries(itemIds.map((id) => [id, accountOf.get(id) ?? null])),
+        tables: tables.map((t) => ({
+          id: t.id,
+          name: t.name,
+          area: t.area,
+          seats: t.seats,
+          posX: t.posX,
+          posY: t.posY,
+          isActive: t.isActive,
+        })),
+        staff: staff.map((m) => ({ ...m, pinHash: m.pinHash! })),
+        devices: tablets.map((d) => ({ ...d, kind: d.kind as 'terminal' | 'kds' })),
+      };
+    });
+  }
+
+  app.get(
+    '/relay/snapshot',
+    {
+      preHandler: requireRelay,
+      schema: {
+        tags: ['relays'],
+        summary:
+          "HQ data for the Relay's location (menu, tables, staff with PIN hashes, tablets); unchanged since `since` returns just the version",
+        querystring: relaySnapshotQuerySchema,
+        response: { 200: relaySnapshotResponseSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const snapshot = await snapshotOf(req.relay!);
+      const version = sha256(JSON.stringify(snapshot));
+      return req.query.since === version
+        ? { changed: false as const, version }
+        : { changed: true as const, version, snapshot };
     },
   );
 

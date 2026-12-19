@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { posMenuSchema } from './menu-schemas';
+import { diningTableSchema } from './order-schemas';
 import { uuidSchema } from './schemas';
 
 /*
@@ -120,6 +122,16 @@ export const relayStatusSchema = z.object({
   port: z.number().int(),
   lanAddresses: z.array(z.string()),
   pairing: relayPairingStateSchema,
+  /** The HQ data the Relay holds (null before the first download). */
+  hqData: z
+    .object({
+      version: z.string(),
+      receivedAt: z.string(),
+      items: z.number().int(),
+      staff: z.number().int(),
+      tables: z.number().int(),
+    })
+    .nullable(),
   sync: z.object({
     cloud: z.enum(['unknown', 'ok', 'down']),
     lastAttemptAt: z.string().nullable(),
@@ -130,3 +142,62 @@ export const relayStatusSchema = z.object({
   }),
 });
 export type RelayStatus = z.infer<typeof relayStatusSchema>;
+
+// ─── HQ data for the Relay (down-sync) ───────────────────────────────────────
+
+/**
+ * Everything the Relay needs from HQ to run its location offline, as one snapshot. The cloud versions it by
+ * content (SHA-256 of its JSON), so a Relay that already holds the version gets `changed: false`.
+ */
+export const relaySnapshotSchema = z.object({
+  location: z.object({
+    id: uuidSchema,
+    name: z.string(),
+    timezone: z.string(),
+    dayRolloverHour: z.number().int(),
+    /** For receipts: first line, then city and postcode. */
+    address: z.array(z.string()),
+  }),
+  business: z.object({
+    id: uuidSchema,
+    name: z.string(),
+    legalName: z.string().nullable(),
+    taxId: z.string().nullable(),
+    currency: z.string(),
+  }),
+  /** The location's POS menu (archived and unavailable items already left out). */
+  menu: posMenuSchema,
+  /** Revenue account per menu item (from its category), copied onto order lines for the ledger. */
+  revenueAccounts: z.record(z.string(), uuidSchema.nullable()),
+  tables: z.array(diningTableSchema),
+  /** Staff who can sign in here: active, with a PIN, scoped to this location, business or the org. */
+  staff: z.array(
+    z.object({
+      membershipId: uuidSchema,
+      userId: uuidSchema,
+      displayName: z.string(),
+      roleKey: z.string(),
+      permissions: z.array(z.string()),
+      /** argon2id hash of the PIN: checked on the Relay when the internet is down. */
+      pinHash: z.string(),
+    }),
+  ),
+  /** Tablets and kitchen screens of this location that are not revoked (token hashes only). */
+  devices: z.array(
+    z.object({
+      id: uuidSchema,
+      name: z.string(),
+      kind: z.enum(['terminal', 'kds']),
+      tokenHash: z.string(),
+    }),
+  ),
+});
+export type RelaySnapshot = z.infer<typeof relaySnapshotSchema>;
+
+export const relaySnapshotQuerySchema = z.object({ since: z.string().max(64).optional() });
+
+export const relaySnapshotResponseSchema = z.discriminatedUnion('changed', [
+  z.object({ changed: z.literal(false), version: z.string() }),
+  z.object({ changed: z.literal(true), version: z.string(), snapshot: relaySnapshotSchema }),
+]);
+export type RelaySnapshotResponse = z.infer<typeof relaySnapshotResponseSchema>;

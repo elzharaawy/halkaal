@@ -8,6 +8,7 @@ import pkg from '../package.json' with { type: 'json' };
 import type { RelayConfig } from './config';
 import { openRelayDb } from './db';
 import { clearPairing, CloudClient, CloudError, loadKeys, loadPairing } from './cloud';
+import { HqData } from './hq-data';
 import { lanAddresses, PairingWorker } from './pairing';
 import { SyncWorker } from './sync-worker';
 
@@ -40,6 +41,10 @@ export async function buildRelay(
     fetch: opts.fetch,
   });
 
+  // HQ data (menu, staff, tablets) the location runs on, as last downloaded.
+  const hq = new HqData(db);
+  await hq.load();
+
   // Pairing: an unpaired Relay shows a code until an admin enters it in HQ.
   const cloud = new CloudClient(config.RELAY_API_URL, opts.fetch);
   const keys = await loadKeys(db);
@@ -55,20 +60,23 @@ export async function buildRelay(
     onPaired: () => void usePairing(),
   });
 
-  /** Once paired, check the cloud with signed requests; if HQ revoked this Relay, pair again. */
+  /**
+   * Once paired, each cloud check is a signed pull of the HQ data (down-sync): it proves the credential,
+   * lets HQ show the Relay online and brings menu, staff and tablet changes. Revoked in HQ: pair again.
+   */
   async function usePairing() {
     const current = await loadPairing(db);
     if (!current) return;
     sync.probe = async () => {
       try {
-        await cloud.request('GET', '/relay/me', {
-          signedBy: { keys, credential: current.credential },
-        });
+        if (await hq.pull(cloud, { keys, credential: current.credential }))
+          app.log.info({ version: hq.version }, 'HQ data updated');
       } catch (err) {
         if (err instanceof CloudError && err.code === 'RELAY_UNAUTHORIZED') {
           app.log.warn('this Relay was revoked in HQ: showing a new pairing code');
           sync.probe = null;
           await clearPairing(db);
+          await hq.clear();
           pairing.state = { status: 'waiting', error: 'Revoked in HQ' };
           pairing.start();
           throw new Error('This Relay was revoked in HQ: pair it again', { cause: err });
@@ -90,6 +98,7 @@ export async function buildRelay(
     port: config.RELAY_PORT,
     lanAddresses: lanAddresses(config.RELAY_LAN_ADDRESS),
     pairing: pairing.state,
+    hqData: hq.summary(),
     sync: sync.status,
   }));
 
@@ -167,5 +176,5 @@ export async function buildRelay(
     close();
   });
 
-  return { app, db, sqlite, sync, pairing, keys };
+  return { app, db, sqlite, sync, pairing, keys, hq };
 }

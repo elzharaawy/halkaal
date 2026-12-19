@@ -1,4 +1,4 @@
-import { relaySignedText } from '@tably/domain';
+import { relaySignedText, type RelaySnapshot } from '@tably/domain';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,9 +23,67 @@ const identity = {
   locationName: 'Camden High St',
 };
 
+const L = identity.locationId;
+const snapshot: RelaySnapshot = {
+  location: {
+    id: L,
+    name: identity.locationName,
+    timezone: 'America/New_York',
+    dayRolloverHour: 4,
+    address: ['1 Camden High St'],
+  },
+  business: {
+    id: identity.businessId,
+    name: identity.businessName,
+    legalName: null,
+    taxId: null,
+    currency: 'USD',
+  },
+  menu: {
+    locationId: L,
+    businessId: identity.businessId,
+    currency: 'USD',
+    courseNames: ['Starters', 'Mains', 'Desserts'],
+    taxCategories: [],
+    stations: [],
+    categories: [],
+  },
+  revenueAccounts: {},
+  tables: [
+    {
+      id: '01900000-0000-7000-8000-000000000020',
+      name: 'T1',
+      area: 'Main',
+      seats: 2,
+      posX: 10,
+      posY: 10,
+      isActive: true,
+    },
+  ],
+  staff: [
+    {
+      membershipId: '01900000-0000-7000-8000-000000000030',
+      userId: '01900000-0000-7000-8000-000000000031',
+      displayName: 'Marco Rossi',
+      roleKey: 'server',
+      permissions: ['pos:use'],
+      pinHash: '$argon2id$fake',
+    },
+  ],
+  devices: [],
+};
+
 /** A stand-in for the cloud API's pairing endpoints; `claim()` is the admin entering the code. */
 function fakeCloud() {
-  const state = { claimed: false, revoked: false, publicKey: '', codes: 0, signedOk: 0 };
+  const state = {
+    claimed: false,
+    revoked: false,
+    publicKey: '',
+    codes: 0,
+    signedOk: 0,
+    snapshotVersion: 'v1',
+    snapshotsSent: 0,
+  };
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -51,12 +109,12 @@ function fakeCloud() {
           ? { status: 'paired', credential: 'relay-credential', relay: identity }
           : { status: 'pending', expiresAt: new Date(Date.now() + 600_000).toISOString() },
       );
-    if (url.pathname === '/api/v1/relay/me') {
+    if (url.pathname === '/api/v1/relay/me' || url.pathname === '/api/v1/relay/snapshot') {
       // Check the signature exactly as the API does.
       const headers = new Headers(init?.headers);
       const text = relaySignedText(
         init?.method ?? 'GET',
-        url.pathname,
+        url.pathname + url.search, // the API signs req.url, query included
         headers.get('x-relay-timestamp')!,
         createHash('sha256').update('').digest('hex'),
       );
@@ -76,7 +134,11 @@ function fakeCloud() {
         );
       if (!ok) return json({ error: { code: 'RELAY_UNAUTHORIZED', message: 'no' } }, 401);
       state.signedOk += 1;
-      return json(identity);
+      if (url.pathname.endsWith('/me')) return json(identity);
+      if (url.searchParams.get('since') === state.snapshotVersion)
+        return json({ changed: false, version: state.snapshotVersion });
+      state.snapshotsSent += 1;
+      return json({ changed: true, version: state.snapshotVersion, snapshot });
     }
     return json({ error: { code: 'NOT_FOUND', message: url.pathname } }, 404);
   }) as typeof fetch;
@@ -188,6 +250,46 @@ describe('relay pairing', () => {
     expect(await loadPairing(r.db)).toBeNull();
     await expect.poll(() => r.pairing.state.status).toBe('unpaired');
     await r.app.close();
+  });
+
+  it('downloads the HQ data, asks only for changes, and keeps it across a restart', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-'));
+    dirs.push(dir);
+    const cloud = fakeCloud();
+    const opts = { fetch: cloud.fetch, startSync: false, startPairing: false };
+    const r = await buildRelay(config(dir), opts);
+    expect((await r.app.inject({ method: 'GET', url: '/relay/status' })).json().hqData).toBeNull();
+    await r.pairing.tick();
+    cloud.claim();
+    await r.pairing.tick();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    await r.sync.tick();
+    expect(cloud.state.snapshotsSent).toBe(1);
+    expect(r.hq.snapshot?.staff[0]?.displayName).toBe('Marco Rossi');
+    const hqData = (await r.app.inject({ method: 'GET', url: '/relay/status' })).json().hqData;
+    expect(hqData).toMatchObject({ version: 'v1', items: 0, staff: 1, tables: 1 });
+
+    // Unchanged: the cloud answers "no change" and nothing is rewritten.
+    await r.sync.tick();
+    expect(cloud.state.signedOk).toBe(2);
+    expect(cloud.state.snapshotsSent).toBe(1);
+    expect(r.hq.summary()?.receivedAt).toBe(hqData.receivedAt);
+
+    // Changed in HQ: the new version replaces it.
+    cloud.state.snapshotVersion = 'v2';
+    await r.sync.tick();
+    expect(r.hq.version).toBe('v2');
+    await r.app.close();
+
+    // Restart offline: the Relay still has what it last downloaded.
+    const down = (async () => {
+      throw new Error('connect ECONNREFUSED');
+    }) as typeof fetch;
+    const again = await buildRelay(config(dir), { ...opts, fetch: down });
+    expect(again.hq.version).toBe('v2');
+    expect(again.hq.snapshot?.tables).toHaveLength(1);
+    await again.app.close();
   });
 
   it('waits, without a code, while the cloud cannot be reached', async () => {
