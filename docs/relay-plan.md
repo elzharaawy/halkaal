@@ -1,6 +1,6 @@
 # Relay plan (offline mode)
 
-Status: **draft for review**. No Relay code is written against this plan yet.
+Status: **approved** (2026-12-19). Decisions are in §11; §12 must be done before any real venue pilot.
 
 Designs: `03 launch screens/screens/relay-console-overview.png` (`Relay.dc.html`) and
 `hq-relay-pairing.png` (`Pairing.dc.html`). Today the docs call this "phase 2"; the work below is the
@@ -75,10 +75,10 @@ copied token alone is not enough.
   come later.
 - **LAN transport**: plain HTTP from the Relay (`http://relay.local:4100/terminal/`). The tablets load the app
   from the Relay, so they need no service worker to start offline. HTTPS on the LAN (a certificate for a
-  per-Relay hostname) is a later step. Open question 3 below.
+  per-Relay hostname) is required before a real venue pilot (§12).
 - If the **Relay** cannot be reached, the terminal shows "Relay offline" and blocks changes. Commands already
   sent stay in the terminal's Dexie outbox and are retried (they are idempotent, see §6). There is no fallback
-  to the cloud in this phase (open question 2).
+  to the cloud in this phase (§11).
 
 ## 5. One copy of the business rules: `packages/pos-core`
 
@@ -197,13 +197,20 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
    and check the cloud data and trial balance match; Relay restart mid-batch; duplicate delivery; clock skew;
    a quarantined event; HQ price change during the outage.
 
-## 11. Open questions
+## 11. Decisions
 
-1. **Single writer**: is it acceptable that a location with a Relay refuses live-data writes made straight to
-   the cloud (§8.2)? Recommended: yes.
-2. **Relay down**: in this phase, tablets stop taking changes when the Relay is unreachable. The alternative
-   (tablets fall back to the cloud, with a lease so there is never more than one writer) is much more work.
-   Recommended: later.
-3. **HTTP on the LAN** in this phase, with HTTPS via a per-Relay certificate later? Recommended: yes.
-4. **Phase number**: the request calls this Phase 3; `CLAUDE.md` and `docs/design-map.md` say phase 2. Should
-   the docs be renamed to phase 3?
+1. **Single writer**: yes. A location with an active Relay refuses live-data writes sent straight to the cloud
+   (409 `RELAY_OWNED`).
+2. **Relay down**: tablets stop taking changes and show a clear "Relay offline" state. A cloud fallback
+   (with a lease, so there is never more than one writer) comes later.
+3. **Plain HTTP on the venue network** is fine for development only; see §12.
+4. **Naming**: this stays phase 2.
+5. The manager X-report exception to the blind count stays (`shifts:manage` may run an X report before the count).
+
+## 12. Required before any real venue pilot
+
+- **HTTPS on the venue network**: the Relay serves the terminal, the KDS and its API over TLS, with a certificate
+  for a per-Relay hostname that resolves to its LAN address. No plain HTTP outside development.
+- **Device-token auth on every Relay request**: every request from a tablet or kitchen screen carries its
+  device token (`x-device-token`), checked by the Relay, including reads, the menu and the KDS board, not only
+  sign-in. Staff tokens come on top of it, not instead of it.
