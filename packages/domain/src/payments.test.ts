@@ -8,6 +8,7 @@ import {
   splitEvenly,
   tipForPercent,
 } from './payments';
+import { countTotal } from './shifts';
 import { computeTax } from './pricing';
 
 const line = (id: string, net: number, seat: number | null, status = 'sent' as const) => {
@@ -128,5 +129,12 @@ describe('tips', () => {
     expect(tipForPercent(1000, 15)).toBe(150);
     expect(tipForPercent(2500, 20)).toBe(500);
     expect(tipForPercent(0, 20)).toBe(0);
+  });
+});
+
+describe('drawer count', () => {
+  it('adds up notes and coins', () => {
+    expect(countTotal({ '10000': 1, '5000': 2, '2000': 9, '25': 14, '1': 40 })).toBe(38_390);
+    expect(countTotal({})).toBe(0);
   });
 });

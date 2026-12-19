@@ -141,6 +141,20 @@
       "when": 1797680268531,
       "tag": "0019_refunds_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797681824432,
+      "tag": "0020_shifts",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797681828657,
+      "tag": "0021_shifts_rls",
+      "breakpoints": true
     }
   ]
 }

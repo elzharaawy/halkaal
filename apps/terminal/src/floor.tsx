@@ -1,6 +1,6 @@
 import type { Floor, FloorTable, Order, PairedDevice } from '@tably/domain';
 import { Button, cn, Modal, ModalContent, SegmentedControl } from '@tably/ui';
-import { Plus, ReceiptText, WifiOff } from 'lucide-react';
+import { Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { formatMoney } from './selection';
@@ -161,11 +161,13 @@ export function FloorScreen({
   me,
   onOpen,
   onClosedBills,
+  onDrawer,
 }: {
   device: PairedDevice['device'];
   me: Staff;
   onOpen: (orderId: string) => void;
   onClosedBills: () => void;
+  onDrawer: () => void;
 }) {
   const { online } = useContext(ShellContext);
   const [floor, setFloor] = useState<Floor | null>(null);
@@ -331,6 +333,9 @@ export function FloorScreen({
               <ReceiptText aria-hidden /> Closed bills
             </Button>
           </div>
+          <Button variant="outline" size="lg" onClick={onDrawer}>
+            <Wallet aria-hidden /> Cash drawer
+          </Button>
           <Button size="lg" disabled={!selected} onClick={() => selected && setPicking(selected)}>
             {selected ? `Open table ${selected.name}` : 'Choose a free table'}
           </Button>

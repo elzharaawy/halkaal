@@ -14,7 +14,6 @@ import {
   refundSchema,
   takePaymentSchema,
   voidLineSchema,
-  type Approval,
   removeLineQuerySchema,
   sendOrderSchema,
   sendResultSchema,
@@ -37,6 +36,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { AppError, forbidden, notFound } from '../errors';
@@ -46,6 +46,7 @@ import { loadPosMenu } from './menu';
 const {
   accounts,
   payments,
+  shifts,
   refundLines,
   businesses,
   locations,
@@ -126,7 +127,7 @@ function lineDto(l: LineRow, refundedQuantity = 0): OrderLine {
 }
 
 /** Build the API shape of orders (with their lines) in two queries, whatever the count. */
-async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
+export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
   const lineRows = await tx
@@ -852,27 +853,21 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     );
   }
 
+  const authorise = makeAuthorise(auth);
+
   /**
-   * Who may do something needing `permission`: the signed-in person, or a manager approving it with
-   * their PIN on this terminal. The PIN check runs (and counts failures) in its own transaction.
+   * The location's open drawer shift, locked for share so it cannot close while a payment joins it.
+   * Cash needs one (the drawer is counted against it); card payments join it when there is one.
    */
-  async function authorise(
-    req: FastifyRequest,
-    permission: string,
-    approval: Approval | undefined,
-  ): Promise<string | null> {
-    if (req.user.perms.includes(permission)) return null;
-    if (!approval)
-      throw new AppError(403, 'APPROVAL_REQUIRED', 'A manager must approve this with their PIN');
-    if (!req.user.bid || !req.user.lid)
-      throw forbidden('Manager approval works on a terminal', 'APPROVAL_REQUIRED');
-    const approver = await auth.approve(
-      { orgId: req.user.org, businessId: req.user.bid, locationId: req.user.lid },
-      approval.membershipId,
-      approval.pin,
-      permission,
-    );
-    return approver.displayName;
+  async function openShift(tx: Tx, locationId: string, method: string) {
+    const [shift] = await tx
+      .select({ id: shifts.id })
+      .from(shifts)
+      .where(and(eq(shifts.locationId, locationId), eq(shifts.status, 'open')))
+      .for('share');
+    if (!shift && method === 'cash')
+      throw conflict('Open the cash drawer (start a shift) before taking cash', 'NO_OPEN_SHIFT');
+    return shift?.id ?? null;
   }
 
   async function postSale(tx: Tx, row: OrderRow, order: Order) {
@@ -956,6 +951,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             businessId: row.businessId,
             locationId: row.locationId,
             orderId: row.id,
+            shiftId: await openShift(tx, row.locationId, b.method),
             method: b.method,
             amountMinor: b.amountMinor,
             tipMinor: b.tipMinor,
@@ -1168,6 +1164,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             businessId: row.businessId,
             locationId: row.locationId,
             orderId: row.id,
+            shiftId: await openShift(tx, row.locationId, b.method),
             kind: 'refund',
             method: b.method,
             amountMinor: amount,

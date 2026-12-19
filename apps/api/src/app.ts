@@ -26,6 +26,7 @@ import { healthRoutes } from './routes/health';
 import { meRoutes } from './routes/me';
 import { menuRoutes } from './routes/menu';
 import { kitchenRoutes } from './routes/kitchen';
+import { shiftRoutes } from './routes/shifts';
 import { orderRoutes } from './routes/orders';
 
 export const API_PREFIX = '/api/v1';
@@ -117,6 +118,7 @@ export async function buildApp(config: Config) {
       await api.register(menuRoutes, { db });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
+      await api.register(shiftRoutes, { db, auth });
     },
     { prefix: API_PREFIX },
   );

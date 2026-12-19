@@ -75,7 +75,7 @@ All planned for later phases (back office); none is built.
 | `terminal-05-split-bill.png`        | `Split.dc.html`    | Split the bill                                                 | Terminal, Split bill (order)       | Built (slice 5)                                                                                    |
 | `terminal-06-payment.png`           | `Payment.dc.html`  | Take payment                                                   | Terminal, Pay (order / split)      | Built (slice 5)                                                                                    |
 | `terminal-07-manager-override.png`  | `Override.dc.html` | Manager PIN override for a restricted action                   | Terminal, void / refund dialogs    | Built (voids and refunds)                                                                          |
-| `terminal-08-close-shift.png`       | `Shift.dc.html`    | Close shift / cash up                                          | Terminal, planned                  | Planned: phase 1 slice 5                                                                           |
+| `terminal-08-close-shift.png`       | `Shift.dc.html`    | Close shift / cash up                                          | Terminal, Cash drawer > Close      | Built (shifts)                                                                                     |
 | `kitchen-display.png`               | `Kitchen.dc.html`  | Kitchen display: station filters, tickets with timers, bump    | KDS `/kds/`                        | Built (slice 4)                                                                                    |
 | `relay-console-overview.png`        | `Relay.dc.html`    | Relay console overview (on the venue PC)                       | Relay `:4100`, planned             | Planned: phase 2                                                                                   |
 | `hq-devices.png`                    | `Devices.dc.html`  | Devices: counts, filters, device table                         | HQ `/devices`                      | Built (slice 1), restyled; Relays and printers come with phase 2                                   |
@@ -196,7 +196,7 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 - Tip row: No tip / 15% / 18% / 20% / Custom as in the image, with each preset's amount under it; percentages are of
   the amount due (tax included). A custom tip opens a keypad dialog. Cash part payments are only allowed without a tip.
 - Later: Mobile and House credit tiles,
-  "Drawer 1" (shifts and cash drawers), offline card payments through the Relay (phase 2). Offline, payments are
+  offline card payments through the Relay (phase 2). Offline, payments are
   disabled with a notice.
 
 **Split bill** (`terminal-05-split-bill.png`, built in slice 5)
@@ -224,3 +224,20 @@ Tax per rate, Total, payments with change and approval code, "Paid in full"; Pri
 **Closed bills and refunds** (no image): Closed bills on the floor lists today's paid bills; a bill opens the
 refund screen (quantity per item, Select everything, cash or card, tips back on a full refund), which asks for a
 reason and, for staff, a manager PIN. The receipt lists refunds in red with the reason and approver.
+
+**Close shift** (`terminal-08-close-shift.png`, built with shifts)
+
+- Matches: "Close shift · Drawer 1", Count the drawer with the blind-count note, $100 to 1¢ rows with − / count / +
+  and the line total, Shift summary (Opened, Opening float, Cash sales, Cash refunds, Paid out (reason), Expected in
+  drawer, Counted), the amber Over / short card with the $5.00 tolerance message, Card and other tenders, Recount and
+  Close shift.
+- Differs: the summary lines, expected amount and over/short appear only after "Submit count" (the count is blind);
+  before that the card shows Opened, Opening float and the running Counted total. Within the tolerance the card is
+  green. Cash tips and paid in get their own lines. "Card and other tenders" shows Card (card machine, tips included)
+  and Tips; there is no Mobile line (no mobile payments yet), and tips are not sent to payroll. Outside the tolerance a
+  manager approves with their PIN (the override dialog).
+- Also built (no image): the Cash drawer screen (open with a float, cash in / out with a reason, cash out needs a
+  manager, X report) and the X / Z report, printed like a receipt: sales (net, tax per rate, gross, tips), payments by
+  type, refunds, voids with reasons and approvers, and the drawer (float to over / short).
+- Later: posting over/short and paid outs to the ledger, several drawers per location, an HQ shifts page
+  (the HQ "Reports" images are for later reports).

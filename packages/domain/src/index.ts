@@ -9,3 +9,4 @@ export * from './pricing';
 export * from './order-schemas';
 export * from './courses';
 export * from './payments';
+export * from './shifts';

@@ -83,6 +83,8 @@ beforeEach(async () => {
     payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
   });
   staff = pin.json().accessToken;
+  // Cash needs an open drawer.
+  await ok(api('POST', `/locations/${loc}/shifts`, owner, { openingFloatMinor: 10_000 }), 201);
 });
 
 /** Table 12: a burger on seat 1, a burger on seat 2 and a shared beer, sent to the kitchen. */

@@ -806,6 +806,84 @@ export const orderLines = pgTable(
 
 /** Tables protected by org_id row-level security (organisations itself is matched on id). */
 /**
+ * A cash drawer session: opened with a float, closed with a counted amount. Cash payments and cash
+ * refunds need an open shift and belong to it, so the expected cash in the drawer is known.
+ */
+export const shifts = pgTable(
+  'shifts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    drawerName: text('drawer_name').notNull().default('Drawer 1'),
+    status: text('status').notNull().default('open'),
+    openingFloatMinor: minor('opening_float_minor').notNull(),
+    openedByMembershipId: uuid('opened_by_membership_id').notNull(),
+    openedByName: text('opened_by_name').notNull(),
+    openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
+    /** At close: what the drawer should hold, what was counted (and how), and the difference. */
+    expectedMinor: minor('expected_minor'),
+    countedMinor: minor('counted_minor'),
+    differenceMinor: minor('difference_minor'),
+    countDetail: jsonb('count_detail').$type<Record<string, number>>(),
+    closedByName: text('closed_by_name'),
+    closeApprovedByName: text('close_approved_by_name'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('shifts_id_org_unique').on(t.id, t.orgId),
+    businessFk('shifts_business_fk', t),
+    foreignKey({
+      name: 'shifts_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'shifts_opened_by_fk',
+      columns: [t.openedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('shifts_status_check', sql`${t.status} in ('open', 'closed')`),
+    check('shifts_float_non_negative', sql`${t.openingFloatMinor} >= 0`),
+    check(
+      'shifts_closed_complete',
+      sql`${t.status} = 'open' or (${t.closedAt} is not null and ${t.countedMinor} is not null and ${t.expectedMinor} is not null)`,
+    ),
+    // One open drawer per location.
+    uniqueIndex('shifts_open_location_unique')
+      .on(t.locationId)
+      .where(sql`${t.status} = 'open'`),
+  ],
+);
+
+/** Cash put into or taken out of a drawer during a shift (paid in / paid out), with a reason. */
+export const cashMovements = pgTable(
+  'cash_movements',
+  {
+    id: id(),
+    orgId: orgId(),
+    shiftId: uuid('shift_id').notNull(),
+    kind: text('kind').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    reason: text('reason').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    approvedByName: text('approved_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'cash_movements_shift_fk',
+      columns: [t.shiftId, t.orgId],
+      foreignColumns: [shifts.id, shifts.orgId],
+    }),
+    check('cash_movements_kind_check', sql`${t.kind} in ('in', 'out')`),
+    check('cash_movements_amount_positive', sql`${t.amountMinor} > 0`),
+    index('cash_movements_shift_idx').on(t.shiftId),
+  ],
+);
+
+/**
  * Money taken for an order. Cash keeps what was handed over and the change; card payments are taken
  * on a separate card machine and recorded here with at most its approval code (never card numbers).
  * Rows are never changed or deleted (refunds will be their own records).
@@ -818,6 +896,8 @@ export const payments = pgTable(
     businessId: uuid('business_id').notNull(),
     locationId: uuid('location_id').notNull(),
     orderId: uuid('order_id').notNull(),
+    /** The drawer shift open when it was taken (required for cash). */
+    shiftId: uuid('shift_id'),
     /** A refund is a new reversing record, never an edit of the payment it gives back. */
     kind: text('kind').notNull().default('payment'),
     method: text('method').notNull(),
@@ -847,6 +927,12 @@ export const payments = pgTable(
       columns: [t.locationId, t.orgId],
       foreignColumns: [locations.id, locations.orgId],
     }),
+    foreignKey({
+      name: 'payments_shift_fk',
+      columns: [t.shiftId, t.orgId],
+      foreignColumns: [shifts.id, shifts.orgId],
+    }),
+    check('payments_cash_needs_shift', sql`${t.method} <> 'cash' or ${t.shiftId} is not null`),
     foreignKey({
       name: 'payments_order_fk',
       columns: [t.orderId, t.orgId],
@@ -921,6 +1007,8 @@ export const TENANT_TABLES = [
   'orders',
   'kitchen_tickets',
   'order_lines',
+  'shifts',
+  'cash_movements',
   'payments',
   'refund_lines',
   'journal_entries',

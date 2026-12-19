@@ -35,6 +35,15 @@ async function seatedOrder(request: APIRequestContext) {
   const items: MenuItem[] = menu.categories.flatMap((c: { items: MenuItem[] }) => c.items);
   const find = (name: string) => items.find((i) => i.name === name)!;
 
+  // Cash needs an open drawer: open one if the location has none.
+  const open = await (
+    await request.get(`${API}/locations/${me.locationId}/shift`, { headers: owner })
+  ).json();
+  if (!open.shift)
+    await request.post(`${API}/locations/${me.locationId}/shifts`, {
+      headers: owner,
+      data: { openingFloatMinor: 15_000 },
+    });
   const name = `Pay ${Date.now().toString(36)}`;
   const table = await (
     await request.post(`${API}/locations/${me.locationId}/tables`, {

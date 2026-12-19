@@ -8,6 +8,8 @@ export interface Staff {
   displayName: string;
   canVoid: boolean;
   canRefund: boolean;
+  /** Cash out and closing outside the tolerance without a manager's PIN. */
+  canManageShifts: boolean;
   locationId: string;
 }
 

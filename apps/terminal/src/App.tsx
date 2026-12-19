@@ -7,6 +7,7 @@ import { localDb } from './local-db';
 import { OrderScreen } from './order-screen';
 import { PaymentScreen, ReceiptScreen, SplitScreen, type BillTarget } from './payment';
 import { ClosedBillsScreen, RefundScreen } from './refunds';
+import { CloseShiftScreen, DrawerScreen, ShiftReportScreen } from './shift';
 import { ShellContext, TopBar, type Staff } from './shell';
 import { useOnline } from './use-online';
 
@@ -78,6 +79,7 @@ function SignIn({
         displayName: token.displayName,
         canVoid: claims.perms.includes('orders:void'),
         canRefund: claims.perms.includes('payments:refund'),
+        canManageShifts: claims.perms.includes('shifts:manage'),
         locationId: claims.lid ?? '',
       });
     } catch (e) {
@@ -154,6 +156,9 @@ type View =
   | { name: 'pay'; orderId: string; target?: BillTarget; from: 'order' | 'split' }
   | { name: 'receipt'; orderId: string; from?: 'closed' }
   | { name: 'closed' }
+  | { name: 'drawer' }
+  | { name: 'close-shift'; shiftId: string }
+  | { name: 'shift-report'; shiftId: string }
   | { name: 'refund'; orderId: string };
 
 export function App() {
@@ -265,6 +270,7 @@ export function App() {
             me={me}
             onOpen={(orderId) => setView({ name: 'order', orderId })}
             onClosedBills={() => setView({ name: 'closed' })}
+            onDrawer={() => setView({ name: 'drawer' })}
           />
         ) : view.name === 'order' ? (
           <OrderScreen
@@ -301,6 +307,21 @@ export function App() {
             onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
             onDone={() => setView({ name: 'floor' })}
           />
+        ) : view.name === 'drawer' ? (
+          <DrawerScreen
+            locationId={device.locationId}
+            onBack={() => setView({ name: 'floor' })}
+            onClose={(shiftId) => setView({ name: 'close-shift', shiftId })}
+            onReport={(shiftId) => setView({ name: 'shift-report', shiftId })}
+          />
+        ) : view.name === 'close-shift' ? (
+          <CloseShiftScreen
+            shiftId={view.shiftId}
+            onBack={() => setView({ name: 'drawer' })}
+            onClosed={(shiftId) => setView({ name: 'shift-report', shiftId })}
+          />
+        ) : view.name === 'shift-report' ? (
+          <ShiftReportScreen shiftId={view.shiftId} onDone={() => setView({ name: 'drawer' })} />
         ) : view.name === 'closed' ? (
           <ClosedBillsScreen
             locationId={device.locationId}

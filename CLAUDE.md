@@ -189,6 +189,23 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   lists the day's closed bills (terminal: Closed bills > Refund screen).
 - Not yet: mobile/house credit, offline payments.
 
+## Shifts and cash-up
+
+- `shifts` (one open drawer per location, partial unique index; closed shifts cannot change, a trigger refuses it):
+  float, then at close `expected_minor`, `counted_minor`, `difference_minor` (counted - expected), `count_detail`
+  (pieces per denomination), who closed and who approved. `cash_movements` (insert-only): paid in / paid out with a reason.
+- **Cash needs an open shift**: cash payments and cash refunds get `payments.shift_id` (409 `NO_OPEN_SHIFT` otherwise;
+  the check is `NOT VALID` so older rows pass). Card payments join the open shift when there is one.
+  Expected = float + cash amounts + cash tips - cash refunds + paid in - paid out.
+- API (`routes/shifts.ts`): `GET /locations/:id/shift`, `POST /locations/:id/shifts` (float), `POST /shifts/:id/cash`
+  (out needs `shifts:manage` or approval), `POST /shifts/:id/count` (blind count: returns expected and difference),
+  `POST /shifts/:id/close` (outside `CASH_TOLERANCE_MINOR` = $5.00 needs `shifts:manage` or approval),
+  `GET /shifts/:id/report` (X while open, Z when closed: sales, tax per rate, tips, payments by type, refunds, voids, cash).
+- Terminal: Cash drawer (floor) > open with a float, cash in / out, X report, Close shift (design terminal-08: blind count
+  by `DENOMINATIONS`, then expected vs counted and over/short), Z report (print).
+- Not yet: over/short and paid outs are not posted to the ledger (they need cash over/short and expense accounts in the
+  chart); several drawers per location; HQ shift history.
+
 ## Kitchen display (slice 4)
 
 - `apps/kds` is a paired device of kind `kds` (no staff sign-in); dev builds default to the seeded `dev-kds-token`.
@@ -225,5 +242,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Shifts and cash-up, posting purchases/stock to the ledger,
+Posting cash over/short, paid outs, purchases and stock to the ledger,
 actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.

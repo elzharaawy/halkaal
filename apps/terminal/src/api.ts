@@ -10,6 +10,10 @@ import type {
   StaffToken,
   TakePayment,
   Approval,
+  CountResult,
+  DrawerCount,
+  Shift,
+  ShiftReport,
 } from '@tably/domain';
 
 /**
@@ -155,6 +159,25 @@ export const api = {
       method: 'POST',
       body,
     }),
+  currentShift: (locationId: string) =>
+    request<{ shift: Shift | null }>(`/locations/${locationId}/shift`),
+  openShift: (locationId: string, openingFloatMinor: number) =>
+    request<Shift>(`/locations/${locationId}/shifts`, {
+      method: 'POST',
+      body: { openingFloatMinor },
+    }),
+  cashMovement: (
+    shiftId: string,
+    body: { kind: 'in' | 'out'; amountMinor: number; reason: string; approval?: Approval },
+  ) => request<Shift>(`/shifts/${shiftId}/cash`, { method: 'POST', body }),
+  countShift: (shiftId: string, count: DrawerCount) =>
+    request<CountResult>(`/shifts/${shiftId}/count`, { method: 'POST', body: { count } }),
+  closeShift: (shiftId: string, count: DrawerCount, approval?: Approval) =>
+    request<{ shift: Shift; report: ShiftReport }>(`/shifts/${shiftId}/close`, {
+      method: 'POST',
+      body: { count, approval },
+    }),
+  shiftReport: (shiftId: string) => request<ShiftReport>(`/shifts/${shiftId}/report`),
   closedOrders: (locationId: string) =>
     request<{ day: string; orders: Order[] }>(`/locations/${locationId}/orders`),
 };
