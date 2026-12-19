@@ -89,3 +89,7 @@ Postgres 18 and Redis service containers, plus the Playwright smoke test.
   volume. Run `pnpm db:reset`.
 - **API tests: "need Postgres"**: run `pnpm db:up` first.
 - **`ERR_PNPM_IGNORED_BUILDS`**: approve the package with `pnpm approve-builds`.
+- **`pnpm test:e2e` times out waiting for the servers, or the Vite `/api` proxy fails with `EACCES ::1`**: some
+  machines (a VPN or firewall adapter) refuse connections to the IPv6 loopback, and Node resolves `localhost` to `::1`
+  first. Force IPv4: `NODE_OPTIONS=--dns-result-order=ipv4first pnpm test:e2e` (and the same for `pnpm dev`). In
+  PowerShell: `$env:NODE_OPTIONS='--dns-result-order=ipv4first'; pnpm test:e2e`.
