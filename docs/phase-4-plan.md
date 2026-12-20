@@ -1,7 +1,7 @@
 # Phase 4 plan: inventory and purchasing
 
-Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Nothing in
-this document is built; slice 0 (designs, `docs/design/04 inventory/`) is done and waits for review.
+Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Slice 0
+(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 to 3 are built (see §10).
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -157,7 +157,7 @@ Details that matter:
   goods against a purchase order, log waste) and **`inventory:count`** (run stock counts), both given to managers by
   default (decision from the review). For everything else this plan proposes **`inventory:view`** (see stock, costs and
   reports) and **`inventory:manage`** (catalogue, suppliers, purchase orders, bills, recipes, approving a count):
-  one namespace instead of six permissions; **to be confirmed at slice 1**. Location-scoped managers can receive and
+  one namespace instead of six permissions (**confirmed** in the review of the designs). Location-scoped managers can receive and
   count at their location; the catalogue, suppliers and recipes are **business-wide**, like the menu.
 
 ## 7. Invariants (tested, and checked in production)
@@ -220,7 +220,7 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
 
 ## 10. Slices (each its own commit, all checks green)
 
-0. **Designs and decisions** (done, awaiting review): this document approved with the answers in §12; HQ boards
+0. **Designs and decisions** (done, approved): this document approved with the answers in §12; HQ boards
    for the screens in §9 in `docs/design/04 inventory/`, recorded in `docs/design-map.md`.
 1. **Catalogue**: `stock_items`, `stock_item_units`, `suppliers`, `supplier_items` (schema, migration with RLS,
    `TENANT_TABLES`, API with Zod schemas in `@tably/domain`, permissions, seed), HQ pages for items and suppliers,

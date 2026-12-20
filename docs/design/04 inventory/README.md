@@ -6,6 +6,7 @@ Boards for the screens in `docs/phase-4-plan.md`, drawn in the same style as the
 
 - `screens/` one PNG per board at 2x
 - `source/` the static HTML of each board (open in a browser). Generated, not hand-edited; the colours are the tokens of `../03 launch screens/tokens.json`.
+- `tools/` the generator: `lib.mjs` (shell, tokens, components), `boards.mjs` (the boards), `render.mjs` (writes `source/` and `screens/`). Change a board in `boards.mjs`, then run `node "docs/design/04 inventory/tools/render.mjs"` (needs `pnpm --filter @tably/hq exec playwright install chromium` once).
 
 ## Boards
 
