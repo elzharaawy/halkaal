@@ -35,7 +35,7 @@ export default defineConfig({
     port: 5176,
     strictPort: true,
     // Phase 1: the KDS talks to the cloud API directly; phase 2 goes through the Relay.
-    proxy: { '/api': process.env.VITE_API_PROXY ?? 'http://localhost:4000' },
+    proxy: { '/api': process.env.VITE_API_PROXY ?? 'http://127.0.0.1:4000' },
   },
   test: {
     environment: 'happy-dom',

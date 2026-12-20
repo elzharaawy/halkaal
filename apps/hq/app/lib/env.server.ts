@@ -1,5 +1,5 @@
 /** Server-side configuration for HQ. Browsers never see these values. */
-export const apiUrl = (process.env.API_URL ?? 'http://localhost:4000').replace(/\/$/, '');
+export const apiUrl = (process.env.API_URL ?? 'http://127.0.0.1:4000').replace(/\/$/, '');
 
 export function sessionSecret(): string {
   const secret = process.env.SESSION_SECRET;

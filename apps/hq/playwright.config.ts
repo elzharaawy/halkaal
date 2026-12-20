@@ -36,7 +36,7 @@ export default defineConfig({
       url: `http://localhost:${HQ_PORT}/login`,
       env: {
         PORT: String(HQ_PORT),
-        API_URL: `http://localhost:${API_PORT}`,
+        API_URL: `http://127.0.0.1:${API_PORT}`,
         SESSION_SECRET: 'e2e-session-secret-e2e-session-secret-1234',
       },
       reuseExistingServer: !process.env.CI,
@@ -46,7 +46,7 @@ export default defineConfig({
       // The staff terminal (Vite dev server; it proxies /api to the API above).
       command: `pnpm --filter @tably/terminal exec vite --port ${TERMINAL_PORT}`,
       url: `http://localhost:${TERMINAL_PORT}/terminal/`,
-      env: { VITE_API_PROXY: `http://localhost:${API_PORT}` },
+      env: { VITE_API_PROXY: `http://127.0.0.1:${API_PORT}` },
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
     },
@@ -54,7 +54,7 @@ export default defineConfig({
       // The kitchen display (Vite dev server; signs in as the seeded dev-kds-token device).
       command: `pnpm --filter @tably/kds exec vite --port ${KDS_PORT}`,
       url: `http://localhost:${KDS_PORT}/kds/`,
-      env: { VITE_API_PROXY: `http://localhost:${API_PORT}` },
+      env: { VITE_API_PROXY: `http://127.0.0.1:${API_PORT}` },
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
     },

@@ -10,7 +10,7 @@ export default defineConfig({
   server: {
     port: 5177,
     strictPort: true,
-    proxy: { '/relay': process.env.VITE_RELAY_PROXY ?? 'http://localhost:4100' },
+    proxy: { '/relay': process.env.VITE_RELAY_PROXY ?? 'http://127.0.0.1:4100' },
   },
   test: {
     environment: 'happy-dom',

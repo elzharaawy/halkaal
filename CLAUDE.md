@@ -352,8 +352,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   restart on failure), data in `C:\ProgramData\Tably\Relay` (ACL: service, SYSTEM, admins). The wrapper exits 1
   when node dies so Windows' recovery restarts it. C# 5 only (no `$""`, `?.`, `=>` members).
 - **IPv6 loopback refused** on some machines (the maintainer's Windows box: connections to `::1` fail with `EACCES`,
-  likely a VPN/firewall adapter). Node resolves `localhost` to `::1` first, so Playwright's server checks and Vite's
-  `/api` proxy fail. Run e2e and dev with `NODE_OPTIONS=--dns-result-order=ipv4first` (README > Troubleshooting).
+  likely a VPN/firewall adapter; it comes and goes). Node resolves `localhost` to `::1` first. So server-to-server dev
+  addresses use `127.0.0.1` (Vite `/api` and `/relay` proxy targets, HQ `API_URL`, Relay `RELAY_API_URL`, Playwright's
+  proxy env); keep new ones that way. The dev servers still listen on `localhost`, so when `::1` is refused run e2e and
+  dev with `NODE_OPTIONS=--dns-result-order=ipv4first` (README > Troubleshooting).
 - `fast-check` v5 has no default export: `import * as fc from 'fast-check'`.
 - Drizzle wraps Postgres errors as `Failed query: ...`; the real message is in `error.cause`.
 - A transaction is one connection: **never `Promise.all` queries on `tx`**. Outside production `createDb` guards every

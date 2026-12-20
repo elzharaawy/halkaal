@@ -110,7 +110,9 @@ Postgres 18 and Redis service containers, plus the Playwright smoke test.
 - **`ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL` from `[WebServer]` after "15 passed"**: harmless; it is pnpm reporting that
   Playwright stopped the terminal's Vite server at the end of the run.
 - **`ERR_PNPM_IGNORED_BUILDS`**: approve the package with `pnpm approve-builds`.
-- **`pnpm test:e2e` times out waiting for the servers, or the Vite `/api` proxy fails with `EACCES ::1`**: some
+- **`pnpm test:e2e` times out waiting for the servers, or a dev server cannot be reached (`EACCES ::1`)**: some
   machines (a VPN or firewall adapter) refuse connections to the IPv6 loopback, and Node resolves `localhost` to `::1`
-  first. Force IPv4: `NODE_OPTIONS=--dns-result-order=ipv4first pnpm test:e2e` (and the same for `pnpm dev`). In
-  PowerShell: `$env:NODE_OPTIONS='--dns-result-order=ipv4first'; pnpm test:e2e`.
+  first. The dev proxies and server-side API addresses already use `127.0.0.1` (Vite `/api` and `/relay` proxies, HQ
+  `API_URL`, the Relay's `RELAY_API_URL`; check your own `.env` uses `127.0.0.1` too), but the Vite and HQ dev servers
+  still listen on `localhost`. Force IPv4: `NODE_OPTIONS=--dns-result-order=ipv4first pnpm test:e2e` (and the same for
+  `pnpm dev`). In PowerShell: `$env:NODE_OPTIONS='--dns-result-order=ipv4first'; pnpm test:e2e`.
