@@ -80,7 +80,7 @@ It keeps working when the cloud API is unreachable (health shows `degraded`) and
 
 That is plain HTTP, for development. In production (`NODE_ENV=production`) the Relay serves HTTPS on the venue
 network with a certificate the cloud issues for its own hostname, and the console moves to
-`http://127.0.0.1:4101/console/` on the venue PC. The API needs a CA for that (`pnpm --filter @tably/api relay:ca`
+`http://127.0.0.1:4101/console/` on the venue PC. The API needs a CA for that (`pnpm --filter @tably/api relay:ca <relay domain>`
 prints `RELAY_CA_CERT` and `RELAY_CA_KEY`); see `docs/relay-plan.md` §12. Venue PC setup: `docs/venue-pc-setup.md`.
 
 On a venue PC the Relay runs as a Windows service (starts on boot, restarts after a failure):

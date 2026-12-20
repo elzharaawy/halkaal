@@ -108,7 +108,29 @@ function keyId(spkiDer: Buffer): Buffer {
   return createHash('sha1').update(point).digest();
 }
 
-function certificate(opts: {
+const NAME_CONSTRAINTS = '2.5.29.30';
+
+/**
+ * nameConstraints: permit only `domain` and its subdomains (dNSName), and exclude every IPv4 and IPv6 address, so a
+ * certificate this CA signs for any other name or for an IP is refused by clients (RFC 5280 4.2.1.10).
+ */
+function nameConstraints(domain: string): Buffer {
+  const subtree = (name: Buffer) => seq(name);
+  return seq(
+    der(0xa0, subtree(der(0x82, Buffer.from(domain, 'ascii')))),
+    der(
+      0xa1,
+      subtree(der(0x87, Buffer.alloc(8))), // 0.0.0.0/0
+      subtree(der(0x87, Buffer.alloc(32))), // ::/0
+    ),
+  );
+}
+
+/**
+ * Low level: builds and signs a certificate as given, with no checks on the names. Everything real goes through
+ * `createRelayCa` and `caIssuer`; tests use this to sign what the issuer never would.
+ */
+export function signCertificate(opts: {
   subject: string;
   issuer: string;
   publicKey: KeyObject;
@@ -118,6 +140,8 @@ function certificate(opts: {
   ca: boolean;
   dnsName?: string;
   authorityKeyId?: Buffer;
+  /** CA only: limit it to this DNS domain (name constraints). */
+  permittedDomain?: string;
 }): string {
   const spki = opts.publicKey.export({ format: 'der', type: 'spki' });
   const serial = randomBytes(16);
@@ -132,6 +156,8 @@ function certificate(opts: {
     ),
     extension('2.5.29.14', false, octets(keyId(spki))),
   ];
+  if (opts.ca && opts.permittedDomain)
+    exts.push(extension(NAME_CONSTRAINTS, true, nameConstraints(opts.permittedDomain)));
   if (opts.authorityKeyId)
     exts.push(extension('2.5.29.35', false, seq(der(0x80, opts.authorityKeyId))));
   if (!opts.ca) {
@@ -158,12 +184,24 @@ function assertP256(key: KeyObject, what: string): void {
     throw new Error(`${what} must be an ECDSA P-256 key`);
 }
 
-/** A new Tably CA for Relay certificates (dev, tests, or to make the production one offline). */
-export function createRelayCa(name = 'Tably Relay CA', years = 10): { cert: string; key: string } {
+const DOMAIN =
+  /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * A new Tably CA for Relay certificates (dev, tests, or to make the production one offline), limited by name
+ * constraints to `domain` (RELAY_DOMAIN): even with its key, it cannot make a certificate that clients accept for
+ * any other site, or for an IP address.
+ */
+export function createRelayCa(opts: { domain: string; name?: string; years?: number }): {
+  cert: string;
+  key: string;
+} {
+  const { domain, name = 'Tably Relay CA', years = 10 } = opts;
+  if (!DOMAIN.test(domain)) throw new Error(`Not a DNS domain: ${domain}`);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const notBefore = new Date(Date.now() - 60_000);
   const notAfter = new Date(notBefore.getTime() + years * 365 * 86_400_000);
-  const cert = certificate({
+  const cert = signCertificate({
     subject: name,
     issuer: name,
     publicKey,
@@ -171,6 +209,7 @@ export function createRelayCa(name = 'Tably Relay CA', years = 10): { cert: stri
     notBefore,
     notAfter,
     ca: true,
+    permittedDomain: domain,
   });
   return { cert, key: privateKey.export({ format: 'pem', type: 'pkcs8' }) as string };
 }
@@ -186,6 +225,14 @@ export function caIssuer(opts: {
   assertP256(caKey, 'RELAY_CA_KEY');
   if (!ca.ca) throw new Error('RELAY_CA_CERT is not a CA certificate');
   if (!ca.checkPrivateKey(caKey)) throw new Error('RELAY_CA_KEY does not match RELAY_CA_CERT');
+  // Tablets trust this CA for everything it signs, so it must be limited to the Relay domain (plan §12).
+  const permitted = permittedDomains(ca.raw);
+  if (permitted?.length !== 1 || permitted[0] !== opts.domain)
+    throw new Error(
+      `RELAY_CA_CERT must be limited to RELAY_DOMAIN (${opts.domain}) by a name constraint, and to nothing else ` +
+        `(it permits ${permitted ? permitted.join(', ') || 'no names' : 'every name'}). ` +
+        'Make one with `pnpm --filter @tably/api relay:ca <domain>`.',
+    );
   const issuerName = ca.subject.replace(/^CN=/, '');
   const authorityKeyId = keyId(ca.publicKey.export({ format: 'der', type: 'spki' }));
   return {
@@ -195,7 +242,7 @@ export function caIssuer(opts: {
       const name = `*.${relayLabel(deviceId)}.${opts.domain}`;
       const notBefore = new Date(Date.now() - 60_000);
       const notAfter = new Date(notBefore.getTime() + RELAY_CERT_DAYS * 86_400_000);
-      const certificatePem = certificate({
+      const certificatePem = signCertificate({
         subject: name,
         issuer: issuerName,
         publicKey,
@@ -209,4 +256,58 @@ export function caIssuer(opts: {
       return { name, certificate: certificatePem, ca: opts.cert, notAfter: notAfter.toISOString() };
     },
   };
+}
+
+// --- reading a certificate's name constraints (Node does not expose them) ----
+
+interface Tlv {
+  tag: number;
+  start: number;
+  end: number;
+}
+
+function tlv(buf: Buffer, at: number): Tlv {
+  const tag = buf[at]!;
+  let len = buf[at + 1]!;
+  let start = at + 2;
+  if (len & 0x80) {
+    const n = len & 0x7f;
+    len = 0;
+    for (let i = 0; i < n; i++) len = (len << 8) | buf[start + i]!;
+    start += n;
+  }
+  if (start + len > buf.length) throw new Error('Truncated DER');
+  return { tag, start, end: start + len };
+}
+
+function children(buf: Buffer, parent: Tlv): Tlv[] {
+  const out: Tlv[] = [];
+  for (let at = parent.start; at < parent.end;) {
+    const t = tlv(buf, at);
+    out.push(t);
+    at = t.end;
+  }
+  return out;
+}
+
+/** The DNS names a CA certificate's name constraints permit, or null when it has none (it may sign anything). */
+export function permittedDomains(certDer: Buffer): string[] | null {
+  const cert = tlv(certDer, 0);
+  const tbs = children(certDer, cert)[0]!;
+  const extensions = children(certDer, tbs).find((t) => t.tag === 0xa3);
+  if (!extensions) return null;
+  const target = oid(NAME_CONSTRAINTS);
+  for (const ext of children(certDer, children(certDer, extensions)[0]!)) {
+    const [id, ...rest] = children(certDer, ext);
+    if (!id || !certDer.subarray(id.start, id.end).equals(target.subarray(2))) continue;
+    const value = rest[rest.length - 1]!;
+    const constraints = tlv(certDer, value.start);
+    const permitted = children(certDer, constraints).find((t) => t.tag === 0xa0);
+    if (!permitted) return [];
+    return children(certDer, permitted).flatMap((subtree) => {
+      const base = children(certDer, subtree)[0];
+      return base?.tag === 0x82 ? [certDer.subarray(base.start, base.end).toString('ascii')] : [];
+    });
+  }
+  return null;
 }

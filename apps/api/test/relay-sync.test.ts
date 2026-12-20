@@ -43,7 +43,7 @@ let ctx: Awaited<ReturnType<typeof createTestApp>>;
 let owner: string;
 const owners = createDb(process.env.DATABASE_OWNER_URL!);
 // The Tably CA this cloud signs Relay certificates with (HTTPS on the venue network, plan §12).
-const CA = createRelayCa('Tably Relay Test CA');
+const CA = createRelayCa({ domain: 'venue.tably.test', name: 'Tably Relay Test CA' });
 beforeAll(async () => {
   ctx = await createTestApp({ RELAY_CA_CERT: CA.cert, RELAY_CA_KEY: CA.key });
 });

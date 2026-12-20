@@ -321,13 +321,14 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   revoked. `NODE_ENV=production` turns HTTPS on and refuses `RELAY_HTTPS=off`; with HTTPS on, the console is also
   served over plain HTTP on `127.0.0.1:RELAY_CONSOLE_PORT` (4101) for the venue PC itself. The console warns while
   a certificate is missing, and the tablet QR codes carry the hostname. The cloud signs with a Tably CA
-  (`RELAY_CA_CERT` / `RELAY_CA_KEY`, ECDSA P-256; `pnpm --filter @tably/api relay:ca` makes one; no CA: 503
+  (`RELAY_CA_CERT` / `RELAY_CA_KEY`, ECDSA P-256; `pnpm --filter @tably/api relay:ca <domain>` makes one, limited
+  to that domain by a name constraint; no CA: 503
   `CERTIFICATES_UNAVAILABLE`). Certificates are built with `node:crypto` (`apps/api/src/relay/certificates.ts`; a
   test checks them with Node's X509 parser and a real TLS handshake).
   **Still to do before a pilot**:
   1. **Trust**: tablets trust the Tably CA only if it is installed on them (an MDM profile, or by hand; steps in
-     `docs/tablet-certificates.md`). Before any tablet trusts it, the production CA needs a name constraint (only
-     the Relay domain), so a leaked key could not sign for other sites. For unmanaged tablets, the plan in that
+     `docs/tablet-certificates.md`). The CA is limited by a name constraint to the Relay domain (no IPs), and the API
+     refuses a CA that isn't, so a leaked key cannot sign for other sites. For unmanaged tablets, the plan in that
      document: a public CA through ACME DNS-01 done by the cloud, behind `RelayCertificateIssuer`, with the Relay
      sending a CSR instead of a bare public key, a dedicated domain, wildcard DNS, and rate limits in mind.
   2. **DNS**: `<a-b-c-d>.r<id>.<domain>` must resolve to `a.b.c.d`. That needs a wildcard DNS service for the

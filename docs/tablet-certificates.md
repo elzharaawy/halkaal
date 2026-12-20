@@ -74,15 +74,17 @@ Open the Relay's address from the console footer on the tablet.
 
 ### Before the first pilot
 
-1. **Limit what the Tably CA can sign.** Today the Tably CA has no name constraints, so a stolen CA key could
-   sign a certificate for any website, and managed tablets would trust it.
-   - Issue the production CA with a **name constraint** that permits only the Relay domain
-     (`permittedSubtrees: dNSName <RELAY_DOMAIN>`). Chrome and Apple platforms enforce such constraints.
-   - That is a small change in `createRelayCa` (`apps/api/src/relay/certificates.ts`), and it must happen before any
-     tablet trusts the CA. Changing it afterwards means reinstalling the CA everywhere.
+1. **The Tably CA can only sign Relay names** (done). It carries a critical **name constraint**: it permits only
+   the Relay domain (`RELAY_DOMAIN` and its subdomains) and excludes every IP address. Even with a stolen CA key,
+   a certificate for any other site is refused by the tablets, as the TLS clients enforce the constraint (a test
+   signs `shop.example.com` with the CA key and checks the handshake fails).
+   - The API refuses to start with a CA that isn't limited to exactly its `RELAY_DOMAIN`.
+   - The domain is fixed when the CA is made, so choose the production Relay domain first. Changing it later
+     means a new CA, reinstalled on every tablet.
 2. **Keep the CA key out of reach.**
    - `RELAY_CA_KEY` belongs only in the API's secret store.
-   - Make the production CA offline with `pnpm --filter @tably/api relay:ca`, then delete the local copy.
+   - Make the production CA offline with `pnpm --filter @tably/api relay:ca <relay domain>`, then delete the local
+     copy.
 3. **If the CA key ever leaks:**
    1. Make a new CA.
    2. Push the new certificate to the tablets and remove the old one.
