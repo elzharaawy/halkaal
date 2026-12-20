@@ -170,7 +170,9 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
                     <StatusPill>Waiting for an earlier change</StatusPill>
                   ) : (
                     <div className="leading-tight">
-                      <StatusPill tone="warning">{e.reasonCode}</StatusPill>
+                      <StatusPill tone="warning">
+                        {e.reasonCode === 'AFTER_REVOCATION' ? 'After replacement' : e.reasonCode}
+                      </StatusPill>
                       <div className="mt-0.5 text-body-sm text-muted-foreground">{e.reason}</div>
                     </div>
                   )}

@@ -78,10 +78,35 @@ export const claimRelaySchema = z.object({
   replace: z.boolean().default(false),
 });
 
+/**
+ * What replacing a location's Relay leaves on the old box (plan §8.5): the changes it said were still queued at
+ * its last sync, and the cash drawer it has open, as far as the cloud knows. Its queued changes from before the
+ * replacement still count when it next reaches the cloud.
+ */
+export const relayLeftBehindSchema = z.object({
+  deviceId: uuidSchema,
+  name: z.string(),
+  lastSeenAt: z.string().nullable(),
+  lastSyncAt: z.string().nullable(),
+  queuedEvents: z.number().int(),
+  queuedSince: z.string().nullable(),
+  openShift: z
+    .object({
+      id: uuidSchema,
+      openedAt: z.string(),
+      openedByName: z.string(),
+      openingFloatMinor: z.number().int(),
+    })
+    .nullable(),
+});
+export type RelayLeftBehind = z.infer<typeof relayLeftBehindSchema>;
+
 export const claimedRelaySchema = z.object({
   device: z.object({ id: uuidSchema, name: z.string(), locationId: uuidSchema }),
   version: z.string(),
   network: relayNetworkSchema,
+  /** The Relay this one replaced, and what it left behind. */
+  replaced: relayLeftBehindSchema.nullable(),
 });
 export type ClaimedRelay = z.infer<typeof claimedRelaySchema>;
 
@@ -319,6 +344,8 @@ export type RelayEventAck = z.infer<typeof relayEventAckSchema>;
 
 /** Why an event is held behind an earlier event of the same order or shift. */
 export const HELD_BEHIND = 'HELD_BEHIND';
+/** Why an event of a replaced or revoked Relay is held: it was made after the revocation (plan §8.5). */
+export const AFTER_REVOCATION = 'AFTER_REVOCATION';
 
 export const quarantinedEventSchema = z.object({
   id: uuidSchema,

@@ -101,7 +101,9 @@ export async function buildRelay(
           app.log.info({ version: hq.version }, 'HQ data updated');
       } catch (err) {
         if (err instanceof CloudError && err.code === 'RELAY_UNAUTHORIZED') {
-          app.log.warn('this Relay was revoked in HQ: showing a new pairing code');
+          // Its queued changes still go up first (the cloud takes those made before the revocation).
+          const { sent } = await sync.drainAndForget();
+          app.log.warn({ sent }, 'this Relay was revoked in HQ: showing a new pairing code');
           sync.probe = null;
           sync.upload = null;
           await clearPairing(db);

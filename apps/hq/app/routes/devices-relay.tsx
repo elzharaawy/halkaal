@@ -4,6 +4,7 @@ import {
   type ClaimedRelay,
   type Device,
   type Location,
+  type RelayLeftBehind,
 } from '@tably/domain';
 import {
   Button,
@@ -20,6 +21,7 @@ import { useRef, useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import { Field, FormError, TextField, fail, type ActionResult } from '../components/bits';
 import { api, apiOrThrow } from '../lib/api.server';
+import { formatMoney } from '../lib/money';
 import { readLocationId } from '../lib/session.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/devices-relay';
@@ -37,14 +39,16 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const currentLocationId = locs.locations.some((l) => l.id === saved)
     ? saved
     : (locs.locations[0]?.id ?? null);
-  return {
-    locations: locs.locations,
-    currentLocationId,
-    // Locations that already have a Relay (pairing another one replaces it).
-    withRelay: devices.devices
-      .filter((d) => d.kind === 'relay' && !d.revokedAt)
-      .map((d) => d.locationId),
-  };
+  // Locations that already have a Relay (pairing another one replaces it), and what that would leave behind.
+  const withRelay = devices.devices
+    .filter((d) => d.kind === 'relay' && !d.revokedAt)
+    .map((d) => d.locationId);
+  const current: Record<string, RelayLeftBehind> = {};
+  for (const id of withRelay) {
+    const res = await api<{ relay: RelayLeftBehind | null }>(context, `/locations/${id}/relay`);
+    if (res.ok && res.data.relay) current[id] = res.data.relay;
+  }
+  return { locations: locs.locations, currentLocationId, withRelay, current };
 }
 
 export type PairRelayResult =
@@ -183,8 +187,63 @@ function CheckRow({ ok, label, value }: { ok: boolean | 'warn'; label: string; v
   );
 }
 
+const at = (iso: string) =>
+  new Date(iso).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+
+/**
+ * What a forced replacement leaves on the old Relay (plan §8.5), as the cloud last heard from it. Its changes from
+ * before the replacement still count when it next goes online; later ones wait in Sync issues.
+ */
+function LeftBehind({ relay, replaced = false }: { relay: RelayLeftBehind; replaced?: boolean }) {
+  const queued = relay.queuedEvents;
+  const nothing = queued === 0 && !relay.openShift;
+  return (
+    <div
+      role="region"
+      aria-label={replaced ? 'Left on the old Relay' : 'Replacing leaves behind'}
+      className={cn(
+        'flex gap-1.5 rounded-lg p-2 text-body-lg',
+        nothing ? 'bg-muted' : 'bg-warning-soft',
+      )}
+    >
+      <AlertTriangle
+        className={cn('size-2.5 shrink-0', nothing ? 'text-muted-foreground' : 'text-warning')}
+        aria-hidden
+      />
+      <div className="grid gap-0.5">
+        <p className="font-semibold">
+          {replaced ? `Left on ${relay.name}` : `${relay.name} still holds`}
+        </p>
+        <ul className="grid gap-0.5">
+          <li>
+            {queued === 0
+              ? 'No unsent changes'
+              : `${queued} unsent ${queued === 1 ? 'change' : 'changes'}`}
+            {relay.lastSyncAt
+              ? ` at its last sync (${at(relay.lastSyncAt)})`
+              : ' (it never synced)'}
+          </li>
+          {relay.openShift ? (
+            <li>
+              An open cash drawer: opened {at(relay.openShift.openedAt)} by{' '}
+              {relay.openShift.openedByName}, float {formatMoney(relay.openShift.openingFloatMinor)}
+            </li>
+          ) : null}
+        </ul>
+        {nothing ? null : (
+          <p className="text-muted-foreground">
+            Turn the old Relay on and connected once: its changes from before the replacement are
+            still taken, and anything it does after waits in Sync issues. Count and close its drawer
+            before you replace it if you can.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function PairRelay({ loaderData }: Route.ComponentProps) {
-  const { locations, currentLocationId, withRelay } = loaderData;
+  const { locations, currentLocationId, withRelay, current } = loaderData;
   const [step, setStep] = useState(0);
   const [locationId, setLocationId] = useState(currentLocationId ?? '');
   const [code, setCode] = useState<string[]>(Array(RELAY_CODE_LENGTH).fill(''));
@@ -272,10 +331,13 @@ export default function PairRelay({ loaderData }: Route.ComponentProps) {
                 className="max-w-50"
               />
               {hasRelay ? (
-                <label className="flex items-center gap-1 text-body-lg">
-                  <input type="checkbox" name="replace" className="size-2 accent-primary" />
-                  {location?.name} already has a Relay: replace it (the old one stops working)
-                </label>
+                <div className="grid gap-1">
+                  <label className="flex items-center gap-1 text-body-lg">
+                    <input type="checkbox" name="replace" className="size-2 accent-primary" />
+                    {location?.name} already has a Relay: replace it (the old one stops working)
+                  </label>
+                  {current[locationId] ? <LeftBehind relay={current[locationId]} /> : null}
+                </div>
               ) : null}
               <div className="flex items-center gap-1.5 rounded-lg bg-info-soft p-2 text-body-lg">
                 <ShieldCheck className="size-2.5 shrink-0 text-info" aria-hidden />
@@ -303,6 +365,7 @@ export default function PairRelay({ loaderData }: Route.ComponentProps) {
                 The Relay picks up its certificate within a few seconds and shows the overview on
                 its console. Next, add the tablets and kitchen screens from the Relay screen.
               </p>
+              {claimed.replaced ? <LeftBehind relay={claimed.replaced} replaced /> : null}
               <div className="flex justify-end gap-1">
                 <Button asChild>
                   <Link to="/devices">Done</Link>

@@ -160,12 +160,35 @@ export class SyncWorker {
   }
 
   /**
+   * Revoked or replaced in HQ (plan §8.5): send everything still queued (the cloud takes what was made before the
+   * revocation and holds the rest for HQ), then empty the outbox so a new pairing starts its stream at seq 1.
+   * Throws when the cloud cannot be reached, so the credential is kept and the next tick tries again.
+   */
+  async drainAndForget(): Promise<{ sent: number }> {
+    const { outbox } = schema;
+    const before = await this.alone(() =>
+      this.opts.db.select({ n: count() }).from(outbox).where(eq(outbox.status, 'pending')),
+    );
+    if (this.upload) await this.flush(this.upload, Number.POSITIVE_INFINITY);
+    const [left] = await this.alone(() =>
+      this.opts.db.select({ n: count() }).from(outbox).where(eq(outbox.status, 'pending')),
+    );
+    if ((left?.n ?? 0) > 0) throw new Error('The cloud did not take every queued change yet');
+    await this.alone(() => this.opts.db.delete(outbox));
+    this.status.lastSyncedSeq = 0;
+    this.status.held = 0;
+    return { sent: before[0]?.n ?? 0 };
+  }
+
+  /**
    * Send what is pending, batch after batch. With nothing pending, one empty batch still goes up: it tells HQ
    * the queue is empty and when the Relay last synced.
    */
-  private async flush(upload: NonNullable<SyncWorker['upload']>): Promise<void> {
+  private async flush(
+    upload: NonNullable<SyncWorker['upload']>,
+    max = this.opts.maxBatchesPerTick ?? 50,
+  ): Promise<void> {
     const { outbox } = schema;
-    const max = this.opts.maxBatchesPerTick ?? 50;
     for (let i = 0; i < max; i++) {
       const batch = await this.alone(() => this.nextBatch());
       const ack = await upload(batch);

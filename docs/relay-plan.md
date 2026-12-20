@@ -259,9 +259,15 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   `COMMAND_PENDING`. The terminal sends a change once more after a network error, on a Relay only (the cloud keeps
   no ids). Rows are kept 7 days. There is still no Dexie outbox for commands made while the Relay is unreachable:
   the terminal blocks with "Relay offline" instead (§4).
-- **Replacing a Relay** (§3, §8.5): `replace: true` revokes the old one at once and its unsent events are refused
-  (401). The cloud should accept them up to the revocation time, and a forced replacement should say how many were
-  left. Replacing a Relay that holds an open drawer is the same case.
+- ~~Replacing a Relay~~ (done, §3, §8.5): a revoked or replaced Relay may still `POST /relay/events` (only that:
+  the snapshot and everything else answer 401). Events made up to its revocation are applied; later ones go to
+  quarantine as `AFTER_REVOCATION` ("After replacement" in Sync issues) for an admin to check and replay. On its next
+  cloud check the old Relay sends its whole queue first, then empties its outbox (a new pairing starts at seq 1) and
+  shows a new code. HQ shows, before and after a forced replace (`GET /locations/:id/relay`, the claim's
+  `replaced`), how many changes it said were queued at its last sync and the open drawer the cloud knows of.
+  **Still open**: a drawer left open on a replaced Relay cannot be closed (the new Relay does not know it, and its
+  own `shift.opened` would be held by the one-open-drawer index). Until the new Relay can adopt it from the
+  snapshot, count and close the drawer before replacing a Relay.
 - **Clock offset warning** (§8.7): `relay_streams.clock_offset_ms` is measured on every batch but nothing warns.
 - **Removed staff** (§8.4): events by staff removed while offline are not marked in an audit log.
 - **Open cloud orders at pairing**: orders left open in the cloud when a Relay is paired can no longer change

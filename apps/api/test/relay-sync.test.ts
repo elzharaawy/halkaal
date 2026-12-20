@@ -1,6 +1,6 @@
 import { schema as sqlite } from '@tably/db/sqlite';
 import { schema } from '@tably/db/pg';
-import { computeTax, newId } from '@tably/domain';
+import { computeTax, newId, type RelayLeftBehind } from '@tably/domain';
 import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
 import { loadRelayConfig } from '@tably/relay/src/config';
 import { loadState, orderOf } from '@tably/relay/src/pos-routes';
@@ -128,7 +128,7 @@ function internet(net: Net): typeof fetch {
 }
 
 /** A new Relay showing its pairing code. */
-async function unpairedRelay(net: Net, batchSize = 5) {
+async function unpairedRelay(net: Net, batchSize = 5, maxBatchesPerTick?: number) {
   const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-sync-'));
   dirs.push(dir);
   const config = loadRelayConfig({
@@ -142,7 +142,7 @@ async function unpairedRelay(net: Net, batchSize = 5) {
     fetch: internet(net),
     startSync: false,
     startPairing: false,
-    sync: { batchSize },
+    sync: { batchSize, maxBatchesPerTick },
   });
   relays.push(r);
   const state = await r.pairing.tick();
@@ -151,8 +151,8 @@ async function unpairedRelay(net: Net, batchSize = 5) {
 }
 
 /** A Relay paired with ORG_A's location through the real pairing flow, holding the HQ data. */
-async function pairedRelay(net: Net, batchSize = 5) {
-  const { r, code } = await unpairedRelay(net, batchSize);
+async function pairedRelay(net: Net, batchSize = 5, maxBatchesPerTick?: number) {
+  const { r, code } = await unpairedRelay(net, batchSize, maxBatchesPerTick);
   await ok(cloud('POST', `/locations/${loc}/relays`, { code, name: 'Back office PC' }), 201);
   expect((await r.pairing.tick()).status).toBe('paired');
   await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
@@ -193,6 +193,16 @@ async function managerToken(r: Relay) {
     }),
   );
   return res.accessToken;
+}
+
+/** The seqs still waiting in a Relay's outbox. */
+async function pendingSeqs(r: Relay) {
+  const rows = await r.db
+    .select({ seq: sqlite.outbox.seq })
+    .from(sqlite.outbox)
+    .where(eq(sqlite.outbox.status, 'pending'))
+    .orderBy(asc(sqlite.outbox.seq));
+  return rows.map((row) => row.seq);
 }
 
 /** A takeaway order: two burgers and one more, the first two sent, the last removed again. */
@@ -807,6 +817,81 @@ describe('relay up-sync', () => {
     });
     expect(revoke.statusCode, revoke.body).toBe(204);
     await ok(terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }), 201);
+  });
+
+  it("takes a replaced Relay's queued events up to the replacement, and says what it left behind", async () => {
+    const netA: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    // One batch of two events per sync, so the cloud hears that more are queued.
+    const a = await pairedRelay(netA, 2, 1);
+    const pos = await staffOn(a);
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 15_000 }),
+      201,
+    );
+    const first = await ok<{ id: string; version: number }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(
+      pos('POST', `/orders/${first.id}/lines`, { version: 1, menuItemId: burger, quantity: 1 }),
+      201,
+    );
+    await a.sync.tick(); // seqs 1-2 (shift.opened, order.opened) arrive; 1 queued
+    const second = await ok<{ id: string; version: number }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+
+    // HQ sees what replacing it would leave behind, as of its last sync.
+    const before = await ok<{ relay: RelayLeftBehind }>(cloud('GET', `/locations/${loc}/relay`));
+    expect(before.relay).toMatchObject({
+      name: 'Back office PC',
+      queuedEvents: 1,
+      openShift: { id: shift.id, openingFloatMinor: 15_000 },
+    });
+
+    // The old box goes offline and a new Relay is paired in its place.
+    netA.down = true;
+    const netB: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const b = await unpairedRelay(netB);
+    const claimed = await ok<{ replaced: RelayLeftBehind }>(
+      cloud('POST', `/locations/${loc}/relays`, { code: b.code, name: 'New PC', replace: true }),
+      201,
+    );
+    expect(claimed.replaced).toEqual(before.relay);
+
+    // Still offline, the old box takes one more change, after it was replaced.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await ok(
+      pos('POST', `/orders/${second.id}/lines`, { version: 1, menuItemId: burger, quantity: 2 }),
+      201,
+    );
+    expect(await pendingSeqs(a)).toEqual([3, 4, 5]);
+
+    // Back online it learns it was replaced: it sends its queue first, then shows a new code.
+    netA.down = false;
+    const status = await a.sync.tick();
+    expect(status.lastError).toBe('This Relay was revoked in HQ: pair it again');
+    expect(a.pairing.state.status).toBe('waiting');
+    expect(await a.db.select().from(sqlite.outbox)).toEqual([]);
+
+    // Everything from before the replacement counts; the change after it is held for HQ to check.
+    const cloudFirst = await ok<{ lines: { quantity: number }[] }>(
+      cloud('GET', `/orders/${first.id}`),
+    );
+    expect(cloudFirst.lines).toHaveLength(1);
+    const cloudSecond = await ok<{ lines: unknown[] }>(cloud('GET', `/orders/${second.id}`));
+    expect(cloudSecond.lines).toEqual([]);
+    const held = await ok<{ events: { seq: number; type: string; reasonCode: string }[] }>(
+      cloud('GET', '/sync-quarantine'),
+    );
+    expect(held.events.map((e) => [e.seq, e.type, e.reasonCode])).toEqual([
+      [5, 'order.items_added', 'AFTER_REVOCATION'],
+    ]);
+    // Its drawer is still open as far as the cloud knows (only the old box could count it): HQ keeps saying so.
+    expect(
+      (await ok<{ relay: RelayLeftBehind | null }>(cloud('GET', `/locations/${loc}/relay`))).relay,
+    ).toMatchObject({ name: 'New PC', queuedEvents: 0, openShift: { id: shift.id } });
   });
 
   it('runs the cash drawer on the Relay, and the cloud posts its cash and the short', async () => {

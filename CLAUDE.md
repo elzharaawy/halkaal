@@ -251,7 +251,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   console and in its log. An admin enters it in HQ (`/devices/relay`, `POST /locations/:id/relays`, `devices:manage`);
   the Relay polls `POST /relay/pairing-requests/:id/poll` with its poll secret and collects its credential once (only the
   hash is stored, on a `devices` row of kind `relay` with `public_key`). One active Relay per location (unique index;
-  `replace: true` revokes the old one).
+  `replace: true` revokes the old one). A revoked/replaced Relay may still `POST /relay/events` (`requireRelayOrRevoked`):
+  events up to its `revoked_at` apply, later ones are quarantined `AFTER_REVOCATION`; it sends its queue, empties its
+  outbox and shows a new code. HQ shows what a replace leaves behind (`GET /locations/:id/relay`, claim `replaced`).
 - **Signed requests**: a paired Relay sends `x-device-token` plus `x-relay-timestamp` and `x-relay-signature` (ed25519 over
   `relaySignedText(method, path, timestamp, sha256(body))`, window 5 min). The API checks them with `requireRelay` in
   `routes/relays.ts` (`auth_relay_by_token_hash`). A Relay credential never works as a tablet token

@@ -122,8 +122,9 @@ export function fakeCloud(data: RelaySnapshot = snapshot) {
         format: 'der',
         type: 'spki',
       });
+      // Revoked: only its queued events still come in (plan §8.5).
       const ok =
-        !state.revoked &&
+        (!state.revoked || url.pathname.endsWith('/events')) &&
         headers.get('x-device-token') === 'relay-credential' &&
         verify(
           null,

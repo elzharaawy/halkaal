@@ -20,6 +20,9 @@ import {
   relayLocationStatusSchema,
   relayPairingCreatedSchema,
   relaySyncState,
+  AFTER_REVOCATION,
+  relayLeftBehindSchema,
+  type RelayLeftBehind,
   relayPairingPollSchema,
   relaySignedText,
   relaySnapshotQuerySchema,
@@ -89,6 +92,8 @@ export interface RelayContext {
   orgId: string;
   businessId: string;
   locationId: string;
+  /** Set for a revoked or replaced Relay: it may only deliver what it queued before this (plan §8.5). */
+  revokedAt: Date | null;
 }
 
 declare module 'fastify' {
@@ -143,8 +148,13 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
 
   const lastSeen = new Map<string, number>();
 
-  /** preHandler: a paired Relay with a valid credential and signature. */
-  const requireRelay = async (req: FastifyRequest) => {
+  /**
+   * preHandler: a paired Relay with a valid credential and signature. A revoked one is refused, except by
+   * `requireRelayOrRevoked` (its queued events still come in, plan §8.5).
+   */
+  const requireRelay = (req: FastifyRequest) => checkRelay(req, false);
+  const requireRelayOrRevoked = (req: FastifyRequest) => checkRelay(req, true);
+  const checkRelay = async (req: FastifyRequest, allowRevoked: boolean) => {
     const token = req.headers[DEVICE_TOKEN_HEADER];
     const timestamp = req.headers[RELAY_TIMESTAMP_HEADER];
     const signature = req.headers[RELAY_SIGNATURE_HEADER];
@@ -162,15 +172,17 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
       business_id: string;
       location_id: string;
       public_key: string | null;
+      revoked_at: Date | string | null;
     }>(sql`select * from auth_relay_by_token_hash(${sha256(token)})`);
-    const row = result.rows[0];
+    const found = result.rows[0];
+    const row = found && (allowRevoked || !found.revoked_at) ? found : undefined;
     const key = row?.public_key ? publicKeyOf(row.public_key) : null;
     const text = relaySignedText(req.method, req.url, timestamp, sha256(req.rawBody ?? ''));
     if (!row || !key || !verify(null, Buffer.from(text), key, Buffer.from(signature, 'base64')))
       throw unauthorized('Unknown, revoked or unsigned Relay', 'RELAY_UNAUTHORIZED');
     // "Online · 12s ago" in HQ, recorded at most every 30 s.
     const now = Date.now();
-    if (now - (lastSeen.get(row.device_id) ?? 0) > 30_000) {
+    if (!row.revoked_at && now - (lastSeen.get(row.device_id) ?? 0) > 30_000) {
       lastSeen.set(row.device_id, now);
       await withTenant(db, row.org_id, (tx) =>
         tx
@@ -185,6 +197,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
       orgId: row.org_id,
       businessId: row.business_id,
       locationId: row.location_id,
+      revokedAt: row.revoked_at ? new Date(row.revoked_at) : null,
     };
   };
 
@@ -307,6 +320,74 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
     },
   );
 
+  /** The location's current Relay and what replacing it would leave behind (plan §8.5). */
+  async function leftBehind(tx: Tx, locationId: string): Promise<RelayLeftBehind | null> {
+    const [current] = await tx
+      .select({
+        deviceId: devices.id,
+        name: devices.name,
+        lastSeenAt: devices.lastSeenAt,
+        lastSyncAt: relayStreams.lastBatchAt,
+        queuedEvents: relayStreams.queuePending,
+        queuedSince: relayStreams.queueOldestAt,
+      })
+      .from(devices)
+      .leftJoin(relayStreams, eq(relayStreams.deviceId, devices.id))
+      .where(
+        and(
+          eq(devices.locationId, locationId),
+          eq(devices.kind, 'relay'),
+          isNull(devices.revokedAt),
+        ),
+      );
+    if (!current) return null;
+    const [drawer] = await tx
+      .select({
+        id: shifts.id,
+        openedAt: shifts.openedAt,
+        openedByName: shifts.openedByName,
+        openingFloatMinor: shifts.openingFloatMinor,
+      })
+      .from(shifts)
+      .where(and(eq(shifts.locationId, locationId), eq(shifts.status, 'open')));
+    return {
+      deviceId: current.deviceId,
+      name: current.name,
+      lastSeenAt: current.lastSeenAt?.toISOString() ?? null,
+      lastSyncAt: current.lastSyncAt?.toISOString() ?? null,
+      queuedEvents: current.queuedEvents ?? 0,
+      queuedSince: current.queuedSince?.toISOString() ?? null,
+      openShift: drawer ? { ...drawer, openedAt: drawer.openedAt.toISOString() } : null,
+    };
+  }
+
+  app.get(
+    '/locations/:locationId/relay',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary:
+          "The location's Relay and what replacing it would leave behind (queued changes, an open drawer)",
+        security: bearer,
+        params: z.object({ locationId: uuidSchema }),
+        response: { 200: z.object({ relay: relayLeftBehindSchema.nullable() }), ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      return withTenant(db, c.org, async (tx) => {
+        const [loc] = await tx
+          .select()
+          .from(locations)
+          .where(eq(locations.id, req.params.locationId));
+        if (!loc) throw notFound('Location not found');
+        assertLocationAccess(c, loc);
+        return { relay: await leftBehind(tx, loc.id) };
+      });
+    },
+  );
+
   app.post(
     '/locations/:locationId/relays',
     {
@@ -368,6 +449,8 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
                 'SHIFT_OPEN',
               );
           }
+          // Its events queued before now still come in; anything it does after is held (plan §8.5).
+          const replaced = current ? await leftBehind(tx, loc.id) : null;
           if (current)
             await tx
               .update(devices)
@@ -390,7 +473,12 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
             .update(relayPairingRequests)
             .set({ claimedAt: new Date(), claimedDeviceId: device!.id, claimedOrgId: c.org })
             .where(eq(relayPairingRequests.id, request.id));
-          return { device: device!, version: request.relayVersion, network: request.network };
+          return {
+            device: device!,
+            version: request.relayVersion,
+            network: request.network,
+            replaced,
+          };
         });
         return reply.code(201).send(claimed);
       } catch (error) {
@@ -728,7 +816,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
   app.post(
     '/relay/events',
     {
-      preHandler: requireRelay,
+      preHandler: requireRelayOrRevoked,
       // A batch is at most 512 KB of events (plus their envelopes).
       bodyLimit: 2 * 1024 * 1024,
       config: { rateLimit: { max: 600, timeWindow: '1 minute' } },
@@ -780,7 +868,15 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
             skipped += 1;
             continue;
           }
-          if (await applyOrQuarantine(tx, ctx, event)) {
+          // A replaced Relay's events are accepted up to its revocation; later ones are held for HQ to check.
+          const late =
+            relay.revokedAt && Date.parse(event.occurredAt) > relay.revokedAt.getTime()
+              ? {
+                  code: AFTER_REVOCATION,
+                  message: `Made on ${relay.deviceName} after it was replaced or revoked`,
+                }
+              : null;
+          if (await applyOrQuarantine(tx, ctx, event, late)) {
             quarantined += 1;
             req.log.warn({ seq: event.seq, type: event.type }, 'relay event quarantined');
           } else applied += 1;

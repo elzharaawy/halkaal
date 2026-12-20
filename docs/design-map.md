@@ -263,6 +263,9 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   Relay reported when it asked for its code (LAN address, latency to the cloud); "Static IP recommended" is always shown
   as advice (the Relay cannot tell DHCP from a reservation), and "Printer discovery" waits for printing. The QR code
   card has a QR icon: the real QR code is on the Relay console's Terminals page (Relay slice 4).
+- Not in the design: under the "replace it" checkbox, a warning box says what the current Relay still holds as of its
+  last sync (unsent changes, an open cash drawer with who opened it and the float); after a forced replacement the done
+  step shows the same as "Left on <old Relay>" (plan §8.5). Grey when nothing is left, warning colours otherwise.
 - Also built: Devices lists Relays (Relay tile, Relays filter, "Pair a Relay" button).
 
 **Relay console** (`relay-console-overview.png`, partly built with Relay slice 2)

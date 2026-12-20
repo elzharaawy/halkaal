@@ -69,13 +69,17 @@ export async function applyOrQuarantine(
   tx: Tx,
   ctx: ApplyContext,
   event: RelayEventEnvelope,
+  /** Hold it without trying (a replaced Relay's event from after its revocation). */
+  refuse: Reason | null = null,
 ): Promise<Reason | null> {
-  const reason = (await isHeld(tx, ctx.locationId, event.aggregateId))
-    ? {
-        code: HELD_BEHIND,
-        message: 'An earlier event of the same order or shift is in quarantine',
-      }
-    : await tryApply(tx, ctx, event);
+  const reason = refuse
+    ? refuse
+    : (await isHeld(tx, ctx.locationId, event.aggregateId))
+      ? {
+          code: HELD_BEHIND,
+          message: 'An earlier event of the same order or shift is in quarantine',
+        }
+      : await tryApply(tx, ctx, event);
   if (reason)
     await tx.insert(syncQuarantine).values({
       orgId: ctx.orgId,

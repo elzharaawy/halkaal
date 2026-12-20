@@ -211,6 +211,13 @@
       "when": 1797711197650,
       "tag": "0029_sync_quarantine_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797745793906,
+      "tag": "0030_relay_revoked_lookup",
+      "breakpoints": true
     }
   ]
 }
