@@ -1,7 +1,7 @@
 # Phase 4 plan: inventory and purchasing
 
-Status: **draft for approval** (2026-12-21). Nothing in this document is built. Decisions are in §11; the open
-questions in §12 need an answer before slice 1.
+Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Nothing in
+this document is built; slice 0 (designs, `docs/design/04 inventory/`) is done and waits for review.
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -20,7 +20,7 @@ A restaurant knows what it has, what it paid for it, what each dish costs, and w
 - **Stock counts**: count the shelves, see the difference against what the system expected, and book it.
 
 The books stay true to the rule in `CLAUDE.md`: **every purchase and stock movement posts a balanced journal
-entry**, and at any time **stock value = the balance of the inventory accounts** (1200 food, 1210 beverage). A test
+entry**, and at any time **stock value = the balance of the inventory accounts** (1200 food, 1210 beverage, 1220 packaging). A test
 checks that (§7).
 
 Not goals for this phase (listed again in §13): lot and expiry tracking, FIFO costing, barcode scanning, forecasting
@@ -55,16 +55,16 @@ Locations without a Relay are the same: the route that pays the order calls the 
 
 ## 3. Words
 
-| Term              | Meaning                                                                                                                             |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| **Stock item**    | Something bought and counted: "Tomatoes, San Marzano", "Mozzarella", "Sparkling water 750 ml". Per **business** (like the menu).    |
-| **Base unit**     | The unit stock is kept in: `g`, `ml` or `each`. Recipes use it too, so no conversion happens at sale time.                          |
-| **Purchase unit** | What the supplier sells: "case of 12 × 750 ml" = 9 000 ml. Each stock item has one or more, each with a factor to the base unit.    |
-| **Stock level**   | Quantity and value of one stock item **at one location**. The location is the unit of stock, like the unit of a drawer.             |
-| **Movement**      | One signed change to a stock level: receipt, sale, waste, count adjustment, transfer, opening balance. Insert-only, like payments.  |
-| **Recipe**        | What one portion of a menu item (or one modifier option) uses: stock items and sub-recipes, with a yield. Per business, versioned.  |
-| **Sub-recipe**    | A prepared item made from stock items (a sauce, a dough) and used in other recipes. It has a yield and becomes a stock item itself. |
-| **Count**         | A stock take: a session in which someone counts, blind, and the difference against expected is booked.                              |
+| Term              | Meaning                                                                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Stock item**    | Something bought and counted: "Tomatoes, San Marzano", "Mozzarella", "Sparkling water 750 ml", "Takeaway box". Per **business**.                                               |
+| **Base unit**     | The unit stock is kept in: `g`, `ml` or `each`. Recipes use it too, so no conversion happens at sale time.                                                                     |
+| **Purchase unit** | What the supplier sells: "case of 12 × 750 ml" = 9 000 ml. Each stock item has one or more, each with a factor to the base unit.                                               |
+| **Stock level**   | Quantity and value of one stock item **at one location**. The location is the unit of stock, like the unit of a drawer.                                                        |
+| **Movement**      | One signed change to a stock level: receipt, sale, waste, count adjustment, transfer, opening balance. Insert-only, like payments.                                             |
+| **Recipe**        | What one portion of a menu item (or one modifier option) uses: stock items and sub-recipes, with a yield. Per business, versioned.                                             |
+| **Sub-recipe**    | A prepared item made from stock items (a sauce, a dough) and used in other recipes. It has a yield and becomes a stock item itself.                                            |
+| **Count**         | A stock take: a session in which someone counts, blind, and the difference against expected is booked. The **first count** at go-live is the opening stock (§11, decision 10). |
 
 ## 4. Quantities and money
 
@@ -101,16 +101,20 @@ saves the result.
 
 Ledger side: new builders in `@tably/ledger` next to `saleEntry()` and `cashMovementEntry()`:
 
-| Builder                  | Debit                     | Credit                   | `source`           |
-| ------------------------ | ------------------------- | ------------------------ | ------------------ |
-| `openingStockEntry()`    | 1200 / 1210 inventory     | 3000 owner's equity      | `stock_opening`    |
-| `goodsReceiptEntry()`    | 1200 / 1210 inventory     | 2300 accounts payable    | `goods_receipt`    |
-| `supplierPaymentEntry()` | 2300 accounts payable     | 1100 bank (or 1000 cash) | `supplier_payment` |
-| `stockSaleEntry()`       | 5000 / 5010 cost of sales | 1200 / 1210 inventory    | `stock_sale`       |
-| `wasteEntry()`           | 5100 waste and spoilage   | 1200 / 1210 inventory    | `stock_waste`      |
-| `countAdjustmentEntry()` | 5100 (loss) or inventory  | inventory or 5100 (gain) | `stock_count`      |
+| Builder                  | Debit                            | Credit                       | `source`                                    |
+| ------------------------ | -------------------------------- | ---------------------------- | ------------------------------------------- |
+| `openingStockEntry()`    | 1200 / 1210 / 1220 inventory     | 3000 owner's equity          | `stock_opening` (posted by the first count) |
+| `goodsReceiptEntry()`    | 1200 / 1210 / 1220 inventory     | 2300 accounts payable        | `goods_receipt`                             |
+| `supplierPaymentEntry()` | 2300 accounts payable            | 1100 bank (or 1000 cash)     | `supplier_payment`                          |
+| `stockSaleEntry()`       | 5000 / 5010 / 5020 cost of sales | 1200 / 1210 / 1220 inventory | `stock_sale`                                |
+| `wasteEntry()`           | 5100 waste and spoilage          | 1200 / 1210 / 1220 inventory | `stock_waste`                               |
+| `countAdjustmentEntry()` | 5100 (loss) or inventory         | inventory or 5100 (gain)     | `stock_count`                               |
 
-The food/beverage split follows the stock item's category (the chart already has 1200/1210 and 5000/5010). Entries
+The split follows the stock item's category: food, beverage or **packaging** (takeaway boxes, bags, cups: a stock item
+that recipes can use). The chart already has 1200/1210 and 5000/5010; **1220 Inventory - packaging** and **5020 Cost of
+sales - packaging** are new (a chart migration for existing businesses, like 0022). **Cleaning supplies are not stock**:
+they are expenses, entered on a supplier bill against an expense account (a new **6300 Cleaning and supplies**) and
+never counted or put in recipes. Entries
 are dated the **trading day of the event** (`dayOf(occurredAt)`, like Relay sales). The journal's unique source index
 makes each of them post once, which is what makes retries and replays safe (§8).
 
@@ -120,20 +124,20 @@ All carry `org_id NOT NULL` with composite foreign keys `(parent_id, org_id)`, R
 migration, and an entry in `TENANT_TABLES` (the checklist in `CLAUDE.md`). Business-level tables add
 `business_id`; location-level ones add `location_id`.
 
-| Table                                  | Level    | What                                                                                                                                            |
-| -------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stock_items`                          | business | name, sku, `category` (food, beverage, other → inventory account), `base_unit`, `par_milli`, `is_active`, `is_prepared` (a sub-recipe's output) |
-| `stock_item_units`                     | business | purchase units: name, `factor_milli` to the base unit, default flag                                                                             |
-| `suppliers`                            | business | name, contact, `payment_terms_days`, notes, `is_active`                                                                                         |
-| `supplier_items`                       | business | which supplier sells which stock item: supplier sku, purchase unit, `last_price_minor`                                                          |
-| `purchase_orders` + `_lines`           | location | number (per location, like order numbers), supplier, status, expected date; lines in purchase units with price                                  |
-| `goods_receipts` + `_lines`            | location | **insert-only**: what actually arrived (can be partial, over, under), links the PO line                                                         |
-| `supplier_bills` + `supplier_payments` | location | what is owed and what was paid; payments are insert-only                                                                                        |
-| `stock_levels`                         | location | `qty_milli`, `value_minor` per (location, stock item); updated in the same transaction as its movement                                          |
-| `stock_movements`                      | location | **insert-only**: kind, signed `qty_milli`, signed `value_minor`, `occurred_at`, `recorded_at`, source type/id                                   |
-| `recipes` + `recipe_lines`             | business | one per menu item or modifier option or prepared item; `valid_from`; lines: stock item or sub-recipe, `qty_milli`, `waste_ppm`; `yield_milli`   |
-| `stock_counts` + `_lines`              | location | a count session: scope, status (open, counted, posted), counted quantities, variance after the count                                            |
-| `stock_deduction_issues`               | location | sales that could not deduct fully (no recipe, archived item) so they are visible, never lost                                                    |
+| Table                                  | Level    | What                                                                                                                                                                                       |
+| -------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stock_items`                          | business | name, sku, `category` (food, beverage, packaging → inventory account), `base_unit`, `par_milli`, `is_active`, `is_prepared` (a sub-recipe's output)                                        |
+| `stock_item_units`                     | business | purchase units: name, `factor_milli` to the base unit, default flag                                                                                                                        |
+| `suppliers`                            | business | name, contact, `payment_terms_days`, notes, `is_active`                                                                                                                                    |
+| `supplier_items`                       | business | which supplier sells which stock item: supplier sku, purchase unit, `last_price_minor`                                                                                                     |
+| `purchase_orders` + `_lines`           | location | number (per location, like order numbers), supplier, status, expected date; lines in purchase units with price                                                                             |
+| `goods_receipts` + `_lines`            | location | **insert-only**: what actually arrived (can be partial, over, under), links the PO line                                                                                                    |
+| `supplier_bills` + `supplier_payments` | location | what is owed and what was paid; payments are insert-only                                                                                                                                   |
+| `stock_levels`                         | location | `qty_milli`, `value_minor` per (location, stock item); updated in the same transaction as its movement                                                                                     |
+| `stock_movements`                      | location | **insert-only**: kind, signed `qty_milli`, signed `value_minor`, `occurred_at`, `recorded_at`, source type/id                                                                              |
+| `recipes` + `recipe_lines`             | business | one per menu item or modifier option or prepared item; `valid_from`; lines: stock item or sub-recipe, `qty_milli`, `waste_ppm`; `yield_milli`                                              |
+| `stock_counts` + `_lines`              | location | a count session: `kind` (`first` = opening stock, or `regular`), scope, status (open, counted, posted), counted quantities, **unit cost on a first count**, variance after a regular count |
+| `stock_deduction_issues`               | location | sales that could not deduct fully (no recipe, archived item) so they are visible, never lost                                                                                               |
 
 Details that matter:
 
@@ -149,10 +153,12 @@ Details that matter:
 - Menu items already exist per business and carry modifier options with ids that **order lines snapshot**
   (`modifiers[].optionId`), so a recipe can be applied to a past order from the order alone. No change to orders is
   needed.
-- Permissions (re-run `pnpm db:seed` after adding; seed upserts system roles): `stock:view`, `stock:manage` (items,
-  waste), `stock:count`, `purchasing:manage` (suppliers, orders, bills), `purchasing:receive`, `recipes:manage`.
-  Location-scoped managers can run stock and receiving at their location; catalog, suppliers and recipes are
-  **business-wide**, like the menu.
+- Permissions (re-run `pnpm db:seed` after adding; seed upserts system roles): **`inventory:receive`** (receive
+  goods against a purchase order, log waste) and **`inventory:count`** (run stock counts), both given to managers by
+  default (decision from the review). For everything else this plan proposes **`inventory:view`** (see stock, costs and
+  reports) and **`inventory:manage`** (catalogue, suppliers, purchase orders, bills, recipes, approving a count):
+  one namespace instead of six permissions; **to be confirmed at slice 1**. Location-scoped managers can receive and
+  count at their location; the catalogue, suppliers and recipes are **business-wide**, like the menu.
 
 ## 7. Invariants (tested, and checked in production)
 
@@ -214,16 +220,19 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
 
 ## 10. Slices (each its own commit, all checks green)
 
-0. **Designs and decisions**: this document approved; HQ designs for the screens in §9 drawn (or an explicit "build
-   to the design system, record deviations" decision); answers to §12.
+0. **Designs and decisions** (done, awaiting review): this document approved with the answers in §12; HQ boards
+   for the screens in §9 in `docs/design/04 inventory/`, recorded in `docs/design-map.md`.
 1. **Catalogue**: `stock_items`, `stock_item_units`, `suppliers`, `supplier_items` (schema, migration with RLS,
    `TENANT_TABLES`, API with Zod schemas in `@tably/domain`, permissions, seed), HQ pages for items and suppliers,
    quantity helpers and their property tests. Chart migration: make sure 1200, 1210, 2300, 5000, 5010, 5100 exist
-   in every business's chart (the template has them; older charts get a migration, like 0022 did for drawer cash).
+   in every business's chart, and add 1220, 5020 and 6300 to the template and to existing charts (like 0022 did for
+   drawer cash). Permissions `inventory:*`.
    Demo data: a small stock catalogue for the demo menu.
-2. **Stock ledger core**: `packages/stock` (`receive`, `issue`, `adjustTo`, property tests), `stock_levels`,
-   `stock_movements` (insert-only, trigger), `LedgerService` use for `openingStockEntry`, opening balances in HQ,
-   invariants 1 to 4 as tests. No sales yet.
+2. **Stock ledger core and the first count**: `packages/stock` (`receive`, `issue`, `adjustTo`, property tests),
+   `stock_levels`, `stock_movements` (insert-only, trigger), `stock_counts` (kind `first`): the **first count** is how
+   opening stock gets in (count each item, give its unit cost; posting it writes the opening movements and
+   `openingStockEntry`; only one first count per location, a second needs a manager and is a regular count), invariants
+   1 to 4 as tests. No sales yet.
 3. **Purchasing**: purchase orders (draft, send, print/copy text, cancel), receiving against a PO with partial and
    over/under quantities, `goodsReceiptEntry`, supplier bills and `supplierPaymentEntry` (a payment can come from the
    bank or from the drawer as a paid-out, linking `cash_movements`). Last price per supplier item updates on
@@ -238,7 +247,7 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
 6. **Waste, transfers and returns**: waste log with reasons, `wasteEntry`, transfer between two locations of the
    same business (two linked movements; both locations are in one business and one chart, so no journal entry),
    return to stock after a refund, supplier credit.
-7. **Stock counts**: count sessions with a **blind count** (expected quantities hidden until submitted, like the
+7. **Regular stock counts**: count sessions (the first count already exists from slice 2) with a **blind count** (expected quantities hidden until submitted, like the
    cash drawer), variance, a tolerance above which a manager must approve (like `CASH_TOLERANCE_MINOR`),
    `countAdjustmentEntry`, recount, count history; re-run of deductions for a corrected recipe (§8).
 8. **Reports and the floor**: stock value, usage, theoretical vs actual, waste, price history, low stock list;
@@ -248,7 +257,10 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
 Slices 1 to 5 are the useful core (know what you have, buy it, cost it, deduct it). 6 to 8 round it out and can be
 reordered.
 
-## 11. Decisions proposed
+## 11. Decisions
+
+Approved by the review of 2026-12-21: 2, 4, 5 and 7 as written here; 3 is the review's answer 3 and 7's tax rule is
+answer 4; 10 to 13 come from the review's answers (§12). The rest are proposals nobody objected to.
 
 1. **Stock is cloud-owned** (§2). The Relay phase's single-writer rule is not extended to stock.
 2. **Weighted average cost** per location and stock item. Simple, no layers, easy to reconcile, and what most
@@ -267,21 +279,30 @@ reordered.
 8. **Counts are blind** and adjustments above a tolerance need a manager, mirroring cash counts.
 9. **Naming**: this is phase 4 (the name comes from the request; the roadmap does not say what phase 3 is). The
    module is `stock` in code, "Inventory" and "Purchasing" in the product.
+10. **Opening stock is a first stock count at go-live** (answer 6): counted quantities with a unit cost each, posted
+    as opening movements (Dr inventory / Cr 3000 owner's equity). No spreadsheet import in this phase.
+11. **Purchase tax is part of the cost** (answer 4): a receipt takes the supplier's tax and fees as an amount
+    spread over its lines with `allocate` (never losing a cent) into each item's cost. The payable is the full
+    amount; there is no input-tax account and no reclaim.
+12. **Packaging is stock** (answer 7): category `packaging`, accounts 1220 / 5020, usable in recipes (a "takeaway box"
+    on the takeaway modifier or on the item). **Cleaning supplies are expenses**: bill lines against 6300, no
+    quantities, no counts.
+13. **Receiving and counting are permissions** (answer 5): `inventory:receive`, `inventory:count`, managers by default.
+    The screens are HQ in a tablet browser (a dedicated PWA is not built).
 
-## 12. Open questions (need an answer before slice 1)
+## 12. Questions and the answers (2026-12-21)
 
-1. **Costing**: is weighted average good enough, or does anyone need FIFO or lot costing on day one?
-2. **Deduction timing**: paid (proposed) or sent to the kitchen? Sent is closer to when food is used but needs a
-   reversal path for cancellations and voids.
-3. **Recipes per location**: do two locations of one business ever make the same dish differently?
-4. **Tax on purchases**: sales tax paid to suppliers is treated as part of the cost (proposed, simplest for US
-   restaurants). Is any input-tax tracking needed?
-5. **Who receives and counts**: HQ in a tablet browser (proposed for slices 3 and 7), or a dedicated terminal-style
-   PWA with a PIN? A PWA means more work and offline questions.
-6. **Opening stock**: loaded by an opening count (proposed: slice 2 opening balances posted Dr inventory / Cr equity)
-   or by importing a spreadsheet?
-7. **Other stock categories**: do packaging and cleaning supplies belong in stock (an "other" category with its own
-   accounts) or stay expenses?
+1. **Costing**: **weighted average cost, not FIFO** (decision 2).
+2. **Deduction timing**: **deduct stock on payment** (decision 4, §8).
+3. **Recipes per location**: **one recipe per item for the whole business**; no per-location recipes for now
+   (decision 5).
+4. **Tax on purchases**: **US sales tax paid on purchases is part of the item's cost**; no input tax to reclaim
+   (decision 11).
+5. **Who receives and counts**: new permissions **`inventory:receive` and `inventory:count`, given to managers by
+   default** (§6, decision 13).
+6. **Opening stock**: **from a first stock count at go-live** (decision 10, slice 2).
+7. **Other stock categories**: **packaging is a stock item** and can go in recipes; **cleaning supplies are expenses**,
+   not stock (decision 12).
 
 ## 13. Not in this phase
 
@@ -292,7 +313,7 @@ and nutrition data from recipes; storefront stock ("sold out" online) beyond the
 
 ## 14. Required before the first real venue uses it
 
-- **Opening balances reviewed** by the owner (what is counted at go-live becomes the books' inventory).
+- **The first count reviewed** by the owner (what is counted, and at what cost, at go-live becomes the books' inventory).
 - **Invariant 1 running** (stock value = ledger) with an HQ notice, and a documented way to explain a difference.
 - **A recipe coverage report**: which sold items have no recipe, so "cost of sales is low" is never a surprise.
 - **Permissions checked**: counts and waste by staff, purchasing and recipe changes by managers only.
