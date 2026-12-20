@@ -197,9 +197,9 @@ export interface TakeoverOrder {
 }
 
 /**
- * What a newly paired Relay takes over from the cloud (its first HQ data answer): the drawer still open at the
- * location (the cloud's, or a replaced Relay's as of its last sync) with its cash movements, and the orders whose
- * money belongs to that drawer, so it can be counted, closed and reported on the Relay.
+ * What a newly paired Relay takes over from the cloud (its first HQ data answer): the orders still open at the
+ * location, and the drawer still open there (the cloud's, or a replaced Relay's as of its last sync) with its cash
+ * movements and the orders whose money belongs to it, so they are finished, counted and closed on the Relay.
  */
 export interface RelayTakeover {
   shift: { state: ShiftState; movements: CashMovementRecord[] } | null;

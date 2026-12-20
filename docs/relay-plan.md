@@ -283,8 +283,10 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   event and writes an `audit_log` row (`relay.removed_staff`, insert-only tenant table, one per event). HQ lists them
   under "Flagged: changes by removed staff" on Relay sync (`GET /audit-log`). Not covered: a manager who approved
   something after being removed (events carry the approver's name only), and PIN changes in HQ while offline.
-- **Open cloud orders at pairing**: orders left open in the cloud when a Relay is paired can no longer change
-  (`RELAY_OWNED`) and the Relay does not know them.
+- ~~Open cloud orders at pairing~~ (done): the same takeover carries every order still open at the location
+  (lines, kitchen tickets, part payments). The Relay finishes and takes payment for them like its own; the cloud's
+  rows are overwritten by the order events as usual and the sale is posted once. An order whose table or number the
+  Relay already uses is left in the cloud and logged (`skipped`).
 - §12 before any pilot.
 
 ## 11. Decisions

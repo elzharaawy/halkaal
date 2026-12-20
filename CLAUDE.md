@@ -316,8 +316,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   Refunds (`payments:refund` or approval; pos-core `planRefund` with the net/tax already given back) go to
   `live_payments` with their lines and emit `refund.issued`; the cloud posts the reversing entry.
   **Takeover**: the first `GET /relay/snapshot` answer (no `since`) carries `takeover` (`relay/takeover.ts`): the drawer
-  open at the location with its movements and the orders/payments its report needs. The Relay stores them as they are
-  (`apps/relay/src/takeover.ts`, no events), so a drawer left in the cloud or on a replaced Relay is closed on the new one.
+  open at the location with its movements and the orders/payments its report needs, plus every order still open. The Relay stores them as they are
+  (`apps/relay/src/takeover.ts`, no events), so a drawer or order left in the cloud or on a replaced Relay is finished on the new one.
 - **Status** (slice 5): the console Overview reads `GET /relay/overview` (`console-routes.ts`, console only: sync queue,
   tablets and kitchen screens with presence from `auth.ts`, online = seen in the last 2 min). HQ reads `GET
 /relays/status` (`relaySyncState`: held > attention, unseen 2 min > offline, queue > pending, else synced) through

@@ -18,16 +18,21 @@ const { shifts, cashMovements, orders, orderLines, kitchenTickets, payments, ref
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 /**
- * The live data a newly paired Relay takes over (plan §8.5): the drawer still open at the location, with its
- * cash movements, and the orders whose payments or closing fall in it (the drawer's expected cash and its Z
- * report need them). For a replaced Relay this is its state as of its last sync.
+ * The live data a newly paired Relay takes over (plan §8.5): the orders still open at the location (to be
+ * finished and paid there), and the drawer still open, with its cash movements and the orders whose payments or
+ * closing fall in it (the drawer's expected cash and its Z report need them). For a replaced Relay this is its state as of its last sync.
  */
 export async function takeoverOf(tx: Tx, locationId: string): Promise<RelayTakeover> {
   const [open] = await tx
     .select()
     .from(shifts)
     .where(and(eq(shifts.locationId, locationId), eq(shifts.status, 'open')));
-  if (!open) return { shift: null, orders: [] };
+  // Orders still open here are finished and paid on the Relay.
+  const stillOpen = and(eq(orders.locationId, locationId), eq(orders.status, 'open'));
+  if (!open) {
+    const rows = await tx.select().from(orders).where(stillOpen).orderBy(asc(orders.openedAt));
+    return { shift: null, orders: await statesOf(tx, rows) };
+  }
   const movements = await tx
     .select()
     .from(cashMovements)
@@ -42,9 +47,12 @@ export async function takeoverOf(tx: Tx, locationId: string): Promise<RelayTakeo
     .select()
     .from(orders)
     .where(
-      and(
-        eq(orders.locationId, locationId),
-        or(gte(orders.closedAt, since), inArray(orders.id, paidIn)),
+      or(
+        stillOpen,
+        and(
+          eq(orders.locationId, locationId),
+          or(gte(orders.closedAt, since), inArray(orders.id, paidIn)),
+        ),
       ),
     )
     .orderBy(asc(orders.openedAt));

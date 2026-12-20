@@ -957,6 +957,10 @@ describe('relay up-sync', () => {
     expect(
       (await ok<{ shift: { id: string } | null }>(posB('GET', `/locations/${loc}/shift`))).shift,
     ).toMatchObject({ id: shift.id });
+    // The open orders come too, as the cloud had them (without the change held for HQ).
+    expect(
+      await ok<{ status: string; lines: unknown[] }>(posB('GET', `/orders/${second.id}`)),
+    ).toMatchObject({ status: 'open', lines: [] });
     await ok(posB('POST', `/shifts/${shift.id}/count`, { count: { '1': 15_000 } }));
     await ok(posB('POST', `/shifts/${shift.id}/close`, {}));
     expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
@@ -1724,6 +1728,101 @@ describe('failure drills (slice 7)', () => {
     expect(await ok(cloud('GET', `/shifts/${shift.id}/report`))).toEqual(relayZ);
     const { entries, debits, credits } = await journal();
     expect(entries.map((e) => e.sourceType).sort()).toEqual(['cash_movement', 'order', 'order']);
+    expect(debits).toBe(credits);
+  });
+
+  it('takes over the orders left open in the cloud, so they are finished and paid on the Relay', async () => {
+    // Before the Relay: a table's order in the cloud, sent to the kitchen and half paid by card.
+    const terminal = await cloudTerminal();
+    const table = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/tables`, { name: 'T9', seats: 4 }),
+      201,
+    );
+    let open = await ok<{ id: string; version: number }>(
+      terminal('POST', '/orders', {
+        locationId: loc,
+        type: 'dine_in',
+        tableId: table.id,
+        covers: 2,
+      }),
+      201,
+    );
+    open = await ok(
+      terminal('POST', `/orders/${open.id}/lines`, {
+        version: open.version,
+        menuItemId: burger,
+        quantity: 2,
+      }),
+      201,
+    );
+    open = (
+      await ok<{ order: typeof open }>(
+        terminal('POST', `/orders/${open.id}/send`, { version: open.version }),
+      )
+    ).order;
+    const half = Math.floor(
+      (await ok<{ totalMinor: number }>(terminal('GET', `/orders/${open.id}`))).totalMinor / 2,
+    );
+    await ok(
+      terminal('POST', `/orders/${open.id}/payments`, {
+        method: 'card',
+        amountMinor: half,
+        label: 'Guest 1',
+      }),
+      201,
+    );
+
+    // Paired: the Relay has the order as the cloud had it, its table taken and its ticket on the kitchen screen.
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    expect(await ok(pos('GET', `/orders/${open.id}`))).toEqual(
+      await ok(terminal('GET', `/orders/${open.id}`)),
+    );
+    const taken = await pos('POST', '/orders', {
+      locationId: loc,
+      type: 'dine_in',
+      tableId: table.id,
+      covers: 1,
+    });
+    expect(taken.json().error).toMatchObject({
+      code: 'TABLE_OCCUPIED',
+      details: { orderId: open.id },
+    });
+    const tickets = await r.store.read((db) =>
+      db.select().from(sqlite.liveTickets).where(eq(sqlite.liveTickets.orderId, open.id)),
+    );
+    expect(tickets.map((t) => t.status)).toEqual(['new']);
+
+    // Finished on the Relay: one more burger, then the rest paid.
+    let bill = await ok<{ version: number; balanceMinor: number }>(
+      pos('POST', `/orders/${open.id}/lines`, { menuItemId: burger, quantity: 1 }),
+      201,
+    );
+    bill = (
+      await ok<{ order: typeof bill }>(
+        pos('POST', `/orders/${open.id}/send`, { version: bill.version }),
+      )
+    ).order;
+    await ok(
+      pos('POST', `/orders/${open.id}/payments`, {
+        method: 'card',
+        amountMinor: bill.balanceMinor,
+        label: 'Guest 2',
+      }),
+      201,
+    );
+
+    // The cloud ends up with the same paid bill, both payments, and the sale posted once.
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const done = await ok<{ status: string; payments: unknown[] }>(
+      cloud('GET', `/orders/${open.id}`),
+    );
+    expect(done).toEqual(await ok(pos('GET', `/orders/${open.id}`)));
+    expect(done).toMatchObject({ status: 'paid' });
+    expect(done.payments).toHaveLength(2);
+    const { entries, debits, credits } = await journal();
+    expect(entries.map((e) => [e.sourceType, e.sourceId])).toEqual([['order', open.id]]);
     expect(debits).toBe(credits);
   });
 });
