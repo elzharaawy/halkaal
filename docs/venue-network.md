@@ -83,3 +83,10 @@ Many internet-provider routers can't. In order of preference:
 
 If none of these fits a venue, tell Tably before the pilot: the tablets would only reach the Relay while the
 internet is up.
+
+## Printers
+
+Kitchen and receipt printers are network ESC/POS printers on the same LAN as the Relay (port 9100). Give each one a
+fixed address on the router (a DHCP reservation, as for the Relay PC), then add it by that address on the Relay
+console's Printing page and press Test print. The Relay talks to printers directly, so they need no internet and no
+DNS entry. Keep printers off any guest Wi-Fi: anyone who can reach port 9100 can print on them.

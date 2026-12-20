@@ -38,7 +38,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, ApiError } from './api';
+import { api, ApiError, relayLink } from './api';
 import { formatMoney } from './selection';
 import { ShellContext, TopBar } from './shell';
 
@@ -910,6 +910,10 @@ function PartColumn({
 export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: () => void }) {
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [printing, setPrinting] = useState<{ busy: boolean; note: string | null }>({
+    busy: false,
+    note: null,
+  });
   useEffect(() => {
     let live = true;
     api.receipt(orderId).then(
@@ -921,6 +925,23 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
     };
   }, [orderId]);
   if (!receipt) return <Loading title="Receipt" error={error} onBack={onDone} />;
+
+  // On a Relay the bill goes to the venue's receipt printer; without one (or on the cloud) the browser prints.
+  const print = async () => {
+    if (!relayLink.get().onRelay) return window.print();
+    setPrinting({ busy: true, note: null });
+    try {
+      const r = await api.printReceipt(orderId);
+      setPrinting({ busy: false, note: `Sent to ${r.printers.join(', ')}` });
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'NO_RECEIPT_PRINTER') {
+        setPrinting({ busy: false, note: null });
+        window.print();
+      } else {
+        setPrinting({ busy: false, note: e instanceof ApiError ? e.message : 'Could not print' });
+      }
+    }
+  };
 
   const when = new Date(receipt.closedAt ?? receipt.openedAt).toLocaleString('en-US', {
     timeZone: receipt.timezone,
@@ -1050,13 +1071,18 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
           </footer>
         </article>
         <div className="grid w-full max-w-50 grid-cols-2 gap-1.5 print:hidden">
-          <Button variant="outline" size="lg" onClick={() => window.print()}>
-            <Printer aria-hidden /> Print
+          <Button variant="outline" size="lg" disabled={printing.busy} onClick={() => void print()}>
+            <Printer aria-hidden /> {printing.busy ? 'Printing…' : 'Print'}
           </Button>
           <Button size="lg" onClick={onDone}>
             Done
           </Button>
         </div>
+        {printing.note ? (
+          <p role="status" className="text-body text-muted-foreground print:hidden">
+            {printing.note}
+          </p>
+        ) : null}
       </main>
     </>
   );

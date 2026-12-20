@@ -1,4 +1,5 @@
 import {
+  printerNeedsAttention,
   RELAY_CLOCK_WARN_MS,
   relayOverviewSchema,
   type RelayOverview,
@@ -21,9 +22,9 @@ import {
   Clock,
   Cloud,
   CloudOff,
-  Database,
   LockKeyhole,
   Monitor,
+  Printer,
   RefreshCw,
   Tablet,
   TriangleAlert,
@@ -31,6 +32,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { age, clock, every, offset, size } from './format';
+import { PrinterPill, PrintMessage, printerDetail, useTestPrint } from './printing';
 
 /** The sync queue and the devices on the network, every 2 s (the console is on the Relay's own machine). */
 function useOverview() {
@@ -122,7 +124,7 @@ function RetryNow() {
   );
 }
 
-/** The Relay console overview (design relay-console-overview). Printers wait for printing. */
+/** The Relay console overview (design relay-console-overview). */
 export function Overview({ status }: { status: RelayStatus }) {
   const overview = useOverview();
   const now = useNow();
@@ -133,12 +135,20 @@ export function Overview({ status }: { status: RelayStatus }) {
   const terminals = devices.filter((d) => d.kind === 'terminal');
   const screens = devices.filter((d) => d.kind === 'kds');
   const screensOnline = screens.filter((d) => d.online).length;
+  const printers = overview?.printers ?? [];
+  const attention = printers.filter(printerNeedsAttention);
+  const test = useTestPrint();
   return (
     <>
       <div className="flex items-center justify-between gap-2">
-        <h1 className="text-display font-semibold">Overview</h1>
+        <h1 className="flex-1 text-display font-semibold">Overview</h1>
+        <Button variant="outline" onClick={() => void test.run()} disabled={test.busy}>
+          <Printer aria-hidden />
+          Test print
+        </Button>
         <RetryNow />
       </div>
+      <PrintMessage message={test.message} />
 
       {online ? null : (
         <Card role="status" className="flex items-start gap-1.5 border-0 bg-warning-soft p-2.5">
@@ -194,11 +204,17 @@ export function Overview({ status }: { status: RelayStatus }) {
           label="Cloud connection"
           value={online ? 'Online' : 'Offline'}
           detail={
-            online
-              ? lastContact
-                ? `Last sync ${lastContact}`
-                : 'Connecting…'
-              : `${lastContact ? `Last contact ${lastContact} · ` : ''}retrying ${every(sync.nextAttemptInMs)}`
+            <>
+              {online
+                ? lastContact
+                  ? `Last sync ${lastContact}`
+                  : 'Connecting…'
+                : `${lastContact ? `Last contact ${lastContact} · ` : ''}retrying ${every(sync.nextAttemptInMs)}`}
+              <br />
+              {hqData
+                ? `HQ data: ${hqData.items} items, ${hqData.staff} staff, ${hqData.tables} tables (${clock(hqData.receivedAt)})`
+                : 'Menu, staff and tables arrive once the cloud is reached'}
+            </>
           }
         />
         <Tile
@@ -226,14 +242,24 @@ export function Overview({ status }: { status: RelayStatus }) {
           }
         />
         <Tile
-          icon={<Database className="size-2.5" />}
-          tone="primary"
-          label="HQ data"
-          value={hqData ? `${hqData.items} items` : 'Not yet'}
+          icon={<Printer className="size-2.5" />}
+          tone={attention.length ? 'warning' : 'success'}
+          label="Printers"
+          value={
+            !overview
+              ? '…'
+              : printers.length === 0
+                ? 'None yet'
+                : attention.length
+                  ? `${attention.length} need${attention.length === 1 ? 's' : ''} attention`
+                  : `${printers.length} ready`
+          }
           detail={
-            hqData
-              ? `${hqData.staff} staff · ${hqData.tables} tables · updated ${clock(hqData.receivedAt)}`
-              : 'Menu, staff and tables arrive once the cloud is reached'
+            printers.length === 0
+              ? 'Add them on the Printing page'
+              : attention.length
+                ? attention.map((p) => `${p.name}: ${printerDetail(p).toLowerCase()}`).join(' · ')
+                : printers.map((p) => p.name).join(' · ')
           }
         />
       </div>
@@ -285,7 +311,7 @@ export function Overview({ status }: { status: RelayStatus }) {
           <h2 id="on-network" className="text-title-sm font-semibold">
             On this network
           </h2>
-          {devices.length === 0 ? (
+          {devices.length === 0 && printers.length === 0 ? (
             <p className="text-body-lg text-muted-foreground">
               No tablets yet: add them on the Terminals page.
             </p>
@@ -311,6 +337,14 @@ export function Overview({ status }: { status: RelayStatus }) {
                       {d.lastSeenAt ? `Seen ${age(d.lastSeenAt, now)} ago` : 'Not seen'}
                     </StatusPill>
                   )}
+                </li>
+              ))}
+              {printers.map((p) => (
+                <li key={p.id} className="flex h-7 items-center gap-1.5">
+                  <Printer className="size-2.5 shrink-0" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate text-body-lg">{p.name}</span>
+                  <span className="truncate text-body text-muted-foreground">{p.detail}</span>
+                  <PrinterPill printer={p} />
                 </li>
               ))}
             </ul>

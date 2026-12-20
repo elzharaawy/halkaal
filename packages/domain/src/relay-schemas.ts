@@ -495,10 +495,88 @@ export const relayNetworkDeviceSchema = z.object({
 });
 export type RelayNetworkDevice = z.infer<typeof relayNetworkDeviceSchema>;
 
+// --- printing: network ESC/POS printers on the venue LAN ----------------------
+
+/** A printer's station list holds this for tickets of items that have no kitchen station. */
+export const NO_STATION = 'none';
+
+/** 80 mm paper prints 48 characters a line (font A), 58 mm 32. */
+export const PRINTER_COLUMNS = [48, 32] as const;
+
+const PRIVATE_IPV4 =
+  /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/;
+const LAN_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.local)?$/i;
+
+/** A printer's address: an IPv4 address on the local network, or a LAN name (`kitchen-printer`, `epson.local`). */
+export const printerHostSchema = z
+  .string()
+  .trim()
+  .refine(
+    (h) =>
+      (PRIVATE_IPV4.test(h) && h.split('.').every((n) => Number(n) <= 255)) ||
+      (!/^[\d.]+$/.test(h) && LAN_NAME.test(h)),
+    "Use the printer's address on this network (like 192.168.1.50) or its local name",
+  );
+
+export const relayPrinterInputSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  host: printerHostSchema,
+  port: z.number().int().min(1).max(65_535).default(9100),
+  columns: z.union([z.literal(48), z.literal(32)]).default(48),
+  /** Prints bills from the terminals' Print button. */
+  receipts: z.boolean().default(false),
+  /** Kitchen stations whose tickets it prints (`NO_STATION` for items without one). */
+  stationIds: z.array(z.string().max(64)).max(50).default([]),
+});
+export type RelayPrinterInput = z.input<typeof relayPrinterInputSchema>;
+export const relayPrinterPatchSchema = relayPrinterInputSchema.partial();
+
+export const PRINTER_STATES = ['ready', 'paper_low', 'paper_out', 'offline', 'unknown'] as const;
+export type PrinterState = (typeof PRINTER_STATES)[number];
+
+export const relayPrinterSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  host: z.string(),
+  port: z.number().int(),
+  columns: z.number().int(),
+  receipts: z.boolean(),
+  stationIds: z.array(z.string()),
+  /** ready, paper_low ("Paper low"), paper_out, offline (not answering), unknown (not checked yet). */
+  state: z.enum(PRINTER_STATES),
+  detail: z.string(),
+  checkedAt: z.string().nullable(),
+  /** Jobs waiting to print, and jobs given up on after 15 minutes (the console can send them again). */
+  waiting: z.number().int(),
+  failed: z.number().int(),
+  lastPrintedAt: z.string().nullable(),
+});
+export type RelayPrinter = z.infer<typeof relayPrinterSchema>;
+
+export const relayPrintersSchema = z.object({
+  printers: z.array(relayPrinterSchema),
+  /** The HQ kitchen stations a printer can print for. */
+  stations: z.array(z.object({ id: z.string(), name: z.string() })),
+});
+export type RelayPrinters = z.infer<typeof relayPrintersSchema>;
+
+/** Printers needing attention: not answering, out of or low on paper, or holding failed jobs. */
+export const printerNeedsAttention = (p: RelayPrinter): boolean =>
+  p.state === 'offline' || p.state === 'paper_out' || p.state === 'paper_low' || p.failed > 0;
+
+/** The terminal's Print button on a Relay: the bill goes to a receipt printer. */
+export const printReceiptSchema = z.object({ printerId: uuidSchema.optional() });
+export const printQueuedSchema = z.object({
+  jobIds: z.array(uuidSchema),
+  printers: z.array(z.string()),
+});
+export type PrintQueued = z.infer<typeof printQueuedSchema>;
+
 export const relayOverviewSchema = z.object({
   /** Pending events oldest first, then the latest sent ones (at most 10 in all). */
   queue: z.array(relayQueueItemSchema),
   devices: z.array(relayNetworkDeviceSchema),
+  printers: z.array(relayPrinterSchema),
 });
 export type RelayOverview = z.infer<typeof relayOverviewSchema>;
 

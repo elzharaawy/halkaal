@@ -4,6 +4,7 @@ import { asc } from 'drizzle-orm';
 import { argon2id } from 'hash-wasm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -31,6 +32,7 @@ const MARCO = id(140);
 const ANA = id(141);
 const TABLET = 'tablet-token';
 const KDS = 'kds-token';
+const NONE = 'none'; // NO_STATION
 
 const pinHash = (pin: string) =>
   argon2id({
@@ -130,13 +132,17 @@ function config(dir: string) {
 }
 
 /** A Relay paired with the fake cloud, holding the snapshot above. */
-async function pairedRelay(dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-'))) {
+async function pairedRelay(
+  dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-')),
+  extra: Pick<Parameters<typeof buildRelay>[1] & object, 'printing'> = {},
+) {
   if (!dirs.includes(dir)) dirs.push(dir);
   const cloud = fakeCloud(snapshot);
   const r = await buildRelay(config(dir), {
     fetch: cloud.fetch,
     startSync: false,
     startPairing: false,
+    ...extra,
   });
   if (r.pairing.state.status !== 'paired') {
     await r.pairing.tick();
@@ -741,6 +747,291 @@ describe('relay terminal API', () => {
       remoteAddress: '192.168.1.30',
     });
     expect(remote.statusCode).toBe(403);
+    await r.app.close();
+  });
+});
+
+/**
+ * A network receipt / kitchen printer: raw TCP like port 9100. It keeps what each connection printed, and answers
+ * the paper sensor request (DLE EOT 4) with `paper` (0x12 ok, 0x1e low, 0x72 out). `listen()` on a fixed port
+ * turns it on; before that the port refuses connections like a printer that is off.
+ */
+async function fakePrinter() {
+  const free = createServer();
+  await new Promise<void>((resolve) => free.listen(0, '127.0.0.1', resolve));
+  const port = (free.address() as { port: number }).port;
+  await new Promise((resolve) => free.close(resolve));
+  const printed: string[] = [];
+  let paper = 0x12;
+  let server: Server | null = null;
+  return {
+    port,
+    printed,
+    setPaper: (b: number) => (paper = b),
+    async on() {
+      server = createServer((socket) => {
+        const chunks: Buffer[] = [];
+        socket.on('data', (d: Buffer) => {
+          if (d.length === 3 && d[0] === 0x10 && d[1] === 0x04 && d[2] === 0x04) {
+            socket.write(Buffer.from([paper]));
+            return;
+          }
+          chunks.push(d);
+        });
+        socket.on('end', () => {
+          if (chunks.length) printed.push(Buffer.concat(chunks).toString('latin1'));
+          socket.end();
+        });
+        socket.on('error', () => undefined);
+      });
+      await new Promise<void>((resolve) => server!.listen(port, '127.0.0.1', resolve));
+    },
+    async off() {
+      await new Promise((resolve) => (server ? server.close(resolve) : resolve(undefined)));
+      server = null;
+    },
+  };
+}
+
+describe('printing to network printers (ESC/POS on the LAN)', () => {
+  /** A Relay with a clock the print worker's retries can be moved along on. */
+  async function printingRelay() {
+    let now = Date.now();
+    const relay = await pairedRelay(undefined, {
+      printing: { now: () => now, tickMs: 60_000, probeMs: 60_000 },
+    });
+    const cookie = await relay.asManager();
+    const consoleCall = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object) =>
+      relay.call(method, url, { cookie, ...(body ? { body } : {}) });
+    const addPrinter = async (body: object) => {
+      const res = await consoleCall('POST', '/relay/printers', body);
+      expect(res.statusCode, res.body).toBe(201);
+      return res.json() as { id: string };
+    };
+    const printed = async () => {
+      relay.r.printing.kick();
+      await relay.r.printing.idle();
+    };
+    return {
+      ...relay,
+      consoleCall,
+      addPrinter,
+      printed,
+      later: (ms: number) => (now += ms),
+    };
+  }
+
+  it('prints kitchen tickets for each station, and holds them while a printer is off', async () => {
+    const { r, call, signIn, consoleCall, addPrinter, printed, later } = await printingRelay();
+    const kitchen = await fakePrinter(); // off for now
+    const bar = await fakePrinter();
+    await bar.on();
+    const k = await addPrinter({
+      name: 'Kitchen printer',
+      host: '127.0.0.1',
+      port: kitchen.port,
+      stationIds: [KITCHEN],
+    });
+    await addPrinter({
+      name: 'Bar printer',
+      host: '127.0.0.1',
+      port: bar.port,
+      columns: 32,
+      stationIds: [BAR],
+    });
+
+    const token = await signIn(MARCO, '1234');
+    const order = (
+      await call('POST', '/api/v1/orders', {
+        token,
+        body: { locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
+      })
+    ).json();
+    await call('POST', `/api/v1/orders/${order.id}/lines`, {
+      token,
+      body: {
+        version: 1,
+        menuItemId: BURGER,
+        modifierOptionIds: [WELL],
+        seat: 2,
+        course: 2,
+        note: 'No salt',
+      },
+    });
+    await call('POST', `/api/v1/orders/${order.id}/lines`, {
+      token,
+      body: { version: 2, menuItemId: LEMONADE, quantity: 2 },
+    });
+    const sent = await call('POST', `/api/v1/orders/${order.id}/send`, {
+      token,
+      body: { version: 3 },
+    });
+    expect(sent.statusCode, sent.body).toBe(200);
+    await printed();
+
+    // The bar printer printed its ticket; the kitchen one is off, so its ticket waits.
+    expect(bar.printed).toHaveLength(1);
+    expect(bar.printed[0]).toContain('BAR');
+    expect(bar.printed[0]).toContain(`#${order.orderNumber} Table T1`);
+    expect(bar.printed[0]).toContain('2 x Lemonade');
+    expect(bar.printed[0]).not.toContain('Burger');
+    let overview = (await consoleCall('GET', '/relay/overview')).json();
+    expect(overview.printers.find((p: { id: string }) => p.id === k.id)).toMatchObject({
+      state: 'offline',
+      detail: 'Not answering',
+      waiting: 1,
+      failed: 0,
+    });
+
+    // The printer comes back: the next retry prints the ticket (no internet involved at any point).
+    await kitchen.on();
+    later(3_000);
+    await printed();
+    expect(kitchen.printed).toHaveLength(1);
+    const ticket = kitchen.printed[0]!;
+    for (const part of [
+      'KITCHEN',
+      'MAINS',
+      '1 x Burger',
+      '+ Well done',
+      'Seat 2',
+      '! No salt',
+      'Marco Rossi',
+    ])
+      expect(ticket).toContain(part);
+    overview = (await consoleCall('GET', '/relay/overview')).json();
+    expect(overview.printers.find((p: { id: string }) => p.id === k.id)).toMatchObject({
+      state: 'ready',
+      waiting: 0,
+    });
+    // Printed once: another round prints nothing more.
+    later(60_000);
+    await printed();
+    expect([kitchen.printed.length, bar.printed.length]).toEqual([1, 1]);
+    await kitchen.off();
+    await bar.off();
+    await r.app.close();
+  });
+
+  it('prints the receipt from the terminal once per tap, or says there is no receipt printer', async () => {
+    const { r, call, signIn, addPrinter, printed } = await printingRelay();
+    const token = await signIn(MARCO, '1234');
+    const order = (
+      await call('POST', '/api/v1/orders', {
+        token,
+        body: { locationId: L, type: 'takeaway', covers: 1 },
+      })
+    ).json();
+    await call('POST', `/api/v1/orders/${order.id}/lines`, {
+      token,
+      body: { version: 1, menuItemId: LEMONADE },
+    });
+    await call('POST', `/api/v1/orders/${order.id}/send`, { token, body: { version: 2 } });
+    const total = (await call('GET', `/api/v1/orders/${order.id}`, { token })).json().totalMinor;
+    await call('POST', `/api/v1/orders/${order.id}/payments`, {
+      token,
+      body: { method: 'card', amountMinor: total, reference: 'A1B2C3' },
+    });
+
+    const none = await call('POST', `/api/v1/orders/${order.id}/receipt/print`, { token });
+    expect(none.statusCode).toBe(409);
+    expect(none.json().error.code).toBe('NO_RECEIPT_PRINTER');
+
+    const front = await fakePrinter();
+    await front.on();
+    await addPrinter({
+      name: 'Front bar printer',
+      host: '127.0.0.1',
+      port: front.port,
+      receipts: true,
+    });
+    const TAP = randomUUID();
+    const tap = () =>
+      call('POST', `/api/v1/orders/${order.id}/receipt/print`, { token, command: TAP });
+    const first = await tap();
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json().printers).toEqual(['Front bar printer']);
+    // The answer was lost and the terminal sent it again: still one receipt.
+    expect((await tap()).headers['x-command-replayed']).toBe('true');
+    await printed();
+    expect(front.printed).toHaveLength(1);
+    const receipt = front.printed[0]!;
+    for (const part of [
+      'Order #',
+      'Takeaway',
+      '1 x Lemonade',
+      'Tax 8.875%',
+      'Card - approval A1B2C3',
+      'Paid in full',
+    ])
+      expect(receipt).toContain(part);
+    // A kitchen printer is never used for receipts, and the call needs a signed-in tablet.
+    expect((await call('POST', `/api/v1/orders/${order.id}/receipt/print`, {})).statusCode).toBe(
+      401,
+    );
+    await front.off();
+    await r.app.close();
+  });
+
+  it('Test print, paper status, giving up after 15 minutes and printing again', async () => {
+    const { r, call, consoleCall, addPrinter, printed, later } = await printingRelay();
+    expect((await consoleCall('POST', '/relay/printers/test')).json().error.code).toBe(
+      'NO_PRINTERS',
+    );
+    // Printers are on this network only, and the console needs a manager.
+    expect(
+      (await consoleCall('POST', '/relay/printers', { name: 'Cloud', host: '8.8.8.8', port: 9100 }))
+        .statusCode,
+    ).toBe(400);
+    expect((await call('GET', '/relay/printers')).statusCode).toBe(401);
+
+    const front = await fakePrinter();
+    await front.on();
+    front.setPaper(0x1e);
+    const p = await addPrinter({
+      name: 'Front bar printer',
+      host: '127.0.0.1',
+      port: front.port,
+      receipts: true,
+      stationIds: [BAR, NONE],
+    });
+    await r.printing.checkAll();
+    let list = (await consoleCall('GET', '/relay/printers')).json();
+    expect(list.printers[0]).toMatchObject({ state: 'paper_low', detail: 'Paper low' });
+    expect(list.stations.map((s: { name: string }) => s.name)).toEqual([
+      'Kitchen',
+      'Bar',
+      'Items without a station',
+    ]);
+
+    const test = await consoleCall('POST', '/relay/printers/test');
+    expect(test.json().printers).toEqual(['Front bar printer']);
+    await printed();
+    expect(front.printed[0]).toContain('Test print');
+    expect(front.printed[0]).toContain('Prints: Receipts, Bar, Items without a station');
+    expect(front.printed[0]).toContain('1234567890'.repeat(4));
+    // Low paper still prints, and stays "Paper low" until the next check says otherwise.
+    list = (await consoleCall('GET', '/relay/printers')).json();
+    expect(list.printers[0]).toMatchObject({ state: 'paper_low', waiting: 0 });
+
+    // Off for good: a job waits, then after 15 minutes is given up on (the KDS still has the tickets).
+    await front.off();
+    await consoleCall('POST', `/relay/printers/${p.id}/test`);
+    await printed();
+    later(16 * 60_000);
+    await printed();
+    list = (await consoleCall('GET', '/relay/printers')).json();
+    expect(list.printers[0]).toMatchObject({ waiting: 0, failed: 1 });
+    // Back on: "Print again" sends it.
+    await front.on();
+    expect((await consoleCall('POST', `/relay/printers/${p.id}/retry`)).json()).toEqual({
+      requeued: 1,
+    });
+    await printed();
+    expect(front.printed).toHaveLength(2);
+    list = (await consoleCall('GET', '/relay/printers')).json();
+    expect(list.printers[0]).toMatchObject({ waiting: 0, failed: 0 });
+    await front.off();
     await r.app.close();
   });
 });

@@ -5,6 +5,7 @@ import type {
   Payment,
   PosMenu,
   Receipt,
+  PrintQueued,
   StaffListItem,
   RefundRequest,
   StaffToken,
@@ -169,6 +170,9 @@ export const api = {
       body,
     }),
   receipt: (id: string) => request<Receipt>(`/orders/${id}/receipt`),
+  /** On a Relay: the bill to the venue's receipt printer (409 NO_RECEIPT_PRINTER when there is none). */
+  printReceipt: (id: string) =>
+    request<PrintQueued>(`/orders/${id}/receipt/print`, { method: 'POST', body: {} }),
   voidLine: (
     id: string,
     lineId: string,

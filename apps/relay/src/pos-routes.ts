@@ -4,6 +4,8 @@ import {
   createOrderSchema,
   newId,
   pinLoginRequestSchema,
+  printReceiptSchema,
+  type PrintQueued,
   removeLineQuerySchema,
   sendOrderSchema,
   refundSchema,
@@ -51,6 +53,9 @@ import { RelayError, STAFF_TOKEN_TTL_SECONDS, type RelayAuth, type StaffClaims }
 import type { RelayDb } from './db';
 import { drawerFor } from './drawer-routes';
 import { moneyOf, orderOf, paymentDto, priorRefunds, type StoredPayment } from './money';
+import { kitchenTicketOf } from './tickets';
+import { receipt as receiptLayout } from './print-layouts';
+import { queueKitchenTickets, queuePrints, type PrintService } from './printing';
 import { parse } from './parse';
 import type { Store, Writer } from './store';
 
@@ -110,7 +115,7 @@ export function menuForSale(
  */
 export function registerPosRoutes(
   app: FastifyInstance,
-  { auth, store }: { auth: RelayAuth; store: Store },
+  { auth, store, printing }: { auth: RelayAuth; store: Store; printing?: PrintService },
 ) {
   const nameOf = (mid: string) =>
     auth.venue().snapshot.staff.find((m) => m.membershipId === mid)?.displayName ?? 'Staff';
@@ -506,8 +511,20 @@ export function registerPosRoutes(
           Object.assign(line, { status: 'sent', sentAt: ticket.sentAt, ticketId: ticket.id });
         tickets.push(ticket);
       }
+      // Printed tickets commit with the send: a printer that is off prints them when it is back (printing.ts).
+      const { snapshot } = auth.venue();
+      await queueKitchenTickets(
+        w.db,
+        tickets.map((t) => kitchenTicketOf(t, state, (tid) => (tid ? tableName(tid) : null))),
+        {
+          stations: snapshot.menu.stations,
+          courseNames: snapshot.menu.courseNames,
+          timezone: snapshot.location.timezone,
+        },
+      );
       return { tickets };
     });
+    printing?.kick();
     return { order, ticketIds: tickets.map((t) => t.id) };
   });
 
@@ -715,15 +732,11 @@ export function registerPosRoutes(
     });
     return reply.code(201).send(result);
   });
-  app.get('/api/v1/orders/:id/receipt', async (req): Promise<Receipt> => {
-    await auth.pos(req);
-    const { id } = parse(idParam, req.params);
+  async function receiptFor(db: RelayDb, id: string): Promise<Receipt> {
     const { snapshot, identity } = auth.venue();
-    const order = await store.read(async (db) => {
-      const state = await loadState(db, id);
-      if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
-      return orderOf(state, tableName, (await moneyOf(db, [id])).get(id));
-    });
+    const state = await loadState(db, id);
+    if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
+    const order = orderOf(state, tableName, (await moneyOf(db, [id])).get(id));
     return receiptOf(order, {
       businessName: snapshot.business.name,
       legalName: snapshot.business.legalName,
@@ -732,5 +745,48 @@ export function registerPosRoutes(
       address: snapshot.location.address,
       timezone: snapshot.location.timezone,
     });
+  }
+
+  app.get('/api/v1/orders/:id/receipt', async (req): Promise<Receipt> => {
+    await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    return store.read((db) => receiptFor(db, id));
+  });
+
+  /**
+   * The terminal's Print button on a Relay: the receipt goes to a receipt printer on the LAN (the one asked for,
+   * else the first set up for receipts). 409 NO_RECEIPT_PRINTER when there is none: the terminal then uses the
+   * browser's print. A change with a command id, so a retried tap prints once.
+   */
+  app.post('/api/v1/orders/:id/receipt/print', async (req): Promise<PrintQueued> => {
+    await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const b = parse(printReceiptSchema, req.body ?? {});
+    const { identity } = auth.venue();
+    const queued = await store.write(identity, async (w) => {
+      const receipt = await receiptFor(w.db, id);
+      const all = await w.db.select().from(schema.printers).orderBy(schema.printers.name);
+      const printer = b.printerId
+        ? all.find((p) => p.id === b.printerId)
+        : all.find((p) => p.receipts);
+      if (!printer)
+        throw new RelayError(
+          b.printerId ? 404 : 409,
+          b.printerId ? 'NOT_FOUND' : 'NO_RECEIPT_PRINTER',
+          b.printerId ? 'Printer not found' : 'No receipt printer is set up on this Relay',
+        );
+      const jobIds = await queuePrints(w.db, [
+        {
+          printerId: printer.id,
+          kind: 'receipt',
+          ref: id,
+          title: `Receipt #${receipt.orderNumber}`,
+          data: receiptLayout(receipt, printer.columns),
+        },
+      ]);
+      return { jobIds, printers: [printer.name] };
+    });
+    printing?.kick();
+    return queued;
   });
 }

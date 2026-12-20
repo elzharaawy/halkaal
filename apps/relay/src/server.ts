@@ -18,6 +18,8 @@ import { registerConsoleRoutes } from './console-routes';
 import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { registerPosRoutes } from './pos-routes';
+import { registerPrinterRoutes } from './printer-routes';
+import { PrintService } from './printing';
 import { Store } from './store';
 import { takeOver } from './takeover';
 import { RelayTls } from './tls';
@@ -46,6 +48,8 @@ export async function buildRelay(
     startSync?: boolean;
     startPairing?: boolean;
     sync?: Pick<SyncWorkerOptions, 'batchSize' | 'maxBatchesPerTick'>;
+    /** Print worker options (tests: faster ticks, a fake clock). */
+    printing?: ConstructorParameters<typeof PrintService>[2];
   } = {},
 ) {
   const { db, sqlite, close } = await openRelayDb(config.RELAY_DB_PATH);
@@ -192,10 +196,13 @@ export async function buildRelay(
   // Command ids: a tablet's repeat of a change gets the first answer back (commands.ts).
   registerCommands(app, store);
   await pruneCommands(store);
-  registerPosRoutes(app, { auth, store });
+  // Printing to network printers on the LAN (kitchen tickets, receipts, test pages); works offline.
+  const printing = new PrintService(store, app.log, opts.printing);
+  registerPosRoutes(app, { auth, store, printing });
   registerKitchenRoutes(app, { auth, store });
   registerDrawerRoutes(app, { auth, store });
-  registerConsoleRoutes(app, { auth, store });
+  registerConsoleRoutes(app, { auth, store, printing });
+  registerPrinterRoutes(app, { auth, store, printing });
   registerTabletRoutes(app, {
     auth,
     store,
@@ -304,6 +311,7 @@ export async function buildRelay(
 
   app.addHook('onReady', async () => {
     if (opts.startSync !== false) sync.start();
+    printing.start();
     if (opts.startPairing !== false && pairing.state.status !== 'paired') pairing.start();
   });
   app.addHook('onClose', async () => {
@@ -311,6 +319,8 @@ export async function buildRelay(
     if (local?.listening) await new Promise((resolve) => local.close(resolve));
     sync.stop();
     pairing.stop();
+    printing.stop();
+    await printing.idle();
     close();
   });
 
@@ -325,6 +335,7 @@ export async function buildRelay(
     store,
     auth,
     tls,
+    printing,
     /** With HTTPS on: the plain-HTTP server for the console on 127.0.0.1 (main.ts listens on it). */
     consoleServer: consoleServer as http.Server | null,
   };

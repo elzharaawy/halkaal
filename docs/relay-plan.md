@@ -13,8 +13,10 @@ card), refunds, voids, shifts and Z reports all keep working on the local networ
 returns, everything reaches the cloud in order, exactly once, and the ledger ends up as if the venue had
 never been offline.
 
-Not goals for this phase: tablets working when the **Relay itself** is down, printing, storefront
-orders, several Relays per location.
+Kitchen tickets and receipts print from the Relay to network printers on the LAN, also offline (§10, "Printing").
+
+Not goals for this phase: tablets working when the **Relay itself** is down, storefront orders, several Relays per
+location.
 
 ## 2. The main decision: the Relay owns the location's live data
 
@@ -57,7 +59,7 @@ side by side.
    works offline. The Relay sends a `device.paired` event. Tablets paired today against the cloud keep their
    tokens: their hashes come down with the HQ data.
 5. **Network check** panel: Relay on the LAN (its IP), internet to the cloud (latency), static IP advice
-   (DHCP detected). "Printer discovery" stays as "Later" until printing exists.
+   (DHCP detected). "Printer discovery" stays as "Later": printers are added by address on the console's Printing page.
 
 Relay → cloud requests are signed with the Relay key (request signature header plus the credential), so a
 copied token alone is not enough.
@@ -131,7 +133,7 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 - **Console** (`relay-console-overview.png`): Cloud connection (Online / Offline since, retry interval),
   Queued changes (count, oldest, size), Connected tablets (+ kitchen screens), Sync queue table (event, source
   device, size, status), On this network (devices, signed-in staff, last seen), **Retry sync now**. Printers
-  and Test print stay hidden until printing exists. HQ gets the sidebar Relay card and the "All locations
+  tile and rows and Test print came with printing (§10). HQ gets the sidebar Relay card and the "All locations
   synced" pill from the same status.
 
 ## 7. Order numbers, payments and the ledger offline
@@ -297,6 +299,19 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   service, SYSTEM and administrators can read it), logs to `logs\relay.log` (10 MB, one old file) and is restarted by
   Windows 5 s, 15 s, then 60 s after a failure. `install.ps1` / `uninstall.ps1` take a release folder made by
   `pnpm --filter @tably/relay package`; the Relay build became self-contained for it. A real installer comes later.
+- ~~Printing~~ (done): kitchen tickets and receipts go from the Relay to network ESC/POS printers (raw TCP, port 9100) on the LAN, so they print without internet. Printers are set up on the Relay console only (Printing page:
+  name, address, port, 80 / 58 mm paper, receipts, which kitchen stations; SQLite `printers`, nothing in the cloud).
+  Sending to the kitchen queues one ticket per station and printer in SQLite `print_jobs` **in the same transaction
+  as the send**, so a crash cannot lose one or print one twice; the terminal's Print button on a Relay queues the bill
+  for the receipt printers (`POST /orders/:id/receipt/print`, a command, so a retried tap prints once; 409
+  `NO_RECEIPT_PRINTER` and the terminal falls back to the browser's print). `PrintService` (`printing.ts`) sends the
+  jobs per printer in order, retries after 2 s, 5 s, 10 s, 30 s while a printer is off, and after 15 minutes marks
+  them failed ("Print again" on the console; a cold ticket an hour late would mislead the kitchen). It asks each
+  printer for its paper sensor every 30 s (DLE EOT 4): Ready, Paper low, Out of paper, Not answering. Console:
+  Test print (every printer) on the Overview, a Printers tile and rows as in the design, and the Printing page.
+  Layouts (`print-layouts.ts`, plain ASCII so any code page prints them) mirror the KDS ticket and the terminal
+  receipt. Not yet: printer discovery, logos and cash drawer kick, routing receipts per terminal, printing
+  X / Z reports.
 - §12 before any pilot (HTTPS trust and offline DNS are what is left there, plus the venue PC setup in
   `docs/venue-pc-setup.md`).
 

@@ -94,6 +94,9 @@ Copy `tably-relay` to the PC and, in an administrator PowerShell there, run
 `powershell -ExecutionPolicy Bypass -File .\service\install.ps1 -ApiUrl <cloud API URL>` (`uninstall.ps1` removes it).
 The Relay build is self-contained (`dist/main.js` bundles its dependencies, `dist/migrations` its SQLite migrations).
 
+Printers (network ESC/POS receipt printers, port 9100) are added on the Relay console's Printing page; kitchen tickets
+and receipts then print from the Relay, also without internet. Give each printer a fixed address on the router.
+
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs format check, lint, typecheck, build and tests against

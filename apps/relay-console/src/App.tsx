@@ -9,10 +9,11 @@ import {
   SidebarNav,
   StatusPill,
 } from '@tably/ui';
-import { CloudOff, LayoutGrid, LogOut, Server, Tablet } from 'lucide-react';
+import { CloudOff, LayoutGrid, LogOut, Printer, Server, Tablet } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { countdown, relayShortId, uptime } from './format';
 import { Overview } from './overview';
+import { Printing } from './printing';
 import { ConsoleSignIn, signOut, useIdleSignOut } from './sign-in';
 import { Terminals } from './terminals';
 
@@ -65,10 +66,9 @@ export function App() {
   const session = status?.console;
   const locked = !!session?.required && !session.signedIn;
   useIdleSignOut(!!session?.signedIn, reload);
-  // Two pages: the Relay serves index.html for every /console/ path.
-  const page = window.location.pathname.replace(/\/$/, '').endsWith('/terminals')
-    ? 'terminals'
-    : 'overview';
+  // The Relay serves index.html for every /console/ path.
+  const last = window.location.pathname.replace(/\/$/, '').split('/').pop();
+  const page = last === 'terminals' || last === 'printing' ? last : 'overview';
   return (
     <div className="flex h-dvh bg-background text-foreground">
       <Sidebar className="w-36">
@@ -100,6 +100,15 @@ export function App() {
               icon={<Tablet aria-hidden />}
             >
               Terminals
+            </SidebarItem>
+          ) : null}
+          {identity && !locked ? (
+            <SidebarItem
+              href="/console/printing"
+              active={page === 'printing'}
+              icon={<Printer aria-hidden />}
+            >
+              Printing
             </SidebarItem>
           ) : null}
         </SidebarNav>
@@ -137,6 +146,8 @@ export function App() {
         ) : pairing.status === 'paired' ? (
           page === 'terminals' ? (
             <Terminals />
+          ) : page === 'printing' ? (
+            <Printing />
           ) : (
             <Overview status={status} />
           )

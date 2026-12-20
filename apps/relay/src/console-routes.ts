@@ -9,6 +9,7 @@ import { asc, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { consoleCookie, consoleOnly, type RelayAuth } from './auth';
 import { parse } from './parse';
+import type { PrintService } from './printing';
 import type { Store } from './store';
 
 const { outbox, tablets } = schema;
@@ -31,7 +32,7 @@ type Payload = {
  */
 export function registerConsoleRoutes(
   app: FastifyInstance,
-  { auth, store }: { auth: RelayAuth; store: Store },
+  { auth, store, printing }: { auth: RelayAuth; store: Store; printing: PrintService },
 ) {
   app.get('/relay/overview', async (req, reply): Promise<RelayOverview> => {
     await auth.console(req, reply);
@@ -46,7 +47,7 @@ export function registerConsoleRoutes(
       createdAt: outbox.createdAt,
       size: sql<number>`length(${outbox.payload})`,
     };
-    const { pending, sent, local } = await store.read(async (db) => ({
+    const { pending, sent, local, printers } = await store.read(async (db) => ({
       pending: await db
         .select(columns)
         .from(outbox)
@@ -60,6 +61,7 @@ export function registerConsoleRoutes(
         .orderBy(desc(outbox.seq))
         .limit(QUEUE_ROWS),
       local: await db.select().from(tablets).orderBy(asc(tablets.pairedAt)),
+      printers: await printing.views(db),
     }));
 
     const known = [
@@ -105,7 +107,7 @@ export function registerConsoleRoutes(
         online,
       };
     });
-    return { queue, devices };
+    return { queue, devices, printers };
   });
 
   // Sign-in (plan §12): the managers of the HQ copy, then one of them with their PIN.

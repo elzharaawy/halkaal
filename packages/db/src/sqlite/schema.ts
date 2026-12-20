@@ -232,3 +232,48 @@ export const commands = sqliteTable('commands', {
   response: text('response', { mode: 'json' }),
   createdAt: createdAt(),
 });
+
+/**
+ * Network receipt and kitchen printers on the venue LAN (ESC/POS over TCP, usually port 9100), set up on the Relay
+ * console. `receipts`: prints bills; `stationIds`: the kitchen stations whose tickets it prints.
+ */
+export const printers = sqliteTable('printers', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  host: text('host').notNull(),
+  port: integer('port').notNull().default(9100),
+  /** Characters per line: 48 on 80 mm paper, 32 on 58 mm. */
+  columns: integer('columns').notNull().default(48),
+  receipts: integer('receipts', { mode: 'boolean' }).notNull().default(false),
+  stationIds: text('station_ids', { mode: 'json' }).$type<string[]>().notNull(),
+  createdAt: createdAt(),
+});
+
+/**
+ * What to print, written in the same transaction as the change that needs it (a kitchen send), so a ticket is
+ * never lost: `data` is the finished ESC/POS bytes (base64). The print worker sends pending jobs oldest first and
+ * keeps retrying while the printer is off; a job still unprinted after 15 minutes is `failed` (the console can
+ * send it again).
+ */
+export const printJobs = sqliteTable(
+  'print_jobs',
+  {
+    id: text('id').primaryKey(),
+    printerId: text('printer_id').notNull(),
+    kind: text('kind', { enum: ['kitchen', 'receipt', 'test'] }).notNull(),
+    /** The kitchen ticket or order it prints, if any. */
+    ref: text('ref'),
+    title: text('title').notNull(),
+    data: text('data').notNull(),
+    status: text('status', { enum: ['pending', 'printed', 'failed'] }).notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    nextAttemptAt: integer('next_attempt_at', { mode: 'timestamp_ms' }).notNull(),
+    printedAt: integer('printed_at', { mode: 'timestamp_ms' }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('print_jobs_status_idx').on(t.status, t.nextAttemptAt),
+    index('print_jobs_printer_idx').on(t.printerId),
+  ],
+);

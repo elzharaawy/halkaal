@@ -329,6 +329,13 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   **Takeover**: the first `GET /relay/snapshot` answer (no `since`) carries `takeover` (`relay/takeover.ts`): the drawer
   open at the location with its movements and the orders/payments its report needs, plus every order still open. The Relay stores them as they are
   (`apps/relay/src/takeover.ts`, no events), so a drawer or order left in the cloud or on a replaced Relay is finished on the new one.
+- **Printing**: kitchen tickets and receipts print from the Relay to network ESC/POS printers (TCP 9100), also
+  offline. Printers live on the Relay only (SQLite `printers`, console Printing page, routes in `printer-routes.ts`
+  under `auth.console`); the send route queues `print_jobs` in its `Store.write` (`queueKitchenTickets`, one per
+  station and printer; `NO_STATION` = items without one), `POST /orders/:id/receipt/print` queues the bill (409
+  `NO_RECEIPT_PRINTER`: the terminal uses the browser's print). `PrintService` (`printing.ts`) sends them per printer
+  in order, retries, gives up after 15 min (`failed`, "Print again") and polls paper (DLE EOT 4). Bytes from
+  `escpos.ts`, layouts in `print-layouts.ts` (ASCII only). Tests use a fake TCP printer (`pos.test.ts`).
 - **Status** (slice 5): the console Overview reads `GET /relay/overview` (`console-routes.ts`, console only: sync queue,
   tablets and kitchen screens with presence from `auth.ts`, online = seen in the last 2 min). HQ reads `GET
 /relays/status` (`relaySyncState`: held > attention, unseen 2 min > offline, queue > pending, else synced) through
