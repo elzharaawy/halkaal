@@ -259,7 +259,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   like the cloud, on SQLite through pos-core rules (`checkChange`, `ticketsToSend`, ...; the API uses them too). Orders
   are JSON records in `live_orders` (pos-core `OrderState`); every change writes events (pos-core `events.ts`) to the
   outbox in the same transaction (`Store.write`, numbered `seq`). PINs are checked against the snapshot's hashes
-  (`hash-wasm`), staff tokens are signed by the Relay. Refunds answer 501 `NOT_ON_RELAY_YET` until slice 6.3. Tablets pair from the console's Terminals page (QR of `/terminal/?pair=<6 digits>`); the apps call
+  (`hash-wasm`), staff tokens are signed by the Relay. Tablets pair from the console's Terminals page (QR of `/terminal/?pair=<6 digits>`); the apps call
   `GET /api/v1/venue` to learn they are on a Relay (`createRelayLink` in `@tably/ui`) and block with "Relay offline"
   when it stops answering.
 - **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows
@@ -300,6 +300,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   split parts and receipts (pos-core `receiptOf`, shared with the API) are in `pos-routes.ts`; `live_payments` holds
   them (`money.ts`: `moneyOf`, `orderOf`), and every order view carries its payments. A payment that pays the bill
   closes it (`paid`, table free) and emits `payment.captured`; the cloud posts the sale.
+  Refunds (`payments:refund` or approval; pos-core `planRefund` with the net/tax already given back) go to
+  `live_payments` with their lines and emit `refund.issued`; the cloud posts the reversing entry.
   Pairing a Relay (not replacing one) is refused with 409 `SHIFT_OPEN` while the cloud has an open drawer there: once
   paired the cloud could never close it, and the Relay's own drawer would clash with it.
 - **Status** (slice 5): the console Overview reads `GET /relay/overview` (`console-routes.ts`, console only: sync queue,

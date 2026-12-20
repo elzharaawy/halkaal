@@ -983,6 +983,97 @@ describe('relay up-sync', () => {
     expect(debits).toBe(credits);
   });
 
+  it('refunds on the Relay with a manager, and the cloud posts a reversing entry for each', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const mia = ORG_A.manager!;
+    const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const orderId = await trade(pos);
+    const order = await ok<{ totalMinor: number; lines: { id: string; status: string }[] }>(
+      pos('GET', `/orders/${orderId}`),
+    );
+    const total = order.totalMinor;
+    await ok(
+      pos('POST', `/orders/${orderId}/payments`, {
+        method: 'cash',
+        amountMinor: total,
+        tipMinor: 200,
+        tenderedMinor: total + 200,
+      }),
+      201,
+    );
+    const [first] = order.lines;
+
+    // One burger back in cash: staff need a manager; tips only go back with a full refund.
+    const one = { method: 'cash', reason: 'Cold', lines: [{ lineId: first!.id, quantity: 1 }] };
+    const asked = await pos('POST', `/orders/${orderId}/refunds`, one);
+    expect(asked.json().error.code).toBe('APPROVAL_REQUIRED');
+    const tips = await pos('POST', `/orders/${orderId}/refunds`, {
+      ...one,
+      includeTips: true,
+      approval,
+    });
+    expect(tips.json().error.code).toBe('TIPS_FULL_REFUND_ONLY');
+    const part = await ok<{
+      order: { refundedMinor: number; lines: { id: string; refundedQuantity: number }[] };
+      refund: { amountMinor: number; approvedByName: string };
+    }>(pos('POST', `/orders/${orderId}/refunds`, { ...one, approval }), 201);
+    const burger = 1200 + computeTax(1200, 88_750).taxMinor;
+    expect(part.refund).toMatchObject({ amountMinor: burger, approvedByName: mia.name });
+    expect(part.order.lines.find((l) => l.id === first!.id)!.refundedQuantity).toBe(1);
+
+    // The rest, with the tip, to card: then nothing is left.
+    const rest = await ok<{
+      order: { refundedMinor: number; refundedTipsMinor: number };
+      refund: { amountMinor: number; tipMinor: number; label: string };
+    }>(
+      pos('POST', `/orders/${orderId}/refunds`, {
+        method: 'card',
+        reference: 'R9',
+        reason: 'Complaint',
+        includeTips: true,
+        approval,
+      }),
+      201,
+    );
+    expect(rest.refund).toMatchObject({ amountMinor: total - burger, tipMinor: 200 });
+    expect(rest.order).toMatchObject({ refundedMinor: total, refundedTipsMinor: 200 });
+    const more = await pos('POST', `/orders/${orderId}/refunds`, {
+      method: 'card',
+      reason: 'Again',
+      approval,
+    });
+    expect(more.json().error.code).toBe('NOTHING_TO_REFUND');
+
+    // The drawer: float + the cash sale and its tip - the cash refund. Counted exactly, it balances.
+    const expected = 10_000 + total + 200 - burger;
+    const count = await ok<{ expectedMinor: number }>(
+      pos('POST', `/shifts/${shift.id}/count`, { count: { '1': expected } }),
+    );
+    expect(count.expectedMinor).toBe(expected);
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const there = await ok<{ refundedMinor: number; refundedTipsMinor: number }>(
+      cloud('GET', `/orders/${orderId}`),
+    );
+    expect(there).toMatchObject({ refundedMinor: total, refundedTipsMinor: 200 });
+    // Burger one by the first refund, burger two by the second.
+    expect(await owners.db.select().from(schema.refundLines)).toHaveLength(2);
+    const { entries, debits, credits, debitOf } = await journal();
+    expect(entries.map((e) => [e.sourceType, debitOf(e.id)])).toEqual([
+      ['order', total + 200],
+      ['refund', burger],
+      ['refund', total - burger + 200],
+    ]);
+    expect(debits).toBe(credits);
+  });
+
   it('numbers on from the orders the cloud took before the Relay was paired', async () => {
     const pin = await ok<{ accessToken: string }>(
       ctx.app.inject({

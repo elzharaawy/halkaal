@@ -6,6 +6,7 @@ import {
   pinLoginRequestSchema,
   removeLineQuerySchema,
   sendOrderSchema,
+  refundSchema,
   takePaymentSchema,
   tradingDay,
   updateLineSchema,
@@ -28,6 +29,7 @@ import {
   checkPayment,
   checkVoidable,
   findMenuItem,
+  planRefund,
   priceLine,
   receiptOf,
   removalOf,
@@ -38,15 +40,16 @@ import {
   type OrderEventType,
   type OrderState,
   type PaymentRecord,
+  type RefundLineRecord,
   type RelayLine,
 } from '@tably/pos-core';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { RelayError, STAFF_TOKEN_TTL_SECONDS, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
 import { drawerFor } from './drawer-routes';
-import { moneyOf, orderOf, paymentDto, type StoredPayment } from './money';
+import { moneyOf, orderOf, paymentDto, priorRefunds, type StoredPayment } from './money';
 import { parse } from './parse';
 import type { Store, Writer } from './store';
 
@@ -544,7 +547,7 @@ export function registerPosRoutes(
     });
   });
 
-  // ─── closed bills; payments and refunds move to the Relay in slice 6 ───────
+  // ─── closed bills, payments, receipts and refunds ─────────────────────────
 
   app.get('/api/v1/locations/:locationId/orders', async (req) => {
     await auth.pos(req);
@@ -568,10 +571,6 @@ export function registerPosRoutes(
     });
   });
 
-  const notYet = async (req: FastifyRequest) => {
-    await auth.pos(req);
-    throw new RelayError(501, 'NOT_ON_RELAY_YET', 'Refunds are not on the Relay yet');
-  };
   app.post('/api/v1/orders/:id/payments', async (req, reply) => {
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
@@ -636,7 +635,74 @@ export function registerPosRoutes(
     });
     return reply.code(201).send(result);
   });
-  app.post('/api/v1/orders/:id/refunds', notYet);
+  app.post('/api/v1/orders/:id/refunds', async (req, reply) => {
+    const claims = await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const b = parse(refundSchema, req.body);
+    // Checked before the change: the approver's PIN check takes its own turn.
+    const approvedBy = await auth.authorise(claims, 'payments:refund', b.approval);
+    const { identity } = auth.venue();
+    const result = await store.write(identity, async (w) => {
+      const state = await loadState(w.db, id);
+      if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
+      const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
+      const plan = planRefund(orderOf(state, tableName, money), b, priorRefunds(money));
+      const now = new Date();
+      const refund: PaymentRecord = {
+        id: newId(),
+        kind: 'refund',
+        method: b.method,
+        amountMinor: plan.amountMinor,
+        tipMinor: plan.tipMinor,
+        tenderedMinor: null,
+        changeMinor: 0,
+        reference: b.method === 'card' ? b.reference || null : null,
+        label: plan.label,
+        shiftId: await drawerFor(w.db, b.method),
+        takenByMembershipId: claims.mid,
+        takenByName: nameOf(claims.mid),
+        reason: b.reason,
+        approvedByName: approvedBy,
+        createdAt: now.toISOString(),
+      };
+      const lines: RefundLineRecord[] = plan.parts.map((p) => ({
+        orderLineId: p.line.id,
+        quantity: p.quantity,
+        netMinor: p.netMinor,
+        taxMinor: p.taxMinor,
+      }));
+      await w.db.insert(livePayments).values({
+        id: refund.id,
+        orderId: state.id,
+        shiftId: refund.shiftId,
+        kind: refund.kind,
+        method: refund.method,
+        amountMinor: refund.amountMinor,
+        tipMinor: refund.tipMinor,
+        data: refund,
+        lines,
+        createdAt: now,
+      });
+      state.version += 1;
+      await saveState(w.db, state);
+      // The cloud posts the reversing entry, dated the day of the refund.
+      w.emit({
+        type: 'refund.issued',
+        occurredAt: refund.createdAt,
+        by: actor(claims),
+        orderId: state.id,
+        version: state.version,
+        order: state,
+        refund,
+        lines,
+      });
+      return {
+        order: orderOf(state, tableName, [...money, { record: refund, lines }]),
+        refund: paymentDto(refund),
+      };
+    });
+    return reply.code(201).send(result);
+  });
   app.get('/api/v1/orders/:id/receipt', async (req): Promise<Receipt> => {
     await auth.pos(req);
     const { id } = parse(idParam, req.params);
