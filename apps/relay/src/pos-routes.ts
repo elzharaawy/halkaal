@@ -326,6 +326,13 @@ export function registerPosRoutes(
             orderId: existing.id,
           });
       }
+      if (b.id) {
+        const [same] = await w.db
+          .select({ id: liveOrders.id })
+          .from(liveOrders)
+          .where(eq(liveOrders.id, b.id));
+        if (same) throw new RelayError(409, 'ORDER_EXISTS', 'An order with that id already exists');
+      }
       const now = new Date();
       const { location } = snapshot;
       const day = tradingDay(now, location.timezone, location.dayRolloverHour);
@@ -338,7 +345,7 @@ export function registerPosRoutes(
         })
         .returning({ n: orderCounters.lastNumber });
       const state: OrderState = {
-        id: newId(),
+        id: b.id ?? newId(),
         orgId: identity.orgId,
         businessId: identity.businessId,
         locationId: location.id,
@@ -419,8 +426,10 @@ export function registerPosRoutes(
       const { unitPriceMinor, modifiers } = priceLine(item, b.modifierOptionIds);
       const tax = snapshot.menu.taxCategories.find((t) => t.id === item.taxCategoryId);
       if (!tax) throw new RelayError(400, 'ITEM_UNAVAILABLE', 'That item is not on the menu here');
+      if (b.lineId && state.lines.some((l) => l.id === b.lineId))
+        throw new RelayError(409, 'LINE_EXISTS', 'A line with that id already exists');
       const line: RelayLine = {
-        id: newId(),
+        id: b.lineId ?? newId(),
         menuItemId: item.id,
         name: item.name,
         quantity: b.quantity,

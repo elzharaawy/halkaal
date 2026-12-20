@@ -300,8 +300,13 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
 **Relay offline** (terminal and kitchen display, Relay slice 4; no design)
 
 - On a Relay, when the tablet cannot reach it: the status pill turns red "Relay offline" (`ConnectionStatus`
-  `relay-offline`; amber "Offline · working locally" stays for a venue without internet) and a card covers the
-  screen ("Relay offline", what to check, "closes by itself when the Relay is back"), so no change starts half-way.
+  `relay-offline`; amber "Offline · working locally" stays for a venue without internet). Signed in, the tablet keeps
+  taking orders (slice 8, "Terminal offline queue" in `docs/relay-plan.md`): an amber bar under the top bar says
+  "Working offline" with the number of changes waiting, a blue bar says "Sending n changes to the Relay…" after, and a
+  red bar per refused change ("Not saved: Open table 2. That table already has an open order", Dismiss). Orders made
+  offline show "not numbered yet" until the Relay numbers them. Pay, Split bill, Cash drawer and Closed bills are
+  disabled while offline (a note says why); voiding a sent item says it needs the Relay. Signed out, a card covers the
+  screen ("Relay offline", "closes by itself when the Relay is back"), because nobody can sign in without it.
   Decision 2 of `docs/relay-plan.md`: no cloud fallback yet. The pairing screens say to use the Relay console's QR
   code when the app is served by a Relay.
 

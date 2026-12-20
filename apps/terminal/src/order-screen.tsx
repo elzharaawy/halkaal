@@ -20,11 +20,12 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { ApprovalDialog } from './approval';
 import { clock } from './floor';
-import { shortName, TopBar, type Staff } from './shell';
+import { pos, useQueue } from './offline';
+import { orderRef, shortName, ShellContext, TopBar, type Staff } from './shell';
 import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
 /** Course numbers to offer: every named course, plus the line's own if it has no name. */
@@ -376,10 +377,25 @@ export function OrderScreen({
   const [picking, setPicking] = useState<PosItem | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [voiding, setVoiding] = useState<string | null>(null);
+  const { relayDown } = useContext(ShellContext);
+  const queue = useQueue();
+  // Changes made offline are not on the Relay yet: the bill cannot be paid, and when they have all gone
+  // out this tablet takes the Relay's copy of the order again (its version, numbers and kitchen tickets).
+  const unsynced = queue.orderIds.includes(orderId);
+  const wasUnsynced = useRef(false);
+  useEffect(() => {
+    if (unsynced) {
+      wasUnsynced.current = true;
+      return;
+    }
+    if (!wasUnsynced.current) return;
+    wasUnsynced.current = false;
+    void pos.order(orderId).then(setOrder, () => undefined);
+  }, [unsynced, orderId]);
 
   useEffect(() => {
     let alive = true;
-    Promise.all([api.order(orderId), api.menu(device.locationId)]).then(
+    Promise.all([pos.order(orderId), pos.menu(device.locationId)]).then(
       ([o, m]) => {
         if (!alive) return;
         setOrder(o);
@@ -404,7 +420,7 @@ export function OrderScreen({
         if (done) setInfo(done);
       } catch (e) {
         if (e instanceof ApiError && (e.code === 'VERSION_CONFLICT' || e.code === 'LINE_SENT')) {
-          setOrder(await api.order(orderId).catch(() => order));
+          setOrder(await pos.order(orderId).catch(() => order));
           setError(
             'This order was changed on another device. It has been refreshed; please try again.',
           );
@@ -449,7 +465,7 @@ export function OrderScreen({
 
   const addItem = (item: PosItem, optionIds: string[], quantity: number, note: string) =>
     run((version) =>
-      api.addLine(order.id, {
+      pos.addLine(order.id, {
         version,
         menuItemId: item.id,
         quantity,
@@ -496,7 +512,7 @@ export function OrderScreen({
                 {order.type === 'dine_in' ? ` · ${covers} cover${covers === 1 ? '' : 's'}` : ''}
               </h1>
               <p className="truncate text-body-lg text-muted-foreground">
-                #{order.orderNumber}
+                {orderRef(order.orderNumber)}
                 {order.openedByName ? ` · ${shortName(order.openedByName)}` : ''} · opened{' '}
                 {clock(order.openedAt)}
               </p>
@@ -513,7 +529,7 @@ export function OrderScreen({
                   aria-label="Fewer guests"
                   disabled={busy || covers <= 1}
                   onClick={() =>
-                    void run((v) => api.updateOrder(order.id, { version: v, covers: covers - 1 }))
+                    void run((v) => pos.updateOrder(order.id, { version: v, covers: covers - 1 }))
                   }
                 >
                   <Minus aria-hidden />
@@ -525,7 +541,7 @@ export function OrderScreen({
                   aria-label="More guests"
                   disabled={busy || covers >= 100}
                   onClick={() =>
-                    void run((v) => api.updateOrder(order.id, { version: v, covers: covers + 1 }))
+                    void run((v) => pos.updateOrder(order.id, { version: v, covers: covers + 1 }))
                   }
                 >
                   <Plus aria-hidden />
@@ -595,7 +611,7 @@ export function OrderScreen({
                   disabled={busy}
                   onClick={() => {
                     if (window.confirm('Cancel this order? Unsent items will be discarded.'))
-                      void run((v) => api.cancel(order.id, v)).then(onBack);
+                      void run((v) => pos.cancel(order.id, v)).then(onBack);
                   }}
                 >
                   <X aria-hidden /> Cancel order
@@ -609,7 +625,7 @@ export function OrderScreen({
                 disabled={busy || order.pendingCount === 0}
                 onClick={() =>
                   void run(
-                    async (v) => (await api.send(order.id, v)).order,
+                    async (v) => (await pos.send(order.id, v)).order,
                     `Sent ${order.pendingCount} item${order.pendingCount === 1 ? '' : 's'} to the kitchen`,
                   )
                 }
@@ -623,15 +639,26 @@ export function OrderScreen({
                 <Button
                   variant="outline"
                   size="lg"
-                  disabled={busy || order.pendingCount > 0}
+                  disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
                   onClick={onSplit}
                 >
                   <Split aria-hidden /> Split bill
                 </Button>
-                <Button size="lg" disabled={busy || order.pendingCount > 0} onClick={onPay}>
+                <Button
+                  size="lg"
+                  disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
+                  onClick={onPay}
+                >
                   <Wallet aria-hidden /> Pay {formatMoney(order.balanceMinor)}
                 </Button>
               </div>
+            ) : null}
+            {order.balanceMinor > 0 && (relayDown || unsynced) ? (
+              <p className="text-body text-muted-foreground">
+                {relayDown
+                  ? 'Payments need the Relay. Keep taking the order; pay when it is back.'
+                  : 'Sending this order to the Relay. You can pay in a moment.'}
+              </p>
             ) : null}
             {order.pendingCount > 0 && order.totalMinor > 0 ? (
               <p className="text-body text-muted-foreground">
@@ -736,16 +763,21 @@ export function OrderScreen({
           covers={covers}
           onVoid={() => {
             setEditing(null);
+            if (relayDown || unsynced) {
+              setInfo(null);
+              setError('Voiding a sent item needs the Relay. Try again when it is back.');
+              return;
+            }
             setVoiding(editLine.id);
           }}
           onClose={() => setEditing(null)}
           onSave={(patch) => {
             setEditing(null);
-            void run((v) => api.updateLine(order.id, editLine.id, { version: v, ...patch }));
+            void run((v) => pos.updateLine(order.id, editLine.id, { version: v, ...patch }));
           }}
           onRemove={() => {
             setEditing(null);
-            void run((v) => api.removeLine(order.id, editLine.id, v));
+            void run((v) => pos.removeLine(order.id, editLine.id, v));
           }}
         />
       ) : null}

@@ -78,9 +78,10 @@ copied token alone is not enough.
 - **LAN transport**: HTTPS from the Relay at its own hostname
   (`https://192-168-1-20.r<device id>.<domain>:4100/terminal/`, §12); plain HTTP in development only. The tablets
   load the app from the Relay, so they need no service worker to start offline.
-- If the **Relay** cannot be reached, the terminal shows "Relay offline" and blocks changes. Commands already
-  sent stay in the terminal's Dexie outbox and are retried (they are idempotent, see §6). There is no fallback
-  to the cloud in this phase (§11).
+- If the **Relay** cannot be reached, a signed-in terminal keeps taking orders on its own (§10, "Terminal offline
+  queue"): changes are applied locally with the pos-core rules, kept in the Dexie outbox under their command ids and
+  sent when the Relay answers. Money (payments, refunds, voids, the drawer, closed bills, receipts) waits for the
+  Relay. There is no fallback to the cloud in this phase (§11).
 
 ## 5. One copy of the business rules: `packages/pos-core`
 
@@ -262,8 +263,29 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   with the first status and body (`x-command-replayed: true`); a refused change is not recorded, so it can go again.
   The same id on another path is 409 `COMMAND_REUSED`; applied but its answer never saved (a crash in between) is 409
   `COMMAND_PENDING`. The terminal sends a change once more after a network error, on a Relay only (the cloud keeps
-  no ids). Rows are kept 7 days. There is still no Dexie outbox for commands made while the Relay is unreachable:
-  the terminal blocks with "Relay offline" instead (§4).
+  no ids). Rows are kept 7 days. Commands made while the Relay
+  is unreachable go to the terminal's Dexie outbox (next item).
+- ~~Terminal offline queue~~ (done, `apps/terminal/src/offline.ts`, `local-order.ts`): when the Relay cannot be reached
+  (a request fails twice, or the 5 s heartbeat says so) a signed-in tablet keeps taking **orders**: open a table or
+  takeaway, add / change / remove new items, covers, notes, send to kitchen, cancel. Each is priced and checked on
+  the tablet with the same pos-core rules (`openLocal`, `addLineLocal` ... from the menu and floor it saved on
+  every successful read), shown at once, and written to the Dexie `outbox` (kind `change`) with the request and
+  its **command id as the item id**. The tablet makes the ids of the order and of each line (`id` on
+  `POST /orders`, `lineId` on `POST /orders/:id/lines`; the Relay keeps them and refuses a taken id with 409
+  `ORDER_EXISTS` / `LINE_EXISTS`), so later queued changes can name them. Queued requests carry no `version`
+  (the Relay accepts that; an order moved on by another tablet is not a conflict for "add a line"). While an order has
+  changes waiting, its screen and the floor show the tablet's copy, and new changes to it queue behind them.
+  **Replay** (`flush`, every 3 s while the Relay answers, on reconnect and on sign-in): oldest first, each with its
+  own `x-command-id`, so a change that got through before the answer was lost is answered from the Relay's memory
+  (`x-command-replayed`) and applies once (`offline.test.ts`: lost answer; `pos.test.ts`: ids and repeats). A network
+  error or 503 stops the run and keeps the rest; 401 tries the token it was made under, then the signed-in one, then
+  waits for a sign-in. A refusal (table taken, item sent elsewhere, ...) is marked failed with the Relay's message,
+  the later changes to that order are marked failed too (they depended on it), and the top bar lists them until
+  they are dismissed; the order is then shown as the Relay has it. **Not offline** (they need the Relay): payments,
+  split, refunds, voiding a sent item, Cash drawer, Closed bills, printing, KDS. A tablet **reloaded** while the
+  Relay is down keeps its queue but cannot sign in (PINs are checked by the Relay): it shows "Relay offline" and
+  sends when it is back and someone signs in. Limits: the Relay stamps changes with the time it receives them (not
+  when they were made), orders made offline get their number on arrival, and the kitchen sees them then.
 - ~~Replacing a Relay~~ (done, §3, §8.5): a revoked or replaced Relay may still `POST /relay/events` (only that:
   the snapshot and everything else answer 401). Events made up to its revocation are applied; later ones go to
   quarantine as `AFTER_REVOCATION` ("After replacement" in Sync issues) for an admin to check and replay. On its next

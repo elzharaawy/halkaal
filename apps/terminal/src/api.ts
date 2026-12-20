@@ -49,9 +49,19 @@ export const deviceToken = {
 };
 
 let staffToken: string | null = null;
+const sessionListeners = new Set<(token: string | null) => void>();
 let onUnauthorised: () => void = () => {};
 export const session = {
-  set: (token: string | null) => (staffToken = token),
+  set: (token: string | null) => {
+    staffToken = token;
+    for (const l of sessionListeners) l(token);
+  },
+  get: () => staffToken,
+  /** Called when someone signs in or the terminal locks (a queued change waits for a sign-in). */
+  onChange: (fn: (token: string | null) => void) => {
+    sessionListeners.add(fn);
+    return () => sessionListeners.delete(fn);
+  },
   onUnauthorised: (fn: () => void) => (onUnauthorised = fn),
 };
 
@@ -60,19 +70,29 @@ interface Init {
   body?: unknown;
   as?: 'staff' | 'device' | 'none';
   signal?: AbortSignal;
+  /** The id of this change; made here unless the caller keeps one (a queued change is sent with its own). */
+  commandId?: string;
+  /** A staff token other than the signed-in one (a queued change goes with the token it was made under). */
+  token?: string | null;
+  /** A 401 is the caller's to handle: it does not sign the terminal out. */
+  quiet?: boolean;
 }
 
 /** How long to wait before sending a change again after its answer was lost. */
 const RETRY_MS = 500;
 
-async function request<T>(path: string, { method = 'GET', body, as = 'staff', signal }: Init = {}) {
+export async function request<T>(
+  path: string,
+  { method = 'GET', body, as = 'staff', signal, commandId, token, quiet }: Init = {},
+) {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
-  if (as === 'staff' && staffToken) headers.authorization = `Bearer ${staffToken}`;
+  const bearer = token !== undefined ? token : staffToken;
+  if (as === 'staff' && bearer) headers.authorization = `Bearer ${bearer}`;
   // The tablet's own token goes with every call: a Relay checks it on reads too (plan §12).
   if (as !== 'none') headers['x-device-token'] = deviceToken.get() ?? '';
   // Every change carries a command id: the Relay answers a repeat with the first result (plan §8.8).
-  if (method !== 'GET') headers['x-command-id'] = crypto.randomUUID();
+  if (method !== 'GET') headers['x-command-id'] = commandId ?? crypto.randomUUID();
   const send = () =>
     fetch(`${BASE}${path}`, {
       method,
@@ -100,7 +120,7 @@ async function request<T>(path: string, { method = 'GET', body, as = 'staff', si
   if (!res.ok) {
     const e = (json as { error?: { code?: string; message?: string; details?: unknown } } | null)
       ?.error;
-    if (res.status === 401 && as === 'staff') onUnauthorised();
+    if (res.status === 401 && as === 'staff' && !quiet) onUnauthorised();
     throw new ApiError(res.status, e?.code ?? 'ERROR', e?.message ?? res.statusText, e?.details);
   }
   return json as T;
@@ -120,18 +140,27 @@ export const api = {
   menu: (locationId: string) => request<PosMenu>(`/locations/${locationId}/menu`),
   floor: (locationId: string, signal?: AbortSignal) =>
     request<Floor>(`/locations/${locationId}/floor`, { signal }),
-  openOrder: (body: {
-    locationId: string;
-    type: 'dine_in' | 'takeaway';
-    tableId?: string | null;
-    covers: number;
-  }) => request<Order>('/orders', { method: 'POST', body }),
+  /** `id`: made by the tablet (a Relay keeps it; the cloud makes its own). */
+  openOrder: (
+    body: {
+      id?: string;
+      locationId: string;
+      type: 'dine_in' | 'takeaway';
+      tableId?: string | null;
+      covers: number;
+    },
+    commandId?: string,
+  ) => request<Order>('/orders', { method: 'POST', body, commandId }),
   order: (id: string) => request<Order>(`/orders/${id}`),
-  updateOrder: (id: string, body: { version: number; covers?: number; note?: string | null }) =>
-    request<Order>(`/orders/${id}`, { method: 'PATCH', body }),
+  updateOrder: (
+    id: string,
+    body: { version: number; covers?: number; note?: string | null },
+    commandId?: string,
+  ) => request<Order>(`/orders/${id}`, { method: 'PATCH', body, commandId }),
   addLine: (
     id: string,
     body: {
+      lineId?: string;
       version: number;
       menuItemId: string;
       quantity: number;
@@ -140,7 +169,8 @@ export const api = {
       course: number;
       note?: string | null;
     },
-  ) => request<Order>(`/orders/${id}/lines`, { method: 'POST', body }),
+    commandId?: string,
+  ) => request<Order>(`/orders/${id}/lines`, { method: 'POST', body, commandId }),
   updateLine: (
     id: string,
     lineId: string,
@@ -151,19 +181,21 @@ export const api = {
       course?: number;
       note?: string | null;
     },
-  ) => request<Order>(`/orders/${id}/lines/${lineId}`, { method: 'PATCH', body }),
-  removeLine: (id: string, lineId: string, version: number, reason?: string) =>
+    commandId?: string,
+  ) => request<Order>(`/orders/${id}/lines/${lineId}`, { method: 'PATCH', body, commandId }),
+  removeLine: (id: string, lineId: string, version: number, reason?: string, commandId?: string) =>
     request<Order>(
       `/orders/${id}/lines/${lineId}?version=${version}${reason ? `&reason=${encodeURIComponent(reason)}` : ''}`,
-      { method: 'DELETE' },
+      { method: 'DELETE', commandId },
     ),
-  send: (id: string, version: number) =>
+  send: (id: string, version: number, commandId?: string) =>
     request<{ order: Order; ticketIds: string[] }>(`/orders/${id}/send`, {
       method: 'POST',
       body: { version },
+      commandId,
     }),
-  cancel: (id: string, version: number) =>
-    request<Order>(`/orders/${id}/cancel`, { method: 'POST', body: { version } }),
+  cancel: (id: string, version: number, commandId?: string) =>
+    request<Order>(`/orders/${id}/cancel`, { method: 'POST', body: { version }, commandId }),
   pay: (id: string, body: TakePayment) =>
     request<{ order: Order; payment: Payment }>(`/orders/${id}/payments`, {
       method: 'POST',

@@ -126,6 +126,8 @@ export const orderSchema = z.object({
 export type Order = z.infer<typeof orderSchema>;
 
 export const createOrderSchema = z.object({
+  /** Made by a tablet that opens the order while its Relay is out of reach (UUIDv7); the Relay keeps it. */
+  id: uuidSchema.optional(),
   locationId: uuidSchema,
   type: z.enum(ORDER_TYPES).default('dine_in'),
   tableId: uuidSchema.nullish(),
@@ -140,6 +142,8 @@ export const updateOrderSchema = z.object({
 });
 
 export const addLineSchema = z.object({
+  /** Made by the tablet, like the order id, so a line added offline keeps its id when it is sent. */
+  lineId: uuidSchema.optional(),
   version: z.number().int().optional(),
   menuItemId: uuidSchema,
   quantity: z.number().int().min(1).max(99).default(1),

@@ -1,7 +1,8 @@
 import type { PairedDevice, StaffListItem } from '@tably/domain';
-import { Avatar, BrandMark, ConnectionStatus, type ConnectionState } from '@tably/ui';
-import { Lock } from 'lucide-react';
+import { Avatar, BrandMark, Button, ConnectionStatus, type ConnectionState } from '@tably/ui';
+import { Lock, ServerOff } from 'lucide-react';
 import { createContext, useContext, type ReactNode } from 'react';
+import { dismissFailed, useQueue } from './offline';
 
 export interface Staff {
   membershipId: string;
@@ -36,12 +37,60 @@ export const ShellContext = createContext<Shell>({
   signOut: () => {},
 });
 
+/** An order made offline has no number until the Relay numbers it. */
+export const orderRef = (n: number) => (n > 0 ? `#${n}` : 'not numbered yet');
+
 /** "Priya Shah" → "Priya S." as on the design's user chip. */
 export const shortName = (name: string) => {
   const [first, ...rest] = name.trim().split(/\s+/);
   const last = rest.at(-1);
   return last ? `${first} ${last[0]!.toUpperCase()}.` : (first ?? name);
 };
+
+/**
+ * What the staff need to know about the link: working offline (orders are kept on this tablet, money waits),
+ * changes on their way, and changes the Relay refused (each stays until it is read and dismissed).
+ */
+function OfflineNotice() {
+  const { relayDown, me } = useContext(ShellContext);
+  const { pending, failed } = useQueue();
+  if (!me) return null;
+  return (
+    <>
+      {relayDown ? (
+        <div
+          role="status"
+          className="flex items-center gap-1.5 bg-warning-soft px-2 py-1.5 text-body-lg text-foreground"
+        >
+          <ServerOff className="size-2.5 shrink-0 text-warning" aria-hidden />
+          <span>
+            <strong>Working offline.</strong> The Relay can’t be reached. Orders are kept on this
+            tablet{pending > 0 ? ` (${pending} change${pending === 1 ? '' : 's'} waiting)` : ''} and
+            sent when it is back. Payments, refunds, voids and the cash drawer need the Relay.
+          </span>
+        </div>
+      ) : pending > 0 ? (
+        <div role="status" className="bg-info-soft px-2 py-1.5 text-body-lg text-foreground">
+          Sending {pending} change{pending === 1 ? '' : 's'} to the Relay…
+        </div>
+      ) : null}
+      {failed.map((f) => (
+        <div
+          key={f.id}
+          role="alert"
+          className="flex items-center gap-1.5 bg-danger-soft px-2 py-1.5 text-body-lg text-foreground"
+        >
+          <span className="min-w-0 flex-1">
+            <strong>Not saved:</strong> {f.label}. {f.error}
+          </span>
+          <Button size="sm" variant="outline" onClick={() => void dismissFailed(f.id)}>
+            Dismiss
+          </Button>
+        </div>
+      ))}
+    </>
+  );
+}
 
 /**
  * The 72px terminal top bar (design: terminal-01..04): brand, business and location, a screen
@@ -57,36 +106,39 @@ export function TopBar({ children }: { children?: ReactNode }) {
         ? 'syncing'
         : 'online';
   return (
-    <header className="flex h-9 shrink-0 items-center gap-3 border-b bg-surface px-2">
-      <div className="flex items-center gap-1.5">
-        <BrandMark className="size-6 rounded-lg text-title" />
-        <div className="leading-tight">
-          <div className="text-body-lg text-muted-foreground">
-            {device?.businessName ?? 'Tably'}
+    <>
+      <header className="flex h-9 shrink-0 items-center gap-3 border-b bg-surface px-2">
+        <div className="flex items-center gap-1.5">
+          <BrandMark className="size-6 rounded-lg text-title" />
+          <div className="leading-tight">
+            <div className="text-body-lg text-muted-foreground">
+              {device?.businessName ?? 'Tably'}
+            </div>
+            <div className="text-title-sm font-semibold">{device?.locationName ?? 'Terminal'}</div>
           </div>
-          <div className="text-title-sm font-semibold">{device?.locationName ?? 'Terminal'}</div>
         </div>
-      </div>
-      <div className="flex min-w-0 flex-1 items-center">{children}</div>
-      <ConnectionStatus state={state} pending={pending} size="lg" />
-      {me ? (
-        <button
-          type="button"
-          onClick={signOut}
-          aria-label={`Lock the terminal (${me.displayName})`}
-          className="flex h-7 items-center gap-1 rounded-full border bg-surface pl-0.5 pr-2 text-title-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-        >
-          <Avatar name={me.displayName} tone="soft" size="lg" />
-          {shortName(me.displayName)}
-        </button>
-      ) : (
-        <span className="flex h-7 items-center gap-1 rounded-full border bg-surface pl-0.5 pr-2 text-title-sm">
-          <span className="flex size-6 items-center justify-center rounded-full bg-muted">
-            <Lock className="size-2" aria-hidden />
+        <div className="flex min-w-0 flex-1 items-center">{children}</div>
+        <ConnectionStatus state={state} pending={pending} size="lg" />
+        {me ? (
+          <button
+            type="button"
+            onClick={signOut}
+            aria-label={`Lock the terminal (${me.displayName})`}
+            className="flex h-7 items-center gap-1 rounded-full border bg-surface pl-0.5 pr-2 text-title-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <Avatar name={me.displayName} tone="soft" size="lg" />
+            {shortName(me.displayName)}
+          </button>
+        ) : (
+          <span className="flex h-7 items-center gap-1 rounded-full border bg-surface pl-0.5 pr-2 text-title-sm">
+            <span className="flex size-6 items-center justify-center rounded-full bg-muted">
+              <Lock className="size-2" aria-hidden />
+            </span>
+            Locked
           </span>
-          Locked
-        </span>
-      )}
-    </header>
+        )}
+      </header>
+      <OfflineNotice />
+    </>
   );
 }

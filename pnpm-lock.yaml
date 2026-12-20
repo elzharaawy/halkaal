@@ -587,6 +587,9 @@ importers:
       '@tably/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@tably/pos-core':
+        specifier: workspace:*
+        version: link:../../packages/pos-core
       '@tably/ui':
         specifier: workspace:*
         version: link:../../packages/ui

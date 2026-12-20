@@ -2,9 +2,10 @@ import type { Floor, FloorTable, Order, PairedDevice } from '@tably/domain';
 import { Button, cn, Modal, ModalContent, SegmentedControl } from '@tably/ui';
 import { Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { api, ApiError } from './api';
+import { ApiError } from './api';
+import { pos } from './offline';
 import { formatMoney } from './selection';
-import { ShellContext, TopBar, type Staff } from './shell';
+import { orderRef, ShellContext, TopBar, type Staff } from './shell';
 
 const POLL_MS = 8_000;
 /** Tables open longer than this are flagged (design: "Over 90 min"). */
@@ -62,7 +63,9 @@ function TableButton({
       onClick={onClick}
       aria-pressed={selected}
       aria-label={
-        o ? `Table ${table.name}, open order ${o.orderNumber}` : `Table ${table.name}, free`
+        o
+          ? `Table ${table.name}, open order ${o.orderNumber > 0 ? o.orderNumber : 'not numbered yet'}`
+          : `Table ${table.name}, free`
       }
       style={{ left: `${table.posX}%`, top: `${table.posY}%` }}
       className={cn(
@@ -151,7 +154,7 @@ const takeawayEntry = (o: Order, now: number): OpenEntry => ({
   id: o.id,
   badge: 'TA',
   state: o.pendingCount > 0 ? 'seated' : 'ordered',
-  title: `Takeaway #${o.orderNumber}`,
+  title: `Takeaway ${orderRef(o.orderNumber)}`,
   detail: `${o.pendingCount > 0 ? `${o.pendingCount} unsent · ` : ''}${minutesSince(o.openedAt, now)} min`,
   totalMinor: o.totalMinor,
 });
@@ -169,7 +172,7 @@ export function FloorScreen({
   onClosedBills: () => void;
   onDrawer: () => void;
 }) {
-  const { online } = useContext(ShellContext);
+  const { online, relayDown } = useContext(ShellContext);
   const [floor, setFloor] = useState<Floor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [area, setAreaState] = useState<string | null>(() =>
@@ -187,7 +190,7 @@ export function FloorScreen({
 
   const load = useCallback(async () => {
     try {
-      const f = await api.floor(device.locationId);
+      const f = await pos.floor(device.locationId);
       if (!alive.current) return;
       setFloor(f);
       setError(null);
@@ -238,8 +241,8 @@ export function FloorScreen({
     try {
       const order =
         picking === 'takeaway'
-          ? await api.openOrder({ locationId: device.locationId, type: 'takeaway', covers: 1 })
-          : await api.openOrder({
+          ? await pos.openOrder({ locationId: device.locationId, type: 'takeaway', covers: 1 })
+          : await pos.openOrder({
               locationId: device.locationId,
               type: 'dine_in',
               tableId: picking.id,
@@ -329,11 +332,11 @@ export function FloorScreen({
             <Button variant="outline" size="lg" onClick={() => setPicking('takeaway')}>
               <Plus aria-hidden /> Takeaway
             </Button>
-            <Button variant="outline" size="lg" onClick={onClosedBills}>
+            <Button variant="outline" size="lg" disabled={relayDown} onClick={onClosedBills}>
               <ReceiptText aria-hidden /> Closed bills
             </Button>
           </div>
-          <Button variant="outline" size="lg" onClick={onDrawer}>
+          <Button variant="outline" size="lg" disabled={relayDown} onClick={onDrawer}>
             <Wallet aria-hidden /> Cash drawer
           </Button>
           <Button size="lg" disabled={!selected} onClick={() => selected && setPicking(selected)}>

@@ -4,7 +4,7 @@ import { ServerOff } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './api';
 import { FloorScreen } from './floor';
-import { localDb } from './local-db';
+import { setActor, startReplay, useQueue } from './offline';
 import { OrderScreen } from './order-screen';
 import { PaymentScreen, ReceiptScreen, SplitScreen, type BillTarget } from './payment';
 import { ClosedBillsScreen, RefundScreen } from './refunds';
@@ -35,8 +35,9 @@ function RelayOffline() {
           Relay offline
         </h1>
         <p className="text-body-lg text-muted-foreground">
-          This tablet can't reach the Relay on the venue PC, so it can't take orders right now.
-          Check that the venue PC is on and connected to the network.
+          This tablet can't reach the Relay on the venue PC, so nobody can sign in right now. Once
+          you are signed in, orders keep being taken here during an outage. Check that the venue PC
+          is on and connected to the network.
         </p>
         <p className="text-body text-muted-foreground">
           Nothing is lost. This screen closes by itself when the Relay is back.
@@ -199,7 +200,7 @@ export function App() {
   const online = useOnline();
   const link = useRelayLink(relayLink);
   const relayDown = link.onRelay && !link.reachable;
-  const [pending, setPending] = useState<number | null>(null);
+  const queue = useQueue();
   const [device, setDevice] = useState<Device | null>(null);
   const [staffList, setStaffList] = useState<StaffListItem[]>([]);
   const [phase, setPhase] = useState<'loading' | 'unpaired' | 'ready' | 'error'>('loading');
@@ -207,10 +208,10 @@ export function App() {
   const [me, setMe] = useState<Staff | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<View>({ name: 'floor' });
+  useEffect(() => setActor(me?.displayName ?? null), [me]);
 
-  useEffect(() => {
-    localDb.pendingCount().then(setPending, () => setPending(null));
-  }, []);
+  // Changes made while the Relay was out of reach go out when it answers (also after a reload).
+  useEffect(() => startReplay(), []);
 
   const loadDevice = useCallback(async () => {
     if (!deviceToken.get()) {
@@ -280,7 +281,7 @@ export function App() {
     device,
     online,
     relayDown,
-    pending: pending ?? 0,
+    pending: queue.pending,
     me,
     staff: staffList,
     signOut: () => signOut(),
@@ -407,7 +408,7 @@ export function App() {
           />
         )}
       </div>
-      {relayDown ? <RelayOffline /> : null}
+      {relayDown && !me ? <RelayOffline /> : null}
     </ShellContext.Provider>
   );
 }

@@ -263,8 +263,18 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   are JSON records in `live_orders` (pos-core `OrderState`); every change writes events (pos-core `events.ts`) to the
   outbox in the same transaction (`Store.write`, numbered `seq`). PINs are checked against the snapshot's hashes
   (`hash-wasm`), staff tokens are signed by the Relay. Tablets pair from the console's Terminals page (QR of `/terminal/?pair=<6 digits>`); the apps call
-  `GET /api/v1/venue` to learn they are on a Relay (`createRelayLink` in `@tably/ui`) and block with "Relay offline"
-  when it stops answering.
+  `GET /api/v1/venue` to learn they are on a Relay (`createRelayLink` in `@tably/ui`) and, when it stops answering, work
+  offline (see **Terminal offline queue**) or, signed out, block with "Relay offline".
+- **Terminal offline queue** (slice 8, `apps/terminal/src/offline.ts`, `local-order.ts`): a signed-in tablet whose Relay is
+  out of reach keeps taking orders: open, add / change / remove new items, covers, notes, send, cancel. Screens call
+  `pos.*` (not `api.*`) for these: it sends now, or applies the change locally with pos-core and queues it in the Dexie
+  `outbox` (kind `change`, item id = the command id) when the Relay is unreachable or the order already has changes
+  waiting. The tablet makes order and line ids (`id` on `POST /orders`, `lineId` on add-line; the Relay keeps them,
+  409 `ORDER_EXISTS` / `LINE_EXISTS` on a taken one) and queued requests carry no `version`. `flush` sends oldest first
+  with the stored command ids (every 3 s, on reconnect, on sign-in), so nothing applies twice; a refusal is marked failed
+  and shown in the top bar until dismissed. Menu and floor are saved on each read for this. **No payments, refunds,
+  voids of sent items, drawer, closed bills or printing offline.** A new order change must go through `pos.*` and
+  `local-order.ts` to work offline.
 - **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows
   it online): the location's whole HQ copy (menu, revenue accounts, tables, staff with PIN hashes, device token hashes),
   version = SHA-256 of it, `{ changed: false }` when unchanged. Stored in SQLite `hq_snapshot` (`HqData` in

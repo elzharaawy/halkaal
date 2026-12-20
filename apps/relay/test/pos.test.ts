@@ -1,5 +1,5 @@
 import { schema } from '@tably/db/sqlite';
-import { type RelaySnapshot } from '@tably/domain';
+import { newId, type RelaySnapshot } from '@tably/domain';
 import { asc } from 'drizzle-orm';
 import { argon2id } from 'hash-wasm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -604,6 +604,56 @@ describe('relay terminal API', () => {
       'order.sent',
       'payment.captured',
     ]);
+    await r.app.close();
+  });
+
+  it('keeps the order and line ids a tablet made while offline, and applies a queued change once', async () => {
+    const { r, call, signIn, events } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const ORDER = newId();
+    const LINE = newId();
+    const OPEN = randomUUID();
+    const ADD = randomUUID();
+    const open = () =>
+      call('POST', '/api/v1/orders', {
+        token,
+        command: OPEN,
+        body: { id: ORDER, locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
+      });
+    // No version: a change made offline cannot know it (the Relay's order may have moved on).
+    const add = () =>
+      call('POST', `/api/v1/orders/${ORDER}/lines`, {
+        token,
+        command: ADD,
+        body: { lineId: LINE, menuItemId: LEMONADE, quantity: 2 },
+      });
+    const first = await open();
+    expect(first.statusCode, first.body).toBe(201);
+    expect(first.json().id).toBe(ORDER);
+    // The tablet's answer was lost on the way, so the queued change goes again with its command id.
+    expect((await open()).headers['x-command-replayed']).toBe('true');
+    expect((await add()).statusCode).toBe(201);
+    expect((await add()).headers['x-command-replayed']).toBe('true');
+    const o = (await call('GET', `/api/v1/orders/${ORDER}`, { token })).json();
+    expect(o).toMatchObject({ id: ORDER, lines: [{ id: LINE, name: 'Lemonade', quantity: 2 }] });
+    expect(await events()).toEqual([
+      { seq: 1, kind: 'order.opened' },
+      { seq: 2, kind: 'order.items_added' },
+    ]);
+
+    // A different command with an id that is already used is refused, not applied over the first.
+    const clash = await call('POST', '/api/v1/orders', {
+      token,
+      command: randomUUID(),
+      body: { id: ORDER, locationId: L, type: 'takeaway', covers: 1 },
+    });
+    expect([clash.statusCode, clash.json().error.code]).toEqual([409, 'ORDER_EXISTS']);
+    const clashLine = await call('POST', `/api/v1/orders/${ORDER}/lines`, {
+      token,
+      command: randomUUID(),
+      body: { lineId: LINE, menuItemId: LEMONADE, quantity: 1 },
+    });
+    expect([clashLine.statusCode, clashLine.json().error.code]).toEqual([409, 'LINE_EXISTS']);
     await r.app.close();
   });
 

@@ -1,4 +1,4 @@
-import { newId, type OutboxStatus } from '@tably/domain';
+import { newId, type Order, type OutboxStatus } from '@tably/domain';
 import Dexie, { type EntityTable } from 'dexie';
 
 /** A change made on this terminal, waiting to be sent to the Relay (and from there to the cloud). */
@@ -9,7 +9,18 @@ export interface OutboxItem {
   status: OutboxStatus;
   attempts: number;
   createdAt: number;
+  /** Why the Relay refused it (status failed). */
+  error?: string;
 }
+
+/** An order as this tablet last saw it, or made it while the Relay was out of reach. */
+export interface CachedOrder {
+  id: string;
+  order: Order;
+}
+
+/** Items made in the same millisecond still keep the order they were made in. */
+let lastStamp = 0;
 
 export interface MetaItem {
   key: string;
@@ -23,6 +34,7 @@ export interface MetaItem {
 export class TerminalDb extends Dexie {
   outbox!: EntityTable<OutboxItem, 'id'>;
   meta!: EntityTable<MetaItem, 'key'>;
+  orders!: EntityTable<CachedOrder, 'id'>;
 
   constructor(name = 'tably-terminal') {
     super(name);
@@ -30,16 +42,23 @@ export class TerminalDb extends Dexie {
       outbox: 'id, status, createdAt',
       meta: 'key',
     });
+    this.version(2).stores({
+      outbox: 'id, status, createdAt',
+      meta: 'key',
+      orders: 'id',
+    });
   }
 
-  async enqueue(kind: string, payload: unknown): Promise<OutboxItem> {
+  /** `id` is the change's command id when it is one: the Relay answers a repeat of it with the first result. */
+  async enqueue(kind: string, payload: unknown, id: string = newId()): Promise<OutboxItem> {
+    lastStamp = Math.max(Date.now(), lastStamp + 1);
     const item: OutboxItem = {
-      id: newId(),
+      id,
       kind,
       payload,
       status: 'pending',
       attempts: 0,
-      createdAt: Date.now(),
+      createdAt: lastStamp,
     };
     await this.outbox.add(item);
     return item;
