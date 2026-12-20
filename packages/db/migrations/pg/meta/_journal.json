@@ -218,6 +218,20 @@
       "when": 1797745793906,
       "tag": "0030_relay_revoked_lookup",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797746806131,
+      "tag": "0031_audit_log",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797746810192,
+      "tag": "0032_audit_log_rls",
+      "breakpoints": true
     }
   ]
 }

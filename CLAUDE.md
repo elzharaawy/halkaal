@@ -303,6 +303,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   **Clock**: the sync worker measures `clockOffsetMs` (cloud minus Relay) on every batch; the console warns past
   `RELAY_CLOCK_WARN_MS` (2 min); past the 5 min signature window the cloud refuses with `RELAY_CLOCK_SKEW` (details carry
   `cloudTime`) and the Relay runs offline. Failure drills: `relay-sync.test.ts` > "failure drills (slice 7)".
+  **Removed staff**: deactivating staff sets `memberships.deactivated_at`; a Relay event by someone deactivated before it
+  happened still applies and adds an `audit_log` row (`relay.removed_staff`; insert-only tenant table, trigger refuses
+  UPDATE/DELETE). HQ shows them on `/devices/sync` (`GET /audit-log`, `devices:manage`).
 - **Money on the Relay** (slice 6): the cash drawer runs on the Relay (`drawer-routes.ts`: open, cash in/out, blind
   count, close, X/Z report; the cloud's paths, rules and errors) in `live_shifts` / `live_cash_movements`, emitting
   `shift.opened|counted|closed` and `cash.moved`. The blind-count view and the report maths are pos-core `shiftView` /

@@ -4,6 +4,7 @@ import {
   computeTax,
   newId,
   RELAY_CLOCK_WARN_MS,
+  type AuditEntry,
   type RelayLeftBehind,
   type RelayStatus,
 } from '@tably/domain';
@@ -1574,5 +1575,54 @@ describe('failure drills (slice 7)', () => {
     expect(bill.subtotalMinor).toBe(1200 + 1200 + 1500);
     const { entries, debitOf } = await journal();
     expect(entries.map((e) => [e.sourceType, debitOf(e.id)])).toEqual([['order', bill.totalMinor]]);
+  });
+
+  it('applies changes by staff removed while the Relay was offline, and flags them in the audit log', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    net.down = true;
+    const first = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+
+    // HQ removes them while the venue is offline: the Relay cannot know, so they keep working.
+    await ok(cloud('PATCH', `/staff/${ORG_A.ids.staffMembership}`, { isActive: false }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await ok(pos('POST', `/orders/${first.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+    const second = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+
+    net.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // The sale happened, so it all counts in the cloud...
+    expect(
+      (await ok<{ lines: unknown[] }>(cloud('GET', `/orders/${first.id}`))).lines,
+    ).toHaveLength(1);
+    await ok(cloud('GET', `/orders/${second.id}`));
+    // ...and what they did after HQ removed them is in the audit log (not the order they opened before).
+    const { entries } = await ok<{ entries: AuditEntry[] }>(
+      cloud('GET', `/audit-log?locationId=${loc}`),
+    );
+    expect(
+      entries.map((e) => [e.kind, e.membershipId, e.details.type, e.relayName, e.seq]),
+    ).toEqual([
+      ['relay.removed_staff', ORG_A.ids.staffMembership, 'order.opened', 'Back office PC', 3],
+      ['relay.removed_staff', ORG_A.ids.staffMembership, 'order.items_added', 'Back office PC', 2],
+    ]);
+    expect(entries[0]!.details.aggregateId).toBe(second.id);
+
+    // Back online, the Relay has the new staff list: they can no longer sign in.
+    const signIn = await r.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    });
+    expect(signIn.statusCode).toBe(401);
   });
 });

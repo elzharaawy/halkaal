@@ -274,7 +274,11 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 - ~~Clock offset warning~~ (done, §8.7): the Relay measures cloud minus its own clock on every batch (from the ack's
   `receivedAt`) or from the `cloudTime` in a `RELAY_CLOCK_SKEW` refusal; `/relay/status` carries `clockOffsetMs` and the
   console warns past `RELAY_CLOCK_WARN_MS` (2 minutes). The cloud still records its own measurement per stream.
-- **Removed staff** (§8.4): events by staff removed while offline are not marked in an audit log.
+- ~~Removed staff~~ (done, §8.4): HQ records `memberships.deactivated_at`; while applying a Relay event the cloud
+  checks its `by.membershipId`, and if that person was deactivated before the event happened it still applies the
+  event and writes an `audit_log` row (`relay.removed_staff`, insert-only tenant table, one per event). HQ lists them
+  under "Flagged: changes by removed staff" on Relay sync (`GET /audit-log`). Not covered: a manager who approved
+  something after being removed (events carry the approver's name only), and PIN changes in HQ while offline.
 - **Open cloud orders at pairing**: orders left open in the cloud when a Relay is paired can no longer change
   (`RELAY_OWNED`) and the Relay does not know them.
 - §12 before any pilot.

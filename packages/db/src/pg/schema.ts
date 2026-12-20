@@ -170,6 +170,8 @@ export const memberships = pgTable(
     failedPinAttempts: integer('failed_pin_attempts').notNull().default(0),
     pinLockedUntil: timestamp('pin_locked_until', { withTimezone: true }),
     isActive: boolean('is_active').notNull().default(true),
+    /** When HQ last deactivated it (null while active): a Relay may not know yet (plan §8.4). */
+    deactivatedAt: timestamp('deactivated_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -1093,6 +1095,42 @@ export const syncQuarantine = pgTable(
   ],
 );
 
+/**
+ * Things HQ should know happened, insert-only (plan §8.4). First kind: `relay.removed_staff`, a change made on a
+ * Relay by someone HQ had already removed (the Relay had not heard yet): the cloud still applies it, because the
+ * sale happened, and records it here.
+ */
+export const auditLog = pgTable(
+  'audit_log',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind').notNull(),
+    /** The person it is about. */
+    membershipId: uuid('membership_id'),
+    actorName: text('actor_name'),
+    /** One line for HQ. */
+    summary: text('summary').notNull(),
+    details: jsonb('details').$type<Record<string, unknown>>().notNull().default({}),
+    /** The Relay event it came from. */
+    deviceId: uuid('device_id').references(() => devices.id),
+    seq: bigint('seq', { mode: 'number' }),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'audit_log_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    // One entry per kind per Relay event, even if it is applied again after a quarantine.
+    unique('audit_log_event_unique').on(t.deviceId, t.seq, t.kind),
+    index('audit_log_location_idx').on(t.locationId, t.occurredAt),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1122,4 +1160,5 @@ export const TENANT_TABLES = [
   'journal_lines',
   'relay_streams',
   'sync_quarantine',
+  'audit_log',
 ] as const;

@@ -1,5 +1,10 @@
 import { schema } from '@tably/db/pg';
-import { formatMinor, tradingDay, type RelayEventEnvelope } from '@tably/domain';
+import {
+  AUDIT_REMOVED_STAFF,
+  formatMinor,
+  tradingDay,
+  type RelayEventEnvelope,
+} from '@tably/domain';
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
@@ -27,6 +32,7 @@ const {
   refundLines,
   shifts,
   cashMovements,
+  auditLog,
 } = schema;
 
 /** The Relay a batch came from: every event must be about its own location. */
@@ -422,12 +428,54 @@ async function applyDrawer(
 }
 
 /** Apply one event inside the batch transaction. Throws ApplyError (or a database error) when it cannot. */
+/**
+ * Plan §8.4: someone removed in HQ can keep using a Relay's tablets until it next hears from the cloud. Their
+ * change still counts (the sale happened), and the audit log records it for HQ.
+ */
+async function flagRemovedStaff(
+  tx: Tx,
+  relay: ApplyContext,
+  envelope: RelayEventEnvelope,
+  by: { membershipId: string | null; name: string | null; deviceId: string },
+): Promise<void> {
+  if (!by.membershipId) return;
+  const [m] = await tx
+    .select({ isActive: memberships.isActive, deactivatedAt: memberships.deactivatedAt })
+    .from(memberships)
+    .where(eq(memberships.id, by.membershipId));
+  const at = new Date(envelope.occurredAt);
+  // Deactivated before this happened (an old deactivation without a time counts too).
+  const removed = !m || (!m.isActive && (!m.deactivatedAt || m.deactivatedAt <= at));
+  if (!removed) return;
+  await tx
+    .insert(auditLog)
+    .values({
+      orgId: relay.orgId,
+      locationId: relay.locationId,
+      kind: AUDIT_REMOVED_STAFF,
+      membershipId: m ? by.membershipId : null,
+      actorName: by.name,
+      summary: `${by.name ?? 'Someone'} was removed in HQ but still made a change on a Relay tablet`,
+      details: {
+        type: envelope.type,
+        aggregateId: envelope.aggregateId,
+        tabletId: by.deviceId,
+        removedAt: m?.deactivatedAt?.toISOString() ?? null,
+      },
+      deviceId: relay.deviceId,
+      seq: envelope.seq,
+      occurredAt: at,
+    })
+    .onConflictDoNothing();
+}
+
 export async function applyEvent(
   tx: Tx,
   relay: ApplyContext,
   envelope: RelayEventEnvelope,
 ): Promise<void> {
   const e = parseEvent(envelope);
+  await flagRemovedStaff(tx, relay, envelope, e.by);
   switch (e.type) {
     case 'payment.captured':
     case 'refund.issued':

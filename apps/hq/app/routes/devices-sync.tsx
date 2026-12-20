@@ -1,4 +1,4 @@
-import type { Location, QuarantinedEvent, ReplayResult } from '@tably/domain';
+import type { AuditEntry, Location, QuarantinedEvent, ReplayResult } from '@tably/domain';
 import {
   Button,
   Card,
@@ -39,9 +39,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     context,
     `/sync-quarantine?${query}`,
   );
+  const audit = new URLSearchParams({ kind: 'relay.removed_staff' });
+  if (currentLocationId) audit.set('locationId', currentLocationId);
+  const { entries } = await apiOrThrow<{ entries: AuditEntry[] }>(context, `/audit-log?${audit}`);
   const locationName = new Map(locs.locations.map((l) => [l.id, l.name]));
   return {
     events: events.map((e) => ({ ...e, locationName: locationName.get(e.locationId) ?? '' })),
+    flagged: entries.map((e) => ({ ...e, locationName: locationName.get(e.locationId) ?? '' })),
   };
 }
 
@@ -105,7 +109,7 @@ function RetryButton({ event }: { event: QuarantinedEvent }) {
 }
 
 export default function DevicesSync({ loaderData }: Route.ComponentProps) {
-  const { events } = loaderData;
+  const { events, flagged } = loaderData;
   const open = events.filter((e) => e.status === 'open');
   const replayed = events
     .filter((e) => e.status === 'replayed')
@@ -184,6 +188,55 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
             ))}
           </TableBody>
         </Table>
+      ) : null}
+      {flagged.length > 0 ? (
+        <section className="flex flex-col gap-1">
+          <h2 className="text-title-sm font-semibold">Flagged: changes by removed staff</h2>
+          <p className="text-body-lg text-muted-foreground">
+            They were removed in HQ while the Relay was offline, so its tablets still let them in.
+            Their changes count (the sales happened); check them with the venue.
+          </p>
+          <Table aria-label="Changes by removed staff">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Who</TableHead>
+                <TableHead>Change</TableHead>
+                <TableHead>Happened</TableHead>
+                <TableHead>Relay</TableHead>
+                <TableHead>Removed in HQ</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {flagged.map((e) => (
+                <TableRow key={e.id}>
+                  <TableCell className="font-medium">{e.actorName ?? 'Unknown'}</TableCell>
+                  <TableCell>
+                    {what(String(e.details.type ?? ''))}{' '}
+                    <span className="font-mono text-body-sm text-muted-foreground">
+                      seq {e.seq}
+                    </span>
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap tabular-nums">
+                    {when(e.occurredAt)}
+                  </TableCell>
+                  <TableCell>
+                    <div className="leading-tight">
+                      <div>{e.relayName}</div>
+                      <div className="text-body-sm text-muted-foreground">{e.locationName}</div>
+                    </div>
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap tabular-nums">
+                    {typeof e.details.removedAt === 'string' ? (
+                      when(e.details.removedAt)
+                    ) : (
+                      <StatusPill tone="warning">Removed</StatusPill>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </section>
       ) : null}
       {replayed.length > 0 ? (
         <section className="flex flex-col gap-1">

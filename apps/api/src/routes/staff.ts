@@ -229,7 +229,8 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
         if (patch.isActive !== undefined) {
           await tx
             .update(memberships)
-            .set({ isActive: patch.isActive })
+            // The time matters to a Relay that keeps trading before it hears (plan §8.4).
+            .set({ isActive: patch.isActive, deactivatedAt: patch.isActive ? null : new Date() })
             .where(eq(memberships.id, target.membershipId));
         }
         if (patch.displayName) {

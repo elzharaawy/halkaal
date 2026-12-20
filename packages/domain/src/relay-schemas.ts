@@ -370,6 +370,29 @@ export const quarantinedEventSchema = z.object({
 });
 export type QuarantinedEvent = z.infer<typeof quarantinedEventSchema>;
 
+/** Audit log kinds. A change made on a Relay by someone HQ had already removed (plan §8.4). */
+export const AUDIT_REMOVED_STAFF = 'relay.removed_staff';
+
+export const auditEntrySchema = z.object({
+  id: uuidSchema,
+  locationId: uuidSchema,
+  kind: z.string(),
+  membershipId: uuidSchema.nullable(),
+  actorName: z.string().nullable(),
+  summary: z.string(),
+  details: z.record(z.string(), z.unknown()),
+  relayName: z.string().nullable(),
+  seq: z.number().int().nullable(),
+  occurredAt: z.string(),
+  createdAt: z.string(),
+});
+export type AuditEntry = z.infer<typeof auditEntrySchema>;
+
+export const auditQuerySchema = z.object({
+  locationId: uuidSchema.optional(),
+  kind: z.string().max(64).optional(),
+});
+
 export const quarantineQuerySchema = z.object({
   locationId: uuidSchema.optional(),
   status: z.enum(['open', 'replayed', 'all']).default('open'),

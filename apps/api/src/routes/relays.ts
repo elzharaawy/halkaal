@@ -22,6 +22,8 @@ import {
   relaySyncState,
   AFTER_REVOCATION,
   relayLeftBehindSchema,
+  auditEntrySchema,
+  auditQuerySchema,
   type RelayLeftBehind,
   relayPairingPollSchema,
   relaySignedText,
@@ -73,6 +75,7 @@ const {
   itemLocationOverrides,
   relayStreams,
   syncQuarantine,
+  auditLog,
   orderCounters,
   shifts,
 } = schema;
@@ -664,6 +667,55 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
     if (!place) throw notFound('Location not found');
     return { ...place, deviceId: relay.deviceId, locationId: relay.locationId, ledger };
   }
+
+  app.get(
+    '/audit-log',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary:
+          'The audit log, newest first: for now, changes made on a Relay by staff HQ had already removed',
+        security: bearer,
+        querystring: auditQuerySchema,
+        response: { 200: z.object({ entries: z.array(auditEntrySchema) }), ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      const rows = await withTenant(db, c.org, async (tx) => {
+        const list = await tx
+          .select({ a: auditLog, relayName: devices.name, loc: locations })
+          .from(auditLog)
+          .innerJoin(locations, eq(locations.id, auditLog.locationId))
+          .leftJoin(devices, eq(devices.id, auditLog.deviceId))
+          .where(
+            and(
+              req.query.locationId ? eq(auditLog.locationId, req.query.locationId) : undefined,
+              req.query.kind ? eq(auditLog.kind, req.query.kind) : undefined,
+            ),
+          )
+          .orderBy(desc(auditLog.occurredAt), desc(auditLog.seq))
+          .limit(200);
+        return list.filter((r) => canAccessLocation(c, r.loc));
+      });
+      return {
+        entries: rows.map(({ a, relayName }) => ({
+          id: a.id,
+          locationId: a.locationId,
+          kind: a.kind,
+          membershipId: a.membershipId,
+          actorName: a.actorName,
+          summary: a.summary,
+          details: a.details,
+          relayName,
+          seq: a.seq,
+          occurredAt: a.occurredAt.toISOString(),
+          createdAt: a.createdAt.toISOString(),
+        })),
+      };
+    },
+  );
 
   app.get(
     '/sync-quarantine',
