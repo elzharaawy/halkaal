@@ -325,9 +325,11 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   `CERTIFICATES_UNAVAILABLE`). Certificates are built with `node:crypto` (`apps/api/src/relay/certificates.ts`; a
   test checks them with Node's X509 parser and a real TLS handshake).
   **Still to do before a pilot**:
-  1. **Trust**: tablets trust the Tably CA only if it is installed on them (an MDM profile, or by hand). For
-     unmanaged tablets, swap the issuer for a public CA (ACME DNS-01 for `*.r<id>.<domain>`) behind
-     `RelayCertificateIssuer`; the Relay does not change.
+  1. **Trust**: tablets trust the Tably CA only if it is installed on them (an MDM profile, or by hand; steps in
+     `docs/tablet-certificates.md`). Before any tablet trusts it, the production CA needs a name constraint (only
+     the Relay domain), so a leaked key could not sign for other sites. For unmanaged tablets, the plan in that
+     document: a public CA through ACME DNS-01 done by the cloud, behind `RelayCertificateIssuer`, with the Relay
+     sending a CSR instead of a bare public key, a dedicated domain, wildcard DNS, and rate limits in mind.
   2. **DNS**: `<a-b-c-d>.r<id>.<domain>` must resolve to `a.b.c.d`. That needs a wildcard DNS service for the
      domain that answers the address in the name (sslip.io-style), with a long TTL, **and** it must work without
      internet: add a local DNS entry on the venue router so tablets resolve it offline. Router steps and the

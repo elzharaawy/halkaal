@@ -103,8 +103,9 @@ person, and its data folder can be read only by that service, SYSTEM and adminis
       entry on the router, or one of the fallbacks in [venue-network.md](venue-network.md). If none fits, tell Tably
       before the pilot.
 - [ ] **3.6 Tablets trust the certificate.** While the Relay certificate comes from the Tably CA, every tablet
-      needs the Tably CA installed (the MDM profile Tably provides). Open the Relay's address on each tablet once and
-      check it loads with no certificate warning.
+      needs the Tably CA installed: steps for iPad, Android and Windows, with or without an MDM, are in
+      [tablet-certificates.md](tablet-certificates.md). Open the Relay's address on each tablet once and check it
+      loads with no certificate warning.
 - [ ] **3.7 Windows Update.** Leave updates on, and set **active hours** to cover trading hours so the PC doesn't
       restart during service.
 
