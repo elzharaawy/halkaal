@@ -281,8 +281,12 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 - ~~Removed staff~~ (done, §8.4): HQ records `memberships.deactivated_at`; while applying a Relay event the cloud
   checks its `by.membershipId`, and if that person was deactivated before the event happened it still applies the
   event and writes an `audit_log` row (`relay.removed_staff`, insert-only tenant table, one per event). HQ lists them
-  under "Flagged: changes by removed staff" on Relay sync (`GET /audit-log`). Not covered: a manager who approved
-  something after being removed (events carry the approver's name only), and PIN changes in HQ while offline.
+  under "Flagged: removed staff and old PINs" on Relay sync (`GET /audit-log`).
+  Approvers too: events carry `approvedBy: { membershipId, name, hqAt }` (void, refund, paid out, recount, close
+  outside tolerance), and a manager removed before approving is flagged with `role: 'approved'`. **PIN changes**: a new
+  PIN set in HQ records `memberships.pin_changed_at`; each event's `by.hqAt` / `approvedBy.hqAt` says when the Relay
+  downloaded the HQ copy that checked that PIN (Relay clock, kept in the staff token). Changed before the event but
+  after that copy, the cloud writes `relay.old_pin`.
 - ~~Open cloud orders at pairing~~ (done): the same takeover carries every order still open at the location
   (lines, kitchen tickets, part payments). The Relay finishes and takes payment for them like its own; the cloud's
   rows are overwritten by the order events as usual and the sale is posted once. An order whose table or number the

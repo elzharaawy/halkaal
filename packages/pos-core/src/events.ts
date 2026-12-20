@@ -36,12 +36,27 @@ export interface EventActor {
   membershipId: string | null;
   name: string | null;
   deviceId: string;
+  /**
+   * When the Relay downloaded the HQ copy whose PIN hash signed this person in. The cloud flags the change when HQ
+   * had changed their PIN (or removed them) after that copy (plan §8.4).
+   */
+  hqAt?: string | null;
+}
+
+/** The manager who approved it with their PIN (void, refund, paid out, recount, close outside tolerance). */
+export interface EventApprover {
+  membershipId: string;
+  name: string;
+  /** When the Relay downloaded the HQ copy that checked their PIN. */
+  hqAt?: string | null;
 }
 
 interface Base<T extends string> {
   type: T;
   occurredAt: string;
   by: EventActor;
+  /** Set when a manager approved the change (plan §8.4: the cloud checks they were still staff). */
+  approvedBy?: EventApprover | null;
 }
 
 export type OrderEventType =

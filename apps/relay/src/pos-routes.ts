@@ -36,6 +36,7 @@ import {
   requireReason,
   ticketsToSend,
   type EventActor,
+  type EventApprover,
   type KitchenTicketState,
   type OrderEventType,
   type OrderState,
@@ -119,6 +120,7 @@ export function registerPosRoutes(
     membershipId: c.mid,
     name: nameOf(c.mid),
     deviceId: c.did,
+    hqAt: c.hq ?? null,
   });
   const here = (locationId: string) => {
     if (locationId !== auth.venue().identity.locationId)
@@ -140,6 +142,7 @@ export function registerPosRoutes(
       lineIds?: string[];
       reason?: string;
       approvedByName?: string | null;
+      approvedBy?: EventApprover | null;
       tickets?: KitchenTicketState[];
     } | void>,
   ): Promise<Order> {
@@ -232,6 +235,7 @@ export function registerPosRoutes(
         role: person.roleKey,
         perms: person.permissions,
         did: d.deviceId,
+        hq: auth.hqAt(),
       }),
       accessTokenExpiresIn: STAFF_TOKEN_TTL_SECONDS,
       membershipId: person.membershipId,
@@ -532,7 +536,8 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id, lineId } = parse(lineParam, req.params);
     const b = parse(voidLineSchema, req.body);
-    const approvedBy = await auth.authorise(claims, 'orders:void', b.approval);
+    const approver = await auth.authorise(claims, 'orders:void', b.approval);
+    const approvedBy = approver?.name ?? null;
     return mutate(claims, id, b.version, 'order.line_voided', async (state) => {
       const line = findLine(state, lineId);
       checkVoidable(line);
@@ -543,7 +548,12 @@ export function registerPosRoutes(
         voidedByName: nameOf(claims.mid),
         voidApprovedByName: approvedBy,
       });
-      return { lineIds: [line.id], reason: b.reason, approvedByName: approvedBy };
+      return {
+        lineIds: [line.id],
+        reason: b.reason,
+        approvedByName: approvedBy,
+        approvedBy: approver,
+      };
     });
   });
 
@@ -640,7 +650,8 @@ export function registerPosRoutes(
     const { id } = parse(idParam, req.params);
     const b = parse(refundSchema, req.body);
     // Checked before the change: the approver's PIN check takes its own turn.
-    const approvedBy = await auth.authorise(claims, 'payments:refund', b.approval);
+    const approver = await auth.authorise(claims, 'payments:refund', b.approval);
+    const approvedBy = approver?.name ?? null;
     const { identity } = auth.venue();
     const result = await store.write(identity, async (w) => {
       const state = await loadState(w.db, id);
@@ -690,6 +701,7 @@ export function registerPosRoutes(
         type: 'refund.issued',
         occurredAt: refund.createdAt,
         by: actor(claims),
+        approvedBy: approver,
         orderId: state.id,
         version: state.version,
         order: state,

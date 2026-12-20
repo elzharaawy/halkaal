@@ -116,6 +116,7 @@ export function registerDrawerRoutes(
     membershipId: c.mid,
     name: nameOf(c.mid),
     deviceId: c.did,
+    hqAt: c.hq ?? null,
   });
   const here = (locationId: string) => {
     if (locationId !== auth.venue().identity.locationId)
@@ -236,8 +237,9 @@ export function registerDrawerRoutes(
     const { id } = parse(idParam, req.params);
     const b = parse(cashMovementInputSchema, req.body);
     // Taking cash out needs a manager (checked before the change: the PIN check takes its own turn).
-    const approvedBy =
+    const approver =
       b.kind === 'out' ? await auth.authorise(claims, 'shifts:manage', b.approval) : null;
+    const approvedBy = approver?.name ?? null;
     return store.write(auth.venue().identity, async (w) => {
       const shift = await findShift(w.db, id);
       if (shift.status !== 'open') throw shiftClosed();
@@ -267,6 +269,7 @@ export function registerDrawerRoutes(
         type: 'cash.moved',
         occurredAt: movement.createdAt,
         by: actor(claims),
+        approvedBy: approver,
         shift,
         movement,
       });
@@ -284,7 +287,8 @@ export function registerDrawerRoutes(
       if (shift.status !== 'open') throw shiftClosed();
       return shift.countedAt !== null;
     });
-    const approvedBy = recount ? await auth.authorise(claims, 'shifts:manage', b.approval) : null;
+    const approver = recount ? await auth.authorise(claims, 'shifts:manage', b.approval) : null;
+    const approvedBy = approver?.name ?? null;
     return store.write(auth.venue().identity, async (w) => {
       const shift = await findShift(w.db, id);
       if (shift.status !== 'open') throw shiftClosed();
@@ -301,7 +305,13 @@ export function registerDrawerRoutes(
         countDetail: b.count,
       });
       await saveShift(w.db, shift);
-      w.emit({ type: 'shift.counted', occurredAt: shift.countedAt!, by: actor(claims), shift });
+      w.emit({
+        type: 'shift.counted',
+        occurredAt: shift.countedAt!,
+        by: actor(claims),
+        approvedBy: approver,
+        shift,
+      });
       return result;
     });
   });
@@ -317,9 +327,10 @@ export function registerDrawerRoutes(
       return shift;
     };
     const preview = await store.read(async (db) => counted(await findShift(db, id)));
-    const approvedBy = outsideTolerance(preview)
+    const approver = outsideTolerance(preview)
       ? await auth.authorise(claims, 'shifts:manage', b.approval)
       : null;
+    const approvedBy = approver?.name ?? null;
     return store.write(auth.venue().identity, async (w) => {
       const shift = counted(await findShift(w.db, id));
       // No cash moves after the count, so the drawer must still hold what was expected then.
@@ -339,7 +350,13 @@ export function registerDrawerRoutes(
         closeApprovedByName: approvedBy,
       });
       await saveShift(w.db, shift);
-      w.emit({ type: 'shift.closed', occurredAt: shift.closedAt!, by: actor(claims), shift });
+      w.emit({
+        type: 'shift.closed',
+        occurredAt: shift.closedAt!,
+        by: actor(claims),
+        approvedBy: approver,
+        shift,
+      });
       return { shift: await shiftDto(w.db, shift), report: await report(w.db, shift) };
     });
   });

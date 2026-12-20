@@ -1825,4 +1825,69 @@ describe('failure drills (slice 7)', () => {
     expect(entries.map((e) => [e.sourceType, e.sourceId])).toEqual([['order', open.id]]);
     expect(debits).toBe(credits);
   });
+
+  it("flags a PIN HQ replaced while offline, and a removed manager's approval", async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const mia = ORG_A.manager!;
+    net.down = true;
+
+    // While the venue is offline HQ gives the server a new PIN and removes the manager.
+    await ok(cloud('POST', `/staff/${ORG_A.ids.staffMembership}/reset-pin`, { pin: '8642' }));
+    await ok(cloud('PATCH', `/staff/${mia.membershipId}`, { isActive: false }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // The Relay still has the old copy: the old PIN works, and the manager approves a void.
+    const pos = await staffOn(r);
+    let order = await ok<{ id: string; version: number; lines: { id: string }[] }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    order = await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger }), 201);
+    order = (
+      await ok<{ order: typeof order }>(
+        pos('POST', `/orders/${order.id}/send`, { version: order.version }),
+      )
+    ).order;
+    await ok(
+      pos('POST', `/orders/${order.id}/lines/${order.lines[0]!.id}/void`, {
+        version: order.version,
+        reason: 'Wrong table',
+        approval: { membershipId: mia.membershipId, pin: MANAGER_PIN },
+      }),
+    );
+    const [voided] = (await outbox(r)).filter((e) => e.kind === 'order.line_voided');
+    expect((voided!.payload as { approvedBy: unknown }).approvedBy).toMatchObject({
+      membershipId: mia.membershipId,
+      name: 'Mia Manager',
+    });
+
+    net.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const { entries } = await ok<{ entries: AuditEntry[] }>(
+      cloud('GET', `/audit-log?locationId=${loc}`),
+    );
+    expect(
+      entries
+        .map((e) => [e.kind, e.membershipId, e.details.role, e.details.type])
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ['relay.old_pin', ORG_A.ids.staffMembership, 'made', 'order.items_added'],
+      ['relay.old_pin', ORG_A.ids.staffMembership, 'made', 'order.line_voided'],
+      ['relay.old_pin', ORG_A.ids.staffMembership, 'made', 'order.opened'],
+      ['relay.old_pin', ORG_A.ids.staffMembership, 'made', 'order.sent'],
+      ['relay.removed_staff', mia.membershipId, 'approved', 'order.line_voided'],
+    ]);
+
+    // Back online with the new copy: the old PIN no longer works, the new one does.
+    const signIn = (pin: string) =>
+      r.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin },
+      });
+    expect((await signIn(STAFF_PIN)).statusCode).toBe(401);
+    expect((await signIn('8642')).statusCode).toBe(200);
+  });
 });

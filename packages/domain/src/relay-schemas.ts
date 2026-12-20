@@ -391,6 +391,8 @@ export type QuarantinedEvent = z.infer<typeof quarantinedEventSchema>;
 
 /** Audit log kinds. A change made on a Relay by someone HQ had already removed (plan §8.4). */
 export const AUDIT_REMOVED_STAFF = 'relay.removed_staff';
+/** Audit log kind: signed in or approved on a Relay with a PIN HQ had already changed (plan §8.4). */
+export const AUDIT_OLD_PIN = 'relay.old_pin';
 
 export const auditEntrySchema = z.object({
   id: uuidSchema,

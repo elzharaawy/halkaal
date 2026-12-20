@@ -232,6 +232,13 @@
       "when": 1797746810192,
       "tag": "0032_audit_log_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797748302966,
+      "tag": "0033_pin_changed_at",
+      "breakpoints": true
     }
   ]
 }

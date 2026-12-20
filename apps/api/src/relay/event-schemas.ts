@@ -14,9 +14,16 @@ const actorSchema = z.object({
   membershipId: uuidSchema.nullable(),
   name: z.string().nullable(),
   deviceId: z.string(),
+  hqAt: iso.nullable().optional(),
 });
 
-const base = { occurredAt: iso, by: actorSchema };
+const approverSchema = z.object({
+  membershipId: uuidSchema,
+  name: z.string(),
+  hqAt: iso.nullable().optional(),
+});
+
+const base = { occurredAt: iso, by: actorSchema, approvedBy: approverSchema.nullable().optional() };
 
 export const relayLineSchema = z.object({
   id: uuidSchema,

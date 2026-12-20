@@ -39,7 +39,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     context,
     `/sync-quarantine?${query}`,
   );
-  const audit = new URLSearchParams({ kind: 'relay.removed_staff' });
+  const audit = new URLSearchParams();
   if (currentLocationId) audit.set('locationId', currentLocationId);
   const { entries } = await apiOrThrow<{ entries: AuditEntry[] }>(context, `/audit-log?${audit}`);
   const locationName = new Map(locs.locations.map((l) => [l.id, l.name]));
@@ -105,6 +105,22 @@ function RetryButton({ event }: { event: QuarantinedEvent }) {
         <span className="text-body-sm text-danger">Still failing: {result.error.message}</span>
       ) : null}
     </fetcher.Form>
+  );
+}
+
+/** Why the audit log flagged it: removed in HQ, or a PIN HQ had replaced (with when HQ did it). */
+function FlagReason({ entry }: { entry: AuditEntry }) {
+  const removed = entry.kind === 'relay.removed_staff';
+  const at = removed ? entry.details.removedAt : entry.details.pinChangedAt;
+  return (
+    <div className="leading-tight">
+      <StatusPill tone="warning">{removed ? 'Removed in HQ' : 'Old PIN'}</StatusPill>
+      {typeof at === 'string' ? (
+        <div className="mt-0.5 text-body-sm text-muted-foreground tabular-nums">
+          {removed ? 'Removed' : 'New PIN set'} {when(at)}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -191,25 +207,36 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
       ) : null}
       {flagged.length > 0 ? (
         <section className="flex flex-col gap-1">
-          <h2 className="text-title-sm font-semibold">Flagged: changes by removed staff</h2>
+          <h2 className="text-title-sm font-semibold">Flagged: removed staff and old PINs</h2>
           <p className="text-body-lg text-muted-foreground">
-            They were removed in HQ while the Relay was offline, so its tablets still let them in.
-            Their changes count (the sales happened); check them with the venue.
+            HQ removed these people, or gave them a new PIN, while the Relay was offline, so its
+            tablets still let them in with the old one. Their changes count (the sales happened);
+            check them with the venue.
           </p>
           <Table aria-label="Changes by removed staff">
             <TableHeader>
               <TableRow>
                 <TableHead>Who</TableHead>
+                <TableHead>Why</TableHead>
                 <TableHead>Change</TableHead>
                 <TableHead>Happened</TableHead>
                 <TableHead>Relay</TableHead>
-                <TableHead>Removed in HQ</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {flagged.map((e) => (
                 <TableRow key={e.id}>
-                  <TableCell className="font-medium">{e.actorName ?? 'Unknown'}</TableCell>
+                  <TableCell>
+                    <div className="leading-tight">
+                      <div className="font-medium">{e.actorName ?? 'Unknown'}</div>
+                      {e.details.role === 'approved' ? (
+                        <div className="text-body-sm text-muted-foreground">Approved it</div>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    <FlagReason entry={e} />
+                  </TableCell>
                   <TableCell>
                     {what(String(e.details.type ?? ''))}{' '}
                     <span className="font-mono text-body-sm text-muted-foreground">
@@ -224,13 +251,6 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
                       <div>{e.relayName}</div>
                       <div className="text-body-sm text-muted-foreground">{e.locationName}</div>
                     </div>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap tabular-nums">
-                    {typeof e.details.removedAt === 'string' ? (
-                      when(e.details.removedAt)
-                    ) : (
-                      <StatusPill tone="warning">Removed</StatusPill>
-                    )}
                   </TableCell>
                 </TableRow>
               ))}

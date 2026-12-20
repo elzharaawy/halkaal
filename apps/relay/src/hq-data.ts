@@ -41,6 +41,11 @@ export class HqData {
     return this.held?.snapshot ?? null;
   }
 
+  /** When the copy held was downloaded (ISO), for `hqAt` on events. */
+  get receivedAt(): string | null {
+    return this.held?.receivedAt.toISOString() ?? null;
+  }
+
   get version(): string | null {
     return this.held?.version ?? null;
   }

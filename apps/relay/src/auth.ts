@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import { argon2Verify } from 'hash-wasm';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { EventApprover } from '@tably/pos-core';
 import type { HqData } from './hq-data';
 import { getMeta, setMeta } from './meta';
 import type { Store } from './store';
@@ -46,6 +47,8 @@ export interface StaffClaims {
   role: string;
   perms: string[];
   did: string;
+  /** When the HQ copy that checked the PIN was downloaded (EventActor.hqAt). */
+  hq?: string | null;
   iat: number;
   exp: number;
 }
@@ -137,6 +140,11 @@ export class RelayAuth {
   }
 
   /** A 15-minute staff token (HS256 with the Relay's own secret, which never leaves it). */
+  /** When the HQ copy in use was downloaded. */
+  hqAt(): string | null {
+    return this.hq.receivedAt;
+  }
+
   async sign(claims: Omit<StaffClaims, 'iat' | 'exp' | 'typ'>): Promise<string> {
     const iat = Math.floor(Date.now() / 1000);
     const body: StaffClaims = { ...claims, typ: 'staff', iat, exp: iat + STAFF_TOKEN_TTL_SECONDS };
@@ -256,7 +264,7 @@ export class RelayAuth {
     claims: StaffClaims,
     permission: string,
     approval: Approval | undefined,
-  ): Promise<string | null> {
+  ): Promise<EventApprover | null> {
     if (claims.perms.includes(permission)) return null;
     if (!approval)
       throw new RelayError(403, 'APPROVAL_REQUIRED', 'A manager must approve this with their PIN');
@@ -273,6 +281,10 @@ export class RelayAuth {
         'NOT_AN_APPROVER',
         `${approver.displayName} cannot approve this (needs ${permission})`,
       );
-    return approver.displayName;
+    return {
+      membershipId: approver.membershipId,
+      name: approver.displayName,
+      hqAt: this.hq.receivedAt,
+    };
   }
 }

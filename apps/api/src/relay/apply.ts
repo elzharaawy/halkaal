@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/pg';
 import {
+  AUDIT_OLD_PIN,
   AUDIT_REMOVED_STAFF,
   formatMinor,
   tradingDay,
@@ -428,44 +429,85 @@ async function applyDrawer(
 }
 
 /**
- * Plan §8.4: someone removed in HQ can keep using a Relay's tablets until it next hears from the cloud. Their
- * change still counts (the sale happened), and the audit log records it for HQ.
+ * Plan §8.4: someone removed in HQ, or whose PIN HQ changed, can keep using a Relay's tablets until it next hears
+ * from the cloud. Their change still counts (the sale happened); the audit log records it for HQ. Both the person
+ * who made the change and the manager who approved it are checked.
  */
-async function flagRemovedStaff(
+async function flagStaff(
   tx: Tx,
   relay: ApplyContext,
   envelope: RelayEventEnvelope,
-  by: { membershipId: string | null; name: string | null; deviceId: string },
+  e: {
+    by: Omit<Person, 'membershipId'> & { membershipId: string | null; deviceId: string };
+    approvedBy?: Person | null;
+  },
 ): Promise<void> {
-  if (!by.membershipId) return;
-  const [m] = await tx
-    .select({ isActive: memberships.isActive, deactivatedAt: memberships.deactivatedAt })
-    .from(memberships)
-    .where(eq(memberships.id, by.membershipId));
+  const people: { p: Person; role: 'made' | 'approved' }[] = [];
+  if (e.by.membershipId)
+    people.push({ p: { ...e.by, membershipId: e.by.membershipId }, role: 'made' });
+  if (e.approvedBy) people.push({ p: e.approvedBy, role: 'approved' });
   const at = new Date(envelope.occurredAt);
-  // Deactivated before this happened (an old deactivation without a time counts too).
-  const removed = !m || (!m.isActive && (!m.deactivatedAt || m.deactivatedAt <= at));
-  if (!removed) return;
-  await tx
-    .insert(auditLog)
-    .values({
-      orgId: relay.orgId,
-      locationId: relay.locationId,
-      kind: AUDIT_REMOVED_STAFF,
-      membershipId: m ? by.membershipId : null,
-      actorName: by.name,
-      summary: `${by.name ?? 'Someone'} was removed in HQ but still made a change on a Relay tablet`,
-      details: {
-        type: envelope.type,
-        aggregateId: envelope.aggregateId,
-        tabletId: by.deviceId,
-        removedAt: m?.deactivatedAt?.toISOString() ?? null,
-      },
-      deviceId: relay.deviceId,
-      seq: envelope.seq,
-      occurredAt: at,
-    })
-    .onConflictDoNothing();
+  for (const { p, role } of people) {
+    const [m] = await tx
+      .select({
+        isActive: memberships.isActive,
+        deactivatedAt: memberships.deactivatedAt,
+        pinChangedAt: memberships.pinChangedAt,
+      })
+      .from(memberships)
+      .where(eq(memberships.id, p.membershipId));
+    const who = p.name ?? 'Someone';
+    const did = role === 'made' ? 'made a change' : 'approved a change';
+    const flags: { kind: string; summary: string; extra: Record<string, unknown> }[] = [];
+    // Deactivated before this happened (an old deactivation without a time counts too).
+    if (!m || (!m.isActive && (!m.deactivatedAt || m.deactivatedAt <= at)))
+      flags.push({
+        kind: AUDIT_REMOVED_STAFF,
+        summary: `${who} was removed in HQ but still ${did} on a Relay tablet`,
+        extra: { removedAt: m?.deactivatedAt?.toISOString() ?? null },
+      });
+    // A new PIN set in HQ before this, after the copy the Relay checked their PIN against: the old one worked.
+    else if (
+      m.pinChangedAt &&
+      m.pinChangedAt <= at &&
+      p.hqAt &&
+      m.pinChangedAt.getTime() > Date.parse(p.hqAt)
+    )
+      flags.push({
+        kind: AUDIT_OLD_PIN,
+        summary: `${who} ${did} on a Relay tablet with the PIN HQ had replaced`,
+        extra: { pinChangedAt: m.pinChangedAt.toISOString(), relayCopyAt: p.hqAt },
+      });
+    for (const f of flags)
+      await tx
+        .insert(auditLog)
+        .values({
+          orgId: relay.orgId,
+          locationId: relay.locationId,
+          kind: f.kind,
+          membershipId: m ? p.membershipId : null,
+          actorName: p.name,
+          summary: f.summary,
+          details: {
+            type: envelope.type,
+            aggregateId: envelope.aggregateId,
+            role,
+            tabletId: e.by.deviceId,
+            ...f.extra,
+          },
+          deviceId: relay.deviceId,
+          seq: envelope.seq,
+          occurredAt: at,
+        })
+        .onConflictDoNothing();
+  }
+}
+
+interface Person {
+  membershipId: string;
+  name: string | null;
+  deviceId?: string;
+  hqAt?: string | null;
 }
 
 /** Apply one event inside the batch transaction. Throws ApplyError (or a database error) when it cannot. */
@@ -475,7 +517,7 @@ export async function applyEvent(
   envelope: RelayEventEnvelope,
 ): Promise<void> {
   const e = parseEvent(envelope);
-  await flagRemovedStaff(tx, relay, envelope, e.by);
+  await flagStaff(tx, relay, envelope, e);
   switch (e.type) {
     case 'payment.captured':
     case 'refund.issued':

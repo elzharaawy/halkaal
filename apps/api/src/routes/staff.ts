@@ -267,7 +267,8 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           throw new AppError(400, 'NO_PIN_SCOPE', 'PINs belong to a location-level membership');
         await tx
           .update(memberships)
-          .set({ pinHash, failedPinAttempts: 0, pinLockedUntil: null })
+          // A Relay keeps taking the old PIN until it hears; the time lets the cloud flag that (plan §8.4).
+          .set({ pinHash, failedPinAttempts: 0, pinLockedUntil: null, pinChangedAt: new Date() })
           .where(eq(memberships.id, target.membershipId));
         const [row] = await listRows(tx, eq(memberships.id, target.membershipId));
         return toDto(row!);

@@ -172,6 +172,8 @@ export const memberships = pgTable(
     isActive: boolean('is_active').notNull().default(true),
     /** When HQ last deactivated it (null while active): a Relay may not know yet (plan §8.4). */
     deactivatedAt: timestamp('deactivated_at', { withTimezone: true }),
+    /** When HQ last set a new PIN: a Relay with an older copy still takes the old one (plan §8.4). */
+    pinChangedAt: timestamp('pin_changed_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -1096,9 +1098,9 @@ export const syncQuarantine = pgTable(
 );
 
 /**
- * Things HQ should know happened, insert-only (plan §8.4). First kind: `relay.removed_staff`, a change made on a
- * Relay by someone HQ had already removed (the Relay had not heard yet): the cloud still applies it, because the
- * sale happened, and records it here.
+ * Things HQ should know happened, insert-only (plan §8.4): `relay.removed_staff`, a change made or approved on a
+ * Relay by someone HQ had already removed, and `relay.old_pin`, one signed in or approved with a PIN HQ had already
+ * changed (the Relay had not heard yet). The cloud still applies the change, because the sale happened.
  */
 export const auditLog = pgTable(
   'audit_log',
@@ -1125,8 +1127,8 @@ export const auditLog = pgTable(
       columns: [t.locationId, t.orgId],
       foreignColumns: [locations.id, locations.orgId],
     }),
-    // One entry per kind per Relay event, even if it is applied again after a quarantine.
-    unique('audit_log_event_unique').on(t.deviceId, t.seq, t.kind),
+    // One entry per kind, person and Relay event, even if it is applied again after a quarantine.
+    unique('audit_log_event_person_unique').on(t.deviceId, t.seq, t.kind, t.membershipId),
     index('audit_log_location_idx').on(t.locationId, t.occurredAt),
   ],
 );

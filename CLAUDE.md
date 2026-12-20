@@ -305,7 +305,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `cloudTime`) and the Relay runs offline. Failure drills: `relay-sync.test.ts` > "failure drills (slice 7)".
   **Removed staff**: deactivating staff sets `memberships.deactivated_at`; a Relay event by someone deactivated before it
   happened still applies and adds an `audit_log` row (`relay.removed_staff`; insert-only tenant table, trigger refuses
-  UPDATE/DELETE). HQ shows them on `/devices/sync` (`GET /audit-log`, `devices:manage`).
+  UPDATE/DELETE). The approving manager is checked too (events carry `approvedBy: { membershipId, name, hqAt }`), and a
+  PIN reset in HQ (`memberships.pin_changed_at`) after the Relay's copy (`hqAt`, in the staff token) but before the event
+  is `relay.old_pin`. HQ shows them on `/devices/sync` (`GET /audit-log`, `devices:manage`).
 - **Money on the Relay** (slice 6): the cash drawer runs on the Relay (`drawer-routes.ts`: open, cash in/out, blind
   count, close, X/Z report; the cloud's paths, rules and errors) in `live_shifts` / `live_cash_movements`, emitting
   `shift.opened|counted|closed` and `cash.moved`. The blind-count view and the report maths are pos-core `shiftView` /

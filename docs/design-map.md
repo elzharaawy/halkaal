@@ -305,5 +305,6 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   that order's or drawer's held changes in order once the cause is fixed. "Recently fixed" keeps who retried them.
   Built from the HQ card, table and status pill patterns. Devices shows a warning banner with **Review** while any
   are waiting.
-- Also (plan §8.4): "Flagged: changes by removed staff", the audit log entries for changes made on a Relay by someone
-  HQ had already removed (who, change, when, Relay and location, when they were removed).
+- Also (plan §8.4): "Flagged: removed staff and old PINs", the audit log entries for changes made or approved on a
+  Relay by someone HQ had already removed or given a new PIN (who, "Approved it", why with when HQ did it, change,
+  when, Relay and location).
