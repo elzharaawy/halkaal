@@ -342,7 +342,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - Relay uses Node's built-in `node:sqlite` through Drizzle's `sqlite-proxy` driver (no native modules);
   prints an ExperimentalWarning on Node < 26. tsup must keep the `node:` prefix (`removeNodeProtocol: false`):
   `sqlite` alone does not exist. The Relay's `build` starts `dist/main.js` and waits for `/health`
-  (`scripts/check-dist.mjs`), so a bundle that cannot start fails `pnpm build`.
+  (`scripts/check-dist.mjs`), so a bundle that cannot start fails `pnpm build`. The bundle is self-contained (every
+  dependency inlined, a `require` banner for CommonJS ones, SQLite migrations copied to `dist/migrations`); the check
+  runs a copy outside the repo in production mode and stops it by closing stdin (`RELAY_STOP_ON_STDIN_END=1`).
+- **Relay as a Windows service** (`apps/relay/service/`): `pnpm --filter @tably/relay package` makes
+  `apps/relay/release/tably-relay`; `install.ps1` (administrator) compiles `TablyRelayService.cs` with the
+  .NET Framework `csc.exe` that ships with Windows, registers `TablyRelay` (automatic, `NT SERVICE\TablyRelay`,
+  restart on failure), data in `C:\ProgramData\Tably\Relay` (ACL: service, SYSTEM, admins). The wrapper exits 1
+  when node dies so Windows' recovery restarts it. C# 5 only (no `$""`, `?.`, `=>` members).
 - **IPv6 loopback refused** on some machines (the maintainer's Windows box: connections to `::1` fail with `EACCES`,
   likely a VPN/firewall adapter). Node resolves `localhost` to `::1` first, so Playwright's server checks and Vite's
   `/api` proxy fail. Run e2e and dev with `NODE_OPTIONS=--dns-result-order=ipv4first` (README > Troubleshooting).

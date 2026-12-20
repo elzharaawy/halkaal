@@ -46,8 +46,11 @@ folder sits on.
 
 Use two accounts:
 
-- one **standard** (non-administrator) account that only the venue manager uses, which runs the Relay;
+- one **standard** (non-administrator) account that only the venue manager uses, for the console and daily work;
 - one **administrator** account for setup and updates, whose password the owner keeps.
+
+The Relay itself runs as a Windows service under its own built-in account (`NT SERVICE\TablyRelay`), not as either
+person, and its data folder can be read only by that service, SYSTEM and administrators.
 
 - [ ] **2.1 Create the venue manager account.** Go to **Settings > Accounts > Other users > Add account** and make
       it a **Standard user**. Give it a strong password. A Windows Hello PIN is fine as well, but not as the only way
@@ -63,18 +66,24 @@ Use two accounts:
     to sign in again?** to **Every time**.
   - Go to **Settings > Personalization > Lock screen > Screen timeout** and set the screen to turn off after
     5 minutes or less.
-  - The Relay keeps running while the screen is locked.
-- [ ] **2.5 Keep the account signed in, and the PC awake.**
-  - The Relay runs in the venue manager's Windows session. **Lock** the PC; never **sign out** of it.
-  - Go to **Settings > System > Power** and set the PC never to sleep when plugged in. Locking the screen is fine;
-    sleep stops the Relay.
-- [ ] **2.6 Keep the Relay's data in that account only.**
-  - Install and run the Relay from the venue manager account.
-  - Put `RELAY_DB_PATH` inside that account's own profile folder (for example
-    `C:\Users\<venue manager>\TablyRelay\relay.sqlite`). By default Windows lets only that account and
-    administrators read it.
-  - Don't put it in `C:\Users\Public`, a shared folder, or a folder that syncs to the cloud (OneDrive, Dropbox).
-- [ ] **2.7 Don't back up the data folder elsewhere.** The cloud already has everything once it syncs. A copy on
+  - The Relay is a service: it keeps running while the screen is locked and when nobody is signed in.
+- [ ] **2.5 Keep the PC awake.** Go to **Settings > System > Power** and set the PC never to sleep when plugged
+      in. Locking the screen and signing out are fine; sleep stops the Relay.
+- [ ] **2.6 Install the Relay service** from the administrator account.
+  - Copy the release folder Tably provides (`tably-relay`, made with `pnpm --filter @tably/relay package`) to the PC.
+  - Install Node.js 22.18 or newer for all users (into `C:\Program Files\nodejs`).
+  - In an administrator PowerShell, in that folder, run
+    `powershell -ExecutionPolicy Bypass -File .\service\install.ps1 -ApiUrl <Tably cloud API address>`.
+  - It installs the **Tably Relay** service, which starts on boot and restarts within 5 to 60 seconds if it stops. It
+    puts the programs in `C:\Program Files\Tably\Relay` and the data (SQLite file, settings in `.env`, logs) in
+    `C:\ProgramData\Tably\Relay`, which only the service, SYSTEM and administrators can open.
+  - Check: **Services** (`services.msc`) shows **Tably Relay** as Running, Automatic, and the console opens at
+    `http://127.0.0.1:4101/console/` on this PC.
+  - Restart the PC once and check it comes back without anyone signing in (the console's uptime starts again).
+  - To upgrade, run `install.ps1` again from the new release folder (it keeps the data and settings). To remove,
+    `service\uninstall.ps1` (it keeps the data unless `-RemoveData`, and refuses while changes are still waiting to
+    upload).
+- [ ] **2.7 Don't back up the data folder (`C:\ProgramData\Tably\Relay`) elsewhere.** The cloud already has everything once it syncs. A copy on
       a USB drive or network share takes the PIN hashes out of the encrypted disk.
 
 ## 3. Other settings the Relay depends on
@@ -84,8 +93,9 @@ Use two accounts:
   - Past 5 minutes the Relay can no longer sync.
 - [ ] **3.2 Network profile.** Set the venue network to **Private** (**Settings > Network & internet**, then the
       network's properties).
-- [ ] **3.3 Firewall.** When the Relay first starts, Windows asks whether Node.js may use the network. Allow it on
-      **Private networks only**. The tablets connect on port 4100. The console port (4101) listens on this PC only.
+- [ ] **3.3 Firewall.** `install.ps1` adds the rule **Tably Relay (tablets)**: TCP 4100, **Private networks only**.
+      Check it in **Windows Defender Firewall > Advanced settings > Inbound Rules**, and that no other rule opens
+      Node.js on Public networks. The console port (4101) listens on this PC only.
 - [ ] **3.4 Fixed address.** In the router, reserve the PC's LAN address (a DHCP reservation), so the tablets'
       address for the Relay doesn't change.
 - [ ] **3.5 Name lookup without internet.** Tablets reach the Relay at the hostname shown in the console's sidebar
@@ -114,8 +124,9 @@ Use two accounts:
 | `manage-bde -status C:` shows Protection On, 100 % (or Device encryption on) |         |      |
 | Recovery key stored away from the PC                                         |         |      |
 | Venue manager account is a standard user, the only one used daily            |         |      |
-| Screen locks after 5 minutes or less, never signs out, never sleeps          |         |      |
-| Relay data folder is in the venue manager's profile, not synced              |         |      |
+| Screen locks after 5 minutes or less; the PC never sleeps                    |         |      |
+| Tably Relay service Running, Automatic; back by itself after a restart       |         |      |
+| `C:\ProgramData\Tably\Relay` not synced or copied anywhere                   |         |      |
 | Automatic time on, network Private, firewall Private only                    |         |      |
 | DHCP reservation and local DNS entry for the Relay hostname                  |         |      |
 | Every tablet opens the Relay over HTTPS with no warning                      |         |      |

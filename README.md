@@ -83,6 +83,17 @@ network with a certificate the cloud issues for its own hostname, and the consol
 `http://127.0.0.1:4101/console/` on the venue PC. The API needs a CA for that (`pnpm --filter @tably/api relay:ca`
 prints `RELAY_CA_CERT` and `RELAY_CA_KEY`); see `docs/relay-plan.md` §12. Venue PC setup: `docs/venue-pc-setup.md`.
 
+On a venue PC the Relay runs as a Windows service (starts on boot, restarts after a failure):
+
+```bash
+pnpm build
+pnpm --filter @tably/relay package     # apps/relay/release/tably-relay: the Relay, its apps and service scripts
+```
+
+Copy `tably-relay` to the PC and, in an administrator PowerShell there, run
+`powershell -ExecutionPolicy Bypass -File .\service\install.ps1 -ApiUrl <cloud API URL>` (`uninstall.ps1` removes it).
+The Relay build is self-contained (`dist/main.js` bundles its dependencies, `dist/migrations` its SQLite migrations).
+
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs format check, lint, typecheck, build and tests against

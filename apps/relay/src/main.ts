@@ -18,6 +18,12 @@ const shutdown = async () => {
 };
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
+// The Windows service wrapper (service/TablyRelayService.cs) stops the Relay by closing its stdin: Windows has
+// no SIGTERM to send to a child process, and this lets SQLite and the sync worker finish cleanly.
+if (process.env.RELAY_STOP_ON_STDIN_END === '1') {
+  process.stdin.on('end', () => void shutdown());
+  process.stdin.resume();
+}
 
 try {
   await app.listen({ host: config.RELAY_HOST, port: config.RELAY_PORT });

@@ -291,6 +291,12 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   (lines, kitchen tickets, part payments). The Relay finishes and takes payment for them like its own; the cloud's
   rows are overwritten by the order events as usual and the sale is posted once. An order whose table or number the
   Relay already uses is left in the cloud and logged (`skipped`).
+- ~~Auto-start~~ (done): the Relay runs as the Windows service `TablyRelay` (`apps/relay/service/`: a small C#
+  wrapper compiled at install time by the `csc.exe` that ships with Windows, so nothing is downloaded). It starts on
+  boot, runs as the virtual account `NT SERVICE\TablyRelay` with its data in `C:\ProgramData\Tably\Relay` (only the
+  service, SYSTEM and administrators can read it), logs to `logs\relay.log` (10 MB, one old file) and is restarted by
+  Windows 5 s, 15 s, then 60 s after a failure. `install.ps1` / `uninstall.ps1` take a release folder made by
+  `pnpm --filter @tably/relay package`; the Relay build became self-contained for it. A real installer comes later.
 - §12 before any pilot (HTTPS trust and offline DNS are what is left there, plus the venue PC setup in
   `docs/venue-pc-setup.md`).
 
