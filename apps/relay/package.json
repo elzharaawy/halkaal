@@ -9,6 +9,7 @@
     "start": "node dist/main.js",
     "package": "node scripts/package.mjs",
     "installer": "node scripts/installer.mjs",
+    "release": "tsx src/release.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

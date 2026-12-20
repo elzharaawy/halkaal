@@ -127,7 +127,12 @@ export async function buildApp(config: Config) {
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });
-      await api.register(relayRoutes, { db, ledger, certificates: relayIssuer(config) });
+      await api.register(relayRoutes, {
+        db,
+        ledger,
+        certificates: relayIssuer(config),
+        updatesDir: config.RELAY_UPDATES_DIR ?? null,
+      });
     },
     { prefix: API_PREFIX },
   );

@@ -95,7 +95,12 @@ Run the setup on the PC (it asks for administrator rights and the Tably cloud AP
 registers the service, the firewall rule and the data folder, and adds **Tably Relay** to Apps & features, whose
 uninstaller removes them again (`uninstall.exe /quiet [/remove-data]`; the data is kept unless asked). Set
 `RELAY_SIGNTOOL_ARGS` (signtool arguments, e.g. `/fd sha256 /tr <timestamp URL> /td sha256 /sha1 <thumbprint>`) to
-sign every `.exe` it makes. `pnpm --filter @tably/relay package` makes just the release folder
+sign every `.exe` it makes. Automatic updates need a release key: make one with
+`pnpm --filter @tably/relay release --new-key <file>` (keep it offline), build the setup with `RELAY_RELEASE_KEY=<file>`,
+and for each new version (bump `apps/relay/package.json`) run `RELAY_RELEASE_KEY=<file> pnpm --filter @tably/relay release`
+and copy `release/updates/*` to the API's `RELAY_UPDATES_DIR`. A Relay installs it on its own once its drawer is
+closed and every change has reached the cloud, and goes back to the previous version if the new one fails its
+health check. `pnpm --filter @tably/relay package` makes just the release folder
 (`apps/relay/release/tably-relay`, runs as `node relay/main.js`). The Relay build is self-contained (`dist/main.js`
 bundles its dependencies, `dist/migrations` its SQLite migrations).
 

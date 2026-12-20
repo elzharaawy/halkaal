@@ -79,6 +79,9 @@ person, and its data folder can be read only by that service, SYSTEM and adminis
   - Check: **Services** (`services.msc`) shows **Tably Relay** as Running, Automatic, and the console opens at
     `http://127.0.0.1:4101/console/` on this PC.
   - Restart the PC once and check it comes back without anyone signing in (the console's uptime starts again).
+  - Updates install themselves: the Relay downloads a new version signed by Tably and installs it when the cash
+    drawer is closed and every change has reached the cloud (usually after closing). If the new version does not
+    start properly it goes back to the previous one on its own. Leave the PC on and connected overnight.
   - To upgrade by hand, run a newer setup (it keeps the data and settings). To remove, use **Settings > Apps >
     Installed apps > Tably Relay > Uninstall** (it asks whether to delete the data too, and refuses while changes are
     still waiting to upload), or `"C:\Program Files\Tably\Relay\uninstall.exe" /quiet [/remove-data]`.

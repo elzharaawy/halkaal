@@ -3,7 +3,8 @@
 //   apps/     the terminal, kitchen screen and console builds it serves (the Relay finds them next to relay/)
 // Run `pnpm build` first. `pnpm --filter @tably/relay installer` turns it into the Windows setup (installer.mjs);
 // the folder also runs as it is: node relay/main.js.
-import { cpSync, existsSync, rmSync } from 'node:fs';
+import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,4 +30,17 @@ for (const [from, to] of parts)
     // Source maps stay out of the venue copy.
     filter: (file) => !file.endsWith('.map'),
   });
-console.info(`Relay release ready: ${out}`);
+// Automatic updates: the release key's public half goes next to main.js (src/updates.ts). Without it the build
+// installs no updates. RELAY_RELEASE_KEY is the private key file (src/release.ts makes one).
+let updates = 'automatic updates off (set RELAY_RELEASE_KEY)';
+if (process.env.RELAY_RELEASE_KEY) {
+  const key = createPrivateKey(readFileSync(process.env.RELAY_RELEASE_KEY, 'utf8'));
+  if (key.asymmetricKeyType !== 'ed25519')
+    throw new Error('RELAY_RELEASE_KEY must be an ed25519 key');
+  writeFileSync(
+    path.join(out, 'relay', 'update-key.pem'),
+    createPublicKey(key).export({ type: 'spki', format: 'pem' }),
+  );
+  updates = 'accepts updates signed with RELAY_RELEASE_KEY';
+}
+console.info(`Relay release ready: ${out} (${updates})`);

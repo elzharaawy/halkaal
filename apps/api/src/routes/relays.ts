@@ -32,6 +32,9 @@ import {
   relaySignedText,
   relaySnapshotQuerySchema,
   relaySnapshotResponseSchema,
+  relayUpdateQuerySchema,
+  relayUpdateSchema,
+  relayVersionSchema,
   uuidSchema,
   type RelayIdentity,
   type RelaySnapshot,
@@ -53,12 +56,14 @@ import {
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { createPublicKey, randomInt, verify } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { z } from 'zod';
 import { assertLocationAccess, canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db, type Tx } from '../db';
 import { type RelayCertificateIssuer } from '../relay/certificates';
 import { takeoverOf } from '../relay/takeover';
+import { bundleFile, latestAfter, releasesIn } from '../relay/updates';
 import { AppError, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { type ApplyContext } from '../relay/apply';
@@ -143,7 +148,9 @@ export const relayRoutes: FastifyPluginAsyncZod<{
   ledger: LedgerService;
   /** Signs Relay TLS certificates (null: none configured, a Relay then gets 503). */
   certificates?: RelayCertificateIssuer | null;
-}> = async (app, { db, ledger, certificates = null }) => {
+  /** RELAY_UPDATES_DIR: signed Relay releases (null: no updates offered). */
+  updatesDir?: string | null;
+}> = async (app, { db, ledger, certificates = null, updatesDir = null }) => {
   // Keep the exact body text (only for the routes in this plugin) so signatures can be checked.
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     const text = typeof body === 'string' ? body : body.toString('utf8');
@@ -663,6 +670,59 @@ export const relayRoutes: FastifyPluginAsyncZod<{
       } catch (err) {
         throw new AppError(400, 'INVALID_PUBLIC_KEY', (err as Error).message);
       }
+    },
+  );
+
+  // Software updates (plan §10): the Relay asks, downloads, checks the release signature itself and installs when
+  // its drawer is closed and its outbox empty.
+  app.get(
+    '/relay/update',
+    {
+      preHandler: requireRelay,
+      schema: {
+        tags: ['relays'],
+        summary:
+          "The newest Relay release after the caller's version (signed by the Tably release key, which the Relay checks)",
+        querystring: relayUpdateQuerySchema,
+        response: { 200: relayUpdateSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const release = updatesDir ? latestAfter(updatesDir, req.query.current) : null;
+      if (!release) return { available: false as const };
+      req.log.info(
+        { relay: req.relay!.deviceId, from: req.query.current, to: release.version },
+        'Relay update offered',
+      );
+      return {
+        available: true as const,
+        ...release,
+        url: `/relay/updates/${release.version}/bundle`,
+      };
+    },
+  );
+
+  app.get(
+    '/relay/updates/:version/bundle',
+    {
+      preHandler: requireRelay,
+      schema: {
+        tags: ['relays'],
+        summary: 'Download a Relay release bundle (gzip; check its size, SHA-256 and signature)',
+        params: z.object({ version: relayVersionSchema }),
+        // The bytes as they are (a stream is never serialized).
+        response: { 200: z.unknown(), ...errors },
+      },
+    },
+    async (req, reply) => {
+      const release = updatesDir
+        ? releasesIn(updatesDir).find((r) => r.version === req.params.version)
+        : undefined;
+      if (!release || !updatesDir) throw notFound('No such Relay release');
+      return reply
+        .type('application/octet-stream')
+        .header('content-length', release.size)
+        .send(createReadStream(bundleFile(updatesDir, release.version)));
     },
   );
 

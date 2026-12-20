@@ -306,6 +306,19 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   changes, unless `/force`). Quiet: `/quiet /api-url <url> /log <file>`. Not an `.msi`: no WiX on the build machine and
   nothing to download; every `.exe` carries a version resource and is signed when `RELAY_SIGNTOOL_ARGS` is set (an
   EV / cloud-HSM certificate is still to buy, so SmartScreen will warn until then).
+- ~~Automatic updates~~ (done): releases are signed offline with an ed25519 **release key** (`pnpm --filter
+@tably/relay release`: a gzip bundle of `relay/` + `apps/` and a manifest with version, size, SHA-256 and the
+  signature over `relayUpdateSignedText(version, sha256)`); a build made with `RELAY_RELEASE_KEY` carries the public
+  half as `relay/update-key.pem`. The cloud only passes releases on (`RELAY_UPDATES_DIR`, signed `GET /relay/update`
+  and `GET /relay/updates/:version/bundle`): it cannot make one, so a breach of the cloud cannot push code to venues.
+  The Relay (`updates.ts`, under the service wrapper only) checks every 6 h, downloads, checks size, hash and
+  signature, unpacks to `<data>\updates\versions\<v>`, and installs only when **no drawer is open and the outbox is
+  empty**: holding the Store it backs the database up (`VACUUM INTO`), writes the update state (`trial`) and closes
+  the Store (503 `RELAY_UPDATING`), then exits 75. The wrapper starts the new version, which must pass its health
+  check (its own `/health` over the network, with SQLite) and write `state=ok` within 120 s; if it exits or stays
+  silent the wrapper stops it, puts the backup back, marks the version failed (never taken again) and starts the
+  previous one. Updates replace the Relay and its apps, not Node or the wrapper (those come with the setup, which
+  clears downloaded versions). Not yet: staged rollouts per location, and HQ showing each Relay's version.
 - ~~Printing~~ (done): kitchen tickets and receipts go from the Relay to network ESC/POS printers (raw TCP, port 9100) on the LAN, so they print without internet. Printers are set up on the Relay console only (Printing page:
   name, address, port, 80 / 58 mm paper, receipts, which kitchen stations; SQLite `printers`, nothing in the cloud).
   Sending to the kitchen queues one ticket per station and printer in SQLite `print_jobs` **in the same transaction

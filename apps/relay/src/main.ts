@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
+import pkg from '../package.json' with { type: 'json' };
 import { loadRelayConfig } from './config';
 import { buildRelay } from './server';
+import { UPDATE_EXIT_CODE } from './updates';
 
 for (const file of ['.env', '../../.env']) {
   if (existsSync(file)) {
@@ -10,12 +12,14 @@ for (const file of ['.env', '../../.env']) {
 }
 
 const config = loadRelayConfig();
-const { app, consoleServer } = await buildRelay(config);
+const { app, consoleServer, updates } = await buildRelay(config);
 
-const shutdown = async () => {
+const shutdown = async (code = 0) => {
   await app.close();
-  process.exit(0);
+  process.exit(code);
 };
+// An update is installed: the service wrapper starts this Relay again, in the new version.
+updates.onRestart = () => shutdown(UPDATE_EXIT_CODE);
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
 // The Windows service wrapper (service/TablyRelayService.cs) stops the Relay by closing its stdin: Windows has
@@ -41,6 +45,28 @@ try {
       `Relay serving http://localhost:${config.RELAY_PORT}/terminal/ and /kds/ (plain HTTP: development only)`,
     );
   }
+  // Just updated: check this version answers over the network with its database before telling the service wrapper
+  // it is good (else the wrapper restores the backup and starts the previous version).
+  const healthUrl = `http://127.0.0.1:${consoleServer ? config.RELAY_CONSOLE_PORT : config.RELAY_PORT}/health`;
+  const trial = await updates.confirm(async () => {
+    try {
+      const res = await fetch(healthUrl, { signal: AbortSignal.timeout(5_000) });
+      const h = (await res.json()) as {
+        service?: string;
+        version?: string;
+        checks?: { sqlite?: { status?: string } };
+      };
+      return (
+        res.ok &&
+        h.service === 'tably-relay' &&
+        h.version === pkg.version &&
+        h.checks?.sqlite?.status === 'ok'
+      );
+    } catch {
+      return false;
+    }
+  });
+  if (trial === 'unhealthy') process.exit(1);
 } catch (err) {
   app.log.error(err);
   process.exit(1);

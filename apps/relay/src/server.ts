@@ -23,10 +23,11 @@ import { PrintService } from './printing';
 import { Store } from './store';
 import { takeOver } from './takeover';
 import { RelayTls } from './tls';
+import { shippedUpdateKey, UpdateService, type UpdateOptions } from './updates';
 import { registerTabletRoutes } from './tablet-routes';
 import { lanAddresses, PairingWorker } from './pairing';
 import { SyncWorker, type SyncWorkerOptions } from './sync-worker';
-import { type RelayEventAck } from '@tably/domain';
+import { type RelayEventAck, type RelayUpdate } from '@tably/domain';
 
 const APPS = [
   { name: 'terminal', prefix: '/terminal/' },
@@ -50,6 +51,9 @@ export async function buildRelay(
     sync?: Pick<SyncWorkerOptions, 'batchSize' | 'maxBatchesPerTick'>;
     /** Print worker options (tests: faster ticks, a fake clock). */
     printing?: ConstructorParameters<typeof PrintService>[2];
+    /** Automatic updates (tests: another key, folder or running version). */
+    updates?: Partial<Pick<UpdateOptions, 'dir' | 'publicKey' | 'running' | 'checkMs'>>;
+    startUpdates?: boolean;
   } = {},
 ) {
   const { db, sqlite, close } = await openRelayDb(config.RELAY_DB_PATH);
@@ -84,6 +88,29 @@ export async function buildRelay(
     fetch: opts.fetch,
     alone: (fn) => store.alone(fn),
     ...opts.sync,
+  });
+
+  // Automatic updates: only under the service wrapper (it sets RELAY_UPDATE_DIR and restarts into the new version)
+  // and only with the release key this build shipped with.
+  const updateDir =
+    opts.updates?.dir ??
+    config.RELAY_UPDATE_DIR ??
+    path.join(path.dirname(path.resolve(config.RELAY_DB_PATH)), 'updates');
+  const updates = new UpdateService({
+    dir: updateDir,
+    current: pkg.version,
+    publicKey:
+      opts.updates?.publicKey !== undefined
+        ? opts.updates.publicKey
+        : config.RELAY_UPDATE_DIR
+          ? shippedUpdateKey()
+          : null,
+    running: opts.updates?.running,
+    store,
+    sqlite,
+    dbPath: path.resolve(config.RELAY_DB_PATH),
+    log: app.log,
+    checkMs: opts.updates?.checkMs ?? config.RELAY_UPDATE_CHECK_MS,
   });
 
   // HQ data (menu, staff, tablets) the location runs on, as last downloaded.
@@ -134,6 +161,13 @@ export async function buildRelay(
         signedBy,
         timeoutMs: 30_000,
       });
+    updates.cloud = {
+      latest: (current) =>
+        cloud.request<RelayUpdate>('GET', `/relay/update?current=${encodeURIComponent(current)}`, {
+          signedBy,
+        }),
+      download: (url) => cloud.download(url, signedBy),
+    };
     sync.probe = async () => {
       try {
         if (await hq.pull(cloud, signedBy))
@@ -146,6 +180,7 @@ export async function buildRelay(
           app.log.warn({ sent }, 'this Relay was revoked in HQ: showing a new pairing code');
           sync.probe = null;
           sync.upload = null;
+          updates.cloud = null;
           await clearPairing(db);
           await hq.clear();
           await tls.clear();
@@ -274,6 +309,7 @@ export async function buildRelay(
       },
       outbox: { pending },
       sync: sync.status,
+      update: updates.status,
     };
   });
 
@@ -312,6 +348,7 @@ export async function buildRelay(
   app.addHook('onReady', async () => {
     if (opts.startSync !== false) sync.start();
     printing.start();
+    if (opts.startUpdates !== false) updates.start();
     if (opts.startPairing !== false && pairing.state.status !== 'paired') pairing.start();
   });
   app.addHook('onClose', async () => {
@@ -320,6 +357,7 @@ export async function buildRelay(
     sync.stop();
     pairing.stop();
     printing.stop();
+    updates.stop();
     await printing.idle();
     close();
   });
@@ -336,6 +374,7 @@ export async function buildRelay(
     auth,
     tls,
     printing,
+    updates,
     /** With HTTPS on: the plain-HTTP server for the console on 127.0.0.1 (main.ts listens on it). */
     consoleServer: consoleServer as http.Server | null,
   };

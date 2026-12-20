@@ -33,6 +33,17 @@ const envSchema = z.object({
   RELAY_CONSOLE_DIST: z.string().default(appDist('console', 'relay-console/dist')),
   /** The address tablets should use, when the Relay picks the wrong network card. */
   RELAY_LAN_ADDRESS: z.string().optional(),
+  /**
+   * Automatic updates (updates.ts): the folder for downloaded versions and the update state. The Windows service
+   * wrapper sets it (<data>/updates); unset, as in development, there are no automatic updates.
+   */
+  RELAY_UPDATE_DIR: z.string().optional(),
+  /** How often to ask the cloud for a new version. */
+  RELAY_UPDATE_CHECK_MS: z.coerce
+    .number()
+    .int()
+    .min(60_000)
+    .default(6 * 3_600_000),
   /** How often an unpaired Relay asks whether its code was entered in HQ. */
   RELAY_PAIRING_POLL_MS: z.coerce.number().int().min(200).default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),

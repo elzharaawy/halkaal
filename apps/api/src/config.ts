@@ -26,6 +26,11 @@ const envSchema = z.object({
   /** The CA that signs Relay certificates (PEM; a literal `\n` may stand for line breaks). Unset: no certificates. */
   RELAY_CA_CERT: z.string().optional(),
   RELAY_CA_KEY: z.string().optional(),
+  /**
+   * Relay software updates: a folder of signed releases (`tably-relay-<version>.json` + `.bundle`, made by
+   * `pnpm --filter @tably/relay release`). Unset: Relays are told there is no update.
+   */
+  RELAY_UPDATES_DIR: z.string().optional(),
 });
 
 export type Config = z.infer<typeof envSchema> & {

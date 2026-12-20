@@ -363,6 +363,13 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   when node dies so Windows' recovery restarts it. C# 5 only (no `$""`, `?.`, `=>` members). A release finds its apps
   next to `relay/` (`config.ts`). From Git Bash, `/option` arguments get rewritten as paths: run the setup from
   PowerShell.
+- **Relay automatic updates** (`apps/relay/src/updates.ts`, plan §10): only under the wrapper (`RELAY_UPDATE_DIR`)
+  and with the release key's public half shipped as `relay/update-key.pem` (`RELAY_RELEASE_KEY` at package time).
+  `pnpm --filter @tably/relay release` signs a bundle (`bundle.ts`) into `release/updates/`; the API serves
+  `RELAY_UPDATES_DIR` and never checks signatures (the Relay does). Installs only with no open drawer and an empty
+  outbox; the state file `<data>\updates\state` (key=value, read by the C# wrapper) drives trial and rollback (exit
+  75 = restart into the update; `TABLY_RELAY_TRIAL_SECONDS`, 120). Tests: `relay-sync.test.ts` > "automatic Relay
+  updates" (real API) and the Windows-only `apps/relay/test/service.test.ts` (compiled wrapper, rollback).
 - **IPv6 loopback refused** on some machines (the maintainer's Windows box: connections to `::1` fail with `EACCES`,
   likely a VPN/firewall adapter; it comes and goes). Node resolves `localhost` to `::1` first. So server-to-server dev
   addresses use `127.0.0.1` (Vite `/api` and `/relay` proxy targets, HQ `API_URL`, Relay `RELAY_API_URL`, Playwright's

@@ -3,6 +3,7 @@ import { newId } from '@tably/domain';
 import { aggregateOf, type RelayEvent } from '@tably/pos-core';
 import { max } from 'drizzle-orm';
 import type { DatabaseSync } from 'node:sqlite';
+import { RelayError } from './auth';
 import { recordCommand } from './commands';
 import type { RelayDb } from './db';
 
@@ -31,9 +32,30 @@ export class Store {
     private readonly sqlite: DatabaseSync,
   ) {}
 
+  private closedFor: string | null = null;
+
+  /**
+   * Refuse every read and write from now on (503 `RELAY_UPDATING`): the Relay is about to restart into an update and
+   * its database was just backed up, so nothing may change it any more. Call inside `alone`.
+   */
+  closeForUpdate(version: string): void {
+    this.closedFor = version;
+  }
+
   /** Run `fn` when no other read or write is running. */
   alone<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.tail.then(fn, fn);
+    const guarded = () => {
+      if (this.closedFor)
+        return Promise.reject(
+          new RelayError(
+            503,
+            'RELAY_UPDATING',
+            `The Relay is restarting into version ${this.closedFor}: try again in a minute`,
+          ),
+        );
+      return fn();
+    };
+    const run = this.tail.then(guarded, guarded);
     this.tail = run.catch(() => undefined);
     return run;
   }

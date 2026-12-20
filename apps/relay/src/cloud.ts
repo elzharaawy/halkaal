@@ -92,6 +92,42 @@ export class CloudClient {
       timeoutMs?: number;
     } = {},
   ): Promise<T> {
+    const res = await this.send(method, path, opts);
+    const text = await res.text();
+    const json = text ? (JSON.parse(text) as unknown) : null;
+    if (!res.ok) throw errorOf(res, json);
+    return json as T;
+  }
+
+  /** A signed GET of a file (a release bundle), as bytes. */
+  async download(
+    path: string,
+    signedBy: { keys: RelayKeys; credential: string },
+    timeoutMs = 300_000,
+  ): Promise<Buffer> {
+    const res = await this.send('GET', path, { signedBy, timeoutMs });
+    if (!res.ok) {
+      const text = await res.text();
+      let json: unknown = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {
+        // not an API error body
+      }
+      throw errorOf(res, json);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    opts: {
+      body?: unknown;
+      signedBy?: { keys: RelayKeys; credential: string };
+      timeoutMs?: number;
+    },
+  ): Promise<Response> {
     const body = opts.body === undefined ? '' : JSON.stringify(opts.body);
     const url = `/api/v1${path}`;
     const headers: Record<string, string> = {};
@@ -106,25 +142,22 @@ export class CloudClient {
         opts.signedBy.keys.privateKey,
       ).toString('base64');
     }
-    const res = await this.fetchImpl(`${this.apiUrl}${url}`, {
+    return this.fetchImpl(`${this.apiUrl}${url}`, {
       method,
       headers,
       body: body || undefined,
       signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
     });
-    const text = await res.text();
-    const json = text ? (JSON.parse(text) as unknown) : null;
-    if (!res.ok) {
-      const err = (
-        json as { error?: { code?: string; message?: string; details?: unknown } } | null
-      )?.error;
-      throw new CloudError(
-        res.status,
-        err?.code ?? 'CLOUD_ERROR',
-        err?.message ?? res.statusText,
-        err?.details,
-      );
-    }
-    return json as T;
   }
+}
+
+function errorOf(res: Response, json: unknown): CloudError {
+  const err = (json as { error?: { code?: string; message?: string; details?: unknown } } | null)
+    ?.error;
+  return new CloudError(
+    res.status,
+    err?.code ?? 'CLOUD_ERROR',
+    err?.message ?? res.statusText,
+    err?.details,
+  );
 }

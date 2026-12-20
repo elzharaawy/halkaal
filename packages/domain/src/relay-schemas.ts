@@ -618,3 +618,69 @@ export function relaySyncState(
   if (!s.lastSeenAt || now - Date.parse(s.lastSeenAt) > RELAY_OFFLINE_AFTER_MS) return 'offline';
   return s.queuePending > 0 ? 'pending' : 'synced';
 }
+
+// --- Relay software updates (signed releases the Relay installs itself) -------
+
+/** A Relay version: semantic versioning, `1.4.0` or `1.5.0-beta.2`. */
+export const relayVersionSchema = z
+  .string()
+  .regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?$/, 'Not a version like 1.4.0');
+
+/**
+ * Compare two versions (semver precedence): negative when `a` is older than `b`, 0 when equal. A pre-release
+ * (`1.5.0-beta.2`) comes before its release (`1.5.0`).
+ */
+export function compareVersions(a: string, b: string): number {
+  const split = (v: string) => {
+    const [core = '', pre] = v.split(/-(.*)/s, 2);
+    return { core: core.split('.').map(Number), pre: pre ? pre.split('.') : [] };
+  };
+  const x = split(a);
+  const y = split(b);
+  for (let i = 0; i < 3; i++) {
+    const d = (x.core[i] ?? 0) - (y.core[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  if (!x.pre.length || !y.pre.length) return y.pre.length - x.pre.length;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    const p = x.pre[i];
+    const q = y.pre[i];
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    const pn = /^\d+$/.test(p);
+    const qn = /^\d+$/.test(q);
+    if (pn && qn && Number(p) !== Number(q)) return Number(p) - Number(q);
+    if (pn !== qn) return pn ? -1 : 1;
+    if (p !== q) return p < q ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * What a release signature covers: the version and the SHA-256 of the bundle. Signed offline with the Tably release
+ * key (ed25519); the Relay checks it against the public key it shipped with, so the cloud only passes releases on and
+ * cannot make one.
+ */
+export const relayUpdateSignedText = (version: string, sha256: string): string =>
+  `tably-relay-update:v1\n${version}\n${sha256}`;
+
+/** A release as published next to its bundle (`tably-relay-<version>.json`). */
+export const relayReleaseSchema = z.object({
+  version: relayVersionSchema,
+  /** SHA-256 of the bundle, hex. */
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  size: z.number().int().positive(),
+  /** ed25519 over `relayUpdateSignedText(version, sha256)`, base64. */
+  signature: z.string().min(1).max(200),
+  createdAt: z.string(),
+});
+export type RelayRelease = z.infer<typeof relayReleaseSchema>;
+
+export const relayUpdateQuerySchema = z.object({ current: relayVersionSchema });
+
+/** The newest release after the Relay's version, with the path of its bundle (a signed GET). */
+export const relayUpdateSchema = z.discriminatedUnion('available', [
+  z.object({ available: z.literal(false) }),
+  relayReleaseSchema.extend({ available: z.literal(true), url: z.string() }),
+]);
+export type RelayUpdate = z.infer<typeof relayUpdateSchema>;

@@ -13,7 +13,8 @@
 //   3. makes C:\ProgramData\Tably\Relay (data\, logs\, .env) readable only by the service, SYSTEM and administrators;
 //   4. allows the tablet port through Windows Firewall on Private networks, for the bundled node.exe only;
 //   5. adds "Tably Relay" to Apps & features, starts the service and waits for its /health.
-// An upgrade keeps the data folder and its .env.
+// An upgrade keeps the data folder and its .env, and clears downloaded updates (<data>\updates): the version it
+// installs is the one to run.
 //
 //   TablyRelaySetup.exe [/quiet] [/api-url <url>] [/port 4100] [/console-port 4101] [/log <file>]
 //   TablyRelaySetup.exe /extract <folder>          unpack the payload only (no administrator needed)
@@ -138,6 +139,10 @@ public static class Setup
             service.Stop();
             service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(45));
         }
+
+        // Automatic updates live in <data>\updates (versions, state, the database backup). What this setup installs is
+        // now the version to run, so they go (the Relay downloads anything newer again).
+        DeleteWithRetry(Path.Combine(Data, "updates"));
 
         Step("Copying the Relay to " + App);
         foreach (var part in new[] { "relay", "apps", "node" })
@@ -287,6 +292,8 @@ public static class Setup
         Run("netsh.exe", "advfirewall firewall delete rule name=" + Quote(FirewallRule), true);
         Step("Removing " + App);
         RemoveProgramFolder();
+        // Downloaded updates are program files too (and hold a database backup).
+        DeleteWithRetry(Path.Combine(Data, "updates"));
         DeleteIfEmpty(Path.GetDirectoryName(App));
         using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             root.DeleteSubKeyTree(UninstallKey, false);

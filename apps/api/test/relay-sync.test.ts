@@ -12,12 +12,24 @@ import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-co
 import { loadRelayConfig } from '@tably/relay/src/config';
 import { CloudClient, loadPairing } from '@tably/relay/src/cloud';
 import { loadState, orderOf } from '@tably/relay/src/pos-routes';
+import { publicPem, makeRelease } from '@tably/relay/src/release';
 import { buildRelay } from '@tably/relay/src/server';
+import { readUpdateState, writeUpdateState } from '@tably/relay/src/updates';
 import { asc, eq } from 'drizzle-orm';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import https from 'node:https';
 import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
@@ -44,12 +56,19 @@ let owner: string;
 const owners = createDb(process.env.DATABASE_OWNER_URL!);
 // The Tably CA this cloud signs Relay certificates with (HTTPS on the venue network, plan §12).
 const CA = createRelayCa({ domain: 'venue.tably.test', name: 'Tably Relay Test CA' });
+// The cloud's RELAY_UPDATES_DIR: signed Relay releases (automatic updates).
+const UPDATES = mkdtempSync(path.join(tmpdir(), 'tably-relay-releases-'));
 beforeAll(async () => {
-  ctx = await createTestApp({ RELAY_CA_CERT: CA.cert, RELAY_CA_KEY: CA.key });
+  ctx = await createTestApp({
+    RELAY_CA_CERT: CA.cert,
+    RELAY_CA_KEY: CA.key,
+    RELAY_UPDATES_DIR: UPDATES,
+  });
 });
 afterAll(async () => {
   await ctx.app.close();
   await owners.pool.end();
+  rmSync(UPDATES, { recursive: true, force: true });
 });
 
 const dirs: string[] = [];
@@ -165,9 +184,9 @@ function internet(net: Net): typeof fetch {
       net.batches += 1;
       if (net.batches === net.loseAnswerOf) throw new TypeError('fetch failed: socket hang up');
     }
-    return new Response(res.body, {
+    return new Response(res.rawPayload, {
       status: res.statusCode,
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': String(res.headers['content-type'] ?? 'application/json') },
     });
   }) as typeof fetch;
 }
@@ -178,14 +197,18 @@ async function unpairedRelay(
   batchSize = 5,
   maxBatchesPerTick?: number,
   env: Record<string, string> = {},
+  extra: RelayExtra = {},
 ) {
   const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-sync-'));
   dirs.push(dir);
-  const r = await startRelay(dir, net, batchSize, maxBatchesPerTick, env);
+  const r = await startRelay(dir, net, batchSize, maxBatchesPerTick, env, extra);
   const state = await r.pairing.tick();
   expect(state.status).toBe('unpaired');
   return { r, code: state.status === 'unpaired' ? state.code : '' };
 }
+
+/** More Relay options (automatic updates). */
+type RelayExtra = Pick<NonNullable<Parameters<typeof buildRelay>[1]>, 'updates'>;
 
 /** Start the Relay whose SQLite file is in `dir` (a new one, or the same box after a restart). */
 async function startRelay(
@@ -194,6 +217,7 @@ async function startRelay(
   batchSize = 5,
   maxBatchesPerTick?: number,
   env: Record<string, string> = {},
+  extra: RelayExtra = {},
 ) {
   const config = loadRelayConfig({
     ...env,
@@ -207,7 +231,9 @@ async function startRelay(
     fetch: internet(net),
     startSync: false,
     startPairing: false,
+    startUpdates: false,
     sync: { batchSize, maxBatchesPerTick },
+    ...extra,
   });
   relays.push(r);
   relayDirs.set(r, dir);
@@ -221,8 +247,9 @@ async function pairedRelay(
   batchSize = 5,
   maxBatchesPerTick?: number,
   env: Record<string, string> = {},
+  extra: RelayExtra = {},
 ) {
-  const { r, code } = await unpairedRelay(net, batchSize, maxBatchesPerTick, env);
+  const { r, code } = await unpairedRelay(net, batchSize, maxBatchesPerTick, env, extra);
   await ok(cloud('POST', `/locations/${loc}/relays`, { code, name: 'Back office PC' }), 201);
   expect((await r.pairing.tick()).status).toBe('paired');
   await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
@@ -2019,5 +2046,137 @@ describe('HTTPS on the venue network (plan §12)', () => {
     );
     expect(loadRelayConfig({ NODE_ENV: 'production' }).https).toBe(true);
     expect(loadRelayConfig({}).https).toBe(false);
+  });
+});
+
+describe('automatic Relay updates', () => {
+  const netUp = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  beforeEach(() => {
+    for (const f of readdirSync(UPDATES)) rmSync(path.join(UPDATES, f), { force: true });
+  });
+
+  /** Publish a release in the cloud's RELAY_UPDATES_DIR, signed with `key` (as `pnpm ... release` does). */
+  function publish(version: string, key: KeyObject) {
+    const release = mkdtempSync(path.join(tmpdir(), 'tably-release-'));
+    dirs.push(release);
+    mkdirSync(path.join(release, 'relay'));
+    mkdirSync(path.join(release, 'apps', 'terminal'), { recursive: true });
+    writeFileSync(path.join(release, 'relay', 'main.js'), `console.log('Relay ${version}')`);
+    writeFileSync(path.join(release, 'relay', 'update-key.pem'), publicPem(key));
+    writeFileSync(path.join(release, 'apps', 'terminal', 'index.html'), '<!doctype html>');
+    return makeRelease({ release, out: UPDATES, version, privateKey: key });
+  }
+
+  async function updatingRelay(key: KeyObject) {
+    const updateDir = mkdtempSync(path.join(tmpdir(), 'tably-relay-updates-'));
+    dirs.push(updateDir);
+    const r = await pairedRelay(
+      netUp(),
+      5,
+      undefined,
+      {},
+      {
+        updates: { dir: updateDir, publicKey: createPublicKey(key), running: '' },
+      },
+    );
+    return { r, updateDir };
+  }
+
+  it('downloads a signed release, waits for the drawer and the outbox, then installs it', async () => {
+    const { privateKey: key } = generateKeyPairSync('ed25519');
+    const { r, updateDir } = await updatingRelay(key);
+    expect(r.updates.status.current).toBe('0.1.0');
+    expect(await r.updates.check()).toBeNull();
+    // Older than this Relay: not offered.
+    publish('0.0.9', key);
+    expect(await r.updates.check()).toBeNull();
+
+    publish('9.0.0', key);
+    expect(await r.updates.check()).toBe('9.0.0');
+    expect(
+      readFileSync(path.join(updateDir, 'versions', '9.0.0', 'relay', 'main.js'), 'utf8'),
+    ).toContain('Relay 9.0.0');
+
+    // Trading: a drawer is open and its change has not reached the cloud yet.
+    const pos = await staffOn(r);
+    const restart = vi.fn(async () => {});
+    r.updates.onRestart = restart;
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    expect(await r.updates.tryInstall()).toBe('waiting');
+    expect(r.updates.status.waitingFor).toEqual(['drawer', 'outbox']);
+    await ok(pos('POST', `/shifts/${shift.id}/count`, { count: { '1': 10_000 } }));
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+    expect(await r.updates.tryInstall()).toBe('waiting');
+    expect(r.updates.status.waitingFor).toEqual(['outbox']);
+    expect(restart).not.toHaveBeenCalled();
+
+    // Synced: quiet, so it installs.
+    await r.sync.tick();
+    expect(await pendingSeqs(r)).toEqual([]);
+    expect(await r.updates.tryInstall()).toBe('installed');
+    expect(restart).toHaveBeenCalledWith('9.0.0');
+    const state = readUpdateState(updateDir);
+    expect(state).toMatchObject({ version: '9.0.0', previous: '', state: 'trial', failed: [] });
+    expect(state.db).toBe(path.join(relayDirs.get(r)!, 'relay.sqlite'));
+
+    // The backup is the database as it was: the closed drawer, nothing waiting.
+    const backup = new DatabaseSync(state.backup, { readOnly: true });
+    expect(backup.prepare('select status from live_shifts').all()).toEqual([{ status: 'closed' }]);
+    expect(
+      backup.prepare("select count(*) as n from outbox where status = 'pending'").get(),
+    ).toEqual({
+      n: 0,
+    });
+    backup.close();
+
+    // Nothing may change after the backup: tablets are told to wait for the restart.
+    const late = await pos('GET', `/locations/${loc}/shift`);
+    expect(late.statusCode).toBe(503);
+    expect(late.json()).toMatchObject({ error: { code: 'RELAY_UPDATING' } });
+  });
+
+  it('refuses a release not signed with its key or not matching its hash, and never one that failed here', async () => {
+    const { privateKey: key } = generateKeyPairSync('ed25519');
+    const { privateKey: stranger } = generateKeyPairSync('ed25519');
+    const { r, updateDir } = await updatingRelay(key);
+
+    publish('9.0.0', stranger);
+    await expect(r.updates.check()).rejects.toThrow(/signature is not valid/);
+    expect(existsSync(path.join(updateDir, 'versions', '9.0.0'))).toBe(false);
+
+    // The right key, but the bundle was changed after signing (same size).
+    const changed = publish('9.0.1', key);
+    const bytes = readFileSync(changed.bundle);
+    bytes[bytes.length - 10]! ^= 0xff;
+    writeFileSync(changed.bundle, bytes);
+    await expect(r.updates.check()).rejects.toThrow(/size and SHA-256/);
+    expect(r.updates.status.staged).toBeNull();
+
+    // A version that failed its health check here (the wrapper rolled it back) is not taken again.
+    publish('9.0.2', key);
+    writeUpdateState(updateDir, {
+      version: '',
+      previous: '',
+      state: 'ok',
+      failed: ['9.0.2'],
+      db: '',
+      backup: '',
+    });
+    expect(await r.updates.check()).toBeNull();
+
+    // The cloud's update routes need a signed Relay request.
+    const unsigned = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relay/update?current=0.1.0',
+    });
+    expect(unsigned.statusCode).toBe(401);
+    const bundle = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relay/updates/9.0.2/bundle',
+    });
+    expect(bundle.statusCode).toBe(401);
   });
 });
