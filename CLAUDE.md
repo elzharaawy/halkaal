@@ -306,7 +306,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - `pnpm` is v12 with a supply-chain policy: new builds need approval in `pnpm-workspace.yaml` (`allowBuilds`).
 - TypeScript is pinned to 6.0 (typescript-eslint doesn't support 7 yet). Drizzle ORM is 0.45 (stable), not 1.0 beta.
 - Relay uses Node's built-in `node:sqlite` through Drizzle's `sqlite-proxy` driver (no native modules);
-  prints an ExperimentalWarning on Node < 26.
+  prints an ExperimentalWarning on Node < 26. tsup must keep the `node:` prefix (`removeNodeProtocol: false`):
+  `sqlite` alone does not exist. The Relay's `build` starts `dist/main.js` and waits for `/health`
+  (`scripts/check-dist.mjs`), so a bundle that cannot start fails `pnpm build`.
 - **IPv6 loopback refused** on some machines (the maintainer's Windows box: connections to `::1` fail with `EACCES`,
   likely a VPN/firewall adapter). Node resolves `localhost` to `::1` first, so Playwright's server checks and Vite's
   `/api` proxy fail. Run e2e and dev with `NODE_OPTIONS=--dns-result-order=ipv4first` (README > Troubleshooting).
