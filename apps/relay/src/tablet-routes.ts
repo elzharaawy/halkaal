@@ -8,24 +8,13 @@ import {
   type RelayTabletCode,
 } from '@tably/domain';
 import { and, eq, gt, isNull } from 'drizzle-orm';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { randomBytes, randomInt } from 'node:crypto';
 import { RelayError, sha256, type RelayAuth } from './auth';
 import type { Store } from './store';
 
 const { tablets, tabletCodes } = schema;
 const CODE_MINUTES = 10;
-const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-
-/**
- * The console runs on the venue PC: making pairing codes and listing tablets answer only there, not to
- * other machines on the venue network.
- */
-export function consoleOnly(req: FastifyRequest) {
-  if (!LOOPBACK.has(req.socket.remoteAddress ?? ''))
-    throw new RelayError(403, 'CONSOLE_ONLY', 'Open the Relay console on the venue PC');
-}
-
 /** Tablet pairing by QR code (plan §3 step 4): works offline, HQ learns of the tablet from an event. */
 export function registerTabletRoutes(
   app: FastifyInstance,
@@ -36,7 +25,7 @@ export function registerTabletRoutes(
   }: { auth: RelayAuth; store: Store; appUrl: (kind: 'terminal' | 'kds') => string },
 ) {
   app.post('/relay/tablet-codes', async (req, reply): Promise<RelayTabletCode> => {
-    consoleOnly(req);
+    await auth.console(req, reply);
     auth.venue();
     const parsed = relayTabletCodeRequestSchema.safeParse(req.body);
     if (!parsed.success)
@@ -55,8 +44,8 @@ export function registerTabletRoutes(
     };
   });
 
-  app.get('/relay/tablets', async (req): Promise<{ tablets: RelayTablet[] }> => {
-    consoleOnly(req);
+  app.get('/relay/tablets', async (req, reply): Promise<{ tablets: RelayTablet[] }> => {
+    await auth.console(req, reply);
     const { snapshot } = auth.venue();
     const local = await store.read((db) => db.select().from(tablets).orderBy(tablets.pairedAt));
     return {

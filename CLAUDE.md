@@ -302,6 +302,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   retries a change once after a network error, on a Relay only.
   **Device token on every request** (`requireDevice`): every Relay `/api/v1` call needs `x-device-token` except
   `GET /venue` and `POST /devices/pair`; staff tokens are bound to their tablet; command answers to their device.
+  **Console PIN**: once paired, console routes (`auth.console`, loopback only) need a manager's PIN session
+  (`devices:manage`, `POST /relay/console/sign-in`, httpOnly `tably_console` cookie, 15 min sliding).
   **Clock**: the sync worker measures `clockOffsetMs` (cloud minus Relay) on every batch; the console warns past
   `RELAY_CLOCK_WARN_MS` (2 min); past the 5 min signature window the cloud refuses with `RELAY_CLOCK_SKEW` (details carry
   `cloudTime`) and the Relay runs offline. Failure drills: `relay-sync.test.ts` > "failure drills (slice 7)".

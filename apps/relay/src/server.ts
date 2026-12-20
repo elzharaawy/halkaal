@@ -9,7 +9,7 @@ import pkg from '../package.json' with { type: 'json' };
 import type { RelayConfig } from './config';
 import { openRelayDb } from './db';
 import { clearPairing, CloudClient, CloudError, loadKeys, loadPairing } from './cloud';
-import { RelayAuth, RelayError, requireDevice } from './auth';
+import { consoleOnly, RelayAuth, RelayError, requireDevice } from './auth';
 import { HqData } from './hq-data';
 import { pruneCommands, registerCommands } from './commands';
 import { registerConsoleRoutes } from './console-routes';
@@ -18,7 +18,7 @@ import { registerKitchenRoutes } from './kitchen-routes';
 import { registerPosRoutes } from './pos-routes';
 import { Store } from './store';
 import { takeOver } from './takeover';
-import { consoleOnly, registerTabletRoutes } from './tablet-routes';
+import { registerTabletRoutes } from './tablet-routes';
 import { lanAddresses, PairingWorker } from './pairing';
 import { SyncWorker, type SyncWorkerOptions } from './sync-worker';
 import { type RelayEventAck } from '@tably/domain';
@@ -176,20 +176,25 @@ export async function buildRelay(
   });
 
   // What the Relay console shows (pairing code, then the location it serves).
-  app.get('/relay/status', async () => ({
-    service: 'tably-relay',
-    version: pkg.version,
-    uptimeSeconds: Math.round(process.uptime()),
-    port: config.RELAY_PORT,
-    lanAddresses: lanAddresses(config.RELAY_LAN_ADDRESS),
-    pairing: pairing.state,
-    hqData: hq.summary(),
-    sync: sync.status,
-  }));
+  app.get('/relay/status', async (req) => {
+    // The pairing code is on it: the venue PC only.
+    consoleOnly(req);
+    return {
+      service: 'tably-relay',
+      version: pkg.version,
+      uptimeSeconds: Math.round(process.uptime()),
+      port: config.RELAY_PORT,
+      lanAddresses: lanAddresses(config.RELAY_LAN_ADDRESS),
+      pairing: pairing.state,
+      console: await auth.consoleSession(req),
+      hqData: hq.summary(),
+      sync: sync.status,
+    };
+  });
 
   // "Retry sync now" on the console (the venue PC only, like the tablet codes).
-  app.post('/relay/sync', async (req) => {
-    consoleOnly(req);
+  app.post('/relay/sync', async (req, reply) => {
+    await auth.console(req, reply);
     return sync.now();
   });
 

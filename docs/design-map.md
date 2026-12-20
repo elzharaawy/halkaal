@@ -275,6 +275,8 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   tablets, cloud online/offline); a "Can't reach Tably cloud" warning while it waits; paired, an Overview with "Paired with"
   and "Cloud connection" tiles, an "HQ data" tile (items, staff, tables, last update; not in the design, added with slice 3)
   and the POS / kitchen screen addresses.
+- Sign-in (no design; Relay console PIN, plan §12): once paired, "Sign in to the console" with the managers' names
+  (Avatar buttons) and a 4-digit `PinPad`; the sidebar footer shows who is signed in and a Sign out button.
 - Terminals page (Relay slice 4; the design shows only the sidebar item): "Add a tablet" (name, POS / Kitchen screen),
   then the QR code, the address and the 6-digit code with its countdown; below, the tablets and kitchen screens the
   Relay knows ("In HQ" from the HQ copy, "On this Relay" when paired here, last seen).

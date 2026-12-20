@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { posMenuSchema } from './menu-schemas';
 import { diningTableSchema } from './order-schemas';
-import { uuidSchema } from './schemas';
+import { pinSchema, uuidSchema } from './schemas';
 
 /*
  * Relay pairing (design hq-relay-pairing): the Relay shows a 6-character code, an admin types it into HQ,
@@ -142,6 +142,16 @@ export const relayPairingStateSchema = z.discriminatedUnion('status', [
 ]);
 export type RelayPairingState = z.infer<typeof relayPairingStateSchema>;
 
+/** Plan §12: once paired, the Relay console needs a manager's PIN (someone with `devices:manage`). */
+export const RELAY_CONSOLE_PERMISSION = 'devices:manage';
+export const relayConsoleSessionSchema = z.object({
+  /** Paired with HQ data: the console asks for a manager's PIN. */
+  required: z.boolean(),
+  signedIn: z.object({ membershipId: uuidSchema, name: z.string() }).nullable(),
+});
+export type RelayConsoleSession = z.infer<typeof relayConsoleSessionSchema>;
+export const relayConsoleSignInSchema = z.object({ membershipId: uuidSchema, pin: pinSchema });
+
 export const relayStatusSchema = z.object({
   service: z.literal('tably-relay'),
   version: z.string(),
@@ -149,6 +159,7 @@ export const relayStatusSchema = z.object({
   port: z.number().int(),
   lanAddresses: z.array(z.string()),
   pairing: relayPairingStateSchema,
+  console: relayConsoleSessionSchema,
   /** The HQ data the Relay holds (null before the first download). */
   hqData: z
     .object({

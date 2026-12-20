@@ -1,7 +1,13 @@
 import { schema } from '@tably/db/sqlite';
-import { type Approval, type RelayIdentity, type RelaySnapshot } from '@tably/domain';
+import {
+  RELAY_CONSOLE_PERMISSION,
+  type Approval,
+  type RelayConsoleSession,
+  type RelayIdentity,
+  type RelaySnapshot,
+} from '@tably/domain';
 import { eq } from 'drizzle-orm';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { argon2Verify } from 'hash-wasm';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { EventApprover } from '@tably/pos-core';
@@ -41,6 +47,34 @@ declare module 'fastify' {
     /** The tablet or kitchen screen that sent it, once the device hook checked its token. */
     relayDevice?: DeviceContext;
   }
+}
+
+const CONSOLE_COOKIE = 'tably_console';
+const CONSOLE_TTL_SECONDS = 15 * 60;
+/** Stands in for a device id when the console checks a PIN (lockout events name it). */
+const CONSOLE_DEVICE = 'relay-console';
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+/** Console routes answer the venue PC itself only. */
+export function consoleOnly(req: FastifyRequest) {
+  if (!LOOPBACK.has(req.socket.remoteAddress ?? ''))
+    throw new RelayError(403, 'CONSOLE_ONLY', 'Open the Relay console on the venue PC');
+}
+
+function cookieOf(req: FastifyRequest, name: string): string | null {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return decodeURIComponent(v.join('='));
+  }
+  return null;
+}
+
+/** httpOnly, same-site only, for the console's /relay paths; Secure over HTTPS. */
+export function consoleCookie(req: FastifyRequest, token: string | null): string {
+  const secure = req.protocol === 'https' ? '; Secure' : '';
+  return token
+    ? `${CONSOLE_COOKIE}=${token}; Path=/relay; HttpOnly; SameSite=Strict; Max-Age=${CONSOLE_TTL_SECONDS}${secure}`
+    : `${CONSOLE_COOKIE}=; Path=/relay; HttpOnly; SameSite=Strict; Max-Age=0${secure}`;
 }
 
 /** Tablet API calls that carry no device token: "am I on a Relay?" and pairing with a one-time code. */
@@ -220,6 +254,91 @@ export class RelayAuth {
     if (!person) throw fail();
     this.touch(claims.did, person.displayName);
     return claims;
+  }
+
+  // ─── the Relay console (plan §12: a manager's PIN) ──────────────────────
+
+  /** Who may sign in on the console: staff of the HQ copy with `devices:manage`. */
+  consoleManagers(): { membershipId: string; displayName: string }[] {
+    return this.venue()
+      .snapshot.staff.filter((m) => m.permissions.includes(RELAY_CONSOLE_PERMISSION))
+      .map((m) => ({ membershipId: m.membershipId, displayName: m.displayName }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }
+
+  /** Check a manager's PIN (same lockout as tablets) and start a console session. */
+  async consoleSignIn(membershipId: string, pin: string): Promise<{ token: string; name: string }> {
+    const person = await this.checkPin(membershipId, pin, CONSOLE_DEVICE);
+    if (!person.permissions.includes(RELAY_CONSOLE_PERMISSION))
+      throw new RelayError(
+        403,
+        'NOT_A_MANAGER',
+        `${person.displayName} cannot open the Relay console`,
+      );
+    return { token: await this.consoleToken(person.membershipId), name: person.displayName };
+  }
+
+  private async consoleToken(membershipId: string): Promise<string> {
+    const iat = Math.floor(Date.now() / 1000);
+    const body = { typ: 'console', mid: membershipId, iat, exp: iat + CONSOLE_TTL_SECONDS };
+    const head = `${b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64url(JSON.stringify(body))}`;
+    return `${head}.${createHmac('sha256', await this.key())
+      .update(head)
+      .digest('base64url')}`;
+  }
+
+  /** The console session of this request, or null (never throws). */
+  async consoleSession(req: FastifyRequest): Promise<RelayConsoleSession> {
+    let ready = true;
+    try {
+      this.venue();
+    } catch {
+      ready = false;
+    }
+    if (!ready) return { required: false, signedIn: null };
+    const token = cookieOf(req, CONSOLE_COOKIE);
+    const [h, p, s] = token?.split('.') ?? [];
+    if (!h || !p || !s) return { required: true, signedIn: null };
+    const expected = createHmac('sha256', await this.key())
+      .update(`${h}.${p}`)
+      .digest();
+    const given = Buffer.from(s, 'base64url');
+    if (given.length !== expected.length || !timingSafeEqual(given, expected))
+      return { required: true, signedIn: null };
+    let body: { typ?: string; mid?: string; exp?: number };
+    try {
+      body = JSON.parse(Buffer.from(p, 'base64url').toString()) as typeof body;
+    } catch {
+      return { required: true, signedIn: null };
+    }
+    const person = this.venue().snapshot.staff.find((m) => m.membershipId === body.mid);
+    if (
+      body.typ !== 'console' ||
+      !body.exp ||
+      body.exp * 1000 <= Date.now() ||
+      !person?.permissions.includes(RELAY_CONSOLE_PERMISSION)
+    )
+      return { required: true, signedIn: null };
+    return {
+      required: true,
+      signedIn: { membershipId: person.membershipId, name: person.displayName },
+    };
+  }
+
+  /**
+   * A console request: from the venue PC itself, and once paired, by a signed-in manager (the session slides
+   * on with each request; the console also signs out after 15 idle minutes).
+   */
+  async console(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+    consoleOnly(req);
+    const session = await this.consoleSession(req);
+    if (!session.required) return;
+    if (!session.signedIn)
+      throw new RelayError(401, 'CONSOLE_SIGN_IN', 'A manager must sign in on the Relay console');
+    reply.header(
+      'set-cookie',
+      consoleCookie(req, await this.consoleToken(session.signedIn.membershipId)),
+    );
   }
 
   /** pos:use, the permission every terminal route needs. */

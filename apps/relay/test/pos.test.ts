@@ -108,7 +108,7 @@ beforeAll(async () => {
         userId: id(143),
         displayName: 'Ana Costa',
         roleKey: 'manager',
-        permissions: ['pos:use', 'orders:void'],
+        permissions: ['pos:use', 'orders:void', 'devices:manage'],
         pinHash: await pinHash('4321'),
       },
     ],
@@ -150,7 +150,13 @@ async function pairedRelay(dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-')
   const call = async (
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     url: string,
-    opts: { token?: string; device?: string | null; body?: object; command?: string } = {},
+    opts: {
+      token?: string;
+      device?: string | null;
+      body?: object;
+      command?: string;
+      cookie?: string;
+    } = {},
   ) =>
     r.app.inject({
       method,
@@ -158,6 +164,7 @@ async function pairedRelay(dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-')
       headers: {
         ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
         ...(opts.command ? { 'x-command-id': opts.command } : {}),
+        ...(opts.cookie ? { cookie: opts.cookie } : {}),
         // Every call carries a device token (§12); staff calls default to the tablet.
         ...(opts.device !== null && (opts.device ?? (opts.token ? TABLET : undefined))
           ? { 'x-device-token': opts.device ?? TABLET }
@@ -174,7 +181,15 @@ async function pairedRelay(dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-')
       seq: e.seq,
       kind: e.kind,
     }));
-  return { r, dir, call, signIn, events };
+  /** A manager signed in on the console (plan §12): the session cookie. */
+  const asManager = async () => {
+    const res = await call('POST', '/relay/console/sign-in', {
+      body: { membershipId: ANA, pin: '4321' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return String(res.headers['set-cookie']).split(';')[0]!;
+  };
+  return { r, dir, call, signIn, events, asManager };
 }
 
 describe('relay terminal API', () => {
@@ -445,8 +460,10 @@ describe('relay terminal API', () => {
   });
 
   it('pairs a tablet with a one-time code from the console, offline', async () => {
-    const { r, call, events } = await pairedRelay();
+    const { r, call, events, asManager } = await pairedRelay();
+    const cookie = await asManager();
     const made = await call('POST', '/relay/tablet-codes', {
+      cookie,
       body: { name: 'Bar tablet', kind: 'terminal' },
     });
     expect(made.statusCode).toBe(201);
@@ -470,7 +487,7 @@ describe('relay terminal API', () => {
       device.id,
     );
     expect((await call('POST', '/api/v1/devices/pair', { body: { code } })).statusCode).toBe(404);
-    const listed = (await call('GET', '/relay/tablets')).json().tablets;
+    const listed = (await call('GET', '/relay/tablets', { cookie })).json().tablets;
     expect(listed.map((t: { name: string; pairedOn: string }) => [t.name, t.pairedOn])).toEqual([
       ['Tablet 1', 'hq'],
       ['Kitchen screen', 'hq'],
@@ -627,14 +644,72 @@ describe('relay terminal API', () => {
     await r.app.close();
   });
 
+  it("opens the console to a manager's PIN once paired", async () => {
+    const { r, call } = await pairedRelay();
+    const status = async (cookie?: string) =>
+      (await call('GET', '/relay/status', { cookie })).json();
+    expect((await status()).console).toEqual({ required: true, signedIn: null });
+    const locked = await call('GET', '/relay/overview');
+    expect(locked.statusCode).toBe(401);
+    expect(locked.json().error.code).toBe('CONSOLE_SIGN_IN');
+    expect(
+      (await call('POST', '/relay/tablet-codes', { body: { name: 'X', kind: 'terminal' } }))
+        .statusCode,
+    ).toBe(401);
+
+    // Only managers (devices:manage) are offered, and only they get in.
+    expect((await call('GET', '/relay/console/managers')).json().managers).toEqual([
+      { membershipId: ANA, displayName: 'Ana Costa' },
+    ]);
+    const server = await call('POST', '/relay/console/sign-in', {
+      body: { membershipId: MARCO, pin: '1234' },
+    });
+    expect(server.json().error.code).toBe('NOT_A_MANAGER');
+    const wrong = await call('POST', '/relay/console/sign-in', {
+      body: { membershipId: ANA, pin: '0000' },
+    });
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.json().error.code).toBe('INVALID_PIN');
+
+    const ok = await call('POST', '/relay/console/sign-in', {
+      body: { membershipId: ANA, pin: '4321' },
+    });
+    expect(ok.statusCode).toBe(200);
+    const setCookie = String(ok.headers['set-cookie']);
+    expect(setCookie).toMatch(
+      /^tably_console=.+; Path=\/relay; HttpOnly; SameSite=Strict; Max-Age=900$/,
+    );
+    const cookie = setCookie.split(';')[0]!;
+    expect((await status(cookie)).console).toEqual({
+      required: true,
+      signedIn: { membershipId: ANA, name: 'Ana Costa' },
+    });
+    expect((await call('GET', '/relay/overview', { cookie })).statusCode).toBe(200);
+    // A forged session does not open it, nor does another machine on the network.
+    const forged = `${cookie.slice(0, -4)}AAAA`;
+    expect((await call('GET', '/relay/overview', { cookie: forged })).statusCode).toBe(401);
+    const remote = await r.app.inject({
+      method: 'POST',
+      url: '/relay/console/sign-in',
+      remoteAddress: '192.168.1.30',
+      payload: { membershipId: ANA, pin: '4321' },
+    });
+    expect(remote.statusCode).toBe(403);
+
+    const out = await call('POST', '/relay/console/sign-out', { cookie });
+    expect(String(out.headers['set-cookie'])).toContain('Max-Age=0');
+    await r.app.close();
+  });
+
   it('shows the console its sync queue and who is on the network', async () => {
-    const { r, call, signIn } = await pairedRelay();
+    const { r, call, signIn, asManager } = await pairedRelay();
     const token = await signIn(MARCO, '1234');
+    const cookie = await asManager();
     await call('POST', '/api/v1/orders', {
       token,
       body: { locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
     });
-    let overview = (await call('GET', '/relay/overview')).json();
+    let overview = (await call('GET', '/relay/overview', { cookie })).json();
     expect(overview.queue).toMatchObject([
       { seq: 1, type: 'order.opened', label: '#1', source: 'Tablet 1', status: 'pending' },
     ]);
@@ -656,7 +731,7 @@ describe('relay terminal API', () => {
 
     // Synced: the row stays in the list, marked as sent, and the status counts nothing pending.
     expect(await r.sync.tick()).toMatchObject({ pending: 0, lastSyncedSeq: 1 });
-    overview = (await call('GET', '/relay/overview')).json();
+    overview = (await call('GET', '/relay/overview', { cookie })).json();
     expect(overview.queue).toMatchObject([{ seq: 1, status: 'sent' }]);
 
     // Only the venue PC sees it.

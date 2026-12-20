@@ -1,10 +1,15 @@
 import { schema } from '@tably/db/sqlite';
-import { type RelayNetworkDevice, type RelayOverview, type RelayQueueItem } from '@tably/domain';
+import {
+  relayConsoleSignInSchema,
+  type RelayNetworkDevice,
+  type RelayOverview,
+  type RelayQueueItem,
+} from '@tably/domain';
 import { asc, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import type { RelayAuth } from './auth';
+import { consoleCookie, consoleOnly, type RelayAuth } from './auth';
+import { parse } from './parse';
 import type { Store } from './store';
-import { consoleOnly } from './tablet-routes';
 
 const { outbox, tablets } = schema;
 
@@ -28,8 +33,8 @@ export function registerConsoleRoutes(
   app: FastifyInstance,
   { auth, store }: { auth: RelayAuth; store: Store },
 ) {
-  app.get('/relay/overview', async (req): Promise<RelayOverview> => {
-    consoleOnly(req);
+  app.get('/relay/overview', async (req, reply): Promise<RelayOverview> => {
+    await auth.console(req, reply);
     const { snapshot } = auth.venue();
     const columns = {
       seq: outbox.seq,
@@ -101,5 +106,25 @@ export function registerConsoleRoutes(
       };
     });
     return { queue, devices };
+  });
+
+  // Sign-in (plan §12): the managers of the HQ copy, then one of them with their PIN.
+  app.get('/relay/console/managers', async (req) => {
+    consoleOnly(req);
+    return { managers: auth.consoleManagers() };
+  });
+
+  app.post('/relay/console/sign-in', async (req, reply) => {
+    consoleOnly(req);
+    const b = parse(relayConsoleSignInSchema, req.body);
+    const { token, name } = await auth.consoleSignIn(b.membershipId, b.pin);
+    reply.header('set-cookie', consoleCookie(req, token));
+    return { membershipId: b.membershipId, name };
+  });
+
+  app.post('/relay/console/sign-out', async (req, reply) => {
+    consoleOnly(req);
+    reply.header('set-cookie', consoleCookie(req, null));
+    return { ok: true };
   });
 }

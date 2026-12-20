@@ -1,5 +1,6 @@
 import { relayStatusSchema, type RelayStatus } from '@tably/domain';
 import {
+  Button,
   Card,
   Sidebar,
   SidebarFooter,
@@ -8,16 +9,18 @@ import {
   SidebarNav,
   StatusPill,
 } from '@tably/ui';
-import { CloudOff, LayoutGrid, Server, Tablet } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { CloudOff, LayoutGrid, LogOut, Server, Tablet } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { countdown, relayShortId, relayUrl, uptime } from './format';
 import { Overview } from './overview';
+import { ConsoleSignIn, signOut, useIdleSignOut } from './sign-in';
 import { Terminals } from './terminals';
 
 /** Poll the Relay's status every 2 s (it is on the same machine, so this is cheap). */
 function useRelayStatus() {
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -39,8 +42,9 @@ function useRelayStatus() {
       live = false;
       clearTimeout(timer);
     };
-  }, []);
-  return { status, error };
+  }, [tick]);
+  const reload = useCallback(() => setTick((n) => n + 1), []);
+  return { status, error, reload };
 }
 
 /** Re-render every second for the code's countdown. */
@@ -54,9 +58,13 @@ function useNow() {
 }
 
 export function App() {
-  const { status, error } = useRelayStatus();
+  const { status, error, reload } = useRelayStatus();
   const pairing = status?.pairing;
   const identity = pairing?.status === 'paired' ? pairing.identity : null;
+  // Paired: a manager's PIN first (plan §12). Signed out after 15 idle minutes.
+  const session = status?.console;
+  const locked = !!session?.required && !session.signedIn;
+  useIdleSignOut(!!session?.signedIn, reload);
   // Two pages: the Relay serves index.html for every /console/ path.
   const page = window.location.pathname.replace(/\/$/, '').endsWith('/terminals')
     ? 'terminals'
@@ -76,14 +84,16 @@ export function App() {
           </div>
         </SidebarHeader>
         <SidebarNav>
-          <SidebarItem
-            href="/console/"
-            active={page === 'overview'}
-            icon={<LayoutGrid aria-hidden />}
-          >
-            Overview
-          </SidebarItem>
-          {identity ? (
+          {locked ? null : (
+            <SidebarItem
+              href="/console/"
+              active={page === 'overview'}
+              icon={<LayoutGrid aria-hidden />}
+            >
+              Overview
+            </SidebarItem>
+          )}
+          {identity && !locked ? (
             <SidebarItem
               href="/console/terminals"
               active={page === 'terminals'}
@@ -95,6 +105,19 @@ export function App() {
         </SidebarNav>
         {status ? (
           <SidebarFooter className="text-body-sm text-muted-foreground">
+            {session?.signedIn ? (
+              <div className="flex items-center justify-between gap-1 text-foreground">
+                <span className="truncate">{session.signedIn.name}</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void signOut().then(reload)}
+                  aria-label="Sign out"
+                >
+                  <LogOut aria-hidden />
+                </Button>
+              </div>
+            ) : null}
             <span>
               v{status.version} · {uptime(status.uptimeSeconds)}
             </span>
@@ -109,7 +132,9 @@ export function App() {
             {error}
           </p>
         ) : null}
-        {!status || !pairing ? null : pairing.status === 'paired' ? (
+        {!status || !pairing ? null : pairing.status === 'paired' && locked ? (
+          <ConsoleSignIn onSignedIn={reload} />
+        ) : pairing.status === 'paired' ? (
           page === 'terminals' ? (
             <Terminals />
           ) : (

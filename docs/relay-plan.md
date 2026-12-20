@@ -313,8 +313,11 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   one-time code) are open. A staff token works only with the token of the tablet it was issued on, and a stored
   command answer goes back only to the tablet that sent the command (`commands.device_id`). The terminal now sends
   its device token on every call.
-- **Relay console sign-in**: the console has no login; slice 4 only lets the venue PC itself (loopback) make tablet
-  codes and list tablets. A pilot needs a console PIN (a manager's) before anything else is added to it.
+- ~~**Relay console sign-in**~~ (done): once paired, the console asks for the PIN of a manager (staff with
+  `devices:manage` in the HQ copy, checked against the snapshot's hashes with the same lockout as tablets). The
+  session is an httpOnly `tably_console` cookie (HS256 with the Relay's secret, `SameSite=Strict`, 15 min, renewed
+  on use; `Secure` over HTTPS) and the console signs out after 15 idle minutes. Console routes stay loopback-only
+  on top of that. Unpaired, the pairing code needs no PIN (there is no staff yet).
 - **PIN hashes on the Relay disk** (intended, so staff can sign in offline): the snapshot carries argon2id PIN
   hashes and device-token hashes, stored in the Relay's SQLite file. Before a pilot the venue PC needs disk
   encryption and an OS account only the venue manager uses; revoking a Relay in HQ already makes it delete its
