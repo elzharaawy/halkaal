@@ -3,6 +3,7 @@ import {
   formatMinor,
   type Order,
   type OrderLine,
+  type Receipt,
   type TakePayment,
 } from '@tably/domain';
 import { badRequest, conflict } from './errors';
@@ -110,5 +111,54 @@ export function planRefund(
     tipMinor: input.includeTips ? order.tipsMinor - order.refundedTipsMinor : 0,
     full,
     label: full && !input.lines ? 'Full refund' : 'Items',
+  };
+}
+
+/** Who prints the receipt: the business and the location. */
+export interface ReceiptPlace {
+  readonly businessName: string;
+  readonly legalName: string | null;
+  readonly taxNumber: string | null;
+  readonly locationName: string;
+  /** First line, then city and postcode. */
+  readonly address: readonly string[];
+  readonly timezone: string;
+}
+
+/** The receipt: lines before tax, tax per rate, total, payments, tips and refunds. */
+export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
+  const live = order.lines.filter((l) => l.status !== 'void');
+  const taxes = new Map<number, number>();
+  for (const l of live) taxes.set(l.taxRatePpm, (taxes.get(l.taxRatePpm) ?? 0) + l.taxMinor);
+  return {
+    businessName: place.businessName,
+    legalName: place.legalName,
+    taxNumber: place.taxNumber,
+    locationName: place.locationName,
+    address: [...place.address],
+    orderNumber: order.orderNumber,
+    tableName: order.tableName,
+    orderType: order.type,
+    serverName: order.openedByName,
+    openedAt: order.openedAt,
+    closedAt: order.closedAt,
+    timezone: place.timezone,
+    lines: live.map((l) => ({
+      name: l.name,
+      quantity: l.quantity,
+      modifiers: l.modifiers.map((m) => m.name),
+      netMinor: l.netMinor,
+    })),
+    subtotalMinor: order.subtotalMinor,
+    taxes: [...taxes]
+      .sort(([a], [b]) => b - a)
+      .map(([ratePpm, taxMinor]) => ({ ratePpm, taxMinor })),
+    totalMinor: order.totalMinor,
+    payments: order.payments,
+    paidMinor: order.paidMinor,
+    tipsMinor: order.tipsMinor,
+    refundedMinor: order.refundedMinor,
+    refundedTipsMinor: order.refundedTipsMinor,
+    balanceMinor: order.balanceMinor,
   };
 }

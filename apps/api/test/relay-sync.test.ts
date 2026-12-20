@@ -875,6 +875,114 @@ describe('relay up-sync', () => {
     expect(debits).toBe(credits);
   });
 
+  it('takes split payments with tips on the Relay, and the cloud posts the sale once', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const orderId = await trade(pos);
+    let order = await ok<{ version: number; totalMinor: number; status: string }>(
+      pos('GET', `/orders/${orderId}`),
+    );
+    const total = order.totalMinor;
+    const half = Math.floor(total / 2);
+
+    // Cash needs an open drawer.
+    const noDrawer = await pos('POST', `/orders/${orderId}/payments`, {
+      method: 'cash',
+      amountMinor: half,
+      tenderedMinor: half,
+    });
+    expect(noDrawer.json().error.code).toBe('NO_OPEN_SHIFT');
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+
+    // Guest 1 pays half by card with a $2 tip; that part cannot be paid twice, nor more than is due.
+    const card = await ok<{
+      order: typeof order & { balanceMinor: number };
+      payment: { id: string };
+    }>(
+      pos('POST', `/orders/${orderId}/payments`, {
+        method: 'card',
+        version: order.version,
+        amountMinor: half,
+        tipMinor: 200,
+        reference: 'A1B2C3',
+        label: 'Guest 1',
+      }),
+      201,
+    );
+    expect(card.order).toMatchObject({ status: 'open', balanceMinor: total - half });
+    order = card.order;
+    const twice = await pos('POST', `/orders/${orderId}/payments`, {
+      method: 'card',
+      amountMinor: 1,
+      label: 'Guest 1',
+    });
+    expect(twice.json().error.code).toBe('PART_PAID');
+    const tooMuch = await pos('POST', `/orders/${orderId}/payments`, {
+      method: 'card',
+      amountMinor: total,
+    });
+    expect(tooMuch.json().error.code).toBe('MORE_THAN_DUE');
+    // A part-paid bill cannot be cancelled.
+    const cancel = await pos('POST', `/orders/${orderId}/cancel`, { version: order.version });
+    expect(cancel.json().error.code).toBe('HAS_PAYMENTS');
+
+    // Guest 2 pays the rest in cash with a $1 tip: $50 handed over. The bill closes.
+    const rest = total - half;
+    const cash = await ok<{
+      order: { status: string; balanceMinor: number; tipsMinor: number };
+      payment: { changeMinor: number };
+    }>(
+      pos('POST', `/orders/${orderId}/payments`, {
+        method: 'cash',
+        amountMinor: rest,
+        tipMinor: 100,
+        tenderedMinor: 5_000,
+        label: 'Guest 2',
+      }),
+      201,
+    );
+    expect(cash.order).toMatchObject({ status: 'paid', balanceMinor: 0, tipsMinor: 300 });
+    expect(cash.payment.changeMinor).toBe(5_000 - rest - 100);
+    const receipt = await ok<{ payments: unknown[]; paidMinor: number; tipsMinor: number }>(
+      pos('GET', `/orders/${orderId}/receipt`),
+    );
+    expect(receipt).toMatchObject({ paidMinor: total, tipsMinor: 300 });
+    expect(receipt.payments).toHaveLength(2);
+    const closed = await ok<{ orders: { id: string }[] }>(pos('GET', `/locations/${loc}/orders`));
+    expect(closed.orders.map((o) => o.id)).toEqual([orderId]);
+
+    // The drawer expects the float plus the cash amount and its tip: counted exactly, it balances.
+    const count = await ok<{ expectedMinor: number; differenceMinor: number }>(
+      pos('POST', `/shifts/${shift.id}/count`, { count: { '1': 10_000 + rest + 100 } }),
+    );
+    expect(count).toMatchObject({ expectedMinor: 10_000 + rest + 100, differenceMinor: 0 });
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const there = await ok<{ status: string; paidMinor: number; tipsMinor: number }>(
+      cloud('GET', `/orders/${orderId}`),
+    );
+    expect(there).toMatchObject({ status: 'paid', paidMinor: total, tipsMinor: 300 });
+    const payments = await owners.db.select().from(schema.payments);
+    expect(payments.map((p) => [p.method, p.shiftId])).toEqual(
+      expect.arrayContaining([
+        ['card', shift.id],
+        ['cash', shift.id],
+      ]),
+    );
+    // One sale entry: the tenders with their tips, against sales, tax and tips payable. A drawer that
+    // balances posts nothing.
+    const { entries, debits, credits, debitOf } = await journal();
+    expect(entries.map((e) => [e.sourceType, e.sourceId, debitOf(e.id)])).toEqual([
+      ['order', orderId, total + 300],
+    ]);
+    expect(debits).toBe(credits);
+  });
+
   it('numbers on from the orders the cloud took before the Relay was paired', async () => {
     const pin = await ok<{ accessToken: string }>(
       ctx.app.inject({

@@ -54,6 +54,7 @@ import {
   findMenuItem,
   planRefund,
   priceLine,
+  receiptOf,
   type LineRecord,
 } from '@tably/pos-core';
 import { loadPosMenu } from './menu';
@@ -878,11 +879,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           .innerJoin(businesses, eq(businesses.id, locations.businessId))
           .where(eq(locations.id, row.locationId));
         if (!place) throw notFound('Location not found');
-        const live = order.lines.filter((l) => l.status !== 'void');
-        const taxes = new Map<number, number>();
-        for (const l of live) taxes.set(l.taxRatePpm, (taxes.get(l.taxRatePpm) ?? 0) + l.taxMinor);
         const { business: biz, location: loc } = place;
-        return {
+        return receiptOf(order, {
           businessName: biz.name,
           legalName: biz.legalName,
           taxNumber: biz.taxNumber,
@@ -890,31 +888,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           address: [loc.addressLine1, [loc.city, loc.postcode].filter(Boolean).join(' ')].filter(
             (x): x is string => !!x,
           ),
-          orderNumber: order.orderNumber,
-          tableName: order.tableName,
-          orderType: order.type,
-          serverName: order.openedByName,
-          openedAt: order.openedAt,
-          closedAt: order.closedAt,
           timezone: loc.timezone,
-          lines: live.map((l) => ({
-            name: l.name,
-            quantity: l.quantity,
-            modifiers: l.modifiers.map((m) => m.name),
-            netMinor: l.netMinor,
-          })),
-          subtotalMinor: order.subtotalMinor,
-          taxes: [...taxes]
-            .sort(([a], [b]) => b - a)
-            .map(([ratePpm, taxMinor]) => ({ ratePpm, taxMinor })),
-          totalMinor: order.totalMinor,
-          payments: order.payments,
-          paidMinor: order.paidMinor,
-          tipsMinor: order.tipsMinor,
-          refundedMinor: order.refundedMinor,
-          refundedTipsMinor: order.refundedTipsMinor,
-          balanceMinor: order.balanceMinor,
-        };
+        });
       }),
   );
 

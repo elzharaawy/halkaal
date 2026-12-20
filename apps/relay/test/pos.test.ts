@@ -476,13 +476,13 @@ describe('relay terminal API', () => {
     await r.app.close();
   });
 
-  it('says plainly that payments and the drawer are not on the Relay yet', async () => {
+  it('says plainly that refunds are not on the Relay yet', async () => {
     const { r, call, signIn } = await pairedRelay();
     const token = await signIn(MARCO, '1234');
     expect((await call('GET', `/api/v1/locations/${L}/shift`, { token })).json()).toEqual({
       shift: null,
     });
-    const pay = await call('POST', `/api/v1/orders/${id(999)}/payments`, { token, body: {} });
+    const pay = await call('POST', `/api/v1/orders/${id(999)}/refunds`, { token, body: {} });
     expect(pay.statusCode).toBe(501);
     expect(pay.json().error.code).toBe('NOT_ON_RELAY_YET');
     await r.app.close();

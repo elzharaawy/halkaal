@@ -6,6 +6,7 @@ import {
   pinLoginRequestSchema,
   removeLineQuerySchema,
   sendOrderSchema,
+  takePaymentSchema,
   tradingDay,
   updateLineSchema,
   updateOrderSchema,
@@ -13,6 +14,7 @@ import {
   type Floor,
   type Order,
   type PosMenu,
+  type Receipt,
   type StaffListItem,
   type StaffToken,
   type VenueInfo,
@@ -23,9 +25,11 @@ import {
   checkEditable,
   checkNewOrder,
   checkNotBelowPaid,
+  checkPayment,
   checkVoidable,
   findMenuItem,
   priceLine,
+  receiptOf,
   removalOf,
   requireReason,
   ticketsToSend,
@@ -33,6 +37,7 @@ import {
   type KitchenTicketState,
   type OrderEventType,
   type OrderState,
+  type PaymentRecord,
   type RelayLine,
 } from '@tably/pos-core';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -40,12 +45,14 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, STAFF_TOKEN_TTL_SECONDS, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
-import { orderOf } from './money';
+import { drawerFor } from './drawer-routes';
+import { moneyOf, orderOf, paymentDto, type StoredPayment } from './money';
+import { parse } from './parse';
 import type { Store, Writer } from './store';
 
 export { orderOf };
 
-const { liveOrders, liveTickets, orderCounters, itemAvailability } = schema;
+const { liveOrders, liveTickets, orderCounters, itemAvailability, livePayments } = schema;
 
 const idParam = z.object({ id: z.uuid() });
 const lineParam = z.object({ id: z.uuid(), lineId: z.uuid() });
@@ -93,13 +100,6 @@ export function menuForSale(
   };
 }
 
-export function parse<T extends z.ZodType>(s: T, value: unknown): z.infer<T> {
-  const result = s.safeParse(value);
-  if (!result.success)
-    throw new RelayError(400, 'VALIDATION_ERROR', 'Request is invalid', result.error.issues);
-  return result.data;
-}
-
 /**
  * The terminal's API on the Relay (plan §4): the same paths, bodies, answers and errors as the cloud, on
  * SQLite through pos-core, with every change written to the outbox as an event.
@@ -131,6 +131,7 @@ export function registerPosRoutes(
     change: (
       state: OrderState,
       w: Writer,
+      money: StoredPayment[],
     ) => Promise<{
       type?: OrderEventType;
       lineIds?: string[];
@@ -144,9 +145,10 @@ export function registerPosRoutes(
       const state = await loadState(w.db, orderId);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       checkChange(state, version);
-      const extra = (await change(state, w)) ?? {};
+      const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
+      const extra = (await change(state, w, money)) ?? {};
       state.version += 1;
-      const order = orderOf(state, tableName);
+      const order = orderOf(state, tableName, money);
       checkNotBelowPaid(order);
       await saveState(w.db, state);
       w.emit({
@@ -255,7 +257,13 @@ export function registerPosRoutes(
         .where(eq(liveOrders.status, 'open'))
         .orderBy(liveOrders.openedAt),
     );
-    const open = rows.map((r) => orderOf(r.data as OrderState, tableName));
+    const money = await store.read((db) =>
+      moneyOf(
+        db,
+        rows.map((r) => r.id),
+      ),
+    );
+    const open = rows.map((r) => orderOf(r.data as OrderState, tableName, money.get(r.id)));
     const byTable = new Map(open.filter((o) => o.tableId).map((o) => [o.tableId!, o]));
     const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     return {
@@ -365,10 +373,12 @@ export function registerPosRoutes(
   app.get('/api/v1/orders/:id', async (req) => {
     await auth.pos(req);
     const { id } = parse(idParam, req.params);
-    const state = await store.read((db) => loadState(db, id));
-    if (!state || state.locationId !== auth.venue().identity.locationId)
-      throw notFound('Order not found');
-    return orderOf(state, tableName);
+    return store.read(async (db) => {
+      const state = await loadState(db, id);
+      if (!state || state.locationId !== auth.venue().identity.locationId)
+        throw notFound('Order not found');
+      return orderOf(state, tableName, (await moneyOf(db, [id])).get(id));
+    });
   });
 
   app.patch('/api/v1/orders/:id', async (req) => {
@@ -498,9 +508,9 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(sendOrderSchema, req.body ?? {});
-    return mutate(claims, id, b.version, 'order.cancelled', async (state) => {
+    return mutate(claims, id, b.version, 'order.cancelled', async (state, _w, money) => {
       const { needsVoidPermission } = checkCancel({
-        hasPayments: false,
+        hasPayments: money.length > 0,
         hasSent: state.lines.some((l) => l.status === 'sent'),
       });
       if (needsVoidPermission && !claims.perms.includes('orders:void'))
@@ -541,21 +551,108 @@ export function registerPosRoutes(
     here(parse(locationParam, req.params).locationId);
     const { location } = auth.venue().snapshot;
     const day = tradingDay(new Date(), location.timezone, location.dayRolloverHour);
-    const rows = await store.read((db) =>
-      db
+    return store.read(async (db) => {
+      const rows = await db
         .select()
         .from(liveOrders)
         .where(and(eq(liveOrders.tradingDay, day), eq(liveOrders.status, 'paid')))
-        .orderBy(desc(liveOrders.updatedAt)),
-    );
-    return { day, orders: rows.map((r) => orderOf(r.data as OrderState, tableName)) };
+        .orderBy(desc(liveOrders.updatedAt));
+      const money = await moneyOf(
+        db,
+        rows.map((r) => r.id),
+      );
+      return {
+        day,
+        orders: rows.map((r) => orderOf(r.data as OrderState, tableName, money.get(r.id))),
+      };
+    });
   });
 
   const notYet = async (req: FastifyRequest) => {
     await auth.pos(req);
-    throw new RelayError(501, 'NOT_ON_RELAY_YET', 'Payments and refunds are not on the Relay yet');
+    throw new RelayError(501, 'NOT_ON_RELAY_YET', 'Refunds are not on the Relay yet');
   };
-  app.post('/api/v1/orders/:id/payments', notYet);
+  app.post('/api/v1/orders/:id/payments', async (req, reply) => {
+    const claims = await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const b = parse(takePaymentSchema, req.body);
+    const { identity } = auth.venue();
+    const result = await store.write(identity, async (w) => {
+      const state = await loadState(w.db, id);
+      if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
+      checkChange(state, b.version);
+      const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
+      const plan = checkPayment(orderOf(state, tableName, money), b);
+      const now = new Date();
+      const payment: PaymentRecord = {
+        id: newId(),
+        kind: 'payment',
+        method: b.method,
+        amountMinor: b.amountMinor,
+        tipMinor: b.tipMinor,
+        tenderedMinor: b.method === 'cash' ? b.tenderedMinor : null,
+        changeMinor: plan.changeMinor,
+        reference: b.method === 'card' ? b.reference || null : null,
+        label: b.label ?? null,
+        shiftId: await drawerFor(w.db, b.method),
+        takenByMembershipId: claims.mid,
+        takenByName: nameOf(claims.mid),
+        reason: null,
+        approvedByName: null,
+        createdAt: now.toISOString(),
+      };
+      await w.db.insert(livePayments).values({
+        id: payment.id,
+        orderId: state.id,
+        shiftId: payment.shiftId,
+        kind: payment.kind,
+        method: payment.method,
+        amountMinor: payment.amountMinor,
+        tipMinor: payment.tipMinor,
+        data: payment,
+        lines: null,
+        createdAt: now,
+      });
+      state.version += 1;
+      // Paid in full: the bill closes and its table is free (the cloud posts the sale).
+      if (plan.closesOrder) {
+        state.status = 'paid';
+        state.closedAt = payment.createdAt;
+      }
+      await saveState(w.db, state);
+      w.emit({
+        type: 'payment.captured',
+        occurredAt: payment.createdAt,
+        by: actor(claims),
+        orderId: state.id,
+        version: state.version,
+        order: state,
+        payment,
+      });
+      return {
+        order: orderOf(state, tableName, [...money, { record: payment, lines: [] }]),
+        payment: paymentDto(payment),
+      };
+    });
+    return reply.code(201).send(result);
+  });
   app.post('/api/v1/orders/:id/refunds', notYet);
-  app.get('/api/v1/orders/:id/receipt', notYet);
+  app.get('/api/v1/orders/:id/receipt', async (req): Promise<Receipt> => {
+    await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const { snapshot, identity } = auth.venue();
+    const order = await store.read(async (db) => {
+      const state = await loadState(db, id);
+      if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
+      return orderOf(state, tableName, (await moneyOf(db, [id])).get(id));
+    });
+    return receiptOf(order, {
+      businessName: snapshot.business.name,
+      legalName: snapshot.business.legalName,
+      taxNumber: snapshot.business.taxId,
+      locationName: snapshot.location.name,
+      address: snapshot.location.address,
+      timezone: snapshot.location.timezone,
+    });
+  });
 }

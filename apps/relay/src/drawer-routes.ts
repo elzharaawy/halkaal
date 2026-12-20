@@ -28,7 +28,7 @@ import { z } from 'zod';
 import { RelayError, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
 import { moneyOf, orderOf } from './money';
-import { parse } from './pos-routes';
+import { parse } from './parse';
 import type { Store } from './store';
 
 const { liveShifts, liveCashMovements, livePayments, liveOrders } = schema;
