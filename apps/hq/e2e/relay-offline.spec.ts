@@ -1,0 +1,282 @@
+import { expect, test } from '@playwright/test';
+import { spawn, execSync, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { closeOpenDrawer } from './drawer';
+import { E2E_CATEGORY, e2eMenu } from './menu';
+
+/**
+ * The terminal against a real Relay (not the cloud): the Relay is stopped in the middle of an order, the
+ * tablet keeps taking orders, and when the Relay is started again everything arrives once, on the Relay and in
+ * the cloud. The Relay is the real thing (its own SQLite file, paired with the real API through HQ's pairing
+ * code); the tablet is the terminal build the Relay serves.
+ */
+
+const API_PORT = Number(process.env.E2E_API_PORT ?? 4000);
+const API = `http://127.0.0.1:${API_PORT}/api/v1`;
+const RELAY_PORT = 4110;
+const RELAY = `http://127.0.0.1:${RELAY_PORT}`;
+const TERMINAL_TOKEN = process.env.SEED_TERMINAL_TOKEN ?? 'dev-terminal-token';
+const OWNER = {
+  email: 'owner@harbour.test',
+  password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
+};
+const relayDir = path.resolve(import.meta.dirname, '../../relay');
+const terminalDir = path.resolve(import.meta.dirname, '../../terminal');
+
+test('the Relay stops mid-order: the tablet keeps ordering, and everything arrives once', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(300_000);
+  const data = mkdtempSync(path.join(tmpdir(), 'tably-relay-e2e-'));
+  let relay: ChildProcess | null = null;
+  const output: string[] = [];
+  const startRelay = async () => {
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
+      cwd: relayDir,
+      env: {
+        ...process.env,
+        NODE_ENV: 'development',
+        RELAY_PORT: String(RELAY_PORT),
+        RELAY_HOST: '127.0.0.1',
+        RELAY_DB_PATH: path.join(data, 'relay.sqlite'),
+        RELAY_API_URL: `http://127.0.0.1:${API_PORT}`,
+        RELAY_TERMINAL_DIST: path.join(terminalDir, 'dist'),
+        RELAY_SYNC_INTERVAL_MS: '1000',
+        RELAY_PAIRING_POLL_MS: '500',
+        RELAY_LAN_ADDRESS: '127.0.0.1',
+        LOG_LEVEL: 'warn',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout?.on('data', (d: Buffer) => output.push(String(d)));
+    child.stderr?.on('data', (d: Buffer) => output.push(String(d)));
+    relay = child;
+    await expect
+      .poll(async () => (await fetch(`${RELAY}/health`).catch(() => null))?.ok ?? false, {
+        message: `the Relay did not start:\n${output.join('')}`,
+        timeout: 60_000,
+      })
+      .toBe(true);
+  };
+  const stopRelay = async () => {
+    const child = relay;
+    relay = null;
+    if (!child || child.exitCode !== null) return;
+    await new Promise<void>((resolve) => {
+      child.once('exit', () => resolve());
+      child.kill();
+    });
+  };
+
+  let relayDeviceId: string | null = null;
+  let owner: Record<string, string> = {};
+  let locationId: string;
+  const created: { tableId?: string } = {};
+  const tablet = (staff?: string) => ({
+    'x-device-token': TERMINAL_TOKEN,
+    ...(staff ? { authorization: `Bearer ${staff}` } : {}),
+  });
+  const signInOnRelay = async (name: string, pin: string) => {
+    const { staff } = await (
+      await request.get(`${RELAY}/api/v1/terminal/staff`, { headers: tablet() })
+    ).json();
+    const person = staff.find((s: { displayName: string }) => s.displayName === name);
+    const res = await request.post(`${RELAY}/api/v1/auth/pin-login`, {
+      headers: tablet(),
+      data: { membershipId: person.membershipId, pin },
+    });
+    return (await res.json()).accessToken as string;
+  };
+
+  try {
+    // Our own menu, a table, and a free drawer (the Relay runs its own).
+    const login = await (await request.post(`${API}/auth/login`, { data: OWNER })).json();
+    owner = { authorization: `Bearer ${login.accessToken}` };
+    const device = await (
+      await request.get(`${API}/terminal/device`, { headers: { 'x-device-token': TERMINAL_TOKEN } })
+    ).json();
+    locationId = device.locationId;
+    await closeOpenDrawer(request, API, owner, locationId);
+    const items = await e2eMenu(request, API, owner, locationId);
+    const tableName = `OFF ${Date.now().toString(36)}`;
+    const table = await (
+      await request.post(`${API}/locations/${locationId}/tables`, {
+        headers: owner,
+        data: { name: tableName, area: 'Offline room', seats: 4, posX: 50, posY: 50 },
+      })
+    ).json();
+    created.tableId = table.id;
+
+    // The tablet app the Relay serves is the built one.
+    execSync('pnpm build', { cwd: terminalDir, stdio: 'ignore' });
+
+    // A real Relay, paired with the real API: the code it shows is entered "in HQ" (the API).
+    await startRelay();
+    let code = '';
+    await expect
+      .poll(
+        async () => {
+          const status = await (await fetch(`${RELAY}/relay/status`)).json();
+          code = status.pairing.status === 'unpaired' ? status.pairing.code : '';
+          return code;
+        },
+        { timeout: 60_000 },
+      )
+      .not.toBe('');
+    const claim = await request.post(`${API}/locations/${locationId}/relays`, {
+      headers: owner,
+      data: { code, replace: true },
+    });
+    expect(claim.ok(), await claim.text()).toBe(true);
+    relayDeviceId = (await claim.json()).device.id;
+    // It has the location's HQ copy (our table and menu) when it can sign staff in.
+    await expect
+      .poll(async () => (await (await fetch(`${RELAY}/relay/status`)).json()).hqData?.tables ?? 0, {
+        timeout: 60_000,
+      })
+      .toBeGreaterThan(0);
+
+    // The tablet: served by the Relay, paired with the seeded terminal's token, signed in as Marco.
+    await page.addInitScript(
+      (token) => localStorage.setItem('tably.deviceToken', token),
+      TERMINAL_TOKEN,
+    );
+    await page.goto(`${RELAY}/terminal/`);
+    await page.getByRole('button', { name: /Marco Rossi/ }).click();
+    await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+    await page.keyboard.type('1234');
+    await page.getByRole('tab', { name: 'Offline room' }).click();
+    await page.getByRole('button', { name: `Table ${tableName}, free` }).click();
+    await page.getByRole('button', { name: `Open table ${tableName}` }).click();
+    await page.getByRole('button', { name: '2', exact: true }).click();
+    await expect(page.getByRole('heading', { name: `Table ${tableName}` })).toBeVisible();
+
+    const tile = (key: keyof typeof items) =>
+      page.getByRole('button', { name: new RegExp(`^${items[key].name}`) });
+    const order = page.getByRole('complementary', { name: 'Order' });
+    await page.getByRole('tab', { name: E2E_CATEGORY, exact: true }).click();
+    await tile('bruschetta').click();
+    await expect(order.getByText(items.bruschetta.name)).toBeVisible();
+    // Numbered by the Relay.
+    await expect(page.getByText(/^#\d+ · Marco/)).toBeVisible();
+
+    // ── The Relay stops, in the middle of the order ───────────────────────────
+    await stopRelay();
+    await tile('espresso').click();
+    await expect(order.getByText(items.espresso.name)).toBeVisible();
+    const offline = page.getByRole('status').filter({ hasText: 'Working offline' });
+    await expect(offline).toBeVisible();
+    await tile('lasagne').click();
+    await expect(order.getByText(items.lasagne.name)).toBeVisible();
+    // Paying waits for the Relay.
+    await expect(page.getByRole('button', { name: /^Pay / })).toBeDisabled();
+    await page.getByRole('button', { name: /Send to kitchen \(3\)/ }).click();
+    await expect(page.getByRole('button', { name: /^Send to kitchen/ })).toBeDisabled();
+
+    // A second order, a takeaway, started while it is down.
+    await page.getByRole('button', { name: 'Floor' }).click();
+    await page.getByRole('button', { name: 'Takeaway', exact: true }).click();
+    await page.getByRole('button', { name: 'Start order' }).click();
+    await expect(page.getByRole('heading', { name: 'Takeaway', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: E2E_CATEGORY, exact: true }).click();
+    await tile('tiramisu').click();
+    await expect(order.getByText(items.tiramisu.name)).toBeVisible();
+    await expect(offline).toContainText('changes waiting');
+    // The Relay's cash drawer is out of reach too.
+    await page.getByRole('button', { name: 'Floor' }).click();
+    await expect(page.getByRole('button', { name: 'Cash drawer' })).toBeDisabled();
+
+    // ── The Relay is back ────────────────────────────────────────────────────
+    await startRelay();
+    await expect(offline).toBeHidden({ timeout: 60_000 });
+    await expect(page.getByRole('status').filter({ hasText: 'Sending' })).toBeHidden({
+      timeout: 60_000,
+    });
+    await expect(page.getByRole('alert').filter({ hasText: 'Not saved' })).toHaveCount(0);
+
+    // The Relay has each order and each item once, in the order they were made, numbered by the Relay.
+    const marco = await signInOnRelay('Marco Rossi', '1234');
+    const floor = await (
+      await request.get(`${RELAY}/api/v1/locations/${locationId}/floor`, { headers: tablet(marco) })
+    ).json();
+    const seated = floor.tables.find((t: { id: string }) => t.id === table.id).order;
+    expect(seated.orderNumber).toBeGreaterThan(0);
+    const onRelay = async (id: string) =>
+      await (await request.get(`${RELAY}/api/v1/orders/${id}`, { headers: tablet(marco) })).json();
+    const tableOrder = await onRelay(seated.id);
+    const names = (o: { lines: { name: string }[] }) => o.lines.map((l) => l.name);
+    expect(names(tableOrder)).toEqual(
+      expect.arrayContaining([items.bruschetta.name, items.espresso.name, items.lasagne.name]),
+    );
+    expect(tableOrder.lines).toHaveLength(3);
+    expect(new Set(tableOrder.lines.map((l: { id: string }) => l.id)).size).toBe(3);
+    expect(tableOrder.lines.map((l: { status: string }) => l.status)).toEqual([
+      'sent',
+      'sent',
+      'sent',
+    ]);
+    const takeaways = floor.takeaways.filter((o: { lines: { name: string }[] }) =>
+      names(o).includes(items.tiramisu.name),
+    );
+    expect(takeaways).toHaveLength(1);
+    expect(takeaways[0].lines).toHaveLength(1);
+    expect(takeaways[0].orderNumber).toBeGreaterThan(0);
+    expect(takeaways[0].orderNumber).not.toBe(seated.orderNumber);
+
+    // The tablet shows the Relay's numbers and its own copy agrees.
+    await page.getByRole('button', { name: new RegExp(`^Table ${tableName}, open order`) }).click();
+    await expect(page.getByText(new RegExp(`^#${seated.orderNumber} · Marco`))).toBeVisible();
+    await expect(order.getByText(items.lasagne.name)).toBeVisible();
+
+    // And the cloud gets them once the Relay has synced (events apply once: same ids, same lines).
+    const inCloud = async (id: string) => {
+      const res = await request.get(`${API}/orders/${id}`, { headers: owner });
+      return res.ok() ? await res.json() : null;
+    };
+    await expect
+      .poll(async () => (await inCloud(seated.id))?.lines?.length ?? 0, { timeout: 60_000 })
+      .toBe(3);
+    await expect
+      .poll(async () => (await inCloud(takeaways[0].id))?.lines?.length ?? 0, { timeout: 60_000 })
+      .toBe(1);
+    const cloudOrder = await inCloud(seated.id);
+    expect(cloudOrder.orderNumber).toBe(seated.orderNumber);
+    expect(cloudOrder.lines.map((l: { id: string }) => l.id).sort()).toEqual(
+      tableOrder.lines.map((l: { id: string }) => l.id).sort(),
+    );
+
+    // Tidy up through the Relay (a manager voids what was sent), then let the cloud see it.
+    const ana = await signInOnRelay('Ana Costa', '4321');
+    for (const id of [seated.id, takeaways[0].id]) {
+      const o = await onRelay(id);
+      let version = o.version as number;
+      for (const line of o.lines) {
+        const res = await request.delete(
+          `${RELAY}/api/v1/orders/${id}/lines/${line.id}?version=${version}&reason=e2e`,
+          { headers: tablet(ana) },
+        );
+        version = (await res.json()).version;
+      }
+      const cancelled = await request.post(`${RELAY}/api/v1/orders/${id}/cancel`, {
+        headers: tablet(ana),
+        data: { version },
+      });
+      expect(cancelled.ok(), await cancelled.text()).toBe(true);
+    }
+    for (const id of [seated.id, takeaways[0].id])
+      await expect.poll(async () => (await inCloud(id))?.status, { timeout: 60_000 }).toBe('void');
+  } finally {
+    await stopRelay();
+    // The location is the cloud's again, and the e2e table is out of the way.
+    if (relayDeviceId)
+      await request.delete(`${API}/devices/${relayDeviceId}`, { headers: owner }).catch(() => null);
+    if (created.tableId)
+      await request
+        .patch(`${API}/tables/${created.tableId}`, { headers: owner, data: { isActive: false } })
+        .catch(() => null);
+    rmSync(data, { recursive: true, force: true });
+  }
+});

@@ -130,6 +130,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`tably_location`) set by the `/switch` action.
 - Dialog forms use `useFetcher` + `useDialogState` (closes on success, no setState-in-effect).
 - e2e (`pnpm test:e2e`) starts the real API and HQ; it needs `pnpm db:up && pnpm db:migrate && pnpm db:seed`.
+  `e2e/relay-offline.spec.ts` also builds the terminal and starts a **real Relay** (node + tsx, own SQLite file in a temp
+  folder, port 4110), pairs it with the API, stops it mid-order and starts it again; it revokes the Relay at the end.
 - Role permissions are (re)written by the seed (`seedOrganisation` upserts system roles). After adding a permission,
   re-run `pnpm db:seed` on dev databases.
 
