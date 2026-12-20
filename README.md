@@ -93,6 +93,11 @@ Postgres 18 and Redis service containers, plus the Playwright smoke test.
 - **`password authentication failed for user "tably_owner"`**: something else is on the port, or you have an old
   volume. Run `pnpm db:reset`.
 - **API tests: "need Postgres"**: run `pnpm db:up` first.
+- **`pnpm test:e2e` says "e2e needs the databases"**: Postgres or Redis is not answering (Docker Desktop stopped, or
+  `pnpm db:up` not run). Start them and run it again. A failing e2e test leaves its trace in
+  `apps/hq/test-results/<test>/trace.zip` (`pnpm --filter @tably/hq exec playwright show-trace <file>`).
+- **`ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL` from `[WebServer]` after "15 passed"**: harmless; it is pnpm reporting that
+  Playwright stopped the terminal's Vite server at the end of the run.
 - **`ERR_PNPM_IGNORED_BUILDS`**: approve the package with `pnpm approve-builds`.
 - **`pnpm test:e2e` times out waiting for the servers, or the Vite `/api` proxy fails with `EACCES ::1`**: some
   machines (a VPN or firewall adapter) refuse connections to the IPv6 loopback, and Node resolves `localhost` to `::1`

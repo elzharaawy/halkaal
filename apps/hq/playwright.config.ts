@@ -15,11 +15,17 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? 'github' : 'list',
-  use: { baseURL: `http://localhost:${HQ_PORT}`, trace: 'on-first-retry' },
+  use: {
+    baseURL: `http://localhost:${HQ_PORT}`,
+    // Locally there are no retries, so keep the trace of any failure (test-results/<test>/trace.zip;
+    // open with `pnpm --filter @tably/hq exec playwright show-trace <file>`). CI traces its retry.
+    trace: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
+  },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: [
     {
-      command: 'pnpm --filter @tably/api exec tsx src/main.ts',
+      // Fails at once with a clear message when Postgres or Redis is down (else: a 60 s timeout, no reason).
+      command: 'node e2e/check-services.mjs && pnpm --filter @tably/api exec tsx src/main.ts',
       url: `http://localhost:${API_PORT}/api/v1/health`,
       env: { API_PORT: String(API_PORT), RATE_LIMIT_ENABLED: 'false', LOG_LEVEL: 'warn' },
       reuseExistingServer: !process.env.CI,
