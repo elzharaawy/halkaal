@@ -284,8 +284,14 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   they are dismissed; the order is then shown as the Relay has it. **Not offline** (they need the Relay): payments,
   split, refunds, voiding a sent item, Cash drawer, Closed bills, printing, KDS. A tablet **reloaded** while the
   Relay is down keeps its queue but cannot sign in (PINs are checked by the Relay): it shows "Relay offline" and
-  sends when it is back and someone signs in. Limits: the Relay stamps changes with the time it receives them (not
-  when they were made), orders made offline get their number on arrival, and the kitchen sees them then.
+  sends when it is back and someone signs in. **Time**: a queued change goes with
+  `x-occurred-at` (the tablet's clock when it was made) and `x-tablet-time` (the tablet's clock when sent).
+  `eventTime()` (`apps/relay/src/event-time.ts`) takes the tablet's clock error (Relay now − tablet now) off the time of
+  the change, never later than now and never more than 7 days back, and that is the event time: the order's `openedAt`
+  and trading day, a line's `createdAt`, the kitchen ticket's `sentAt` (the KDS timer counts from when it was sent,
+  not from when the Relay heard), `closedAt`, and the event's `occurredAt`. The event also carries `receivedAt`,
+  the Relay's own receive time. Changes made while the Relay was reachable carry no headers and happen now. Limits:
+  orders made offline get their number on arrival, and the kitchen sees them then (printers print then).
 - ~~Replacing a Relay~~ (done, §3, §8.5): a revoked or replaced Relay may still `POST /relay/events` (only that:
   the snapshot and everything else answer 401). Events made up to its revocation are applied; later ones go to
   quarantine as `AFTER_REVOCATION` ("After replacement" in Sync issues) for an admin to check and replay. On its next

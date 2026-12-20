@@ -21,7 +21,13 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
     mode: 'up' as 'up' | 'down' | 'lost-answer' | 'table-taken',
     orders,
     applied,
-    calls: [] as { method: string; path: string; commandId: string | null }[],
+    calls: [] as {
+      method: string;
+      path: string;
+      commandId: string | null;
+      occurredAt: string | null;
+      tabletTime: string | null;
+    }[],
   };
   vi.stubGlobal(
     'fetch',
@@ -33,7 +39,13 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
       if (relay.mode === 'down') throw new TypeError('Failed to fetch');
       const json = (status: number, body: unknown) =>
         new Response(JSON.stringify(body), { status });
-      relay.calls.push({ method, path, commandId });
+      relay.calls.push({
+        method,
+        path,
+        commandId,
+        occurredAt: headers.get('x-occurred-at'),
+        tabletTime: headers.get('x-tablet-time'),
+      });
       if (method === 'GET') {
         if (path.endsWith('/menu')) return json(200, f.menu);
         if (path.endsWith('/floor')) return json(200, f.floor);
@@ -137,6 +149,8 @@ describe('the terminal’s offline queue', () => {
     // The Relay is back: everything goes out once, oldest first, each under its own command id.
     relay.mode = 'up';
     relay.calls.length = 0;
+    const startedFlushing = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 20));
     await flush();
     expect(queue.get().pending).toBe(0);
     const sent = relay.calls.filter((c) => c.method === 'POST');
@@ -146,6 +160,13 @@ describe('the terminal’s offline queue', () => {
       `/orders/${order.id}/lines`,
     ]);
     expect(new Set(sent.map((c) => c.commandId)).size).toBe(3);
+    // Each goes with the time it was made by the tablet's clock, and the tablet's clock at sending: the Relay
+    // corrects for the difference and keeps both times.
+    const madeAt = sent.map((c) => Date.parse(c.occurredAt ?? ''));
+    expect(madeAt.every((t) => t < startedFlushing)).toBe(true);
+    expect(madeAt).toEqual([...madeAt].sort((a, b) => a - b));
+    for (const c of sent)
+      expect(Date.parse(c.tabletTime ?? '')).toBeGreaterThanOrEqual(startedFlushing);
     expect(relay.orders.get(order.id)?.lines).toHaveLength(2);
     // The Relay's copy (with its number) is the one kept now.
     expect((await pos.order(order.id)).orderNumber).toBe(1);

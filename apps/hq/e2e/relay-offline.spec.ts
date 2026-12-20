@@ -190,6 +190,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await expect(page.getByRole('button', { name: 'Cash drawer' })).toBeDisabled();
 
     // ── The Relay is back ────────────────────────────────────────────────────
+    const backAt = Date.now();
     await startRelay();
     await expect(offline).toBeHidden({ timeout: 60_000 });
     await expect(page.getByRole('status').filter({ hasText: 'Sending' })).toBeHidden({
@@ -225,6 +226,14 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     expect(takeaways[0].lines).toHaveLength(1);
     expect(takeaways[0].orderNumber).toBeGreaterThan(0);
     expect(takeaways[0].orderNumber).not.toBe(seated.orderNumber);
+
+    // Times are when it happened on the tablet, not when the Relay heard: the kitchen send and the takeaway were
+    // all made before the Relay was started again.
+    for (const line of tableOrder.lines.filter(
+      (l: { name: string }) => l.name !== items.bruschetta.name,
+    ))
+      expect(Date.parse(line.sentAt)).toBeLessThan(backAt);
+    expect(Date.parse(takeaways[0].openedAt)).toBeLessThan(backAt);
 
     // The tablet shows the Relay's numbers and its own copy agrees.
     await page.getByRole('button', { name: new RegExp(`^Table ${tableName}, open order`) }).click();

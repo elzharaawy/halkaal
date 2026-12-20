@@ -23,7 +23,12 @@ const approverSchema = z.object({
   hqAt: iso.nullable().optional(),
 });
 
-const base = { occurredAt: iso, by: actorSchema, approvedBy: approverSchema.nullable().optional() };
+const base = {
+  occurredAt: iso,
+  receivedAt: iso.optional(),
+  by: actorSchema,
+  approvedBy: approverSchema.nullable().optional(),
+};
 
 export const relayLineSchema = z.object({
   id: uuidSchema,

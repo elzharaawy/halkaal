@@ -24,6 +24,8 @@ export interface QueuedChange {
   orderId: string;
   label: string;
   by: string | null;
+  /** When it was made, by this tablet's clock: the Relay keeps it as the time of the change. */
+  at: string;
 }
 
 export interface FailedChange {
@@ -147,7 +149,7 @@ async function change(opts: {
   apply: (base: Order | null) => Order | Promise<Order>;
   online: (commandId: string) => Promise<Order>;
   /** The request to keep, once the change has been applied here. */
-  queued: (next: Order) => Omit<QueuedChange, 'token' | 'by' | 'orderId'>;
+  queued: (next: Order) => Omit<QueuedChange, 'token' | 'by' | 'orderId' | 'at'>;
 }): Promise<Order> {
   await ready();
   const commandId = newId();
@@ -174,6 +176,7 @@ async function change(opts: {
     orderId: opts.orderId,
     token: session.get(),
     by: actor,
+    at: new Date().toISOString(),
   });
   return next;
 }
@@ -440,6 +443,7 @@ async function sendOne(item: OutboxItem): Promise<Outcome> {
         commandId: item.id,
         token,
         quiet: true,
+        occurredAt: c.at,
       });
       await localDb.outbox.delete(item.id);
       return 'sent';

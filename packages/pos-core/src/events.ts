@@ -53,7 +53,10 @@ export interface EventApprover {
 
 interface Base<T extends string> {
   type: T;
+  /** When it happened. A change a tablet made while the Relay was out of reach keeps the tablet's own time. */
   occurredAt: string;
+  /** When the Relay heard of it (the same as `occurredAt` unless it came from an offline tablet). */
+  receivedAt?: string;
   by: EventActor;
   /** Set when a manager approved the change (plan §8.4: the cloud checks they were still staff). */
   approvedBy?: EventApprover | null;

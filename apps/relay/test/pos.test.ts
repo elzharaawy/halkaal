@@ -161,6 +161,7 @@ async function pairedRelay(
       device?: string | null;
       body?: object;
       command?: string;
+      headers?: Record<string, string>;
       cookie?: string;
     } = {},
   ) =>
@@ -170,6 +171,7 @@ async function pairedRelay(
       headers: {
         ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
         ...(opts.command ? { 'x-command-id': opts.command } : {}),
+        ...opts.headers,
         ...(opts.cookie ? { cookie: opts.cookie } : {}),
         // Every call carries a device token (§12); staff calls default to the tablet.
         ...(opts.device !== null && (opts.device ?? (opts.token ? TABLET : undefined))
@@ -654,6 +656,66 @@ describe('relay terminal API', () => {
       body: { lineId: LINE, menuItemId: LEMONADE, quantity: 1 },
     });
     expect([clashLine.statusCode, clashLine.json().error.code]).toEqual([409, 'LINE_EXISTS']);
+    await r.app.close();
+  });
+
+  it('keeps the tablet’s own time for what it did offline (corrected for its clock), and the receive time alongside', async () => {
+    const { r, call, signIn } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const HOUR = 3_600_000;
+    // A tablet whose clock is 10 minutes fast opened the order 2 hours ago, sent the items 90 minutes ago and
+    // the kitchen send 85 minutes ago, and is reconnecting now.
+    const received = Date.now();
+    const tabletNow = received + 10 * 60_000;
+    const made = (agoMs: number) => ({
+      'x-occurred-at': new Date(tabletNow - agoMs).toISOString(),
+      'x-tablet-time': new Date(tabletNow).toISOString(),
+    });
+    const near = (iso: string, expected: number) =>
+      expect(Math.abs(Date.parse(iso) - expected)).toBeLessThan(5_000);
+
+    const opened = await call('POST', '/api/v1/orders', {
+      token,
+      headers: made(2 * HOUR),
+      body: { locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
+    });
+    expect(opened.statusCode, opened.body).toBe(201);
+    const order = opened.json();
+    near(order.openedAt, received - 2 * HOUR);
+    const added = await call('POST', `/api/v1/orders/${order.id}/lines`, {
+      token,
+      headers: made(90 * 60_000),
+      body: { menuItemId: LEMONADE, quantity: 1 },
+    });
+    expect(added.statusCode, added.body).toBe(201);
+    const sent = await call('POST', `/api/v1/orders/${order.id}/send`, {
+      token,
+      headers: made(85 * 60_000),
+      body: {},
+    });
+    expect(sent.statusCode, sent.body).toBe(200);
+    // The kitchen board counts the ticket's age from when it was sent, not from when the Relay heard.
+    const [line] = sent.json().order.lines;
+    near(line.sentAt, received - 85 * 60_000);
+    const board = await call('GET', '/api/v1/kds/board', { device: KDS });
+    const [ticket] = board.json().tickets;
+    near(ticket.sentAt, received - 85 * 60_000);
+
+    // The events carry both times: when it happened and when the Relay heard of it.
+    const events = await r.db.select().from(schema.outbox).orderBy(asc(schema.outbox.seq));
+    const payloads = events.map((e) => e.payload as unknown as Record<string, string>);
+    near(payloads[0]!.occurredAt!, received - 2 * HOUR);
+    near(payloads[0]!.receivedAt!, received);
+    near(payloads[2]!.occurredAt!, received - 85 * 60_000);
+    near(payloads[2]!.receivedAt!, received);
+
+    // A change made now says nothing about time and happens now.
+    const live = await call('PATCH', `/api/v1/orders/${order.id}`, { token, body: { covers: 3 } });
+    expect(live.statusCode).toBe(200);
+    const last = (await r.db.select().from(schema.outbox).orderBy(asc(schema.outbox.seq))).at(-1)!
+      .payload as unknown as Record<string, string>;
+    near(last.occurredAt!, Date.now());
+    expect(last.receivedAt).toBe(last.occurredAt);
     await r.app.close();
   });
 

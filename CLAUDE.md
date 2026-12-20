@@ -274,7 +274,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   waiting. The tablet makes order and line ids (`id` on `POST /orders`, `lineId` on add-line; the Relay keeps them,
   409 `ORDER_EXISTS` / `LINE_EXISTS` on a taken one) and queued requests carry no `version`. `flush` sends oldest first
   with the stored command ids (every 3 s, on reconnect, on sign-in), so nothing applies twice; a refusal is marked failed
-  and shown in the top bar until dismissed. Menu and floor are saved on each read for this. **No payments, refunds,
+  and shown in the top bar until dismissed. A queued change keeps **the tablet's time**: headers `x-occurred-at` /
+  `x-tablet-time`, corrected for the tablet's clock error by `eventTime()` (Relay, `event-time.ts`) into the event time
+  (order opened, line created, ticket sent, trading day, `occurredAt`); events carry the Relay's `receivedAt` alongside. Menu and floor are saved on each read for this. **No payments, refunds,
   voids of sent items, drawer, closed bills or printing offline.** A new order change must go through `pos.*` and
   `local-order.ts` to work offline.
 - **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows

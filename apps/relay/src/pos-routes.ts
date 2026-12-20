@@ -47,11 +47,12 @@ import {
   type RelayLine,
 } from '@tably/pos-core';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, STAFF_TOKEN_TTL_SECONDS, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
 import { drawerFor } from './drawer-routes';
+import { eventTime } from './event-time';
 import { moneyOf, orderOf, paymentDto, priorRefunds, type StoredPayment } from './money';
 import { kitchenTicketOf } from './tickets';
 import { receipt as receiptLayout } from './print-layouts';
@@ -134,6 +135,7 @@ export function registerPosRoutes(
 
   /** Load an open order, check the version, change it, bump the version, save it and emit the event. */
   async function mutate(
+    req: FastifyRequest,
     claims: StaffClaims,
     orderId: string,
     version: number | undefined,
@@ -142,6 +144,8 @@ export function registerPosRoutes(
       state: OrderState,
       w: Writer,
       money: StoredPayment[],
+      /** When it happened (a tablet that was offline sends its own time) and when this Relay heard of it. */
+      time: { at: Date; receivedAt: Date },
     ) => Promise<{
       type?: OrderEventType;
       lineIds?: string[];
@@ -152,12 +156,13 @@ export function registerPosRoutes(
     } | void>,
   ): Promise<Order> {
     const { identity } = auth.venue();
+    const time = eventTime(req);
     return store.write(identity, async (w) => {
       const state = await loadState(w.db, orderId);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       checkChange(state, version);
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
-      const extra = (await change(state, w, money)) ?? {};
+      const extra = (await change(state, w, money, time)) ?? {};
       state.version += 1;
       const order = orderOf(state, tableName, money);
       checkNotBelowPaid(order);
@@ -165,7 +170,8 @@ export function registerPosRoutes(
       w.emit({
         ...extra,
         type: extra.type ?? type,
-        occurredAt: new Date().toISOString(),
+        occurredAt: time.at.toISOString(),
+        receivedAt: time.receivedAt.toISOString(),
         by: actor(claims),
         orderId: state.id,
         version: state.version,
@@ -333,7 +339,7 @@ export function registerPosRoutes(
           .where(eq(liveOrders.id, b.id));
         if (same) throw new RelayError(409, 'ORDER_EXISTS', 'An order with that id already exists');
       }
-      const now = new Date();
+      const { at: now, receivedAt } = eventTime(req);
       const { location } = snapshot;
       const day = tradingDay(now, location.timezone, location.dayRolloverHour);
       const [counter] = await w.db
@@ -379,6 +385,7 @@ export function registerPosRoutes(
       w.emit({
         type: 'order.opened',
         occurredAt: state.openedAt,
+        receivedAt: receivedAt.toISOString(),
         by: actor(claims),
         orderId: state.id,
         version: state.version,
@@ -404,7 +411,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(updateOrderSchema, req.body);
-    return mutate(claims, id, b.version, 'order.updated', async (state) => {
+    return mutate(req, claims, id, b.version, 'order.updated', async (state) => {
       if (b.covers !== undefined) state.covers = b.covers;
       if (b.note !== undefined) state.note = b.note;
     });
@@ -414,45 +421,53 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(addLineSchema, req.body);
-    const order = await mutate(claims, id, b.version, 'order.items_added', async (state, w) => {
-      // Price and availability come from the menu as this location sells it, never from the client.
-      const { snapshot } = auth.venue();
-      const menu = menuForSale(
-        snapshot.menu,
-        snapshot.unavailableItemIds,
-        await localAvailability(w.db),
-      );
-      const item = findMenuItem(menu, b.menuItemId);
-      const { unitPriceMinor, modifiers } = priceLine(item, b.modifierOptionIds);
-      const tax = snapshot.menu.taxCategories.find((t) => t.id === item.taxCategoryId);
-      if (!tax) throw new RelayError(400, 'ITEM_UNAVAILABLE', 'That item is not on the menu here');
-      if (b.lineId && state.lines.some((l) => l.id === b.lineId))
-        throw new RelayError(409, 'LINE_EXISTS', 'A line with that id already exists');
-      const line: RelayLine = {
-        id: b.lineId ?? newId(),
-        menuItemId: item.id,
-        name: item.name,
-        quantity: b.quantity,
-        unitPriceMinor,
-        taxRatePpm: tax.ratePpm,
-        seat: b.seat ?? null,
-        course: b.course,
-        note: b.note ?? null,
-        modifiers,
-        status: 'pending',
-        stationId: item.stationId,
-        ticketId: null,
-        sentAt: null,
-        voidReason: null,
-        voidedByName: null,
-        voidApprovedByName: null,
-        revenueAccountId: snapshot.revenueAccounts[item.id] ?? null,
-        createdAt: new Date().toISOString(),
-        voidedAt: null,
-      };
-      state.lines.push(line);
-      return { lineIds: [line.id] };
-    });
+    const order = await mutate(
+      req,
+      claims,
+      id,
+      b.version,
+      'order.items_added',
+      async (state, w, _money, time) => {
+        // Price and availability come from the menu as this location sells it, never from the client.
+        const { snapshot } = auth.venue();
+        const menu = menuForSale(
+          snapshot.menu,
+          snapshot.unavailableItemIds,
+          await localAvailability(w.db),
+        );
+        const item = findMenuItem(menu, b.menuItemId);
+        const { unitPriceMinor, modifiers } = priceLine(item, b.modifierOptionIds);
+        const tax = snapshot.menu.taxCategories.find((t) => t.id === item.taxCategoryId);
+        if (!tax)
+          throw new RelayError(400, 'ITEM_UNAVAILABLE', 'That item is not on the menu here');
+        if (b.lineId && state.lines.some((l) => l.id === b.lineId))
+          throw new RelayError(409, 'LINE_EXISTS', 'A line with that id already exists');
+        const line: RelayLine = {
+          id: b.lineId ?? newId(),
+          menuItemId: item.id,
+          name: item.name,
+          quantity: b.quantity,
+          unitPriceMinor,
+          taxRatePpm: tax.ratePpm,
+          seat: b.seat ?? null,
+          course: b.course,
+          note: b.note ?? null,
+          modifiers,
+          status: 'pending',
+          stationId: item.stationId,
+          ticketId: null,
+          sentAt: null,
+          voidReason: null,
+          voidedByName: null,
+          voidApprovedByName: null,
+          revenueAccountId: snapshot.revenueAccounts[item.id] ?? null,
+          createdAt: time.at.toISOString(),
+          voidedAt: null,
+        };
+        state.lines.push(line);
+        return { lineIds: [line.id] };
+      },
+    );
     return reply.code(201).send(order);
   });
 
@@ -460,7 +475,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id, lineId } = parse(lineParam, req.params);
     const { version, ...fields } = parse(updateLineSchema, req.body);
-    return mutate(claims, id, version, 'order.line_changed', async (state) => {
+    return mutate(req, claims, id, version, 'order.line_changed', async (state) => {
       const line = findLine(state, lineId);
       checkEditable(line);
       if (fields.quantity !== undefined) line.quantity = fields.quantity;
@@ -475,7 +490,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id, lineId } = parse(lineParam, req.params);
     const q = parse(removeLineQuerySchema, req.query);
-    return mutate(claims, id, q.version, 'order.items_removed', async (state) => {
+    return mutate(req, claims, id, q.version, 'order.items_removed', async (state) => {
       const line = findLine(state, lineId);
       if (removalOf(line) === 'delete') {
         state.lines = state.lines.filter((l) => l.id !== line.id);
@@ -503,36 +518,43 @@ export function registerPosRoutes(
     const { id } = parse(idParam, req.params);
     const b = parse(sendOrderSchema, req.body ?? {});
     const tickets: KitchenTicketState[] = [];
-    const order = await mutate(claims, id, b.version, 'order.sent', async (state, w) => {
-      const now = new Date();
-      for (const { stationId, lineIds } of ticketsToSend(state.lines)) {
-        const ticket: KitchenTicketState = {
-          id: newId(),
-          orderId: state.id,
-          locationId: state.locationId,
-          stationId,
-          status: 'new',
-          sentAt: now.toISOString(),
-          doneAt: null,
-        };
-        await w.db.insert(liveTickets).values({ ...ticket, sentAt: now, doneAt: null });
-        for (const line of state.lines.filter((l) => lineIds.includes(l.id)))
-          Object.assign(line, { status: 'sent', sentAt: ticket.sentAt, ticketId: ticket.id });
-        tickets.push(ticket);
-      }
-      // Printed tickets commit with the send: a printer that is off prints them when it is back (printing.ts).
-      const { snapshot } = auth.venue();
-      await queueKitchenTickets(
-        w.db,
-        tickets.map((t) => kitchenTicketOf(t, state, (tid) => (tid ? tableName(tid) : null))),
-        {
-          stations: snapshot.menu.stations,
-          courseNames: snapshot.menu.courseNames,
-          timezone: snapshot.location.timezone,
-        },
-      );
-      return { tickets };
-    });
+    const order = await mutate(
+      req,
+      claims,
+      id,
+      b.version,
+      'order.sent',
+      async (state, w, _money, time) => {
+        const now = time.at;
+        for (const { stationId, lineIds } of ticketsToSend(state.lines)) {
+          const ticket: KitchenTicketState = {
+            id: newId(),
+            orderId: state.id,
+            locationId: state.locationId,
+            stationId,
+            status: 'new',
+            sentAt: now.toISOString(),
+            doneAt: null,
+          };
+          await w.db.insert(liveTickets).values({ ...ticket, sentAt: now, doneAt: null });
+          for (const line of state.lines.filter((l) => lineIds.includes(l.id)))
+            Object.assign(line, { status: 'sent', sentAt: ticket.sentAt, ticketId: ticket.id });
+          tickets.push(ticket);
+        }
+        // Printed tickets commit with the send: a printer that is off prints them when it is back (printing.ts).
+        const { snapshot } = auth.venue();
+        await queueKitchenTickets(
+          w.db,
+          tickets.map((t) => kitchenTicketOf(t, state, (tid) => (tid ? tableName(tid) : null))),
+          {
+            stations: snapshot.menu.stations,
+            courseNames: snapshot.menu.courseNames,
+            timezone: snapshot.location.timezone,
+          },
+        );
+        return { tickets };
+      },
+    );
     printing?.kick();
     return { order, ticketIds: tickets.map((t) => t.id) };
   });
@@ -541,7 +563,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(sendOrderSchema, req.body ?? {});
-    return mutate(claims, id, b.version, 'order.cancelled', async (state, _w, money) => {
+    return mutate(req, claims, id, b.version, 'order.cancelled', async (state, _w, money, time) => {
       const { needsVoidPermission } = checkCancel({
         hasPayments: money.length > 0,
         hasSent: state.lines.some((l) => l.status === 'sent'),
@@ -554,7 +576,7 @@ export function registerPosRoutes(
         );
       state.lines = state.lines.filter((l) => l.status !== 'pending');
       state.status = 'void';
-      state.closedAt = new Date().toISOString();
+      state.closedAt = time.at.toISOString();
     });
   });
 
@@ -564,7 +586,7 @@ export function registerPosRoutes(
     const b = parse(voidLineSchema, req.body);
     const approver = await auth.authorise(claims, 'orders:void', b.approval);
     const approvedBy = approver?.name ?? null;
-    return mutate(claims, id, b.version, 'order.line_voided', async (state) => {
+    return mutate(req, claims, id, b.version, 'order.line_voided', async (state) => {
       const line = findLine(state, lineId);
       checkVoidable(line);
       Object.assign(line, {

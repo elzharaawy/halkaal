@@ -74,6 +74,8 @@ interface Init {
   commandId?: string;
   /** A staff token other than the signed-in one (a queued change goes with the token it was made under). */
   token?: string | null;
+  /** When a change queued offline was made (tablet clock): sent with the tablet's clock now, so the Relay can correct it. */
+  occurredAt?: string;
   /** A 401 is the caller's to handle: it does not sign the terminal out. */
   quiet?: boolean;
 }
@@ -83,7 +85,7 @@ const RETRY_MS = 500;
 
 export async function request<T>(
   path: string,
-  { method = 'GET', body, as = 'staff', signal, commandId, token, quiet }: Init = {},
+  { method = 'GET', body, as = 'staff', signal, commandId, token, quiet, occurredAt }: Init = {},
 ) {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
@@ -93,13 +95,17 @@ export async function request<T>(
   if (as !== 'none') headers['x-device-token'] = deviceToken.get() ?? '';
   // Every change carries a command id: the Relay answers a repeat with the first result (plan §8.8).
   if (method !== 'GET') headers['x-command-id'] = commandId ?? crypto.randomUUID();
-  const send = () =>
-    fetch(`${BASE}${path}`, {
+  if (occurredAt) headers['x-occurred-at'] = occurredAt;
+  const send = () => {
+    // The tablet's clock at the moment of sending, fresh on a retry too.
+    if (occurredAt) headers['x-tablet-time'] = new Date().toISOString();
+    return fetch(`${BASE}${path}`, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal,
     });
+  };
   let res: Response;
   try {
     res = await send().catch(async (error: unknown) => {
