@@ -1,0 +1,98 @@
+import { schema } from '@tably/db/sqlite';
+import { type Order, type Payment } from '@tably/domain';
+import {
+  buildOrder,
+  type OrderState,
+  type PaymentRecord,
+  type RefundLineRecord,
+} from '@tably/pos-core';
+import { asc, inArray } from 'drizzle-orm';
+import type { RelayDb } from './db';
+
+const { livePayments } = schema;
+
+/** A payment or refund as the Relay keeps it: the record, and a refund's lines. */
+export interface StoredPayment {
+  record: PaymentRecord;
+  lines: RefundLineRecord[];
+}
+
+/** Payments and refunds of these orders, oldest first, by order id. */
+export async function moneyOf(
+  db: RelayDb,
+  orderIds: readonly string[],
+): Promise<Map<string, StoredPayment[]>> {
+  const byOrder = new Map<string, StoredPayment[]>();
+  if (orderIds.length === 0) return byOrder;
+  const rows = await db
+    .select()
+    .from(livePayments)
+    .where(inArray(livePayments.orderId, [...new Set(orderIds)]))
+    .orderBy(asc(livePayments.createdAt), asc(livePayments.id));
+  for (const r of rows) {
+    const list = byOrder.get(r.orderId) ?? [];
+    list.push({
+      record: r.data as PaymentRecord,
+      lines: (r.lines as RefundLineRecord[] | null) ?? [],
+    });
+    byOrder.set(r.orderId, list);
+  }
+  return byOrder;
+}
+
+/** The payment as the POS sees it (the cloud's `Payment`). */
+export function paymentDto(p: PaymentRecord): Payment {
+  return {
+    id: p.id,
+    kind: p.kind,
+    method: p.method,
+    amountMinor: p.amountMinor,
+    tipMinor: p.tipMinor,
+    tenderedMinor: p.tenderedMinor,
+    changeMinor: p.changeMinor,
+    reference: p.reference,
+    label: p.label,
+    takenByName: p.takenByName,
+    reason: p.reason,
+    approvedByName: p.approvedByName,
+    createdAt: p.createdAt,
+  };
+}
+
+/** Net and tax already given back, per order line (for pos-core `planRefund`). */
+export function priorRefunds(
+  money: readonly StoredPayment[],
+): Map<string, { netMinor: number; taxMinor: number }> {
+  const prior = new Map<string, { netMinor: number; taxMinor: number }>();
+  for (const l of money.flatMap((m) => m.lines)) {
+    const p = prior.get(l.orderLineId) ?? { netMinor: 0, taxMinor: 0 };
+    prior.set(l.orderLineId, {
+      netMinor: p.netMinor + l.netMinor,
+      taxMinor: p.taxMinor + l.taxMinor,
+    });
+  }
+  return prior;
+}
+
+/** The order as the terminal sees it: the same shape and maths as the cloud (pos-core `buildOrder`). */
+export function orderOf(
+  state: OrderState,
+  tableName: (id: string) => string | null,
+  money: readonly StoredPayment[] = [],
+): Order {
+  const { orgId: _o, businessId: _b, openedByMembershipId: _m, lines, ...record } = state;
+  const sorted = [...lines].sort(
+    (a, b) =>
+      a.course - b.course || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
+  const refunded = new Map<string, number>();
+  for (const l of money.flatMap((m) => m.lines))
+    refunded.set(l.orderLineId, (refunded.get(l.orderLineId) ?? 0) + l.quantity);
+  return buildOrder({
+    order: record,
+    lines: sorted.map(({ revenueAccountId: _r, createdAt: _c, voidedAt: _v, ...line }) => line),
+    payments: money.map((m) => paymentDto(m.record)),
+    refundedQuantity: refunded,
+    tableName: state.tableId ? tableName(state.tableId) : null,
+  });
+}

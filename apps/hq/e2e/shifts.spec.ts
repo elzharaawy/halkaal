@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import { closeOpenDrawer } from './drawer';
 import { e2eMenu } from './menu';
 
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
@@ -32,35 +33,12 @@ async function session(request: APIRequestContext) {
   };
 }
 
-/**
- * Close whatever drawer earlier tests left open, counting exactly what is expected. Blind count: the
- * shift hides the expected cash, so read it from the owner's X report (managers may run one).
- */
-async function closeOpenDrawer(
-  request: APIRequestContext,
-  owner: Record<string, string>,
-  locationId: string,
-) {
-  const { shift } = await (
-    await request.get(`${API}/locations/${locationId}/shift`, { headers: owner })
-  ).json();
-  if (!shift) return;
-  const x = await (
-    await request.get(`${API}/shifts/${shift.id}/report`, { headers: owner })
-  ).json();
-  await request.post(`${API}/shifts/${shift.id}/count`, {
-    headers: owner,
-    data: { count: { '1': x.shift.expectedMinor } },
-  });
-  await request.post(`${API}/shifts/${shift.id}/close`, { headers: owner, data: {} });
-}
-
 test('open the drawer, pay out with a manager, close with a blind count and a Z report', async ({
   page,
   request,
 }) => {
   const { owner, staff, locationId } = await session(request);
-  await closeOpenDrawer(request, owner, locationId);
+  await closeOpenDrawer(request, API, owner, locationId);
 
   await page.goto(TERMINAL);
   await page.getByRole('button', { name: /Marco Rossi/ }).click();

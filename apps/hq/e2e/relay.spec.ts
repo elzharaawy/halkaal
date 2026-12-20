@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { generateKeyPairSync } from 'node:crypto';
+import { closeOpenDrawer } from './drawer';
 
 const OWNER = {
   email: 'owner@harbour.test',
@@ -16,6 +17,13 @@ async function signIn(page: Page) {
 }
 
 test('pair a Relay: steps, the 6-character code, the network check', async ({ page, request }) => {
+  // The Relay runs its own drawer, so the cloud refuses to pair while one is open: close any left open
+  // at the location the wizard picks (the first one).
+  const login = await (await request.post(`${API}/auth/login`, { data: OWNER })).json();
+  const owner = { authorization: `Bearer ${login.accessToken}` };
+  const { locations } = await (await request.get(`${API}/locations`, { headers: owner })).json();
+  await closeOpenDrawer(request, API, owner, locations[0].id);
+
   // The Relay side: a new box with its own key asks for a code.
   const { publicKey } = generateKeyPairSync('ed25519');
   const created = await (

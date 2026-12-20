@@ -11,7 +11,16 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
-import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase, STAFF_PIN } from './helpers';
+import {
+  bearer,
+  createTestApp,
+  loginAs,
+  MANAGER_PIN,
+  ORG_A,
+  ORG_B,
+  resetDatabase,
+  STAFF_PIN,
+} from './helpers';
 
 /*
  * The real Relay (SQLite, its routes, its sync worker) against the real API (Postgres), connected through a
@@ -118,8 +127,8 @@ function internet(net: Net): typeof fetch {
   }) as typeof fetch;
 }
 
-/** A Relay paired with ORG_A's location through the real pairing flow, holding the HQ data. */
-async function pairedRelay(net: Net, batchSize = 5) {
+/** A new Relay showing its pairing code. */
+async function unpairedRelay(net: Net, batchSize = 5) {
   const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-sync-'));
   dirs.push(dir);
   const config = loadRelayConfig({
@@ -138,7 +147,12 @@ async function pairedRelay(net: Net, batchSize = 5) {
   relays.push(r);
   const state = await r.pairing.tick();
   expect(state.status).toBe('unpaired');
-  const code = state.status === 'unpaired' ? state.code : '';
+  return { r, code: state.status === 'unpaired' ? state.code : '' };
+}
+
+/** A Relay paired with ORG_A's location through the real pairing flow, holding the HQ data. */
+async function pairedRelay(net: Net, batchSize = 5) {
+  const { r, code } = await unpairedRelay(net, batchSize);
   await ok(cloud('POST', `/locations/${loc}/relays`, { code, name: 'Back office PC' }), 201);
   expect((await r.pairing.tick()).status).toBe('paired');
   await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
@@ -723,8 +737,22 @@ describe('relay up-sync', () => {
       201,
     );
 
+    // The Relay runs its own drawer: pairing waits until the cloud's is closed (else it could never be).
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
-    await pairedRelay(net);
+    const waiting = await unpairedRelay(net);
+    const early = await cloud('POST', `/locations/${loc}/relays`, {
+      code: waiting.code,
+      name: 'Back office PC',
+    });
+    expect(early.statusCode, early.body).toBe(409);
+    expect(early.json().error.code).toBe('SHIFT_OPEN');
+    await ok(cloud('POST', `/shifts/${shift.id}/count`, { count: { '10000': 1 } }));
+    await ok(cloud('POST', `/shifts/${shift.id}/close`, {}));
+
+    await ok(
+      cloud('POST', `/locations/${loc}/relays`, { code: waiting.code, name: 'Back office PC' }),
+      201,
+    );
     const refused = async (res: ReturnType<typeof terminal>) => {
       const r = await res;
       expect(r.statusCode, r.body).toBe(409);
@@ -748,7 +776,6 @@ describe('relay up-sync', () => {
     await refused(
       cloud('POST', `/shifts/${shift.id}/cash`, { kind: 'in', amountMinor: 500, reason: 'Change' }),
     );
-    await refused(cloud('POST', `/shifts/${shift.id}/count`, { count: { '10000': 1 } }));
 
     // Reads keep working, and HQ data (tables, menu) is still edited in the cloud.
     await ok(terminal('GET', `/orders/${order.id}`));
@@ -767,6 +794,85 @@ describe('relay up-sync', () => {
     });
     expect(revoke.statusCode, revoke.body).toBe(204);
     await ok(terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }), 201);
+  });
+
+  it('runs the cash drawer on the Relay, and the cloud posts its cash and the short', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const mia = ORG_A.manager!;
+    const manager = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+
+    const shift = await ok<{ id: string; expectedMinor: number | null }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 20_000 }),
+      201,
+    );
+    expect(shift.expectedMinor).toBeNull(); // blind
+    const again = await pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 1 });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error.code).toBe('SHIFT_OPEN');
+
+    await ok(
+      pos('POST', `/shifts/${shift.id}/cash`, { kind: 'in', amountMinor: 1_000, reason: 'Change' }),
+    );
+    const unapproved = await pos('POST', `/shifts/${shift.id}/cash`, {
+      kind: 'out',
+      amountMinor: 500,
+      reason: 'Milk',
+    });
+    expect(unapproved.statusCode).toBe(403);
+    expect(unapproved.json().error.code).toBe('APPROVAL_REQUIRED');
+    const paidOut = await ok<{ movements: { approvedByName: string | null }[] }>(
+      pos('POST', `/shifts/${shift.id}/cash`, {
+        kind: 'out',
+        amountMinor: 500,
+        reason: 'Milk',
+        approval: manager,
+      }),
+    );
+    expect(paidOut.movements.at(-1)!.approvedByName).toBe(mia.name);
+    const early = await pos('GET', `/shifts/${shift.id}/report`);
+    expect(early.statusCode).toBe(403);
+
+    // Expected 200 + 10 - 5 = $205.00; $203.00 counted: $2.00 short, inside the tolerance.
+    const count = await ok<{
+      expectedMinor: number;
+      differenceMinor: number;
+      needsApproval: boolean;
+    }>(pos('POST', `/shifts/${shift.id}/count`, { count: { '10000': 2, '100': 3 } }));
+    expect(count).toMatchObject({
+      expectedMinor: 20_500,
+      differenceMinor: -200,
+      needsApproval: false,
+    });
+    const late = await pos('POST', `/shifts/${shift.id}/cash`, {
+      kind: 'in',
+      amountMinor: 1,
+      reason: 'x',
+    });
+    expect(late.json().error.code).toBe('DRAWER_COUNTED');
+    const closed = await ok<{ shift: { status: string }; report: { kind: string } }>(
+      pos('POST', `/shifts/${shift.id}/close`, {}),
+    );
+    expect(closed).toMatchObject({ shift: { status: 'closed' }, report: { kind: 'Z' } });
+
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const [cloudShift] = await owners.db.select().from(schema.shifts);
+    expect(cloudShift).toMatchObject({
+      id: shift.id,
+      status: 'closed',
+      expectedMinor: 20_500,
+      countedMinor: 20_300,
+      differenceMinor: -200,
+    });
+    expect(await owners.db.select().from(schema.cashMovements)).toHaveLength(2);
+    const { entries, debits, credits, debitOf } = await journal();
+    expect(entries.map((e) => [e.sourceType, debitOf(e.id)])).toEqual([
+      ['cash_movement', 1_000],
+      ['cash_movement', 500],
+      ['shift_close', 200],
+    ]);
+    expect(debits).toBe(credits);
   });
 
   it('numbers on from the orders the cloud took before the Relay was paired', async () => {

@@ -259,8 +259,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   like the cloud, on SQLite through pos-core rules (`checkChange`, `ticketsToSend`, ...; the API uses them too). Orders
   are JSON records in `live_orders` (pos-core `OrderState`); every change writes events (pos-core `events.ts`) to the
   outbox in the same transaction (`Store.write`, numbered `seq`). PINs are checked against the snapshot's hashes
-  (`hash-wasm`), staff tokens are signed by the Relay. Payments, refunds and shifts answer 501 `NOT_ON_RELAY_YET` until
-  slice 6. Tablets pair from the console's Terminals page (QR of `/terminal/?pair=<6 digits>`); the apps call
+  (`hash-wasm`), staff tokens are signed by the Relay. Payments and refunds answer 501 `NOT_ON_RELAY_YET` until
+  slice 6.2/6.3. Tablets pair from the console's Terminals page (QR of `/terminal/?pair=<6 digits>`); the apps call
   `GET /api/v1/venue` to learn they are on a Relay (`createRelayLink` in `@tably/ui`) and block with "Relay offline"
   when it stops answering.
 - **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows
@@ -294,6 +294,12 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   outside the version hash) and the Relay raises its SQLite counters to them, so a Relay paired mid-day (or replacing
   another) never reuses a number the cloud gave (`orders_number_unique` would quarantine the order).
   All Relay SQLite access goes through `Store` (one connection): pass `store.alone` to anything that reads or writes.
+- **Money on the Relay** (slice 6): the cash drawer runs on the Relay (`drawer-routes.ts`: open, cash in/out, blind
+  count, close, X/Z report; the cloud's paths, rules and errors) in `live_shifts` / `live_cash_movements`, emitting
+  `shift.opened|counted|closed` and `cash.moved`. The blind-count view and the report maths are pos-core `shiftView` /
+  `shiftReport`, used by the API too. `live_payments` holds payments and refunds (`money.ts`: `moneyOf`, `orderOf`).
+  Pairing a Relay (not replacing one) is refused with 409 `SHIFT_OPEN` while the cloud has an open drawer there: once
+  paired the cloud could never close it, and the Relay's own drawer would clash with it.
 - **Status** (slice 5): the console Overview reads `GET /relay/overview` (`console-routes.ts`, console only: sync queue,
   tablets and kitchen screens with presence from `auth.ts`, online = seen in the last 2 min). HQ reads `GET
 /relays/status` (`relaySyncState`: held > attention, unseen 2 min > offline, queue > pending, else synced) through

@@ -18,7 +18,6 @@ import {
   type VenueInfo,
 } from '@tably/domain';
 import {
-  buildOrder,
   checkCancel,
   checkChange,
   checkEditable,
@@ -41,7 +40,10 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, STAFF_TOKEN_TTL_SECONDS, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
+import { orderOf } from './money';
 import type { Store, Writer } from './store';
+
+export { orderOf };
 
 const { liveOrders, liveTickets, orderCounters, itemAvailability } = schema;
 
@@ -50,22 +52,6 @@ const lineParam = z.object({ id: z.uuid(), lineId: z.uuid() });
 const locationParam = z.object({ locationId: z.uuid() });
 
 const notFound = (message: string) => new RelayError(404, 'NOT_FOUND', message);
-
-/** The order as the terminal sees it: the same shape and maths as the cloud (pos-core `buildOrder`). */
-export function orderOf(state: OrderState, tableName: (id: string) => string | null): Order {
-  const { orgId: _o, businessId: _b, openedByMembershipId: _m, lines, ...record } = state;
-  const sorted = [...lines].sort(
-    (a, b) =>
-      a.course - b.course || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-  );
-  return buildOrder({
-    order: record,
-    lines: sorted.map(({ revenueAccountId: _r, createdAt: _c, voidedAt: _v, ...line }) => line),
-    // Payments move to the Relay with the money slice (plan §10, slice 6).
-    payments: [],
-    tableName: state.tableId ? tableName(state.tableId) : null,
-  });
-}
 
 export async function loadState(db: RelayDb, id: string): Promise<OrderState | null> {
   const [row] = await db.select().from(liveOrders).where(eq(liveOrders.id, id));
@@ -107,7 +93,7 @@ export function menuForSale(
   };
 }
 
-function parse<T extends z.ZodType>(s: T, value: unknown): z.infer<T> {
+export function parse<T extends z.ZodType>(s: T, value: unknown): z.infer<T> {
   const result = s.safeParse(value);
   if (!result.success)
     throw new RelayError(400, 'VALIDATION_ERROR', 'Request is invalid', result.error.issues);
@@ -548,13 +534,7 @@ export function registerPosRoutes(
     });
   });
 
-  // ─── money: moves to the Relay in slice 6 ─────────────────────────────────
-
-  app.get('/api/v1/locations/:locationId/shift', async (req) => {
-    await auth.pos(req);
-    here(parse(locationParam, req.params).locationId);
-    return { shift: null };
-  });
+  // ─── closed bills; payments and refunds move to the Relay in slice 6 ───────
 
   app.get('/api/v1/locations/:locationId/orders', async (req) => {
     await auth.pos(req);
@@ -573,15 +553,9 @@ export function registerPosRoutes(
 
   const notYet = async (req: FastifyRequest) => {
     await auth.pos(req);
-    throw new RelayError(
-      501,
-      'NOT_ON_RELAY_YET',
-      'Payments, refunds and the cash drawer are not on the Relay yet',
-    );
+    throw new RelayError(501, 'NOT_ON_RELAY_YET', 'Payments and refunds are not on the Relay yet');
   };
   app.post('/api/v1/orders/:id/payments', notYet);
   app.post('/api/v1/orders/:id/refunds', notYet);
   app.get('/api/v1/orders/:id/receipt', notYet);
-  app.post('/api/v1/locations/:locationId/shifts', notYet);
-  app.all('/api/v1/shifts/*', notYet);
 }

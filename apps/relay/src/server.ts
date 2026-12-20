@@ -12,6 +12,7 @@ import { clearPairing, CloudClient, CloudError, loadKeys, loadPairing } from './
 import { RelayAuth, RelayError } from './auth';
 import { HqData } from './hq-data';
 import { registerConsoleRoutes } from './console-routes';
+import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { registerPosRoutes } from './pos-routes';
 import { Store } from './store';
@@ -140,6 +141,7 @@ export async function buildRelay(
   });
   registerPosRoutes(app, { auth, store });
   registerKitchenRoutes(app, { auth, store });
+  registerDrawerRoutes(app, { auth, store });
   registerConsoleRoutes(app, { auth, store });
   registerTabletRoutes(app, {
     auth,

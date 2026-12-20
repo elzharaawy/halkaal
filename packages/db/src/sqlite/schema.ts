@@ -155,3 +155,64 @@ export const tabletCodes = sqliteTable('tablet_codes', {
   expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
   usedAt: integer('used_at', { mode: 'timestamp_ms' }),
 });
+
+// ─── money (plan §7, slice 6) ───────────────────────────────────────────────────────────────
+
+/**
+ * Drawer shifts. A shift is one record (`data`, the pos-core `ShiftState`) as in the events it produces;
+ * one drawer is open at a time, as in Postgres.
+ */
+export const liveShifts = sqliteTable(
+  'live_shifts',
+  {
+    id: text('id').primaryKey(),
+    status: text('status', { enum: ['open', 'closed'] }).notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    openedAt: integer('opened_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('live_shifts_open_idx')
+      .on(t.status)
+      .where(sql`status = 'open'`),
+  ],
+);
+
+/** Cash put into or taken out of a drawer (insert-only; `data` is the pos-core `CashMovementRecord`). */
+export const liveCashMovements = sqliteTable(
+  'live_cash_movements',
+  {
+    id: text('id').primaryKey(),
+    shiftId: text('shift_id').notNull(),
+    kind: text('kind', { enum: ['in', 'out'] }).notNull(),
+    amountMinor: integer('amount_minor').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [index('live_cash_movements_shift_idx').on(t.shiftId)],
+);
+
+/**
+ * Payments and refunds (insert-only, like the cloud's `payments`). `data` is the pos-core
+ * `PaymentRecord`; a refund's lines (`RefundLineRecord[]`) are in `lines`.
+ */
+export const livePayments = sqliteTable(
+  'live_payments',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull(),
+    shiftId: text('shift_id'),
+    kind: text('kind', { enum: ['payment', 'refund'] }).notNull(),
+    method: text('method', { enum: ['cash', 'card'] }).notNull(),
+    amountMinor: integer('amount_minor').notNull(),
+    tipMinor: integer('tip_minor').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    lines: text('lines', { mode: 'json' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    index('live_payments_order_idx').on(t.orderId),
+    index('live_payments_shift_idx').on(t.shiftId),
+    index('live_payments_created_idx').on(t.createdAt),
+  ],
+);

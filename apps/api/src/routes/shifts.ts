@@ -3,20 +3,19 @@ import {
   CASH_TOLERANCE_MINOR,
   cashMovementInputSchema,
   closeShiftSchema,
-  computeTax,
   countResultSchema,
   countShiftSchema,
   errorResponseSchema,
   openShiftSchema,
-  PAYMENT_METHODS,
   shiftReportSchema,
   shiftSchema,
   tradingDay,
   uuidSchema,
+  type PaymentMethod,
   type Shift,
   type ShiftReport,
 } from '@tably/domain';
-import { countOutcome, drawerTotals } from '@tably/pos-core';
+import { countOutcome, drawerTotals, shiftReport, shiftView } from '@tably/pos-core';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { FastifyRequest } from 'fastify';
@@ -82,28 +81,30 @@ async function drawerCash(tx: Tx, row: ShiftRow) {
   return { moves, ...totals };
 }
 
-/**
- * The shift as the API shows it. Blind count: while the shift is open and not yet counted, the
- * expected cash and the cash takings it is made of are null (`reveal` is for a manager's X report).
- */
+/** The shift as the API shows it (blind count rules in pos-core `shiftView`). */
 async function shiftDto(tx: Tx, row: ShiftRow, reveal = false): Promise<Shift> {
-  const cash = await drawerCash(tx, row);
-  const blind = row.status === 'open' && row.countedAt === null && !reveal;
-  const hidden = (n: number) => (blind ? null : n);
-  return {
-    id: row.id,
-    locationId: row.locationId,
-    drawerName: row.drawerName,
-    status: row.status as Shift['status'],
-    openedAt: row.openedAt.toISOString(),
-    openedByName: row.openedByName,
-    openingFloatMinor: row.openingFloatMinor,
-    cashSalesMinor: hidden(cash.cashSalesMinor),
-    cashTipsMinor: hidden(cash.cashTipsMinor),
-    cashRefundsMinor: hidden(cash.cashRefundsMinor),
-    paidInMinor: cash.paidInMinor,
-    paidOutMinor: cash.paidOutMinor,
-    movements: cash.moves.map((m) => ({
+  const { moves, ...cash } = await drawerCash(tx, row);
+  return shiftView(
+    {
+      id: row.id,
+      locationId: row.locationId,
+      drawerName: row.drawerName,
+      status: row.status as Shift['status'],
+      openingFloatMinor: row.openingFloatMinor,
+      openedByName: row.openedByName,
+      openedAt: row.openedAt.toISOString(),
+      countedAt: iso(row.countedAt),
+      countedByName: row.countedByName,
+      expectedMinor: row.expectedMinor,
+      countedMinor: row.countedMinor,
+      differenceMinor: row.differenceMinor,
+      countDetail: row.countDetail,
+      closedByName: row.closedByName,
+      closeApprovedByName: row.closeApprovedByName,
+      closedAt: iso(row.closedAt),
+    },
+    cash,
+    moves.map((m) => ({
       id: m.id,
       kind: m.kind as 'in' | 'out',
       amountMinor: m.amountMinor,
@@ -112,17 +113,8 @@ async function shiftDto(tx: Tx, row: ShiftRow, reveal = false): Promise<Shift> {
       approvedByName: m.approvedByName,
       createdAt: m.createdAt.toISOString(),
     })),
-    // Once counted, the shift keeps what was expected at the count (no cash moves after it).
-    expectedMinor: hidden(row.expectedMinor ?? cash.expectedMinor),
-    countedAt: iso(row.countedAt),
-    countedByName: row.countedByName,
-    countedMinor: row.countedMinor,
-    countDetail: row.countDetail,
-    differenceMinor: row.differenceMinor,
-    closedAt: iso(row.closedAt),
-    closedByName: row.closedByName,
-    closeApprovedByName: row.closeApprovedByName,
-  };
+    reveal,
+  );
 }
 
 export const shiftRoutes: FastifyPluginAsyncZod<{
@@ -200,23 +192,14 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
         ),
       );
     const paid = await loadOrders(tx, paidRows);
-    const taxes = new Map<number, number>();
-    for (const o of paid)
-      for (const l of o.lines)
-        if (l.status !== 'void')
-          taxes.set(l.taxRatePpm, (taxes.get(l.taxRatePpm) ?? 0) + l.taxMinor);
-    const netSalesMinor = paid.reduce((s, o) => s + o.subtotalMinor, 0);
-    const taxMinor = paid.reduce((s, o) => s + o.taxMinor, 0);
-
     const money = await tx
       .select()
       .from(payments)
       .where(and(eq(payments.locationId, row.locationId), within(payments.createdAt)));
-    const taken = money.filter((p) => p.kind === 'payment');
     const given = money.filter((p) => p.kind === 'refund');
     const refundParts = given.length
       ? await tx
-          .select({ net: refundLines.netMinor, tax: refundLines.taxMinor })
+          .select({ netMinor: refundLines.netMinor, taxMinor: refundLines.taxMinor })
           .from(refundLines)
           .where(
             inArray(
@@ -225,7 +208,6 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
             ),
           )
       : [];
-
     const voided = await tx
       .select({ line: orderLines })
       .from(orderLines)
@@ -238,62 +220,24 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
         ),
       )
       .orderBy(asc(orderLines.voidedAt));
-    const voids = voided.map(({ line: l }) => ({
-      name: l.name,
-      quantity: l.quantity,
-      amountMinor: computeTax(l.unitPriceMinor * l.quantity, l.taxRatePpm).grossMinor,
-      reason: l.voidReason,
-      approvedByName: l.voidApprovedByName,
-    }));
 
-    return {
-      kind: row.status === 'closed' ? 'Z' : 'X',
+    return shiftReport({
+      shift: await shiftDto(tx, row, true),
       businessName: place.business.name,
       locationName: place.location.name,
       timezone: place.location.timezone,
       from: from.toISOString(),
       to: to.toISOString(),
-      shift: await shiftDto(tx, row, true),
-      orders: paid.length,
-      covers: paid.reduce((s, o) => s + o.covers, 0),
-      netSalesMinor,
-      taxMinor,
-      taxes: [...taxes]
-        .filter(([, t]) => t > 0)
-        .sort(([a], [b]) => b - a)
-        .map(([ratePpm, t]) => ({ ratePpm, taxMinor: t })),
-      grossSalesMinor: netSalesMinor + taxMinor,
-      tipsMinor: taken.reduce((s, p) => s + p.tipMinor, 0),
-      payments: PAYMENT_METHODS.map((method) => {
-        const of = taken.filter((p) => p.method === method);
-        return {
-          method,
-          count: of.length,
-          amountMinor: of.reduce((s, p) => s + p.amountMinor, 0),
-          tipMinor: of.reduce((s, p) => s + p.tipMinor, 0),
-        };
-      }),
-      refunds: {
-        count: given.length,
-        netMinor: refundParts.reduce((s, r) => s + r.net, 0),
-        taxMinor: refundParts.reduce((s, r) => s + r.tax, 0),
-        tipMinor: given.reduce((s, p) => s + p.tipMinor, 0),
-        amountMinor: given.reduce((s, p) => s + p.amountMinor + p.tipMinor, 0),
-        byMethod: PAYMENT_METHODS.map((method) => {
-          const of = given.filter((p) => p.method === method);
-          return {
-            method,
-            count: of.length,
-            amountMinor: of.reduce((s, p) => s + p.amountMinor + p.tipMinor, 0),
-          };
-        }),
-      },
-      voids: {
-        count: voids.length,
-        amountMinor: voids.reduce((s, v) => s + v.amountMinor, 0),
-        lines: voids,
-      },
-    };
+      paid,
+      money: money.map((p) => ({
+        kind: p.kind as 'payment' | 'refund',
+        method: p.method as PaymentMethod,
+        amountMinor: p.amountMinor,
+        tipMinor: p.tipMinor,
+      })),
+      refundParts,
+      voids: voided.map(({ line }) => line),
+    });
   }
 
   app.get(

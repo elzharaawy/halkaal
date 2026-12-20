@@ -71,6 +71,7 @@ const {
   relayStreams,
   syncQuarantine,
   orderCounters,
+  shifts,
 } = schema;
 
 const errors = {
@@ -355,6 +356,18 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
               'This location already has a Relay. Replace it to pair this one.',
               'RELAY_EXISTS',
             );
+          // The Relay runs its own drawer, and once it is paired the cloud's could no longer be closed.
+          if (!current) {
+            const [drawer] = await tx
+              .select({ id: shifts.id })
+              .from(shifts)
+              .where(and(eq(shifts.locationId, loc.id), eq(shifts.status, 'open')));
+            if (drawer)
+              throw conflict(
+                'Close the cash drawer here before pairing a Relay: the Relay runs its own',
+                'SHIFT_OPEN',
+              );
+          }
           if (current)
             await tx
               .update(devices)
