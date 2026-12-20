@@ -249,9 +249,12 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 
 ### Still open before the Relay phase is done (checked 2026-12-20)
 
-- Slice 7, failure drills (above). Duplicate delivery, a dropped line mid-sync, quarantine and a whole offline day
-  are covered by slices 5 and 6; still to do: a Relay restart mid-batch, clock skew, an HQ price change during the
-  outage.
+- ~~Slice 7, failure drills~~ (done): duplicate delivery, a dropped line mid-sync, quarantine and a whole offline day
+  came with slices 5 and 6; `relay-sync.test.ts` > "failure drills" adds a Relay restart mid-batch (the cloud applied
+  the batch, the box died before the answer, it starts again from its SQLite file and resends: same bills, each sale
+  posted once), clock skew (3 minutes fast still syncs and is measured on both sides; 6 minutes is refused, runs
+  offline and keeps its queue; fixed, it all goes up) and an HQ price change during an outage (lines keep the price
+  charged, the next line after the reconnect has the new price, the sale posts what was charged).
 - ~~Terminal → Relay retries~~ (done): every terminal and kitchen-screen change sends `x-command-id` (a UUID). The
   Relay records it in SQLite `commands` in the same transaction as the change (`Store.write`) and answers a repeat
   with the first status and body (`x-command-replayed: true`); a refused change is not recorded, so it can go again.
@@ -268,7 +271,9 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   **Still open**: a drawer left open on a replaced Relay cannot be closed (the new Relay does not know it, and its
   own `shift.opened` would be held by the one-open-drawer index). Until the new Relay can adopt it from the
   snapshot, count and close the drawer before replacing a Relay.
-- **Clock offset warning** (§8.7): `relay_streams.clock_offset_ms` is measured on every batch but nothing warns.
+- ~~Clock offset warning~~ (done, §8.7): the Relay measures cloud minus its own clock on every batch (from the ack's
+  `receivedAt`) or from the `cloudTime` in a `RELAY_CLOCK_SKEW` refusal; `/relay/status` carries `clockOffsetMs` and the
+  console warns past `RELAY_CLOCK_WARN_MS` (2 minutes). The cloud still records its own measurement per stream.
 - **Removed staff** (§8.4): events by staff removed while offline are not marked in an audit log.
 - **Open cloud orders at pairing**: orders left open in the cloud when a Relay is paired can no longer change
   (`RELAY_OWNED`) and the Relay does not know them.

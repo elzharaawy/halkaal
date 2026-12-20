@@ -1,4 +1,9 @@
-import { relayOverviewSchema, type RelayOverview, type RelayStatus } from '@tably/domain';
+import {
+  RELAY_CLOCK_WARN_MS,
+  relayOverviewSchema,
+  type RelayOverview,
+  type RelayStatus,
+} from '@tably/domain';
 import {
   Button,
   Card,
@@ -13,6 +18,7 @@ import {
   cn,
 } from '@tably/ui';
 import {
+  Clock,
   Cloud,
   CloudOff,
   Database,
@@ -23,7 +29,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { age, clock, every, size } from './format';
+import { age, clock, every, offset, size } from './format';
 
 /** The sync queue and the devices on the network, every 2 s (the console is on the Relay's own machine). */
 function useOverview() {
@@ -145,6 +151,19 @@ export function Overview({ status }: { status: RelayStatus }) {
           </p>
         </Card>
       )}
+      {sync.clockOffsetMs !== null && Math.abs(sync.clockOffsetMs) > RELAY_CLOCK_WARN_MS ? (
+        <Card role="alert" className="flex items-start gap-1.5 border-0 bg-warning-soft p-2.5">
+          <Clock className="mt-0.5 size-2.5 shrink-0 text-warning" aria-hidden />
+          <p className="text-body-lg">
+            <strong>
+              This PC&apos;s clock is {offset(sync.clockOffsetMs)}{' '}
+              {sync.clockOffsetMs > 0 ? 'behind' : 'ahead of'} Tably&apos;s.
+            </strong>{' '}
+            Sales are timed by this clock, so set it to the right time (turn on automatic time in
+            Windows date and time settings). Past 5 minutes it can no longer sync.
+          </p>
+        </Card>
+      ) : null}
       {sync.held > 0 ? (
         <Card role="alert" className="flex items-start gap-1.5 border-0 bg-danger-soft p-2.5">
           <TriangleAlert className="mt-0.5 size-2.5 shrink-0 text-danger" aria-hidden />

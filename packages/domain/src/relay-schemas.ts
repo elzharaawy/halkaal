@@ -114,6 +114,8 @@ export type ClaimedRelay = z.infer<typeof claimedRelaySchema>;
 
 export const RELAY_TIMESTAMP_HEADER = 'x-relay-timestamp';
 export const RELAY_SIGNATURE_HEADER = 'x-relay-signature';
+/** The Relay console warns when its clock is further than this from the cloud's (plan §8.7). */
+export const RELAY_CLOCK_WARN_MS = 2 * 60_000;
 /** How far the Relay clock may be from the cloud's before a signed request is refused. */
 export const RELAY_SIGNATURE_WINDOW_MS = 5 * 60_000;
 
@@ -173,6 +175,8 @@ export const relayStatusSchema = z.object({
     held: z.number().int(),
     offlineSince: z.string().nullable(),
     nextAttemptInMs: z.number().int(),
+    /** Cloud clock minus the Relay clock (ms), as last measured; positive: the Relay is behind. */
+    clockOffsetMs: z.number().int().nullable(),
   }),
 });
 export type RelayStatus = z.infer<typeof relayStatusSchema>;

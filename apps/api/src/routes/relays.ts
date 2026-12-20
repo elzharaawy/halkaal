@@ -161,9 +161,12 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
     if (typeof token !== 'string' || typeof timestamp !== 'string' || typeof signature !== 'string')
       throw unauthorized('Relay credential and signature required', 'RELAY_UNAUTHORIZED');
     if (Math.abs(Date.now() - Number(timestamp)) > RELAY_SIGNATURE_WINDOW_MS)
-      throw unauthorized(
-        'The Relay clock is too far from the cloud: check its time',
+      // The cloud's time comes back, so the Relay can show how far off its clock is.
+      throw new AppError(
+        401,
         'RELAY_CLOCK_SKEW',
+        'The Relay clock is too far from the cloud: check its time',
+        { cloudTime: new Date().toISOString() },
       );
     const result = await db.execute<{
       device_id: string;

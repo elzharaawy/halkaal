@@ -1,6 +1,12 @@
 import { schema as sqlite } from '@tably/db/sqlite';
 import { schema } from '@tably/db/pg';
-import { computeTax, newId, type RelayLeftBehind } from '@tably/domain';
+import {
+  computeTax,
+  newId,
+  RELAY_CLOCK_WARN_MS,
+  type RelayLeftBehind,
+  type RelayStatus,
+} from '@tably/domain';
 import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
 import { loadRelayConfig } from '@tably/relay/src/config';
 import { loadState, orderOf } from '@tably/relay/src/pos-routes';
@@ -58,13 +64,15 @@ async function ok<T = Record<string, unknown>>(
   return r.json() as T;
 }
 
-const cloud = (method: 'GET' | 'POST', url: string, payload?: unknown) =>
-  ctx.app.inject({
-    method,
-    url: `/api/v1${url}`,
-    headers: bearer(owner),
-    payload: payload as never,
-  });
+const cloud = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) =>
+  onCloudClock(() =>
+    ctx.app.inject({
+      method,
+      url: `/api/v1${url}`,
+      headers: bearer(owner),
+      payload: payload as never,
+    }),
+  );
 
 let burger: string;
 beforeEach(async () => {
@@ -101,6 +109,34 @@ interface Net {
   batches: number;
 }
 
+/**
+ * The Relay's clock, for the clock-skew drill: `Date.now()` and `new Date()` run `offsetMs` ahead while the Relay
+ * works, and on the cloud's time while a request is inside the API (both run in this process).
+ */
+const relayClock = { offsetMs: 0 };
+const RealDate = Date;
+class RelayDate extends RealDate {
+  constructor(...args: unknown[]) {
+    if (args.length === 0) super(RealDate.now() + relayClock.offsetMs);
+    else super(...(args as [number]));
+  }
+  static override now() {
+    return RealDate.now() + relayClock.offsetMs;
+  }
+  static override [Symbol.hasInstance](value: unknown) {
+    return Object.prototype.isPrototypeOf.call(RealDate.prototype, value as object);
+  }
+}
+async function onCloudClock<T>(fn: () => Promise<T>): Promise<T> {
+  const offset = relayClock.offsetMs;
+  relayClock.offsetMs = 0;
+  try {
+    return await fn();
+  } finally {
+    relayClock.offsetMs = offset;
+  }
+}
+
 function internet(net: Net): typeof fetch {
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -110,12 +146,14 @@ function internet(net: Net): typeof fetch {
       net.failBeforeSend -= 1;
       throw new TypeError('fetch failed: connect ETIMEDOUT');
     }
-    const res = await ctx.app.inject({
-      method: (init?.method ?? 'GET') as 'GET',
-      url: url.pathname + url.search,
-      headers: init?.headers as Record<string, string>,
-      payload: init?.body as string | undefined,
-    });
+    const res = await onCloudClock(() =>
+      ctx.app.inject({
+        method: (init?.method ?? 'GET') as 'GET',
+        url: url.pathname + url.search,
+        headers: init?.headers as Record<string, string>,
+        payload: init?.body as string | undefined,
+      }),
+    );
     if (isBatch) {
       net.batches += 1;
       if (net.batches === net.loseAnswerOf) throw new TypeError('fetch failed: socket hang up');
@@ -131,6 +169,14 @@ function internet(net: Net): typeof fetch {
 async function unpairedRelay(net: Net, batchSize = 5, maxBatchesPerTick?: number) {
   const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-sync-'));
   dirs.push(dir);
+  const r = await startRelay(dir, net, batchSize, maxBatchesPerTick);
+  const state = await r.pairing.tick();
+  expect(state.status).toBe('unpaired');
+  return { r, code: state.status === 'unpaired' ? state.code : '' };
+}
+
+/** Start the Relay whose SQLite file is in `dir` (a new one, or the same box after a restart). */
+async function startRelay(dir: string, net: Net, batchSize = 5, maxBatchesPerTick?: number) {
   const config = loadRelayConfig({
     RELAY_DB_PATH: path.join(dir, 'relay.sqlite'),
     LOG_LEVEL: 'silent',
@@ -145,10 +191,10 @@ async function unpairedRelay(net: Net, batchSize = 5, maxBatchesPerTick?: number
     sync: { batchSize, maxBatchesPerTick },
   });
   relays.push(r);
-  const state = await r.pairing.tick();
-  expect(state.status).toBe('unpaired');
-  return { r, code: state.status === 'unpaired' ? state.code : '' };
+  relayDirs.set(r, dir);
+  return r;
 }
+const relayDirs = new WeakMap<object, string>();
 
 /** A Relay paired with ORG_A's location through the real pairing flow, holding the HQ data. */
 async function pairedRelay(net: Net, batchSize = 5, maxBatchesPerTick?: number) {
@@ -1372,5 +1418,161 @@ describe('relay up-sync', () => {
       queue: { pending: 0, oldestAt: null },
     }).catch((e: unknown) => e as { status: number; code: string });
     expect(res).toMatchObject({ status: 409, code: 'SEQ_GAP' });
+  });
+});
+
+describe('failure drills (slice 7)', () => {
+  it('survives a Relay restart mid-batch: nothing lost, nothing applied twice', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    net.down = true;
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const ids = [await trade(pos), await trade(pos)];
+    for (const id of ids) {
+      const due = (await ok<{ balanceMinor: number }>(pos('GET', `/orders/${id}`))).balanceMinor;
+      await ok(
+        pos('POST', `/orders/${id}/payments`, {
+          method: 'cash',
+          amountMinor: due,
+          tenderedMinor: due,
+        }),
+        201,
+      );
+    }
+    const before = await Promise.all(ids.map((id) => ok(pos('GET', `/orders/${id}`))));
+    const queued = await pendingSeqs(r);
+    expect(queued.length).toBeGreaterThan(9);
+
+    // Back online: batch 1 is confirmed; batch 2 is applied in the cloud, but the box loses power before the
+    // answer comes back.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await pendingSeqs(r)).toEqual(queued.slice(3));
+    const { stream: applied } = await cloudState();
+    expect(applied!.lastSeq).toBe(queued[5]);
+    relays.splice(relays.indexOf(r), 1);
+    await r.app.close();
+
+    // The same box starts again from its SQLite file: still paired, its queue intact.
+    const again = await startRelay(relayDirs.get(r)!, net, 3);
+    expect(again.pairing.state.status).toBe('paired');
+    expect(await pendingSeqs(again)).toEqual(queued.slice(3));
+    await vi.waitFor(() => expect(again.sync.upload).not.toBeNull());
+    for (let i = 0; i < 10 && (await again.sync.tick()).pending > 0; i++);
+    expect(await again.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect((await cloudState()).stream!.lastSeq).toBe(queued.at(-1));
+
+    // The cloud has the same bills; each sale is posted once.
+    const posAgain = await staffOn(again);
+    for (const [i, id] of ids.entries()) {
+      expect(await ok(posAgain('GET', `/orders/${id}`))).toEqual(before[i]);
+      expect(await ok(cloud('GET', `/orders/${id}`))).toEqual(before[i]);
+    }
+    const { entries, debits, credits } = await journal();
+    expect(entries.map((e) => e.sourceId).sort()).toEqual([...ids].sort());
+    expect(debits).toBe(credits);
+    expect(await ok(cloud('GET', '/sync-quarantine'))).toEqual({ events: [] });
+    expect(await ok(cloud('GET', `/shifts/${shift.id}`))).toMatchObject({ status: 'open' });
+  });
+
+  it('measures a wrong Relay clock, warns past 2 minutes, and keeps the events past 5', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const status = async () =>
+      (await ok<RelayStatus>(r.app.inject({ method: 'GET', url: '/relay/status' }))).sync;
+    globalThis.Date = RelayDate as DateConstructor;
+    try {
+      // The venue PC runs 3 minutes fast: still syncs, and both sides see how far off it is.
+      relayClock.offsetMs = 3 * 60_000;
+      const order = await ok<{ id: string; openedAt: string }>(
+        pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+        201,
+      );
+      expect((await r.sync.tick()).cloud).toBe('ok');
+      const fast = await status();
+      expect(fast.clockOffsetMs).toBeLessThan(-RELAY_CLOCK_WARN_MS);
+      expect(Math.abs(fast.clockOffsetMs! + 180_000)).toBeLessThan(2_000);
+      const { stream } = await cloudState();
+      expect(Math.abs(stream!.clockOffsetMs! + 180_000)).toBeLessThan(2_000);
+      // The cloud keeps the Relay's time for what happened on the floor.
+      const inCloud = await ok<{ openedAt: string }>(cloud('GET', `/orders/${order.id}`));
+      expect(inCloud.openedAt).toBe(order.openedAt);
+      expect(Date.parse(inCloud.openedAt) - RealDate.now()).toBeGreaterThan(170_000);
+
+      // 6 minutes: signed requests are refused, so it runs offline and says why; nothing is lost or unpaired.
+      relayClock.offsetMs = 6 * 60_000;
+      await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+      const refused = await r.sync.tick();
+      expect(refused).toMatchObject({
+        cloud: 'down',
+        lastError: 'The Relay clock is too far from the cloud: check its time',
+        pending: 1,
+      });
+      expect(Math.abs(refused.clockOffsetMs! + 360_000)).toBeLessThan(2_000);
+      expect(r.pairing.state.status).toBe('paired');
+
+      // Clock fixed: the queue goes up and the warning clears.
+      relayClock.offsetMs = 0;
+      expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0 });
+      expect(Math.abs((await status()).clockOffsetMs!)).toBeLessThan(RELAY_CLOCK_WARN_MS);
+      expect(
+        (await ok<{ lines: unknown[] }>(cloud('GET', `/orders/${order.id}`))).lines,
+      ).toHaveLength(1);
+    } finally {
+      relayClock.offsetMs = 0;
+      globalThis.Date = RealDate;
+    }
+  });
+
+  it('keeps the price the guest was charged when HQ changes it during an outage', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    net.down = true;
+    const order = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+
+    // HQ raises the burger to $15.00 while the venue is offline: the Relay still sells at $12.00.
+    await ok(cloud('PATCH', `/menu-items/${burger}`, { basePriceMinor: 1500 }));
+    await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'down' });
+
+    // Back online: the new price arrives, and the next burger is $15.00.
+    net.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0 });
+    const third = await ok<{ lines: { unitPriceMinor: number }[] }>(
+      pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }),
+      201,
+    );
+    expect(third.lines.map((l) => l.unitPriceMinor)).toEqual([1200, 1200, 1500]);
+    const sent = await ok<{ order: { balanceMinor: number } }>(
+      pos('POST', `/orders/${order.id}/send`, {}),
+    );
+    await ok(
+      pos('POST', `/orders/${order.id}/payments`, {
+        method: 'card',
+        amountMinor: sent.order.balanceMinor,
+      }),
+      201,
+    );
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // The cloud never prices again: the bill and the sale say what the guest was charged.
+    const bill = await ok<{ subtotalMinor: number; totalMinor: number; lines: unknown[] }>(
+      cloud('GET', `/orders/${order.id}`),
+    );
+    expect(bill).toEqual(await ok(pos('GET', `/orders/${order.id}`)));
+    expect(bill.subtotalMinor).toBe(1200 + 1200 + 1500);
+    const { entries, debitOf } = await journal();
+    expect(entries.map((e) => [e.sourceType, debitOf(e.id)])).toEqual([['order', bill.totalMinor]]);
   });
 });

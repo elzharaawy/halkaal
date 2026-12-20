@@ -70,6 +70,7 @@ export class CloudError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly details?: unknown,
   ) {
     super(message);
   }
@@ -114,8 +115,15 @@ export class CloudClient {
     const text = await res.text();
     const json = text ? (JSON.parse(text) as unknown) : null;
     if (!res.ok) {
-      const err = (json as { error?: { code?: string; message?: string } } | null)?.error;
-      throw new CloudError(res.status, err?.code ?? 'CLOUD_ERROR', err?.message ?? res.statusText);
+      const err = (
+        json as { error?: { code?: string; message?: string; details?: unknown } } | null
+      )?.error;
+      throw new CloudError(
+        res.status,
+        err?.code ?? 'CLOUD_ERROR',
+        err?.message ?? res.statusText,
+        err?.details,
+      );
     }
     return json as T;
   }

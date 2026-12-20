@@ -28,6 +28,11 @@ export interface SyncStatus {
   offlineSince: string | null;
   /** Wait before the next attempt (the interval, doubled per failure). */
   nextAttemptInMs: number;
+  /**
+   * Cloud clock minus this Relay's clock (ms), measured on the last batch (or from the cloud's refusal when it is
+   * so far off that signed requests fail). The console warns past `RELAY_CLOCK_WARN_MS` (plan §8.7).
+   */
+  clockOffsetMs: number | null;
 }
 
 export interface SyncWorkerOptions {
@@ -72,6 +77,7 @@ export class SyncWorker {
     held: 0,
     offlineSince: null,
     nextAttemptInMs: 0,
+    clockOffsetMs: null,
   };
 
   /**
@@ -147,6 +153,10 @@ export class SyncWorker {
       this.status.offlineSince = null;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const cloudTime = (err as { code?: string; details?: { cloudTime?: string } }).details
+        ?.cloudTime;
+      if ((err as { code?: string }).code === 'RELAY_CLOCK_SKEW' && cloudTime)
+        this.status.clockOffsetMs = Date.parse(cloudTime) - Date.now();
       if (this.status.cloud !== 'down')
         this.opts.log.warn({ err: message }, 'cloud API unreachable: running offline');
       this.status.cloud = 'down';
@@ -191,7 +201,12 @@ export class SyncWorker {
     const { outbox } = schema;
     for (let i = 0; i < max; i++) {
       const batch = await this.alone(() => this.nextBatch());
+      const sentAt = Date.now();
       const ack = await upload(batch);
+      // The cloud's clock at about the middle of the round trip.
+      this.status.clockOffsetMs = Math.round(
+        Date.parse(ack.receivedAt) - (sentAt + Date.now()) / 2,
+      );
       const confirmed = ack.lastSeq;
       if (confirmed > 0)
         await this.alone(() =>

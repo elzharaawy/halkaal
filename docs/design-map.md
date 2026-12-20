@@ -279,7 +279,8 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   then the QR code, the address and the 6-digit code with its countdown; below, the tablets and kitchen screens the
   Relay knows ("In HQ" from the HQ copy, "On this Relay" when paired here, last seen).
 - Overview (Relay slice 5, `overview.tsx`, `GET /relay/overview`): the amber "No internet since …" banner as in the
-  image, plus a red banner when the cloud is holding changes (not in the design); tiles Cloud connection (last sync, or
+  image, plus a red banner when the cloud is holding changes and an amber "This PC's clock is … ahead of / behind
+  Tably's" banner past 2 minutes (both not in the design); tiles Cloud connection (last sync, or
   last contact · retrying every …), Queued changes (oldest · size), Connected tablets (seen in the last 2 min, plus
   kitchen screens) and **HQ data instead of Printers** (no printing yet); the Sync queue (pending first, then the
   latest synced, at most 10; event · order number / drawer, source device, size, Pending sync / Synced) and On this
