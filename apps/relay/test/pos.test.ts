@@ -913,6 +913,27 @@ describe('printing to network printers (ESC/POS on the LAN)', () => {
     await r.app.close();
   });
 
+  it('keeps each printer in order: a job waiting to retry holds back the jobs after it', async () => {
+    const { r, consoleCall, addPrinter, printed, later } = await printingRelay();
+    const printer = await fakePrinter(); // off for now
+    const p = await addPrinter({ name: 'Bar printer', host: '127.0.0.1', port: printer.port });
+    expect((await consoleCall('POST', `/relay/printers/${p.id}/test`)).statusCode).toBe(200);
+    await printed(); // the first job fails and waits 2 s for its retry
+
+    // The printer is back and a second job comes in before the first one's retry is due.
+    await printer.on();
+    later(1);
+    expect((await consoleCall('POST', `/relay/printers/${p.id}/test`)).statusCode).toBe(200);
+    await printed();
+    expect(printer.printed).toHaveLength(0);
+
+    later(3_000);
+    await printed();
+    expect(printer.printed).toHaveLength(2);
+    await printer.off();
+    await r.app.close();
+  });
+
   it('prints the receipt from the terminal once per tap, or says there is no receipt printer', async () => {
     const { r, call, signIn, addPrinter, printed } = await printingRelay();
     const token = await signIn(MARCO, '1234');

@@ -6,7 +6,7 @@ import {
   type PrinterState,
   type RelayPrinter,
 } from '@tably/domain';
-import { and, asc, count, eq, inArray, lt, lte, max } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, lt, max } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import { connect } from 'node:net';
 import type { RelayDb } from './db';
@@ -195,7 +195,7 @@ export class PrintService {
     while (this.running) await this.running;
   }
 
-  /** One round: for each printer, its due jobs in order until one fails. */
+  /** One round: for each printer, its pending jobs oldest first, until one is not due yet or fails. */
   async tick(): Promise<void> {
     const now = this.now();
     const { due, list } = await this.store.read(async (db) => {
@@ -211,16 +211,19 @@ export class PrintService {
         );
       return {
         list: await db.select().from(printers),
+        // Every pending job, not only the due ones: a job waiting to retry holds back the jobs after it.
         due: await db
           .select()
           .from(printJobs)
-          .where(and(eq(printJobs.status, 'pending'), lte(printJobs.nextAttemptAt, new Date(now))))
+          .where(eq(printJobs.status, 'pending'))
           .orderBy(asc(printJobs.createdAt), asc(printJobs.id)),
       };
     });
     const send = this.opts.send ?? sendToPrinter;
     for (const printer of list) {
       for (const job of due.filter((j) => j.printerId === printer.id)) {
+        // Keep the order: until the oldest job prints (or is given up on), the next ones wait for it.
+        if (job.nextAttemptAt.getTime() > now) break;
         try {
           await send(printer.host, printer.port, Buffer.from(job.data, 'base64'));
           await this.store.read((db) =>
