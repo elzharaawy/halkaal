@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import { e2eMenu } from './menu';
 
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 const TERMINAL = 'http://localhost:5175/terminal/';
@@ -7,12 +8,6 @@ const OWNER = {
   email: 'owner@harbour.test',
   password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
 };
-
-interface MenuItem {
-  id: string;
-  name: string;
-  priceMinor: number;
-}
 
 /** A table of our own with an order sent to the kitchen: seat 1, seat 2 and a shared starter. */
 async function seatedOrder(request: APIRequestContext) {
@@ -29,11 +24,7 @@ async function seatedOrder(request: APIRequestContext) {
     })
   ).json();
   const headers = { authorization: `Bearer ${token.accessToken}` };
-  const menu = await (
-    await request.get(`${API}/locations/${me.locationId}/menu`, { headers })
-  ).json();
-  const items: MenuItem[] = menu.categories.flatMap((c: { items: MenuItem[] }) => c.items);
-  const find = (name: string) => items.find((i) => i.name === name)!;
+  const items = await e2eMenu(request, API, owner, me.locationId);
 
   // Cash needs an open drawer: open one if the location has none.
   const open = await (
@@ -58,14 +49,14 @@ async function seatedOrder(request: APIRequestContext) {
     })
   ).json();
   for (const [item, seat] of [
-    ['Lasagne al forno', 1],
-    ['Tiramisu', 2],
-    ['Bruschetta', null],
+    ['lasagne', 1],
+    ['tiramisu', 2],
+    ['bruschetta', null],
   ] as const) {
     order = await (
       await request.post(`${API}/orders/${order.id}/lines`, {
         headers,
-        data: { version: order.version, menuItemId: find(item).id, seat, course: 1 },
+        data: { version: order.version, menuItemId: items[item].id, seat, course: 1 },
       })
     ).json();
   }
@@ -104,9 +95,9 @@ test('split by seat: seat 1 pays cash with change, seat 2 by card, then the rece
   ).toBeVisible();
   const seat1 = page.getByRole('region', { name: 'Seat 1' });
   const seat2 = page.getByRole('region', { name: 'Seat 2' });
-  await expect(seat1).toContainText('Lasagne al forno');
+  await expect(seat1).toContainText('E2E Lasagne');
   await expect(seat1).toContainText('Bruschetta (½)');
-  await expect(seat2).toContainText('Tiramisu');
+  await expect(seat2).toContainText('E2E Tiramisu');
 
   // Move the shared bruschetta to seat 2: tap it, then the seat.
   await seat1.getByRole('button', { name: /Bruschetta/ }).click();

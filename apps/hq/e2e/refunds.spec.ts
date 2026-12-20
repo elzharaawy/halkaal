@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import { e2eMenu } from './menu';
 
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 const TERMINAL = 'http://localhost:5175/terminal/';
@@ -25,13 +26,7 @@ async function sentOrder(request: APIRequestContext) {
     })
   ).json();
   const headers = { authorization: `Bearer ${token.accessToken}` };
-  const menu = await (
-    await request.get(`${API}/locations/${me.locationId}/menu`, { headers })
-  ).json();
-  const items: { id: string; name: string }[] = menu.categories.flatMap(
-    (c: { items: unknown[] }) => c.items,
-  );
-  const id = (name: string) => items.find((i) => i.name === name)!.id;
+  const items = await e2eMenu(request, API, owner, me.locationId);
   // Cash needs an open drawer: open one if the location has none.
   const open = await (
     await request.get(`${API}/locations/${me.locationId}/shift`, { headers: owner })
@@ -55,13 +50,13 @@ async function sentOrder(request: APIRequestContext) {
     })
   ).json();
   for (const [item, quantity] of [
-    ['Lasagne al forno', 2],
-    ['Tiramisu', 1],
+    ['lasagne', 2],
+    ['tiramisu', 1],
   ] as const)
     order = await (
       await request.post(`${API}/orders/${order.id}/lines`, {
         headers,
-        data: { version: order.version, menuItemId: id(item), quantity, course: 1 },
+        data: { version: order.version, menuItemId: items[item].id, quantity, course: 1 },
       })
     ).json();
   order = (
@@ -80,8 +75,8 @@ test('a manager approves a void, then part of the paid bill is refunded to cash'
   request,
 }) => {
   const { name, order, table, owner, headers } = await sentOrder(request);
-  const tiramisu = order.lines.find((l: { name: string }) => l.name === 'Tiramisu');
-  const lasagne = order.lines.find((l: { name: string }) => l.name === 'Lasagne al forno');
+  const tiramisu = order.lines.find((l: { name: string }) => l.name === 'E2E Tiramisu');
+  const lasagne = order.lines.find((l: { name: string }) => l.name === 'E2E Lasagne');
 
   await page.goto(TERMINAL);
   await page.getByRole('button', { name: /Marco Rossi/ }).click();
@@ -92,10 +87,10 @@ test('a manager approves a void, then part of the paid bill is refunded to cash'
 
   // Void the tiramisu: Marco needs Ana (manager) to approve with her PIN.
   const panel = page.getByRole('complementary', { name: 'Order' });
-  await panel.getByText('Tiramisu').click();
+  await panel.getByText('E2E Tiramisu').click();
   await page.getByRole('button', { name: 'Void item' }).click();
   const dialog = page.getByRole('dialog', { name: 'Manager approval needed' });
-  await expect(dialog).toContainText(`Void 1× Tiramisu (${money(tiramisu.grossMinor)})`);
+  await expect(dialog).toContainText(`Void 1× E2E Tiramisu (${money(tiramisu.grossMinor)})`);
   await dialog.getByRole('radio', { name: 'Kitchen error' }).click();
   await dialog.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
   await page.keyboard.type('0000');
@@ -120,7 +115,7 @@ test('a manager approves a void, then part of the paid bill is refunded to cash'
   await page.getByRole('button', { name: 'Closed bills' }).click();
   await page.getByRole('button', { name: `Table ${name}, ${money(now.totalMinor)}` }).click();
   await page
-    .getByRole('group', { name: 'Refund Lasagne al forno' })
+    .getByRole('group', { name: 'Refund E2E Lasagne' })
     .getByRole('button', { name: 'More' })
     .click();
   const one = Math.round(lasagne.unitPriceMinor * (1 + lasagne.taxRatePpm / 1_000_000));

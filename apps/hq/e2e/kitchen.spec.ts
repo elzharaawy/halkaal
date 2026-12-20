@@ -1,9 +1,14 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import { e2eMenu } from './menu';
 
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 // The KDS dev server signs in as the seeded kitchen display (dev-kds-token).
 const KDS = 'http://localhost:5176/kds/';
 const TERMINAL_TOKEN = process.env.SEED_TERMINAL_TOKEN ?? 'dev-terminal-token';
+const OWNER = {
+  email: 'owner@harbour.test',
+  password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
+};
 
 interface MenuItem {
   id: string;
@@ -38,8 +43,13 @@ test('kitchen display: a sent order shows up, is bumped, recalled, and an item i
   request,
 }) => {
   const { headers, locationId, menuItems } = await staffSession(request);
-  const items = await menuItems();
-  const bruschetta = items.find((i) => i.name === 'Bruschetta')!;
+  const login = await (await request.post(`${API}/auth/login`, { data: OWNER })).json();
+  const { bruschetta } = await e2eMenu(
+    request,
+    API,
+    { authorization: `Bearer ${login.accessToken}` },
+    locationId,
+  );
 
   // A takeaway with an allergy note, sent to the kitchen from the "terminal".
   let order = await (
@@ -73,7 +83,7 @@ test('kitchen display: a sent order shows up, is bumped, recalled, and an item i
   const ticket = page.getByRole('article', { name: `Ticket ${title}` });
   await expect(ticket).toBeVisible();
   await expect(ticket).toContainText('2×');
-  await expect(ticket).toContainText('Bruschetta');
+  await expect(ticket).toContainText(bruschetta.name);
   await expect(ticket).toContainText('! Nut allergy');
   await expect(ticket.getByRole('heading', { name: 'Starters' })).toBeVisible();
   await expect(ticket).toContainText('Marco R. · Takeaway');
@@ -94,7 +104,7 @@ test('kitchen display: a sent order shows up, is bumped, recalled, and an item i
   // 86 an item: the POS menu stops offering it; un-86 brings it back.
   await page.getByRole('button', { name: '86 an item' }).click();
   const dialog = page.getByRole('dialog', { name: '86 an item' });
-  const tile = dialog.getByRole('button', { name: /^Bruschetta/ });
+  const tile = dialog.getByRole('button', { name: new RegExp(`^${bruschetta.name}`) });
   await expect(tile).toHaveAttribute('aria-pressed', 'false');
   await tile.click();
   await expect(tile).toHaveAttribute('aria-pressed', 'true');

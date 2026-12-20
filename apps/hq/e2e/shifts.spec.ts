@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import { e2eMenu } from './menu';
 
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 const TERMINAL = 'http://localhost:5175/terminal/';
@@ -74,12 +75,7 @@ test('open the drawer, pay out with a manager, close with a blind count and a Z 
   await expect(page.getByRole('region', { name: 'Drawer' })).toContainText('Opening float$150.00');
 
   // A takeaway paid in cash ($20 handed over) while the drawer is open.
-  const menu = await (
-    await request.get(`${API}/locations/${locationId}/menu`, { headers: staff })
-  ).json();
-  const tiramisu = menu.categories
-    .flatMap((c: { items: { id: string; name: string }[] }) => c.items)
-    .find((i: { name: string }) => i.name === 'Tiramisu');
+  const { tiramisu } = await e2eMenu(request, API, owner, locationId);
   let order = await (
     await request.post(`${API}/orders`, {
       headers: staff,

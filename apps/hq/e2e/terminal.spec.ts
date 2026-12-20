@@ -1,7 +1,9 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import { E2E_CATEGORY, e2eMenu } from './menu';
 
 const API = process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`;
 const TERMINAL = 'http://localhost:5175/terminal/';
+const TERMINAL_TOKEN = process.env.SEED_TERMINAL_TOKEN ?? 'dev-terminal-token';
 const OWNER = {
   email: 'owner@harbour.test',
   password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
@@ -17,8 +19,14 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   request,
 }) => {
   const headers = await ownerHeaders(request);
-  const { locations } = await (await request.get(`${API}/api/v1/locations`, { headers })).json();
-  const locationId: string = locations[0].id;
+  // The terminal dev server signs in as the seeded terminal: use its location and our own menu items.
+  const device = await (
+    await request.get(`${API}/api/v1/terminal/device`, {
+      headers: { 'x-device-token': TERMINAL_TOKEN },
+    })
+  ).json();
+  const locationId: string = device.locationId;
+  const items = await e2eMenu(request, `${API}/api/v1`, headers, locationId);
   // A table of our own, so the test can be re-run against the same database.
   const name = `E2E ${Date.now().toString(36)}`;
   const table = await (
@@ -43,14 +51,15 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   await expect(page.getByRole('heading', { name: `Table ${name}` })).toBeVisible();
 
   // A plain item goes straight on.
-  await page.getByRole('tab', { name: 'Starters' }).click();
-  await page.getByRole('button', { name: /^Bruschetta/ }).click();
+  await page.getByRole('tab', { name: E2E_CATEGORY, exact: true }).click();
+  const tile = (key: keyof typeof items) =>
+    page.getByRole('button', { name: new RegExp(`^${items[key].name}`) });
+  await tile('bruschetta').click();
   const order = page.getByRole('complementary', { name: 'Order' });
-  await expect(order.getByText('Bruschetta')).toBeVisible();
+  await expect(order.getByText(items.bruschetta.name)).toBeVisible();
 
   // An item with required options asks first.
-  await page.getByRole('tab', { name: 'Mains' }).click();
-  await page.getByRole('button', { name: /^Cacio e pepe/ }).click();
+  await tile('cacio').click();
   const add = page.getByRole('button', { name: /^Add to order ·/ });
   await expect(add).toBeDisabled();
   await page.getByRole('button', { name: /^Large/ }).click();
@@ -68,15 +77,13 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   // Seat 2, and course 2 ("Mains") for the tiramisu.
   await page.getByRole('group', { name: 'Seat' }).getByRole('button', { name: '2' }).click();
   await page.getByRole('group', { name: 'Course' }).getByRole('button', { name: 'Mains' }).click();
-  await page.getByRole('tab', { name: 'Desserts' }).click();
-  await page.getByRole('button', { name: /^Tiramisu/ }).click();
-  await expect(order.getByRole('region', { name: 'Mains' })).toContainText('Tiramisu');
+  await tile('tiramisu').click();
+  await expect(order.getByRole('region', { name: 'Mains' })).toContainText(items.tiramisu.name);
   await expect(order.getByRole('region', { name: 'Mains' })).toContainText('Seat 2');
   await expect(order.getByText('$45.73', { exact: true })).toBeVisible();
 
   // Send: kitchen items share one ticket; the drink goes to the bar.
-  await page.getByRole('tab', { name: 'Drinks' }).click();
-  await page.getByRole('button', { name: /^Espresso/ }).click();
+  await tile('espresso').click();
   await page.getByRole('button', { name: /Send to kitchen \(4\)/ }).click();
   await expect(order.getByRole('status')).toHaveText('Sent 4 items to the kitchen');
   await expect(page.getByRole('button', { name: /^Send to kitchen/ })).toBeDisabled();
@@ -92,7 +99,7 @@ test('take an order at a table: modifiers, seats, courses, send to the kitchen',
   expect(saved.totalMinor).toBe(5009);
 
   // A sent line cannot be edited: staff can only ask a manager to void it.
-  await order.getByText('Bruschetta').click();
+  await order.getByText(items.bruschetta.name).click();
   await page.getByRole('button', { name: 'Void item' }).click();
   const voidDialog = page.getByRole('dialog', { name: 'Manager approval needed' });
   await expect(voidDialog).toBeVisible();
