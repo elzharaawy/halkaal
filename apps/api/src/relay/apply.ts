@@ -427,7 +427,6 @@ async function applyDrawer(
   }
 }
 
-/** Apply one event inside the batch transaction. Throws ApplyError (or a database error) when it cannot. */
 /**
  * Plan §8.4: someone removed in HQ can keep using a Relay's tablets until it next hears from the cloud. Their
  * change still counts (the sale happened), and the audit log records it for HQ.
@@ -469,6 +468,7 @@ async function flagRemovedStaff(
     .onConflictDoNothing();
 }
 
+/** Apply one event inside the batch transaction. Throws ApplyError (or a database error) when it cannot. */
 export async function applyEvent(
   tx: Tx,
   relay: ApplyContext,

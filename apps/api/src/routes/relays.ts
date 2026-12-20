@@ -25,6 +25,7 @@ import {
   auditEntrySchema,
   auditQuerySchema,
   type RelayLeftBehind,
+  type RelayTakeoverWire,
   relayPairingPollSchema,
   relaySignedText,
   relaySnapshotQuerySchema,
@@ -54,6 +55,7 @@ import { z } from 'zod';
 import { assertLocationAccess, canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db, type Tx } from '../db';
+import { takeoverOf } from '../relay/takeover';
 import { AppError, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { type ApplyContext } from '../relay/apply';
@@ -443,18 +445,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
               'This location already has a Relay. Replace it to pair this one.',
               'RELAY_EXISTS',
             );
-          // The Relay runs its own drawer, and once it is paired the cloud's could no longer be closed.
-          if (!current) {
-            const [drawer] = await tx
-              .select({ id: shifts.id })
-              .from(shifts)
-              .where(and(eq(shifts.locationId, loc.id), eq(shifts.status, 'open')));
-            if (drawer)
-              throw conflict(
-                'Close the cash drawer here before pairing a Relay: the Relay runs its own',
-                'SHIFT_OPEN',
-              );
-          }
+          // A drawer still open here is taken over by the Relay with its first HQ data (relay/takeover.ts).
           // Its events queued before now still come in; anything it does after is held (plan §8.5).
           const replaced = current ? await leftBehind(tx, loc.id) : null;
           if (current)
@@ -630,9 +621,16 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
           .orderBy(desc(orderCounters.tradingDay))
           .limit(2),
       );
-      return req.query.since === version
-        ? { changed: false as const, version, orderCounters: counters }
-        : { changed: true as const, version, snapshot, orderCounters: counters };
+      if (req.query.since === version)
+        return { changed: false as const, version, orderCounters: counters };
+      // The first answer (no copy yet) also hands over the live data the Relay takes over.
+      const takeover =
+        req.query.since === undefined
+          ? ((await withTenant(db, relay.orgId, (tx) =>
+              takeoverOf(tx, relay.locationId),
+            )) as unknown as RelayTakeoverWire)
+          : undefined;
+      return { changed: true as const, version, snapshot, orderCounters: counters, takeover };
     },
   );
 

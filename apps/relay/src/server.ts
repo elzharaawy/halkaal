@@ -17,6 +17,7 @@ import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { registerPosRoutes } from './pos-routes';
 import { Store } from './store';
+import { takeOver } from './takeover';
 import { consoleOnly, registerTabletRoutes } from './tablet-routes';
 import { lanAddresses, PairingWorker } from './pairing';
 import { SyncWorker, type SyncWorkerOptions } from './sync-worker';
@@ -64,6 +65,20 @@ export async function buildRelay(
   // HQ data (menu, staff, tablets) the location runs on, as last downloaded.
   const hq = new HqData(db, (fn) => store.alone(fn));
   await hq.load();
+
+  // A newly paired Relay takes over the drawer (and orders) still open at its location (plan §8.5).
+  hq.onTakeover = async (takeover) => {
+    const identity = pairing.state.status === 'paired' ? pairing.state.identity : null;
+    if (!identity) return;
+    const tenant = {
+      orgId: identity.orgId,
+      businessId: identity.businessId,
+      locationId: identity.locationId,
+    };
+    const taken = await store.write(tenant, (w) => takeOver(w.db, takeover), { command: false });
+    if (taken.shiftId || taken.orders || taken.skipped.length)
+      app.log.info(taken, 'took over live data from the cloud');
+  };
 
   // Pairing: an unpaired Relay shows a code until an admin enters it in HQ.
   const cloud = new CloudClient(config.RELAY_API_URL, opts.fetch);

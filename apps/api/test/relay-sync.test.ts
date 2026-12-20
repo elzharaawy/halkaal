@@ -242,6 +242,25 @@ async function managerToken(r: Relay) {
   return res.accessToken;
 }
 
+/** A terminal signed in on the cloud (a location before it has a Relay). */
+async function cloudTerminal() {
+  const pin = await ok<{ accessToken: string }>(
+    ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    }),
+  );
+  return (method: 'GET' | 'POST', url: string, payload?: unknown) =>
+    ctx.app.inject({
+      method,
+      url: `/api/v1${url}`,
+      headers: bearer(pin.accessToken),
+      payload: payload as never,
+    });
+}
+
 /** The seqs still waiting in a Relay's outbox. */
 async function pendingSeqs(r: Relay) {
   const rows = await r.db
@@ -807,18 +826,9 @@ describe('relay up-sync', () => {
       201,
     );
 
-    // The Relay runs its own drawer: pairing waits until the cloud's is closed (else it could never be).
+    // The cloud's drawer stays open: the Relay takes it over (see the takeover test).
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
     const waiting = await unpairedRelay(net);
-    const early = await cloud('POST', `/locations/${loc}/relays`, {
-      code: waiting.code,
-      name: 'Back office PC',
-    });
-    expect(early.statusCode, early.body).toBe(409);
-    expect(early.json().error.code).toBe('SHIFT_OPEN');
-    await ok(cloud('POST', `/shifts/${shift.id}/count`, { count: { '10000': 1 } }));
-    await ok(cloud('POST', `/shifts/${shift.id}/close`, {}));
-
     await ok(
       cloud('POST', `/locations/${loc}/relays`, { code: waiting.code, name: 'Back office PC' }),
       201,
@@ -935,10 +945,22 @@ describe('relay up-sync', () => {
     expect(held.events.map((e) => [e.seq, e.type, e.reasonCode])).toEqual([
       [5, 'order.items_added', 'AFTER_REVOCATION'],
     ]);
-    // Its drawer is still open as far as the cloud knows (only the old box could count it): HQ keeps saying so.
+    // The drawer is still open as far as the cloud knows: the new Relay takes it over as of the old one's
+    // last sync, and closes it.
     expect(
       (await ok<{ relay: RelayLeftBehind | null }>(cloud('GET', `/locations/${loc}/relay`))).relay,
     ).toMatchObject({ name: 'New PC', queuedEvents: 0, openShift: { id: shift.id } });
+    expect((await b.r.pairing.tick()).status).toBe('paired');
+    await vi.waitFor(() => expect(b.r.sync.upload).not.toBeNull());
+    expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok' });
+    const posB = await staffOn(b.r);
+    expect(
+      (await ok<{ shift: { id: string } | null }>(posB('GET', `/locations/${loc}/shift`))).shift,
+    ).toMatchObject({ id: shift.id });
+    await ok(posB('POST', `/shifts/${shift.id}/count`, { count: { '1': 15_000 } }));
+    await ok(posB('POST', `/shifts/${shift.id}/close`, {}));
+    expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect(await ok(cloud('GET', `/shifts/${shift.id}`))).toMatchObject({ status: 'closed' });
   });
 
   it('runs the cash drawer on the Relay, and the cloud posts its cash and the short', async () => {
@@ -1624,5 +1646,84 @@ describe('failure drills (slice 7)', () => {
       payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
     });
     expect(signIn.statusCode).toBe(401);
+  });
+
+  it('takes over the drawer left open in the cloud, so it is counted and closed on the Relay', async () => {
+    // Before the Relay: the cloud's drawer takes a cash sale and $20 in.
+    const terminal = await cloudTerminal();
+    const shift = await ok<{ id: string }>(
+      terminal('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    await ok(
+      terminal('POST', `/shifts/${shift.id}/cash`, {
+        kind: 'in',
+        amountMinor: 2_000,
+        reason: 'Change',
+      }),
+    );
+    let early = await ok<{ id: string; version: number }>(
+      terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    early = await ok(
+      terminal('POST', `/orders/${early.id}/lines`, { version: early.version, menuItemId: burger }),
+      201,
+    );
+    early = (
+      await ok<{ order: typeof early }>(
+        terminal('POST', `/orders/${early.id}/send`, { version: early.version }),
+      )
+    ).order;
+    const earlyBill = await ok<{ totalMinor: number }>(terminal('GET', `/orders/${early.id}`));
+    await ok(
+      terminal('POST', `/orders/${early.id}/payments`, {
+        method: 'cash',
+        amountMinor: earlyBill.totalMinor,
+        tenderedMinor: earlyBill.totalMinor,
+      }),
+      201,
+    );
+
+    // Paired with the drawer still open: the Relay has it at once, cash and all.
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const onRelay = await ok<{ shift: { id: string; openingFloatMinor: number } }>(
+      pos('GET', `/locations/${loc}/shift`),
+    );
+    expect(onRelay.shift).toMatchObject({ id: shift.id, openingFloatMinor: 10_000 });
+    expect(await ok(pos('GET', `/orders/${early.id}`))).toEqual(
+      await ok(terminal('GET', `/orders/${early.id}`)),
+    );
+    expect(await outbox(r)).toEqual([]); // taken over, not changed: nothing to send back
+
+    // Trading goes on in the same drawer on the Relay; the count includes the cloud's cash.
+    const later = await trade(pos);
+    const due = (await ok<{ balanceMinor: number }>(pos('GET', `/orders/${later}`))).balanceMinor;
+    await ok(
+      pos('POST', `/orders/${later}/payments`, {
+        method: 'cash',
+        amountMinor: due,
+        tenderedMinor: due,
+      }),
+      201,
+    );
+    const expected = 10_000 + 2_000 + earlyBill.totalMinor + due;
+    const counted = await ok<{ expectedMinor: number; differenceMinor: number }>(
+      pos('POST', `/shifts/${shift.id}/count`, { count: { '1': expected } }),
+    );
+    expect(counted).toMatchObject({ expectedMinor: expected, differenceMinor: 0 });
+    const { report: relayZ } = await ok<{ report: Record<string, unknown> }>(
+      pos('POST', `/shifts/${shift.id}/close`, {}),
+    );
+    expect(relayZ).toMatchObject({ kind: 'Z', orders: 2 });
+
+    // The cloud closes the same drawer with the same Z report, and both sales are in the books once.
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect(await ok(cloud('GET', `/shifts/${shift.id}/report`))).toEqual(relayZ);
+    const { entries, debits, credits } = await journal();
+    expect(entries.map((e) => e.sourceType).sort()).toEqual(['cash_movement', 'order', 'order']);
+    expect(debits).toBe(credits);
   });
 });

@@ -1,4 +1,5 @@
 import { schema } from '@tably/db/sqlite';
+import { type RelayTakeover } from '@tably/pos-core';
 import {
   relaySnapshotResponseSchema,
   type RelayOrderCounters,
@@ -56,6 +57,9 @@ export class HqData {
     };
   }
 
+  /** Takes over the live data that comes with the first answer (plan §8.5; `takeover.ts`). */
+  onTakeover: ((takeover: RelayTakeover) => Promise<void>) | null = null;
+
   /** Ask the cloud for changes since the version held; store a new snapshot. True when it changed. */
   async pull(
     cloud: CloudClient,
@@ -65,6 +69,9 @@ export class HqData {
     const res = relaySnapshotResponseSchema.parse(
       await cloud.request('GET', `/relay/snapshot${since}`, { signedBy }),
     );
+    // First answer: take over the cloud's live data before keeping the copy, so a failure asks again.
+    if (res.changed && res.takeover && this.onTakeover)
+      await this.onTakeover(res.takeover as unknown as RelayTakeover);
     const locationId = res.changed ? res.snapshot.location.id : this.held?.snapshot.location.id;
     if (locationId) await this.numberOnFrom(locationId, res.orderCounters);
     if (!res.changed) return false;

@@ -118,7 +118,7 @@ function paymentDto(p: PaymentRow): Payment {
 }
 
 /** The stored line as pos-core reads it (tax and refunds are worked out there). */
-function lineRecord(l: LineRow): LineRecord {
+export function lineRecord(l: LineRow): LineRecord {
   return {
     id: l.id,
     menuItemId: l.menuItemId,

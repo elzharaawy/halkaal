@@ -1,0 +1,195 @@
+import { schema } from '@tably/db/pg';
+import {
+  type CashMovementRecord,
+  type KitchenTicketState,
+  type OrderState,
+  type PaymentRecord,
+  type RefundLineRecord,
+  type RelayLine,
+  type RelayTakeover,
+  type ShiftState,
+} from '@tably/pos-core';
+import { and, asc, eq, gte, inArray, or } from 'drizzle-orm';
+import type { Tx } from '../db';
+import { lineRecord } from '../routes/orders';
+
+const { shifts, cashMovements, orders, orderLines, kitchenTickets, payments, refundLines } = schema;
+
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+
+/**
+ * The live data a newly paired Relay takes over (plan §8.5): the drawer still open at the location, with its
+ * cash movements, and the orders whose payments or closing fall in it (the drawer's expected cash and its Z
+ * report need them). For a replaced Relay this is its state as of its last sync.
+ */
+export async function takeoverOf(tx: Tx, locationId: string): Promise<RelayTakeover> {
+  const [open] = await tx
+    .select()
+    .from(shifts)
+    .where(and(eq(shifts.locationId, locationId), eq(shifts.status, 'open')));
+  if (!open) return { shift: null, orders: [] };
+  const movements = await tx
+    .select()
+    .from(cashMovements)
+    .where(eq(cashMovements.shiftId, open.id))
+    .orderBy(asc(cashMovements.createdAt));
+  const since = open.openedAt;
+  const paidIn = tx
+    .select({ id: payments.orderId })
+    .from(payments)
+    .where(and(eq(payments.locationId, locationId), gte(payments.createdAt, since)));
+  const rows = await tx
+    .select()
+    .from(orders)
+    .where(
+      and(
+        eq(orders.locationId, locationId),
+        or(gte(orders.closedAt, since), inArray(orders.id, paidIn)),
+      ),
+    )
+    .orderBy(asc(orders.openedAt));
+  return {
+    shift: { state: shiftState(open), movements: movements.map(movement) },
+    orders: await statesOf(tx, rows),
+  };
+}
+
+/** Orders as the Relay keeps them (pos-core `OrderState`), with tickets, payments and refund lines. */
+export async function statesOf(
+  tx: Tx,
+  rows: (typeof orders.$inferSelect)[],
+): Promise<RelayTakeover['orders']> {
+  if (rows.length === 0) return [];
+  const ids = rows.map((r) => r.id);
+  const lines = await tx
+    .select()
+    .from(orderLines)
+    .where(inArray(orderLines.orderId, ids))
+    .orderBy(asc(orderLines.course), asc(orderLines.createdAt), asc(orderLines.id));
+  const tickets = await tx
+    .select()
+    .from(kitchenTickets)
+    .where(inArray(kitchenTickets.orderId, ids));
+  const money = await tx
+    .select()
+    .from(payments)
+    .where(inArray(payments.orderId, ids))
+    .orderBy(asc(payments.createdAt), asc(payments.id));
+  const given = money.length
+    ? await tx
+        .select()
+        .from(refundLines)
+        .where(
+          inArray(
+            refundLines.paymentId,
+            money.map((p) => p.id),
+          ),
+        )
+    : [];
+  return rows.map((o) => {
+    const order: OrderState = {
+      id: o.id,
+      orgId: o.orgId,
+      businessId: o.businessId,
+      locationId: o.locationId,
+      orderNumber: o.orderNumber,
+      tradingDay: o.tradingDay,
+      type: o.type as OrderState['type'],
+      status: o.status as OrderState['status'],
+      tableId: o.tableId,
+      covers: o.covers,
+      note: o.note,
+      version: o.version,
+      currency: o.currency,
+      openedAt: o.openedAt.toISOString(),
+      openedByName: o.openedByName,
+      openedByMembershipId: o.openedByMembershipId,
+      closedAt: iso(o.closedAt),
+      lines: lines
+        .filter((l) => l.orderId === o.id)
+        .map((l): RelayLine => ({
+          ...lineRecord(l),
+          revenueAccountId: l.revenueAccountId,
+          createdAt: l.createdAt.toISOString(),
+          voidedAt: iso(l.voidedAt),
+        })),
+    };
+    return {
+      order,
+      tickets: tickets
+        .filter((t) => t.orderId === o.id)
+        .map((t): KitchenTicketState => ({
+          id: t.id,
+          orderId: t.orderId,
+          locationId: t.locationId,
+          stationId: t.stationId,
+          status: t.status as KitchenTicketState['status'],
+          sentAt: t.sentAt.toISOString(),
+          doneAt: iso(t.doneAt),
+        })),
+      payments: money
+        .filter((p) => p.orderId === o.id)
+        .map((p) => ({
+          record: {
+            id: p.id,
+            kind: p.kind as PaymentRecord['kind'],
+            method: p.method as PaymentRecord['method'],
+            amountMinor: p.amountMinor,
+            tipMinor: p.tipMinor,
+            tenderedMinor: p.tenderedMinor,
+            changeMinor: p.changeMinor,
+            reference: p.reference,
+            label: p.label,
+            shiftId: p.shiftId,
+            takenByMembershipId: p.takenByMembershipId,
+            takenByName: p.takenByName,
+            reason: p.reason,
+            approvedByName: p.approvedByName,
+            createdAt: p.createdAt.toISOString(),
+          },
+          lines: given
+            .filter((g) => g.paymentId === p.id)
+            .map((g): RefundLineRecord => ({
+              orderLineId: g.orderLineId,
+              quantity: g.quantity,
+              netMinor: g.netMinor,
+              taxMinor: g.taxMinor,
+            })),
+        })),
+    };
+  });
+}
+
+function shiftState(s: typeof shifts.$inferSelect): ShiftState {
+  return {
+    id: s.id,
+    locationId: s.locationId,
+    drawerName: s.drawerName,
+    status: s.status as ShiftState['status'],
+    openingFloatMinor: s.openingFloatMinor,
+    openedByMembershipId: s.openedByMembershipId,
+    openedByName: s.openedByName,
+    openedAt: s.openedAt.toISOString(),
+    countedAt: iso(s.countedAt),
+    countedByName: s.countedByName,
+    expectedMinor: s.expectedMinor,
+    countedMinor: s.countedMinor,
+    differenceMinor: s.differenceMinor,
+    countDetail: s.countDetail as ShiftState['countDetail'],
+    closedByName: s.closedByName,
+    closeApprovedByName: s.closeApprovedByName,
+    closedAt: iso(s.closedAt),
+  };
+}
+
+function movement(m: typeof cashMovements.$inferSelect): CashMovementRecord {
+  return {
+    id: m.id,
+    kind: m.kind as CashMovementRecord['kind'],
+    amountMinor: m.amountMinor,
+    reason: m.reason,
+    createdByName: m.createdByName,
+    approvedByName: m.approvedByName,
+    createdAt: m.createdAt.toISOString(),
+  };
+}

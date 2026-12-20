@@ -246,6 +246,24 @@ export const relayOrderCountersSchema = z.array(
 );
 export type RelayOrderCounters = z.infer<typeof relayOrderCountersSchema>;
 
+/**
+ * Sent once, on a Relay's first HQ data answer (no `since`): the live data it takes over from the cloud (pos-core
+ * `RelayTakeover`). Records pass through as they are; the Relay reads them with the pos-core types.
+ */
+const record = z.record(z.string(), z.unknown());
+export const relayTakeoverSchema = z.object({
+  shift: z.object({ state: record, movements: z.array(record) }).nullable(),
+  orders: z.array(
+    z.object({
+      order: record,
+      tickets: z.array(record),
+      payments: z.array(z.object({ record, lines: z.array(record) })),
+    }),
+  ),
+});
+/** The takeover as sent (records untyped); pos-core `RelayTakeover` is the typed view of it. */
+export type RelayTakeoverWire = z.infer<typeof relayTakeoverSchema>;
+
 export const relaySnapshotResponseSchema = z.discriminatedUnion('changed', [
   z.object({
     changed: z.literal(false),
@@ -257,6 +275,7 @@ export const relaySnapshotResponseSchema = z.discriminatedUnion('changed', [
     version: z.string(),
     snapshot: relaySnapshotSchema,
     orderCounters: relayOrderCountersSchema,
+    takeover: relayTakeoverSchema.optional(),
   }),
 ]);
 export type RelaySnapshotResponse = z.infer<typeof relaySnapshotResponseSchema>;

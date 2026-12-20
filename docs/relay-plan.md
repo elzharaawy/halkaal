@@ -268,9 +268,13 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   cloud check the old Relay sends its whole queue first, then empties its outbox (a new pairing starts at seq 1) and
   shows a new code. HQ shows, before and after a forced replace (`GET /locations/:id/relay`, the claim's
   `replaced`), how many changes it said were queued at its last sync and the open drawer the cloud knows of.
-  **Still open**: a drawer left open on a replaced Relay cannot be closed (the new Relay does not know it, and its
-  own `shift.opened` would be held by the one-open-drawer index). Until the new Relay can adopt it from the
-  snapshot, count and close the drawer before replacing a Relay.
+- ~~Drawer takeover~~ (done): the cloud's first HQ data answer to a newly paired Relay (no `since`) carries a
+  `takeover` (`apps/api/src/relay/takeover.ts`): the drawer still open at the location with its cash movements, and
+  the orders paid, closed or refunded since it opened, with tickets, payments and refund lines. The Relay stores them
+  as they are (`apps/relay/src/takeover.ts`, one transaction, no events) before keeping the copy, so a failure asks
+  again. The drawer is then counted, closed and reported on the Relay; its `shift.counted` / `shift.closed` close the
+  cloud's row. Pairing no longer refuses with `SHIFT_OPEN`. After a replacement the new Relay gets the old one's
+  drawer as of its last sync; cash the old one uploads later lands in the cloud's copy only (the count shows it).
 - ~~Clock offset warning~~ (done, §8.7): the Relay measures cloud minus its own clock on every batch (from the ack's
   `receivedAt`) or from the `cloudTime` in a `RELAY_CLOCK_SKEW` refusal; `/relay/status` carries `clockOffsetMs` and the
   console warns past `RELAY_CLOCK_WARN_MS` (2 minutes). The cloud still records its own measurement per stream.

@@ -189,6 +189,23 @@ export type RelayEvent =
 
 export type RelayEventType = RelayEvent['type'];
 
+/** An order the Relay takes over from the cloud, with its kitchen tickets and its payments and refunds. */
+export interface TakeoverOrder {
+  order: OrderState;
+  tickets: KitchenTicketState[];
+  payments: { record: PaymentRecord; lines: RefundLineRecord[] }[];
+}
+
+/**
+ * What a newly paired Relay takes over from the cloud (its first HQ data answer): the drawer still open at the
+ * location (the cloud's, or a replaced Relay's as of its last sync) with its cash movements, and the orders whose
+ * money belongs to that drawer, so it can be counted, closed and reported on the Relay.
+ */
+export interface RelayTakeover {
+  shift: { state: ShiftState; movements: CashMovementRecord[] } | null;
+  orders: TakeoverOrder[];
+}
+
 /** The aggregate an event belongs to (its order, ticket, item, device or membership). */
 export function aggregateOf(event: RelayEvent): string {
   switch (event.type) {

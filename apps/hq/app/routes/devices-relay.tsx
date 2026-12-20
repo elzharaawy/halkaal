@@ -233,8 +233,8 @@ function LeftBehind({ relay, replaced = false }: { relay: RelayLeftBehind; repla
         {nothing ? null : (
           <p className="text-muted-foreground">
             Turn the old Relay on and connected once: its changes from before the replacement are
-            still taken, and anything it does after waits in Sync issues. Count and close its drawer
-            before you replace it if you can.
+            still taken, and anything it does after waits in Sync issues. The new Relay takes over
+            the open drawer and open orders as of the old one&apos;s last sync.
           </p>
         )}
       </div>
