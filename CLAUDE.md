@@ -192,7 +192,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   2100, 2200; credit 1000 / 1010). The last of a line gives back exactly what is left, so refunds never exceed what was
   paid. Orders carry `refundedMinor`, `refundedTipsMinor` and per line `refundedQuantity`. `GET /locations/:id/orders`
   lists the day's closed bills (terminal: Closed bills > Refund screen).
-- Not yet: mobile/house credit, offline payments.
+- Offline: on a Relay location the same payment, refund and drawer routes run on the Relay (Relay slice 6).
+- Not yet: mobile/house credit.
 
 ## Shifts and cash-up
 
@@ -329,5 +330,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Posting purchases and stock to the ledger,
-actual outbox sync batches (relay and terminal), relay-to-terminal API proxy, storefront ordering.
+Posting purchases and stock to the ledger, the terminal's own outbox retries (`commandId`), storefront ordering.
+What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

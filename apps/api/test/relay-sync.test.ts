@@ -182,6 +182,19 @@ async function staffOn(r: Relay) {
     });
 }
 
+/** The manager signed in on the Relay (for an X report before the count). */
+async function managerToken(r: Relay) {
+  const res = await ok<{ accessToken: string }>(
+    r.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+    }),
+  );
+  return res.accessToken;
+}
+
 /** A takeaway order: two burgers and one more, the first two sent, the last removed again. */
 async function trade(pos: Awaited<ReturnType<typeof staffOn>>) {
   let order = await ok<{ id: string; version: number }>(
@@ -1070,6 +1083,116 @@ describe('relay up-sync', () => {
       ['order', total + 200],
       ['refund', burger],
       ['refund', total - burger + 200],
+    ]);
+    expect(debits).toBe(credits);
+  });
+
+  it('trades a whole day offline, and after the outage the cloud has the same day', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 4);
+    const pos = await staffOn(r);
+    const approval = { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN };
+    net.down = true;
+
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 15_000 }),
+      201,
+    );
+    // Bill A: split between a card (with a tip) and cash.
+    const a = await trade(pos);
+    const billA = await ok<{ totalMinor: number; lines: { id: string }[] }>(
+      pos('GET', `/orders/${a}`),
+    );
+    const half = Math.floor(billA.totalMinor / 2);
+    await ok(
+      pos('POST', `/orders/${a}/payments`, {
+        method: 'card',
+        amountMinor: half,
+        tipMinor: 100,
+        reference: 'OFF1',
+        label: 'Guest 1',
+      }),
+      201,
+    );
+    await ok(
+      pos('POST', `/orders/${a}/payments`, {
+        method: 'cash',
+        amountMinor: billA.totalMinor - half,
+        tenderedMinor: 5_000,
+        label: 'Guest 2',
+      }),
+      201,
+    );
+    // Bill B: one burger voided by a manager, then paid by card.
+    const b = await trade(pos);
+    const billB = await ok<{ version: number; lines: { id: string }[] }>(
+      pos('GET', `/orders/${b}`),
+    );
+    await ok(
+      pos('POST', `/orders/${b}/lines/${billB.lines[0]!.id}/void`, {
+        version: billB.version,
+        reason: 'Sent by mistake',
+        approval,
+      }),
+    );
+    const dueB = (await ok<{ balanceMinor: number }>(pos('GET', `/orders/${b}`))).balanceMinor;
+    await ok(pos('POST', `/orders/${b}/payments`, { method: 'card', amountMinor: dueB }), 201);
+    // A burger of bill A back in cash, $10 paid out for milk, and the drawer comes up $3 short.
+    await ok(
+      pos('POST', `/orders/${a}/refunds`, {
+        method: 'cash',
+        reason: 'Cold',
+        lines: [{ lineId: billA.lines[0]!.id, quantity: 1 }],
+        approval,
+      }),
+      201,
+    );
+    await ok(
+      pos('POST', `/shifts/${shift.id}/cash`, {
+        kind: 'out',
+        amountMinor: 1_000,
+        reason: 'Milk',
+        approval,
+      }),
+    );
+    const x = await ok<{ shift: { expectedMinor: number } }>(
+      r.app.inject({
+        method: 'GET',
+        url: `/api/v1/shifts/${shift.id}/report`,
+        headers: bearer(await managerToken(r)),
+      }),
+    );
+    const counted = x.shift.expectedMinor - 300;
+    await ok(pos('POST', `/shifts/${shift.id}/count`, { count: { '1': counted } }));
+    const { report: relayZ } = await ok<{ report: Record<string, unknown> }>(
+      pos('POST', `/shifts/${shift.id}/close`, {}),
+    );
+
+    // Offline all along: everything waits on the Relay.
+    const waiting = await r.sync.tick();
+    expect(waiting.cloud).toBe('down');
+    expect(waiting.pending).toBeGreaterThan(10);
+
+    net.down = false;
+    for (let i = 0; i < 10 && (await r.sync.tick()).pending > 0; i++);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // The same bills, to the field, and the same Z report.
+    for (const id of [a, b])
+      expect(await ok(cloud('GET', `/orders/${id}`))).toEqual(
+        await ok(pos('GET', `/orders/${id}`)),
+      );
+    expect(await ok(cloud('GET', `/shifts/${shift.id}/report`))).toEqual(relayZ);
+    expect(relayZ).toMatchObject({ kind: 'Z', orders: 2, shift: { differenceMinor: -300 } });
+
+    // Books: the two sales, the refund, the paid out and the short, balanced.
+    const { entries, debits, credits } = await journal();
+    expect(entries.map((e) => e.sourceType).sort()).toEqual([
+      'cash_movement',
+      'order',
+      'order',
+      'refund',
+      'shift_close',
     ]);
     expect(debits).toBe(credits);
   });

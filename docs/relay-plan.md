@@ -222,13 +222,46 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
      on the usual pairing screen. Making codes and listing tablets answer only on the venue PC (loopback).
    - The terminal and KDS find out at start-up whether they are on a Relay (`GET /api/v1/venue`; the cloud answers 404) and remember it. On a Relay, a request that cannot reach it, or the 5 s heartbeat failing, shows a
      blocking "Relay offline" screen and a red status pill until it answers again (decision 2).
-5. **Up-sync**: `POST /relay/events`, `relay_streams`, cloud apply with ledger posting by `occurredAt`,
-   quarantine, `RELAY_OWNED`. Relay console overview; HQ Relay card and synced pill.
-6. **Money offline**: payments, splits, tips, refunds, voids with approval, shifts, blind count, Z report on the
-   Relay.
+5. **Up-sync** (done): `POST /relay/events`, `relay_streams`, cloud apply with ledger posting by `occurredAt`,
+   quarantine, `RELAY_OWNED`. Relay console overview; HQ Relay card and synced pill. As built:
+   - Batches of 200 events / 512 KB, oldest first; the cloud skips seqs at or below `last_seq`, answers the new one,
+     and 409 `SEQ_GAP` names where to resume. An empty batch is the heartbeat and carries the queue for HQ.
+   - Money and drawer events post through `ledger/postings.ts` (shared with the routes), dated by the trading day of
+     `occurredAt`; the journal source index backs up the seq check.
+   - Quarantine (§8.6) applies each event in a savepoint; HQ lists and replays at `/devices/sync`.
+   - Order numbers: every snapshot answer carries the cloud's order counters, and the Relay numbers on from them
+     (found in the visual check: a Relay paired mid-day reused #1).
+   - The Relay build starts `dist/main.js` and waits for `/health` (`scripts/check-dist.mjs`).
+6. **Money offline** (done): payments, splits, tips, refunds, voids with approval, shifts, blind count, Z report on the
+   Relay. As built:
+   - `drawer-routes.ts` (open, cash in/out, count, close, X/Z) and the payment, receipt and refund routes in
+     `pos-routes.ts`, on `live_shifts`, `live_cash_movements` and `live_payments` (JSON records, as for orders). Each
+     change emits `shift.opened|counted|closed`, `cash.moved`, `payment.captured` or `refund.issued`.
+   - The rules both sides need moved into pos-core: `shiftView` (blind count), `shiftReport` (X/Z) and `receiptOf`;
+     the API uses them too.
+   - Pairing a Relay is refused (409 `SHIFT_OPEN`) while the cloud has an open drawer at the location: once paired,
+     the cloud could never close it, and the Relay's own drawer would clash with it.
+   - `apps/api/test/relay-sync.test.ts` trades a whole day offline (split bill with tips, a void, a refund, a paid out,
+     a short count) and checks the cloud ends up with the same bills, the same Z report and balanced books.
 7. **Failure drills** (integration tests): an hour offline with sales, refunds and a shift close, then reconnect
    and check the cloud data and trial balance match; Relay restart mid-batch; duplicate delivery; clock skew;
    a quarantined event; HQ price change during the outage.
+
+### Still open before the Relay phase is done (checked 2026-12-20)
+
+- Slice 7, failure drills (above). Duplicate delivery, a dropped line mid-sync, quarantine and a whole offline day
+  are covered by slices 5 and 6; still to do: a Relay restart mid-batch, clock skew, an HQ price change during the
+  outage.
+- **Terminal → Relay retries** (§4, §6, §8.8): no `commandId` yet, so a command retried after a lost answer can apply
+  twice; the terminal's Dexie outbox does not retry commands yet.
+- **Replacing a Relay** (§3, §8.5): `replace: true` revokes the old one at once and its unsent events are refused
+  (401). The cloud should accept them up to the revocation time, and a forced replacement should say how many were
+  left. Replacing a Relay that holds an open drawer is the same case.
+- **Clock offset warning** (§8.7): `relay_streams.clock_offset_ms` is measured on every batch but nothing warns.
+- **Removed staff** (§8.4): events by staff removed while offline are not marked in an audit log.
+- **Open cloud orders at pairing**: orders left open in the cloud when a Relay is paired can no longer change
+  (`RELAY_OWNED`) and the Relay does not know them.
+- §12 before any pilot.
 
 ## 11. Decisions
 
