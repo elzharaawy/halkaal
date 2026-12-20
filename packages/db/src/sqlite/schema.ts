@@ -216,3 +216,17 @@ export const livePayments = sqliteTable(
     index('live_payments_created_idx').on(t.createdAt),
   ],
 );
+
+/**
+ * Terminal commands already applied (`x-command-id`): a tablet that lost the answer sends the same command
+ * again and gets the first result back instead of the change applying twice. `status` / `response` are
+ * filled in once the answer is sent; a row without them was applied but its answer never left.
+ */
+export const commands = sqliteTable('commands', {
+  commandId: text('command_id').primaryKey(),
+  method: text('method').notNull(),
+  path: text('path').notNull(),
+  status: integer('status'),
+  response: text('response', { mode: 'json' }),
+  createdAt: createdAt(),
+});

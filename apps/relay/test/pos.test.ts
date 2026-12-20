@@ -2,7 +2,7 @@ import { schema } from '@tably/db/sqlite';
 import { type RelaySnapshot } from '@tably/domain';
 import { asc } from 'drizzle-orm';
 import { argon2id } from 'hash-wasm';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -150,13 +150,14 @@ async function pairedRelay(dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-')
   const call = async (
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     url: string,
-    opts: { token?: string; device?: string; body?: object } = {},
+    opts: { token?: string; device?: string; body?: object; command?: string } = {},
   ) =>
     r.app.inject({
       method,
       url,
       headers: {
         ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+        ...(opts.command ? { 'x-command-id': opts.command } : {}),
         ...(opts.device ? { 'x-device-token': opts.device } : {}),
       },
       ...(opts.body ? { payload: opts.body } : {}),
@@ -492,6 +493,91 @@ describe('relay terminal API', () => {
     // Nothing on it yet: pos-core answers first, like the cloud.
     expect(pay.statusCode).toBe(409);
     expect(pay.json().error.code).toBe('NOTHING_TO_PAY');
+    await r.app.close();
+  });
+
+  it('answers a repeated command with the first result, so a retry after a lost answer applies once', async () => {
+    const { r, call, signIn, events } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const OPEN = randomUUID();
+    const open = () =>
+      call('POST', '/api/v1/orders', {
+        token,
+        command: OPEN,
+        body: { locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
+      });
+    const first = await open();
+    expect(first.statusCode).toBe(201);
+    // The answer never reached the tablet, which sends the same command again.
+    const repeat = await open();
+    expect(repeat.statusCode).toBe(201);
+    expect(repeat.headers['x-command-replayed']).toBe('true');
+    expect(repeat.json()).toEqual(first.json());
+    const order = first.json();
+
+    // Adding a line, twice, at once (the retry overtakes the first answer): one line.
+    const ADD = randomUUID();
+    const add = () =>
+      call('POST', `/api/v1/orders/${order.id}/lines`, {
+        token,
+        command: ADD,
+        body: { version: 1, menuItemId: LEMONADE, quantity: 2 },
+      });
+    const [a, b] = await Promise.all([add(), add()]);
+    expect([a.statusCode, b.statusCode]).toEqual([201, 201]);
+    expect(b.json()).toEqual(a.json());
+    let o = (await call('GET', `/api/v1/orders/${order.id}`, { token })).json();
+    expect(o).toMatchObject({ version: 2, lines: [{ name: 'Lemonade', quantity: 2 }] });
+
+    // A refused change is not recorded: the same command can go again once it can succeed.
+    const SEND = randomUUID();
+    const stale = await call('POST', `/api/v1/orders/${order.id}/send`, {
+      token,
+      command: SEND,
+      body: { version: 1 },
+    });
+    expect(stale.json().error.code).toBe('VERSION_CONFLICT');
+    const send = () =>
+      call('POST', `/api/v1/orders/${order.id}/send`, {
+        token,
+        command: SEND,
+        body: { version: 2 },
+      });
+    expect((await send()).statusCode).toBe(200);
+    expect((await send()).headers['x-command-replayed']).toBe('true');
+
+    // Money: a card payment retried after a lost answer is taken once and the bill closes once.
+    const PAY = randomUUID();
+    const pay = () =>
+      call('POST', `/api/v1/orders/${order.id}/payments`, {
+        token,
+        command: PAY,
+        body: { method: 'card', amountMinor: o.totalMinor, reference: 'A1B2C3' },
+      });
+    o = (await call('GET', `/api/v1/orders/${order.id}`, { token })).json();
+    const paid = await pay();
+    expect(paid.statusCode).toBe(201);
+    const paidAgain = await pay();
+    expect(paidAgain.json()).toEqual(paid.json());
+    o = (await call('GET', `/api/v1/orders/${order.id}`, { token })).json();
+    expect(o).toMatchObject({ status: 'paid', balanceMinor: 0 });
+    expect(o.payments).toHaveLength(1);
+
+    // An id is one change: the same id on another path is refused.
+    const reused = await call('PATCH', `/api/v1/orders/${order.id}`, {
+      token,
+      command: PAY,
+      body: { version: o.version, covers: 3 },
+    });
+    expect(reused.statusCode).toBe(409);
+    expect(reused.json().error.code).toBe('COMMAND_REUSED');
+
+    expect((await events()).map((e) => e.kind)).toEqual([
+      'order.opened',
+      'order.items_added',
+      'order.sent',
+      'payment.captured',
+    ]);
     await r.app.close();
   });
 

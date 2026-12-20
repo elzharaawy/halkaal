@@ -61,18 +61,31 @@ interface Init {
   signal?: AbortSignal;
 }
 
+/** How long to wait before sending a change again after its answer was lost. */
+const RETRY_MS = 500;
+
 async function request<T>(path: string, { method = 'GET', body, as = 'staff', signal }: Init = {}) {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (as === 'staff' && staffToken) headers.authorization = `Bearer ${staffToken}`;
   if (as === 'device') headers['x-device-token'] = deviceToken.get() ?? '';
-  let res: Response;
-  try {
-    res = await fetch(`${BASE}${path}`, {
+  // Every change carries a command id: the Relay answers a repeat with the first result (plan §8.8).
+  if (method !== 'GET') headers['x-command-id'] = crypto.randomUUID();
+  const send = () =>
+    fetch(`${BASE}${path}`, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal,
+    });
+  let res: Response;
+  try {
+    res = await send().catch(async (error: unknown) => {
+      // The answer may be lost after the change was made: on a Relay, send it once more with the same id.
+      // (The cloud does not keep command ids, so a change sent there is never repeated.)
+      if (signal?.aborted || method === 'GET' || !relayLink.get().onRelay) throw error;
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      return send();
     });
   } catch (error) {
     if (signal?.aborted) throw error;

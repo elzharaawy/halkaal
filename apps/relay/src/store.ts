@@ -3,6 +3,7 @@ import { newId } from '@tably/domain';
 import { aggregateOf, type RelayEvent } from '@tably/pos-core';
 import { max } from 'drizzle-orm';
 import type { DatabaseSync } from 'node:sqlite';
+import { recordCommand } from './commands';
 import type { RelayDb } from './db';
 
 export interface Tenant {
@@ -41,15 +42,30 @@ export class Store {
     return this.alone(() => fn(this.db));
   }
 
-  /** A change for `tenant`: everything `fn` writes, plus the events it emits, commits together or not at all. */
-  write<T>(tenant: Tenant, fn: (w: Writer) => Promise<T>): Promise<T> {
+  /**
+   * A change for `tenant`: everything `fn` writes, plus the events it emits, commits together or not at all.
+   * Inside a request with a command id the command is recorded in the same transaction (`commands.ts`);
+   * `command: false` for a write that is not the request's change (a wrong PIN counted on the way).
+   */
+  write<T>(
+    tenant: Tenant,
+    fn: (w: Writer) => Promise<T>,
+    opts: { command?: boolean } = {},
+  ): Promise<T> {
     return this.alone(async () => {
       this.sqlite.exec('BEGIN IMMEDIATE');
       try {
-        const events: RelayEvent[] = [];
-        const result = await fn({ db: this.db, emit: (e) => events.push(e) });
-        await this.append(tenant, events);
+        let result!: T;
+        const change = async () => {
+          const events: RelayEvent[] = [];
+          result = await fn({ db: this.db, emit: (e) => events.push(e) });
+          await this.append(tenant, events);
+        };
+        let committed = () => {};
+        if (opts.command === false) await change();
+        else committed = await recordCommand(this.db, change);
         this.sqlite.exec('COMMIT');
+        committed();
         return result;
       } catch (err) {
         this.sqlite.exec('ROLLBACK');

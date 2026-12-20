@@ -11,6 +11,7 @@ import { openRelayDb } from './db';
 import { clearPairing, CloudClient, CloudError, loadKeys, loadPairing } from './cloud';
 import { RelayAuth, RelayError } from './auth';
 import { HqData } from './hq-data';
+import { pruneCommands, registerCommands } from './commands';
 import { registerConsoleRoutes } from './console-routes';
 import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
@@ -139,6 +140,9 @@ export async function buildRelay(
     req.log.error({ err: error }, 'unhandled error');
     return reply.code(500).send({ error: { code: 'INTERNAL', message: 'Something went wrong' } });
   });
+  // Command ids: a tablet's repeat of a change gets the first answer back (commands.ts).
+  registerCommands(app, store);
+  await pruneCommands(store);
   registerPosRoutes(app, { auth, store });
   registerKitchenRoutes(app, { auth, store });
   registerDrawerRoutes(app, { auth, store });

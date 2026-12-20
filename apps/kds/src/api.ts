@@ -44,12 +44,21 @@ async function request<T>(
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (device) headers['x-device-token'] = deviceToken.get() ?? '';
-  let res: Response;
-  try {
-    res = await fetch(`${BASE}${path}`, {
+  // A change carries a command id, so the Relay answers a repeat with the first result (plan §8.8).
+  if (method !== 'GET') headers['x-command-id'] = crypto.randomUUID();
+  const send = () =>
+    fetch(`${BASE}${path}`, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  let res: Response;
+  try {
+    res = await send().catch(async (error: unknown) => {
+      // The answer may be lost after the change was made: on a Relay, once more with the same id.
+      if (method === 'GET' || !relayLink.get().onRelay) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return send();
     });
   } catch {
     relayLink.report(false);

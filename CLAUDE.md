@@ -294,6 +294,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   outside the version hash) and the Relay raises its SQLite counters to them, so a Relay paired mid-day (or replacing
   another) never reuses a number the cloud gave (`orders_number_unique` would quarantine the order).
   All Relay SQLite access goes through `Store` (one connection): pass `store.alone` to anything that reads or writes.
+  **Command ids**: every terminal/KDS change sends `x-command-id`; the Relay records it with the change in
+  `Store.write` (`commands.ts`, SQLite `commands`) and answers a repeat with the first result (`x-command-replayed`).
+  A write that is not the request's change (wrong PIN counted in `checkPin`) passes `{ command: false }`. The terminal
+  retries a change once after a network error, on a Relay only.
 - **Money on the Relay** (slice 6): the cash drawer runs on the Relay (`drawer-routes.ts`: open, cash in/out, blind
   count, close, X/Z report; the cloud's paths, rules and errors) in `live_shifts` / `live_cash_movements`, emitting
   `shift.opened|counted|closed` and `cash.moved`. The blind-count view and the report maths are pos-core `shiftView` /
@@ -330,5 +334,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Posting purchases and stock to the ledger, the terminal's own outbox retries (`commandId`), storefront ordering.
+Posting purchases and stock to the ledger, storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

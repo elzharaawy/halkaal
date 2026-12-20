@@ -252,8 +252,13 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 - Slice 7, failure drills (above). Duplicate delivery, a dropped line mid-sync, quarantine and a whole offline day
   are covered by slices 5 and 6; still to do: a Relay restart mid-batch, clock skew, an HQ price change during the
   outage.
-- **Terminal → Relay retries** (§4, §6, §8.8): no `commandId` yet, so a command retried after a lost answer can apply
-  twice; the terminal's Dexie outbox does not retry commands yet.
+- ~~Terminal → Relay retries~~ (done): every terminal and kitchen-screen change sends `x-command-id` (a UUID). The
+  Relay records it in SQLite `commands` in the same transaction as the change (`Store.write`) and answers a repeat
+  with the first status and body (`x-command-replayed: true`); a refused change is not recorded, so it can go again.
+  The same id on another path is 409 `COMMAND_REUSED`; applied but its answer never saved (a crash in between) is 409
+  `COMMAND_PENDING`. The terminal sends a change once more after a network error, on a Relay only (the cloud keeps
+  no ids). Rows are kept 7 days. There is still no Dexie outbox for commands made while the Relay is unreachable:
+  the terminal blocks with "Relay offline" instead (§4).
 - **Replacing a Relay** (§3, §8.5): `replace: true` revokes the old one at once and its unsent events are refused
   (401). The cloud should accept them up to the revocation time, and a forced replacement should say how many were
   left. Replacing a Relay that holds an open drawer is the same case.

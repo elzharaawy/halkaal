@@ -217,23 +217,28 @@ export class RelayAuth {
       const failed = (attempts?.failed ?? 0) + 1;
       const lock = failed >= MAX_PIN_ATTEMPTS;
       const lockedUntil = lock ? new Date(Date.now() + PIN_LOCK_MINUTES * 60_000) : null;
-      await this.store.write(identity, async (w) => {
-        await w.db
-          .insert(pinAttempts)
-          .values({ membershipId, failed: lock ? 0 : failed, lockedUntil })
-          .onConflictDoUpdate({
-            target: pinAttempts.membershipId,
-            set: { failed: lock ? 0 : failed, lockedUntil },
-          });
-        if (lockedUntil)
-          w.emit({
-            type: 'pin.locked',
-            occurredAt: new Date().toISOString(),
-            by: { membershipId: null, name: null, deviceId },
-            membershipId,
-            lockedUntil: lockedUntil.toISOString(),
-          });
-      });
+      await this.store.write(
+        identity,
+        async (w) => {
+          await w.db
+            .insert(pinAttempts)
+            .values({ membershipId, failed: lock ? 0 : failed, lockedUntil })
+            .onConflictDoUpdate({
+              target: pinAttempts.membershipId,
+              set: { failed: lock ? 0 : failed, lockedUntil },
+            });
+          if (lockedUntil)
+            w.emit({
+              type: 'pin.locked',
+              occurredAt: new Date().toISOString(),
+              by: { membershipId: null, name: null, deviceId },
+              membershipId,
+              lockedUntil: lockedUntil.toISOString(),
+            });
+        },
+        // Counted on the way to the request's own change: not that change.
+        { command: false },
+      );
       throw new RelayError(401, 'INVALID_PIN', 'Incorrect PIN');
     }
     if (attempts && (attempts.failed > 0 || attempts.lockedUntil))
