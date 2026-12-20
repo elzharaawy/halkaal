@@ -9,4 +9,6 @@ export default defineConfig({
   clean: true,
   // Workspace packages ship TypeScript source, so bundle them; npm dependencies stay external.
   noExternal: [/^@tably\//],
+  // tsup strips `node:` by default, but `node:sqlite` only exists with the prefix.
+  removeNodeProtocol: false,
 });
