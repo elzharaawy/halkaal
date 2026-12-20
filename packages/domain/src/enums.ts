@@ -22,6 +22,10 @@ export const PERMISSIONS = [
   'reports:read',
   'pos:use',
   'kds:use',
+  'inventory:view',
+  'inventory:manage',
+  'inventory:receive',
+  'inventory:count',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 

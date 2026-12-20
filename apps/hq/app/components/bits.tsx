@@ -130,3 +130,31 @@ export function SettingsTabs() {
   ].filter((t) => permissions.includes(t.permission));
   return <Tabs label="Settings sections" tabs={tabs} />;
 }
+
+/** The signed-in member's permissions, from the layout loader. */
+export function usePermissions(): string[] {
+  const layout = useRouteLoaderData<{ me: { membership: { permissions: string[] } } }>(
+    'routes/app-layout',
+  );
+  return layout?.me.membership.permissions ?? [];
+}
+
+/** Sub-navigation of the inventory screens (more tabs arrive with counts, waste and the attention list). */
+export function InventoryTabs() {
+  return (
+    <Tabs
+      label="Inventory sections"
+      tabs={[{ to: '/inventory', label: 'Stock items', end: true }]}
+    />
+  );
+}
+
+/** Sub-navigation of purchasing (purchase orders and bills arrive with slice 3). */
+export function PurchasingTabs() {
+  return (
+    <Tabs
+      label="Purchasing sections"
+      tabs={[{ to: '/purchasing/suppliers', label: 'Suppliers' }]}
+    />
+  );
+}

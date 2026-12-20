@@ -19,6 +19,10 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'reports:read',
     'pos:use',
     'kds:use',
+    'inventory:view',
+    'inventory:manage',
+    'inventory:receive',
+    'inventory:count',
   ],
   staff: ['pos:use', 'kds:use', 'payments:take'],
 };

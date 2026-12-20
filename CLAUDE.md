@@ -234,6 +234,31 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - Timer colours: warning from `KITCHEN_WARN_MINUTES` (10), danger from `KITCHEN_LATE_MINUTES` (15); tickets under 3 min
   are blue. Board helpers (filters, column packing, labels) live in `apps/kds/src/board.ts` with unit tests.
 
+## Inventory and purchasing (phase 4)
+
+- Plan and decisions: `docs/phase-4-plan.md` (stock is cloud-owned, weighted average cost, deduct on payment, slices 0-8).
+  Designs: `docs/design/04 inventory/` (generator in `tools/`, entries in `docs/design-map.md`).
+- **Quantities are integer milli base units** (`qty_milli`: 1 500 g = 1_500_000) of `g`, `ml` or `each`; US units (lb, oz,
+  gal, fl oz) are only typed or shown. `@tably/domain` `quantity.ts`: `parseQuantity("2 lb", "g")` (BigInt, half-even),
+  `formatQuantity` ("1.8 kg"), `milliToDecimal`, `purchaseToBaseMilli`.
+- **Catalogue** (slice 1, tenant tables, business level): `stock_items` (category food / beverage / packaging decides the
+  inventory and cost-of-sales accounts 1200-1220 / 5000-5020; `base_unit`; `par_milli`; `is_prepared` = made in house),
+  `stock_item_units` (purchase units: `factor_milli` = milli base units in one; one default per item), `suppliers`
+  (`payment_terms_days`, `expense_only` = cleaning supplies, bills only, sells no stock), `supplier_items` (which supplier
+  sells which item in which unit at `last_price_minor`). API in `routes/stock.ts`: `GET /businesses/:id/stock-items|suppliers`
+  (`inventory:view`, any scope reaching the business), writes need `inventory:manage` **business-wide** (like the menu).
+  A unit a supplier sells can be renamed but not resized or removed (409 `UNIT_IN_USE`); the base unit is locked once an item
+  has purchase units (409 `BASE_UNIT_LOCKED`). There is no delete: items and suppliers are archived (`is_active`).
+- Permissions `inventory:view`, `inventory:manage`, `inventory:receive`, `inventory:count`: managers have all four by default
+  (re-run `pnpm db:seed` on dev databases). Migration 0037 adds 1220, 5020, 6300 (and any of the plan's other accounts a
+  chart lacks) to existing businesses; `US_HOSPITALITY_CHART` has them for new ones. `seedDemoStock` adds 16 stock items
+  and 7 suppliers to a demo business that has none.
+- HQ: `/inventory` (stock items, filters, new item dialog), `/inventory/:id` (details, purchase units, suppliers),
+  `/purchasing/suppliers` (list and detail with the items they sell and editable prices). Quantities are typed as text
+  ("25 kg", "50 lb") and read with `readQuantity` (`lib/quantity.ts`).
+- Not built yet: stock levels and the first count (slice 2), purchase orders and receiving (3), recipes, deduction on sale,
+  waste, regular counts, reports (4-8).
+
 ## Currency, tax and the chart of accounts
 
 - `@tably/ledger` has one starter chart, `US_HOSPITALITY_CHART` (2100 "Sales tax payable", 1020 / 6100 / 6200 for drawer cash). `saleEntry()` builds the paid-order
@@ -400,6 +425,6 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Posting purchases and stock to the ledger (planned in `docs/phase-4-plan.md`: stock, suppliers, purchase orders, recipes,
-deduction on sale, counts; no code yet), storefront ordering.
+Posting purchases and stock to the ledger (`docs/phase-4-plan.md`: the catalogue and suppliers exist; stock levels, purchase
+orders, recipes, deduction on sale and counts are the next slices), storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

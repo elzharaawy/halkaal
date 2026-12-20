@@ -1,0 +1,125 @@
+import { z } from 'zod';
+import { MAX_QTY_MILLI, STOCK_BASE_UNITS, STOCK_CATEGORIES } from './quantity';
+import { uuidSchema } from './schemas';
+
+/**
+ * Stock catalogue and suppliers (docs/phase-4-plan.md §3, §6). Quantities are integer milli base units
+ * (1 500 g = 1_500_000); prices are integer cents before anything else; purchase tax is part of the cost.
+ */
+
+const nameSchema = z.string().trim().min(1).max(120);
+const noteSchema = z.string().trim().max(1000);
+const optionalText = (max: number) => z.string().trim().max(max).nullish();
+const qtyMilliSchema = z.number().int().min(0).max(MAX_QTY_MILLI);
+const MAX_UNIT_PRICE_MINOR = 100_000_00; // $100,000.00 per purchase unit: a sanity cap
+
+export const stockBaseUnitSchema = z.enum(STOCK_BASE_UNITS);
+export const stockCategorySchema = z.enum(STOCK_CATEGORIES);
+
+// ─── Stock items and their purchase units ────────────────────────────────────
+
+export const stockItemUnitSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  /** Base units in one of these, in milli: a case of 12 × 750 ml is 9 000 ml = 9_000_000. */
+  factorMilli: z.number().int(),
+  isDefault: z.boolean(),
+});
+export type StockItemUnit = z.infer<typeof stockItemUnitSchema>;
+
+export const stockItemUnitInputSchema = z.object({
+  name: nameSchema,
+  factorMilli: z.number().int().min(1).max(MAX_QTY_MILLI),
+  isDefault: z.boolean().optional(),
+});
+export const stockItemUnitUpdateSchema = stockItemUnitInputSchema.partial();
+
+export const stockItemSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  sku: z.string().nullable(),
+  category: stockCategorySchema,
+  baseUnit: stockBaseUnitSchema,
+  /** Reorder level in milli base units; null = none. */
+  parMilli: z.number().int().nullable(),
+  isActive: z.boolean(),
+  /** A sub-recipe's output (a sauce, a dough): made in house, never bought. */
+  isPrepared: z.boolean(),
+  units: z.array(stockItemUnitSchema),
+  supplierIds: z.array(uuidSchema),
+});
+export type StockItem = z.infer<typeof stockItemSchema>;
+
+export const stockItemInputSchema = z.object({
+  name: nameSchema,
+  sku: optionalText(40),
+  category: stockCategorySchema,
+  baseUnit: stockBaseUnitSchema,
+  parMilli: qtyMilliSchema.nullish(),
+  isActive: z.boolean().optional(),
+  isPrepared: z.boolean().optional(),
+  /** Purchase units to create with the item. */
+  units: z.array(stockItemUnitInputSchema).max(10).optional(),
+});
+export const stockItemUpdateSchema = stockItemInputSchema.omit({ units: true }).partial();
+
+export const stockCatalogueSchema = z.object({
+  businessId: uuidSchema,
+  items: z.array(stockItemSchema),
+});
+export type StockCatalogue = z.infer<typeof stockCatalogueSchema>;
+
+// ─── Suppliers ───────────────────────────────────────────────────────────────
+
+export const supplierItemSchema = z.object({
+  id: uuidSchema,
+  stockItemId: uuidSchema,
+  unitId: uuidSchema,
+  supplierSku: z.string().nullable(),
+  /** Price per purchase unit, cents; the last one paid (updated when goods are received). */
+  priceMinor: z.number().int().nullable(),
+});
+export type SupplierItem = z.infer<typeof supplierItemSchema>;
+
+export const supplierItemInputSchema = z.object({
+  stockItemId: uuidSchema,
+  unitId: uuidSchema,
+  supplierSku: optionalText(40),
+  priceMinor: z.number().int().min(0).max(MAX_UNIT_PRICE_MINOR).nullish(),
+});
+export const supplierItemUpdateSchema = supplierItemInputSchema
+  .omit({ stockItemId: true })
+  .partial();
+
+export const supplierSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  contactName: z.string().nullable(),
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  paymentTermsDays: z.number().int(),
+  notes: z.string().nullable(),
+  /** Sells things that are not stock (cleaning supplies): bills only, nothing to count. */
+  expenseOnly: z.boolean(),
+  isActive: z.boolean(),
+  items: z.array(supplierItemSchema),
+});
+export type Supplier = z.infer<typeof supplierSchema>;
+
+export const supplierInputSchema = z.object({
+  name: nameSchema,
+  contactName: optionalText(120),
+  email: optionalText(200),
+  phone: optionalText(60),
+  paymentTermsDays: z.number().int().min(0).max(365).optional(),
+  notes: noteSchema.nullish(),
+  expenseOnly: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+});
+export const supplierUpdateSchema = supplierInputSchema.partial();
+
+export const suppliersSchema = z.object({
+  businessId: uuidSchema,
+  suppliers: z.array(supplierSchema),
+});
+export type Suppliers = z.infer<typeof suppliersSchema>;

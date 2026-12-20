@@ -14,6 +14,7 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '1100', name: 'Bank checking account', type: 'asset' },
   { code: '1200', name: 'Inventory - food', type: 'asset' },
   { code: '1210', name: 'Inventory - beverage', type: 'asset' },
+  { code: '1220', name: 'Inventory - packaging', type: 'asset' },
   { code: '2100', name: 'Sales tax payable', type: 'liability' },
   { code: '2200', name: 'Tips payable', type: 'liability' },
   { code: '2300', name: 'Accounts payable', type: 'liability' },
@@ -22,7 +23,9 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '4010', name: 'Beverage sales', type: 'revenue' },
   { code: '5000', name: 'Cost of sales - food', type: 'expense' },
   { code: '5010', name: 'Cost of sales - beverage', type: 'expense' },
+  { code: '5020', name: 'Cost of sales - packaging', type: 'expense' },
   { code: '5100', name: 'Waste and spoilage', type: 'expense' },
   { code: '6100', name: 'Cash over/short', type: 'expense' },
   { code: '6200', name: 'Paid outs', type: 'expense' },
+  { code: '6300', name: 'Cleaning and supplies', type: 'expense' },
 ];

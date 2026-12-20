@@ -66,3 +66,11 @@ export function assertBusinessWide(c: AccessClaims, businessId: string): void {
     throw forbidden('That needs access to the whole business', 'OUT_OF_SCOPE');
   }
 }
+
+/** Postgres foreign-key violation (23503), looking through Drizzle's error wrapper. */
+export function isForeignKeyViolation(err: unknown): boolean {
+  for (let e = err as { code?: string; cause?: unknown } | undefined; e; e = e.cause as typeof e) {
+    if (e.code === '23503') return true;
+  }
+  return false;
+}

@@ -1,7 +1,7 @@
 # Phase 4 plan: inventory and purchasing
 
 Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Slice 0
-(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 to 3 are built (see §10).
+(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slice 1 (catalogue) is built; 2 and 3 follow (see §10).
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -222,7 +222,7 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
 
 0. **Designs and decisions** (done, approved): this document approved with the answers in §12; HQ boards
    for the screens in §9 in `docs/design/04 inventory/`, recorded in `docs/design-map.md`.
-1. **Catalogue**: `stock_items`, `stock_item_units`, `suppliers`, `supplier_items` (schema, migration with RLS,
+1. **Catalogue** (built): `stock_items`, `stock_item_units`, `suppliers`, `supplier_items` (schema, migration with RLS,
    `TENANT_TABLES`, API with Zod schemas in `@tably/domain`, permissions, seed), HQ pages for items and suppliers,
    quantity helpers and their property tests. Chart migration: make sure 1200, 1210, 2300, 5000, 5010, 5100 exist
    in every business's chart, and add 1220, 5020 and 6300 to the template and to existing charts (like 0022 did for

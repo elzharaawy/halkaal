@@ -1,4 +1,9 @@
-import { ACCOUNT_TYPES, type RelaySoftware } from '@tably/domain';
+import {
+  ACCOUNT_TYPES,
+  STOCK_BASE_UNITS,
+  STOCK_CATEGORIES,
+  type RelaySoftware,
+} from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import {
   type AnyPgColumn,
@@ -1153,6 +1158,139 @@ export const relayRollouts = pgTable('relay_rollouts', {
   updatedAt: updatedAt(),
 });
 
+// ─── Inventory and purchasing (docs/phase-4-plan.md) ───────────────────────────
+
+const sqlList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '));
+
+/** Something bought and counted. Per business; stock levels per location arrive with the stock ledger. */
+export const stockItems = pgTable(
+  'stock_items',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    sku: text('sku'),
+    /** Decides the inventory and cost-of-sales accounts: food 1200/5000, beverage 1210/5010, packaging 1220/5020. */
+    category: text('category').notNull(),
+    /** Stock is kept in this unit: g, ml or each. */
+    baseUnit: text('base_unit').notNull(),
+    /** Reorder level, milli base units. */
+    parMilli: bigint('par_milli', { mode: 'number' }),
+    isActive: boolean('is_active').notNull().default(true),
+    /** The output of a sub-recipe (a sauce, a dough): made in house. */
+    isPrepared: boolean('is_prepared').notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('stock_items_business_name_unique').on(t.businessId, t.name),
+    unique('stock_items_id_org_unique').on(t.id, t.orgId),
+    businessFk('stock_items_business_fk', t),
+    check('stock_items_category_check', sql`${t.category} in (${sqlList(STOCK_CATEGORIES)})`),
+    check('stock_items_base_unit_check', sql`${t.baseUnit} in (${sqlList(STOCK_BASE_UNITS)})`),
+    check('stock_items_par_check', sql`${t.parMilli} is null or ${t.parMilli} >= 0`),
+    index('stock_items_business_idx').on(t.businessId),
+  ],
+);
+
+/** What a supplier sells it in: "case of 12 x 750 ml". factor_milli = milli base units in one of them. */
+export const stockItemUnits = pgTable(
+  'stock_item_units',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    name: text('name').notNull(),
+    factorMilli: bigint('factor_milli', { mode: 'number' }).notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('stock_item_units_item_name_unique').on(t.stockItemId, t.name),
+    unique('stock_item_units_id_org_unique').on(t.id, t.orgId),
+    businessFk('stock_item_units_business_fk', t),
+    foreignKey({
+      name: 'stock_item_units_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_item_units_factor_check', sql`${t.factorMilli} > 0`),
+    // At most one default unit per item.
+    uniqueIndex('stock_item_units_default_unique')
+      .on(t.stockItemId)
+      .where(sql`${t.isDefault}`),
+  ],
+);
+
+export const suppliers = pgTable(
+  'suppliers',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    contactName: text('contact_name'),
+    email: text('email'),
+    phone: text('phone'),
+    paymentTermsDays: integer('payment_terms_days').notNull().default(14),
+    notes: text('notes'),
+    /** Sells things that are not stock (cleaning supplies): bills only. */
+    expenseOnly: boolean('expense_only').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('suppliers_business_name_unique').on(t.businessId, t.name),
+    unique('suppliers_id_org_unique').on(t.id, t.orgId),
+    businessFk('suppliers_business_fk', t),
+    check('suppliers_terms_check', sql`${t.paymentTermsDays} between 0 and 365`),
+  ],
+);
+
+/** Which supplier sells which stock item, in which purchase unit and at what last price (cents per unit). */
+export const supplierItems = pgTable(
+  'supplier_items',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    unitId: uuid('unit_id').notNull(),
+    supplierSku: text('supplier_sku'),
+    lastPriceMinor: minor('last_price_minor'),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('supplier_items_unique').on(t.supplierId, t.stockItemId, t.unitId),
+    unique('supplier_items_id_org_unique').on(t.id, t.orgId),
+    businessFk('supplier_items_business_fk', t),
+    foreignKey({
+      name: 'supplier_items_supplier_fk',
+      columns: [t.supplierId, t.orgId],
+      foreignColumns: [suppliers.id, suppliers.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_items_stock_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_items_unit_fk',
+      columns: [t.unitId, t.orgId],
+      foreignColumns: [stockItemUnits.id, stockItemUnits.orgId],
+    }),
+    check(
+      'supplier_items_price_check',
+      sql`${t.lastPriceMinor} is null or ${t.lastPriceMinor} >= 0`,
+    ),
+    index('supplier_items_item_idx').on(t.stockItemId),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1184,4 +1322,8 @@ export const TENANT_TABLES = [
   'sync_quarantine',
   'audit_log',
   'relay_rollouts',
+  'stock_items',
+  'stock_item_units',
+  'suppliers',
+  'supplier_items',
 ] as const;
