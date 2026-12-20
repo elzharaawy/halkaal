@@ -487,4 +487,46 @@ describe('relay terminal API', () => {
     expect(pay.json().error.code).toBe('NOT_ON_RELAY_YET');
     await r.app.close();
   });
+
+  it('shows the console its sync queue and who is on the network', async () => {
+    const { r, call, signIn } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    await call('POST', '/api/v1/orders', {
+      token,
+      body: { locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
+    });
+    let overview = (await call('GET', '/relay/overview')).json();
+    expect(overview.queue).toMatchObject([
+      { seq: 1, type: 'order.opened', label: '#1', source: 'Tablet 1', status: 'pending' },
+    ]);
+    expect(overview.queue[0].sizeBytes).toBeGreaterThan(100);
+    expect(overview.devices).toEqual([
+      expect.objectContaining({
+        name: 'Tablet 1',
+        kind: 'terminal',
+        online: true,
+        staffName: 'Marco Rossi',
+      }),
+      expect.objectContaining({
+        name: 'Kitchen screen',
+        kind: 'kds',
+        online: false,
+        lastSeenAt: null,
+      }),
+    ]);
+
+    // Synced: the row stays in the list, marked as sent, and the status counts nothing pending.
+    expect(await r.sync.tick()).toMatchObject({ pending: 0, lastSyncedSeq: 1 });
+    overview = (await call('GET', '/relay/overview')).json();
+    expect(overview.queue).toMatchObject([{ seq: 1, status: 'sent' }]);
+
+    // Only the venue PC sees it.
+    const remote = await r.app.inject({
+      method: 'GET',
+      url: '/relay/overview',
+      remoteAddress: '192.168.1.30',
+    });
+    expect(remote.statusCode).toBe(403);
+    await r.app.close();
+  });
 });

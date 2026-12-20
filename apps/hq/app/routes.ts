@@ -14,6 +14,7 @@ export default [
     route('menu/setup', 'routes/menu-setup.tsx'),
     route('settings', 'routes/settings.tsx'),
     route('switch', 'routes/switch.tsx'),
+    route('relay-status', 'routes/relay-status.ts'),
     route('logout', 'routes/logout.tsx'),
   ]),
 ] satisfies RouteConfig;

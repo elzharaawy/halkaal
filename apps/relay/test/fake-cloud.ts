@@ -1,4 +1,4 @@
-import { relaySignedText, type RelaySnapshot } from '@tably/domain';
+import { relaySignedText, type RelayOrderCounters, type RelaySnapshot } from '@tably/domain';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 
 export const identity = {
@@ -72,6 +72,7 @@ export function fakeCloud(data: RelaySnapshot = snapshot) {
     signedOk: 0,
     snapshotVersion: 'v1',
     snapshotsSent: 0,
+    orderCounters: [] as RelayOrderCounters,
     /** Up-sync: the last event applied, and every batch received. */
     lastSeq: 0,
     batches: [] as { seqs: number[]; pending: number }[],
@@ -148,9 +149,18 @@ export function fakeCloud(data: RelaySnapshot = snapshot) {
         });
       }
       if (url.searchParams.get('since') === state.snapshotVersion)
-        return json({ changed: false, version: state.snapshotVersion });
+        return json({
+          changed: false,
+          version: state.snapshotVersion,
+          orderCounters: state.orderCounters,
+        });
       state.snapshotsSent += 1;
-      return json({ changed: true, version: state.snapshotVersion, snapshot: data });
+      return json({
+        changed: true,
+        version: state.snapshotVersion,
+        snapshot: data,
+        orderCounters: state.orderCounters,
+      });
     }
     return json({ error: { code: 'NOT_FOUND', message: url.pathname } }, 404);
   }) as typeof fetch;

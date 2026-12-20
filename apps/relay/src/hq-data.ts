@@ -1,6 +1,11 @@
 import { schema } from '@tably/db/sqlite';
-import { relaySnapshotResponseSchema, type RelaySnapshot, type RelayStatus } from '@tably/domain';
-import { eq } from 'drizzle-orm';
+import {
+  relaySnapshotResponseSchema,
+  type RelayOrderCounters,
+  type RelaySnapshot,
+  type RelayStatus,
+} from '@tably/domain';
+import { eq, sql } from 'drizzle-orm';
 import type { CloudClient, RelayKeys } from './cloud';
 import type { RelayDb } from './db';
 
@@ -60,6 +65,8 @@ export class HqData {
     const res = relaySnapshotResponseSchema.parse(
       await cloud.request('GET', `/relay/snapshot${since}`, { signedBy }),
     );
+    const locationId = res.changed ? res.snapshot.location.id : this.held?.snapshot.location.id;
+    if (locationId) await this.numberOnFrom(locationId, res.orderCounters);
     if (!res.changed) return false;
     const receivedAt = new Date();
     await this.alone(() =>
@@ -73,6 +80,25 @@ export class HqData {
     );
     this.held = { version: res.version, snapshot: res.snapshot, receivedAt };
     return true;
+  }
+
+  /**
+   * Raise the local order counters to the cloud's, so the next order takes a number the cloud has not used
+   * (orders it took before this Relay was paired, or a Relay this one replaced). Never lowers them.
+   */
+  private async numberOnFrom(locationId: string, counters: RelayOrderCounters): Promise<void> {
+    if (counters.length === 0) return;
+    const { orderCounters } = schema;
+    await this.alone(async () => {
+      for (const c of counters)
+        await this.db
+          .insert(orderCounters)
+          .values({ locationId, tradingDay: c.tradingDay, lastNumber: c.lastNumber })
+          .onConflictDoUpdate({
+            target: [orderCounters.locationId, orderCounters.tradingDay],
+            set: { lastNumber: sql`max(${orderCounters.lastNumber}, excluded.last_number)` },
+          });
+    });
   }
 
   /** Forget it (the Relay was revoked or paired elsewhere). */

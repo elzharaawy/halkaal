@@ -58,6 +58,21 @@ const b64url = (v: Buffer | string) => Buffer.from(v).toString('base64url');
 
 export class RelayAuth {
   private secret: Buffer | null = null;
+  /** When each tablet last called the Relay, and who was signed in on it (for the console; in memory). */
+  private readonly seen = new Map<string, { at: number; staffName: string | null }>();
+
+  private touch(deviceId: string, staffName?: string | null) {
+    const before = this.seen.get(deviceId);
+    this.seen.set(deviceId, {
+      at: Date.now(),
+      staffName: staffName === undefined ? (before?.staffName ?? null) : staffName,
+    });
+  }
+
+  /** Last call and signed-in person per tablet since the Relay started. */
+  presence(): ReadonlyMap<string, { at: number; staffName: string | null }> {
+    return this.seen;
+  }
 
   constructor(
     private readonly store: Store,
@@ -86,7 +101,10 @@ export class RelayAuth {
       throw new RelayError(401, 'DEVICE_UNAUTHORIZED', 'Device token required');
     const hash = sha256(token);
     const fromHq = snapshot.devices.find((d) => d.tokenHash === hash);
-    if (fromHq) return { deviceId: fromHq.id, name: fromHq.name, kind: fromHq.kind };
+    if (fromHq) {
+      this.touch(fromHq.id);
+      return { deviceId: fromHq.id, name: fromHq.name, kind: fromHq.kind };
+    }
     const local = await this.store.read(async (db) => {
       const [row] = await db
         .select()
@@ -99,7 +117,10 @@ export class RelayAuth {
           .where(eq(schema.tablets.id, row.id));
       return row;
     });
-    if (local) return { deviceId: local.id, name: local.name, kind: local.kind };
+    if (local) {
+      this.touch(local.id);
+      return { deviceId: local.id, name: local.name, kind: local.kind };
+    }
     throw new RelayError(401, 'DEVICE_UNAUTHORIZED', 'Unknown or revoked device');
   }
 
@@ -152,7 +173,9 @@ export class RelayAuth {
     )
       throw fail();
     // Removed in HQ since sign-in (and the copy has caught up): the token stops working.
-    if (!this.venue().snapshot.staff.some((m) => m.membershipId === claims.mid)) throw fail();
+    const person = this.venue().snapshot.staff.find((m) => m.membershipId === claims.mid);
+    if (!person) throw fail();
+    this.touch(claims.did, person.displayName);
     return claims;
   }
 

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
-import { bearer, createTestApp, loginAs, ORG_A, resetDatabase, STAFF_PIN } from './helpers';
+import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase, STAFF_PIN } from './helpers';
 
 /*
  * The real Relay (SQLite, its routes, its sync worker) against the real API (Postgres), connected through a
@@ -611,6 +611,10 @@ describe('relay up-sync', () => {
     ]);
     expect(held.events[0]!.reason).toMatch(/2200/);
     expect(held.events[0]!.relayName).toBe('Back office PC');
+    expect(
+      (await ok<{ relays: { state: string; held: number }[] }>(cloud('GET', '/relays/status')))
+        .relays,
+    ).toMatchObject([{ state: 'attention', held: 2 }]);
     const { orders } = await cloudState();
     expect(orders.find((o) => o.id === a)!.status).toBe('open');
     expect(orders.find((o) => o.id === b)!.status).toBe('paid');
@@ -763,6 +767,79 @@ describe('relay up-sync', () => {
     });
     expect(revoke.statusCode, revoke.body).toBe(204);
     await ok(terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }), 201);
+  });
+
+  it('numbers on from the orders the cloud took before the Relay was paired', async () => {
+    const pin = await ok<{ accessToken: string }>(
+      ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      }),
+    );
+    for (let i = 0; i < 2; i++)
+      await ok(
+        ctx.app.inject({
+          method: 'POST',
+          url: '/api/v1/orders',
+          headers: bearer(pin.accessToken),
+          payload: { locationId: loc, type: 'takeaway', covers: 1 },
+        }),
+        201,
+      );
+
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const order = await ok<{ id: string; orderNumber: number }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    expect(order.orderNumber).toBe(3);
+
+    const status = await r.sync.tick();
+    expect(status).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const { orders } = await cloudState();
+    expect(orders.map((o) => o.orderNumber).sort()).toEqual([1, 2, 3]);
+  });
+
+  it("tells HQ how each location's Relay is doing", async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    await pairedRelay(net);
+    const status = async () =>
+      (await ok<{ relays: Record<string, unknown>[] }>(cloud('GET', '/relays/status'))).relays;
+    expect(await status()).toEqual([
+      expect.objectContaining({
+        relayName: 'Back office PC',
+        locationId: loc,
+        locationName: ORG_A.locationName,
+        state: 'synced',
+        queuePending: 0,
+        held: 0,
+        tablets: 1,
+        kitchenScreens: 0,
+        lastSyncAt: expect.any(String),
+        lastSeenAt: expect.any(String),
+      }),
+    ]);
+    // The Relay reported changes still queued: uploading.
+    await owners.db.update(schema.relayStreams).set({ queuePending: 38 });
+    expect((await status())[0]).toMatchObject({ state: 'pending', queuePending: 38 });
+    // No call for ten minutes: offline (trading locally).
+    await owners.db
+      .update(schema.devices)
+      .set({ lastSeenAt: new Date(Date.now() - 10 * 60_000) })
+      .where(eq(schema.devices.kind, 'relay'));
+    expect((await status())[0]).toMatchObject({ state: 'offline' });
+    // Another organisation sees none of it.
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    const theirs = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relays/status',
+      headers: bearer(other),
+    });
+    expect(theirs.json()).toEqual({ relays: [] });
   });
 
   it('refuses a batch that skips events (a gap), naming where to resume', async () => {

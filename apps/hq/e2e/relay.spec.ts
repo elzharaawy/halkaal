@@ -67,11 +67,16 @@ test('pair a Relay: steps, the 6-character code, the network check', async ({ pa
   await page.getByRole('link', { name: 'Done' }).click();
   const row = page.getByRole('row', { name: /Relay Venue service/ }).first();
   await expect(row).toContainText('Relay');
+  // It has not checked in yet, so the header pill says its location is offline.
+  const pill = page.getByRole('banner').getByRole('status');
+  await expect(pill).toHaveText(/ offline$/);
 
   // Tidy up: revoke it, so the location is free for the next run.
   page.once('dialog', (d) => d.accept());
   await row.getByRole('button', { name: 'Revoke Relay' }).click();
   await expect(row).toContainText('Revoked');
+  await page.reload();
+  await expect(pill).toHaveCount(0);
 });
 
 test('Relay sync: changes the cloud could not apply are listed under Devices', async ({ page }) => {

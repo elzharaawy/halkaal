@@ -1,0 +1,293 @@
+import { relayOverviewSchema, type RelayOverview, type RelayStatus } from '@tably/domain';
+import {
+  Button,
+  Card,
+  StatTile,
+  StatusPill,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  cn,
+} from '@tably/ui';
+import {
+  Cloud,
+  CloudOff,
+  Database,
+  Monitor,
+  RefreshCw,
+  Tablet,
+  TriangleAlert,
+  WifiOff,
+} from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { age, clock, every, size } from './format';
+
+/** The sync queue and the devices on the network, every 2 s (the console is on the Relay's own machine). */
+function useOverview() {
+  const [overview, setOverview] = useState<RelayOverview | null>(null);
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        const res = await fetch('/relay/overview');
+        if (res.ok && live) setOverview(relayOverviewSchema.parse(await res.json()));
+      } catch {
+        // The status poll already shows when the Relay service is not answering.
+      }
+      if (live) timer = setTimeout(() => void load(), 2000);
+    };
+    void load();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, []);
+  return overview;
+}
+
+function useNow(ms = 1000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
+}
+
+/** A stat tile with the design's coloured icon square next to its label. */
+function Tile({
+  icon,
+  tone,
+  label,
+  value,
+  detail,
+}: {
+  icon: ReactNode;
+  tone: 'success' | 'warning' | 'info' | 'primary';
+  label: string;
+  value: ReactNode;
+  detail: ReactNode;
+}) {
+  const square = {
+    success: 'bg-success-soft text-success',
+    warning: 'bg-warning-soft text-warning',
+    info: 'bg-info-soft text-info',
+    primary: 'bg-primary-soft text-primary',
+  }[tone];
+  return (
+    <StatTile
+      className="gap-1 p-3"
+      label={
+        <span className="flex items-center gap-1.5 text-title-sm font-semibold text-foreground">
+          <span
+            className={cn('flex size-4.5 shrink-0 items-center justify-center rounded-md', square)}
+          >
+            {icon}
+          </span>
+          {label}
+        </span>
+      }
+      value={value}
+      detail={detail}
+    />
+  );
+}
+
+function RetryNow() {
+  const [busy, setBusy] = useState(false);
+  const retry = async () => {
+    setBusy(true);
+    try {
+      await fetch('/relay/sync', { method: 'POST' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button onClick={() => void retry()} disabled={busy}>
+      <RefreshCw className={cn(busy && 'animate-spin')} aria-hidden />
+      {busy ? 'Syncing…' : 'Retry sync now'}
+    </Button>
+  );
+}
+
+/** The Relay console overview (design relay-console-overview). Printers wait for printing. */
+export function Overview({ status }: { status: RelayStatus }) {
+  const overview = useOverview();
+  const now = useNow();
+  const { sync, hqData } = status;
+  const online = sync.cloud !== 'down';
+  const lastContact = sync.lastSuccessAt ? clock(sync.lastSuccessAt) : null;
+  const devices = overview?.devices ?? [];
+  const terminals = devices.filter((d) => d.kind === 'terminal');
+  const screens = devices.filter((d) => d.kind === 'kds');
+  const screensOnline = screens.filter((d) => d.online).length;
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="text-display font-semibold">Overview</h1>
+        <RetryNow />
+      </div>
+
+      {online ? null : (
+        <Card role="status" className="flex items-start gap-1.5 border-0 bg-warning-soft p-2.5">
+          <WifiOff className="mt-0.5 size-2.5 shrink-0 text-warning" aria-hidden />
+          <p className="text-body-lg">
+            <strong>
+              No internet since {clock(sync.offlineSince ?? sync.lastAttemptAt ?? '')}.
+            </strong>{' '}
+            The venue is trading normally on this Relay. Changes are stored here and will upload in
+            order when the connection returns.
+          </p>
+        </Card>
+      )}
+      {sync.held > 0 ? (
+        <Card role="alert" className="flex items-start gap-1.5 border-0 bg-danger-soft p-2.5">
+          <TriangleAlert className="mt-0.5 size-2.5 shrink-0 text-danger" aria-hidden />
+          <p className="text-body-lg">
+            <strong>
+              {sync.held} change{sync.held === 1 ? '' : 's'} could not be applied in the cloud.
+            </strong>{' '}
+            Nothing is lost: they are kept until a manager fixes the cause in Tably HQ (Devices ›
+            Relay sync).
+          </p>
+        </Card>
+      ) : null}
+
+      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+        <Tile
+          icon={online ? <Cloud className="size-2.5" /> : <CloudOff className="size-2.5" />}
+          tone={online ? 'success' : 'warning'}
+          label="Cloud connection"
+          value={online ? 'Online' : 'Offline'}
+          detail={
+            online
+              ? lastContact
+                ? `Last sync ${lastContact}`
+                : 'Connecting…'
+              : `${lastContact ? `Last contact ${lastContact} · ` : ''}retrying ${every(sync.nextAttemptInMs)}`
+          }
+        />
+        <Tile
+          icon={<RefreshCw className="size-2.5" />}
+          tone="info"
+          label="Queued changes"
+          value={sync.pending}
+          detail={
+            sync.pending > 0 && sync.oldestPendingAt
+              ? `Oldest ${age(sync.oldestPendingAt, now)} · ${size(sync.pendingBytes)}`
+              : sync.lastUploadAt
+                ? `All sent · last upload ${clock(sync.lastUploadAt)}`
+                : 'Nothing waiting'
+          }
+        />
+        <Tile
+          icon={<Tablet className="size-2.5" />}
+          tone="success"
+          label="Connected tablets"
+          value={`${terminals.filter((d) => d.online).length} of ${terminals.length}`}
+          detail={
+            screens.length
+              ? `Plus ${screensOnline} kitchen screen${screensOnline === 1 ? '' : 's'}`
+              : 'No kitchen screens'
+          }
+        />
+        <Tile
+          icon={<Database className="size-2.5" />}
+          tone="primary"
+          label="HQ data"
+          value={hqData ? `${hqData.items} items` : 'Not yet'}
+          detail={
+            hqData
+              ? `${hqData.staff} staff · ${hqData.tables} tables · updated ${clock(hqData.receivedAt)}`
+              : 'Menu, staff and tables arrive once the cloud is reached'
+          }
+        />
+      </div>
+
+      <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,5fr)_minmax(0,3fr)]">
+        <section className="flex min-w-0 flex-col gap-1.5" aria-labelledby="sync-queue">
+          <h2 id="sync-queue" className="text-title-sm font-semibold">
+            Sync queue
+          </h2>
+          <Table aria-labelledby="sync-queue">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Event</TableHead>
+                <TableHead>Source</TableHead>
+                <TableHead className="text-right">Size</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {overview && overview.queue.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={4} className="text-center text-muted-foreground">
+                    No changes yet.
+                  </TableCell>
+                </TableRow>
+              ) : null}
+              {overview?.queue.map((e) => (
+                <TableRow key={e.seq}>
+                  <TableCell className="h-7">
+                    {e.type}
+                    {e.label ? ` ${e.label}` : ''}
+                  </TableCell>
+                  <TableCell>{e.source}</TableCell>
+                  <TableCell className="text-right tabular-nums">{size(e.sizeBytes)}</TableCell>
+                  <TableCell>
+                    {e.status === 'pending' ? (
+                      <StatusPill tone="warning">Pending sync</StatusPill>
+                    ) : (
+                      <StatusPill tone="success">Synced</StatusPill>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </section>
+
+        <Card className="flex flex-col gap-1 p-3" aria-labelledby="on-network">
+          <h2 id="on-network" className="text-title-sm font-semibold">
+            On this network
+          </h2>
+          {devices.length === 0 ? (
+            <p className="text-body-lg text-muted-foreground">
+              No tablets yet: add them on the Terminals page.
+            </p>
+          ) : (
+            <ul className="flex flex-col divide-y border-t">
+              {devices.map((d) => (
+                <li key={d.id} className="flex h-7 items-center gap-1.5">
+                  {d.kind === 'kds' ? (
+                    <Monitor className="size-2.5 shrink-0" aria-hidden />
+                  ) : (
+                    <Tablet className="size-2.5 shrink-0" aria-hidden />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-body-lg">{d.name}</span>
+                  <span className="truncate text-body text-muted-foreground">
+                    {d.kind === 'kds'
+                      ? 'Kitchen screen'
+                      : (d.staffName ?? (d.online ? 'No one signed in' : ''))}
+                  </span>
+                  {d.online ? (
+                    <StatusPill tone="success">Online</StatusPill>
+                  ) : (
+                    <StatusPill>
+                      {d.lastSeenAt ? `Seen ${age(d.lastSeenAt, now)} ago` : 'Not seen'}
+                    </StatusPill>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}

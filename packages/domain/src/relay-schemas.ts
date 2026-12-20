@@ -207,9 +207,28 @@ export type RelaySnapshot = z.infer<typeof relaySnapshotSchema>;
 
 export const relaySnapshotQuerySchema = z.object({ since: z.string().max(64).optional() });
 
+/**
+ * The cloud's order numbers for the location's latest trading days. The Relay numbers on from them, so orders
+ * taken in the cloud before it was paired (or by a Relay it replaces) never share a number with its own.
+ * Sent with every answer and left out of the version: they only grow while the Relay owns the location.
+ */
+export const relayOrderCountersSchema = z.array(
+  z.object({ tradingDay: z.string(), lastNumber: z.number().int().nonnegative() }),
+);
+export type RelayOrderCounters = z.infer<typeof relayOrderCountersSchema>;
+
 export const relaySnapshotResponseSchema = z.discriminatedUnion('changed', [
-  z.object({ changed: z.literal(false), version: z.string() }),
-  z.object({ changed: z.literal(true), version: z.string(), snapshot: relaySnapshotSchema }),
+  z.object({
+    changed: z.literal(false),
+    version: z.string(),
+    orderCounters: relayOrderCountersSchema,
+  }),
+  z.object({
+    changed: z.literal(true),
+    version: z.string(),
+    snapshot: relaySnapshotSchema,
+    orderCounters: relayOrderCountersSchema,
+  }),
 ]);
 export type RelaySnapshotResponse = z.infer<typeof relaySnapshotResponseSchema>;
 
@@ -333,3 +352,75 @@ export const replayResultSchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
 });
 export type ReplayResult = z.infer<typeof replayResultSchema>;
+
+// ─── the Relay console overview (design relay-console-overview, slice 5) ─────
+
+export const relayQueueItemSchema = z.object({
+  seq: z.number().int(),
+  type: z.string(),
+  /** What it is about, as staff know it: "#12" (order number), "Drawer 1", a tablet or item name. */
+  label: z.string(),
+  /** The tablet or kitchen screen it came from. */
+  source: z.string(),
+  sizeBytes: z.number().int(),
+  status: z.enum(['pending', 'sent']),
+  occurredAt: z.string(),
+});
+export type RelayQueueItem = z.infer<typeof relayQueueItemSchema>;
+
+export const relayNetworkDeviceSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  kind: z.enum(TABLET_KINDS),
+  /** Signed in on it now (POS only), as of its last call. */
+  staffName: z.string().nullable(),
+  lastSeenAt: z.string().nullable(),
+  online: z.boolean(),
+});
+export type RelayNetworkDevice = z.infer<typeof relayNetworkDeviceSchema>;
+
+export const relayOverviewSchema = z.object({
+  /** Pending events oldest first, then the latest sent ones (at most 10 in all). */
+  queue: z.array(relayQueueItemSchema),
+  devices: z.array(relayNetworkDeviceSchema),
+});
+export type RelayOverview = z.infer<typeof relayOverviewSchema>;
+
+// ─── HQ: how each location's Relay is doing (sidebar Relay card, "All locations synced") ──
+
+/** No signed call from a Relay for this long: HQ shows it offline (it checks in every 15 s). */
+export const RELAY_OFFLINE_AFTER_MS = 2 * 60_000;
+
+export const RELAY_SYNC_STATES = ['synced', 'pending', 'offline', 'attention'] as const;
+export type RelaySyncState = (typeof RELAY_SYNC_STATES)[number];
+
+export const relayLocationStatusSchema = z.object({
+  relayId: uuidSchema,
+  relayName: z.string(),
+  locationId: uuidSchema,
+  locationName: z.string(),
+  /**
+   * attention: events wait in quarantine; offline: no call for 2 minutes (trading locally); pending: events
+   * still queued on the Relay; synced: nothing waiting.
+   */
+  state: z.enum(RELAY_SYNC_STATES),
+  lastSeenAt: z.string().nullable(),
+  /** When its last batch (or heartbeat) arrived. */
+  lastSyncAt: z.string().nullable(),
+  /** Queued on the Relay as of its last batch. */
+  queuePending: z.number().int(),
+  held: z.number().int(),
+  tablets: z.number().int(),
+  kitchenScreens: z.number().int(),
+});
+export type RelayLocationStatus = z.infer<typeof relayLocationStatusSchema>;
+
+/** The state of one Relay from what the cloud knows. */
+export function relaySyncState(
+  s: { lastSeenAt: string | null; queuePending: number; held: number },
+  now: number,
+): RelaySyncState {
+  if (s.held > 0) return 'attention';
+  if (!s.lastSeenAt || now - Date.parse(s.lastSeenAt) > RELAY_OFFLINE_AFTER_MS) return 'offline';
+  return s.queuePending > 0 ? 'pending' : 'synced';
+}

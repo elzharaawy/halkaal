@@ -6,12 +6,12 @@ import {
   SidebarHeader,
   SidebarItem,
   SidebarNav,
-  StatTile,
   StatusPill,
 } from '@tably/ui';
 import { CloudOff, LayoutGrid, Server, Tablet } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { countdown, relayShortId, relayUrl, uptime } from './format';
+import { Overview } from './overview';
 import { Terminals } from './terminals';
 
 /** Poll the Relay's status every 2 s (it is on the same machine, so this is cheap). */
@@ -113,7 +113,7 @@ export function App() {
           page === 'terminals' ? (
             <Terminals />
           ) : (
-            <Paired status={status} />
+            <Overview status={status} />
           )
         ) : (
           <Pairing status={status} />
@@ -176,54 +176,6 @@ function Pairing({ status }: { status: RelayStatus }) {
           ) : (
             <StatusPill tone="success">Online</StatusPill>
           )}
-        </div>
-      </Card>
-    </>
-  );
-}
-
-function Paired({ status }: { status: RelayStatus }) {
-  if (status.pairing.status !== 'paired') return null;
-  const { identity } = status.pairing;
-  const url = relayUrl(status.lanAddresses, status.port);
-  const online = status.sync.cloud !== 'down';
-  return (
-    <>
-      <h1 className="text-display font-semibold">Overview</h1>
-      <div className="grid max-w-200 grid-cols-3 gap-2">
-        <StatTile
-          label="Paired with"
-          value={identity.locationName}
-          detail={`${identity.businessName} · ${identity.name}`}
-        />
-        <StatTile
-          label="Cloud connection"
-          value={online ? 'Online' : 'Offline'}
-          detail={
-            status.sync.lastSuccessAt
-              ? `Last contact ${new Date(status.sync.lastSuccessAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
-              : 'Not contacted yet'
-          }
-        />
-        <StatTile
-          label="HQ data"
-          value={status.hqData ? `${status.hqData.items} items` : 'Not downloaded yet'}
-          detail={
-            status.hqData
-              ? `${status.hqData.staff} staff · ${status.hqData.tables} tables · updated ${new Date(status.hqData.receivedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
-              : 'Menu, staff and tables arrive once the cloud is reached'
-          }
-        />
-      </div>
-      <Card className="grid max-w-200 gap-1 p-3" aria-label="Open on tablets">
-        <h2 className="text-title-sm font-semibold">Open on tablets</h2>
-        <div className="flex justify-between text-body-lg">
-          <span>POS</span>
-          <span className="tabular-nums">{url}/terminal/</span>
-        </div>
-        <div className="flex justify-between text-body-lg">
-          <span>Kitchen screen</span>
-          <span className="tabular-nums">{url}/kds/</span>
         </div>
       </Card>
     </>

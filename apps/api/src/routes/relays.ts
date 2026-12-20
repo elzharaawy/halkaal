@@ -17,7 +17,9 @@ import {
   relayEventBatchSchema,
   replayResultSchema,
   relayIdentitySchema,
+  relayLocationStatusSchema,
   relayPairingCreatedSchema,
+  relaySyncState,
   relayPairingPollSchema,
   relaySignedText,
   relaySnapshotQuerySchema,
@@ -26,7 +28,20 @@ import {
   type RelayIdentity,
   type RelaySnapshot,
 } from '@tably/domain';
-import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { createPublicKey, randomInt, verify } from 'node:crypto';
@@ -55,6 +70,7 @@ const {
   itemLocationOverrides,
   relayStreams,
   syncQuarantine,
+  orderCounters,
 } = schema;
 
 const errors = {
@@ -495,11 +511,21 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
       },
     },
     async (req) => {
-      const snapshot = await snapshotOf(req.relay!);
+      const relay = req.relay!;
+      const snapshot = await snapshotOf(relay);
       const version = sha256(JSON.stringify(snapshot));
+      // The latest two trading days cover a Relay asking just after the day rolled over.
+      const counters = await withTenant(db, relay.orgId, (tx) =>
+        tx
+          .select({ tradingDay: orderCounters.tradingDay, lastNumber: orderCounters.lastNumber })
+          .from(orderCounters)
+          .where(eq(orderCounters.locationId, relay.locationId))
+          .orderBy(desc(orderCounters.tradingDay))
+          .limit(2),
+      );
       return req.query.since === version
-        ? { changed: false as const, version }
-        : { changed: true as const, version, snapshot };
+        ? { changed: false as const, version, orderCounters: counters }
+        : { changed: true as const, version, snapshot, orderCounters: counters };
     },
   );
 
@@ -622,6 +648,67 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
           .where(eq(users.id, c.sub));
         return replay(tx, (r) => applyContext(tx, r), row.q, me?.name ?? 'HQ');
       });
+    },
+  );
+
+  app.get(
+    '/relays/status',
+    {
+      preHandler: app.requireAuth,
+      schema: {
+        tags: ['relays'],
+        summary:
+          "How each location's Relay is doing (for HQ's Relay card): synced, pending, offline or needing attention",
+        security: bearer,
+        response: { 200: z.object({ relays: z.array(relayLocationStatusSchema) }), ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      const rows = await withTenant(db, c.org, async (tx) => {
+        const relays = await tx
+          .select({ device: devices, loc: locations, stream: relayStreams })
+          .from(devices)
+          .innerJoin(locations, eq(locations.id, devices.locationId))
+          .leftJoin(relayStreams, eq(relayStreams.deviceId, devices.id))
+          .where(and(eq(devices.kind, 'relay'), isNull(devices.revokedAt)))
+          .orderBy(asc(locations.name));
+        const held = await tx
+          .select({ deviceId: syncQuarantine.deviceId, n: count() })
+          .from(syncQuarantine)
+          .where(eq(syncQuarantine.status, 'open'))
+          .groupBy(syncQuarantine.deviceId);
+        const tablets = await tx
+          .select({ locationId: devices.locationId, kind: devices.kind, n: count() })
+          .from(devices)
+          .where(and(isNull(devices.revokedAt), ne(devices.kind, 'relay')))
+          .groupBy(devices.locationId, devices.kind);
+        return { relays: relays.filter((r) => canAccessLocation(c, r.loc)), held, tablets };
+      });
+      const now = Date.now();
+      const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+      const tabletsAt = (locationId: string, kind: string) =>
+        rows.tablets.find((t) => t.locationId === locationId && t.kind === kind)?.n ?? 0;
+      return {
+        relays: rows.relays.map(({ device, loc, stream }) => {
+          const status = {
+            lastSeenAt: iso(device.lastSeenAt),
+            queuePending: stream?.queuePending ?? 0,
+            held: rows.held.find((h) => h.deviceId === device.id)?.n ?? 0,
+          };
+          return {
+            relayId: device.id,
+            relayName: device.name,
+            locationId: loc.id,
+            locationName: loc.name,
+            state: relaySyncState(status, now),
+            ...status,
+            lastSyncAt: iso(stream?.lastBatchAt),
+            tablets: tabletsAt(loc.id, 'terminal'),
+            kitchenScreens: tabletsAt(loc.id, 'kds'),
+          };
+        }),
+      };
     },
   );
 

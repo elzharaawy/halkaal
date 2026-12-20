@@ -290,7 +290,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `RELAY_OWNED` (`assertNotRelayOwned`, `relay/owned.ts`: orders, lines, send, cancel, void, payments, refunds, shifts,
   cash, count, close, KDS bump/recall/86). Reads and HQ data (menu, tables, staff) stay in the cloud. Event apply is not
   a route, so it is not affected. A new live-data write route must call it.
+  **Order numbers**: every `GET /relay/snapshot` answer carries the cloud's `orderCounters` (latest two trading days,
+  outside the version hash) and the Relay raises its SQLite counters to them, so a Relay paired mid-day (or replacing
+  another) never reuses a number the cloud gave (`orders_number_unique` would quarantine the order).
   All Relay SQLite access goes through `Store` (one connection): pass `store.alone` to anything that reads or writes.
+- **Status** (slice 5): the console Overview reads `GET /relay/overview` (`console-routes.ts`, console only: sync queue,
+  tablets and kitchen screens with presence from `auth.ts`, online = seen in the last 2 min). HQ reads `GET
+/relays/status` (`relaySyncState`: held > attention, unseen 2 min > offline, queue > pending, else synced) through
+  the `/relay-status` resource route; `RelayCard` (sidebar, selected location) and `SyncPill` (top bar) poll it.
 
 ## Gotchas
 

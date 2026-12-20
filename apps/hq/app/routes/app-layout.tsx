@@ -1,4 +1,4 @@
-import type { Location } from '@tably/domain';
+import type { Location, RelayLocationStatus } from '@tably/domain';
 import {
   Avatar,
   BrandMark,
@@ -34,7 +34,8 @@ import {
   useLocation,
   useMatches,
 } from 'react-router';
-import { apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
+import { RelayCard, SyncPill, useRelayStatus } from '../components/relay-status';
+import { api, apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
 import { readLocationId } from '../lib/session.server';
 import type { Route } from './+types/app-layout';
 
@@ -52,10 +53,12 @@ interface Me {
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const [me, locs, saved] = await Promise.all([
+  const [me, locs, saved, relays] = await Promise.all([
     apiOrThrow<Me>(context, '/me'),
     apiOrThrow<{ locations: Location[] }>(context, '/locations'),
     readLocationId(request),
+    // The Relay card and the synced pill are extras: the page works without them.
+    api<{ relays: RelayLocationStatus[] }>(context, '/relays/status'),
   ]);
   const locations = locs.locations;
   // A location-scoped user always works in their own location.
@@ -65,7 +68,14 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       : locations.some((l) => l.id === saved)
         ? saved
         : null;
-  return { me, locations, currentLocationId, organisations: getAuth(context).organisations };
+  return {
+    me,
+    locations,
+    currentLocationId,
+    organisations: getAuth(context).organisations,
+    // Rendered on the server and the client alike, so "12s ago" does not differ at hydration.
+    relayStatus: { relays: relays.ok ? relays.data.relays : [], now: Date.now() },
+  };
 }
 
 const NAV = [
@@ -191,6 +201,8 @@ const SETTINGS_PATHS = ['/settings', '/locations'];
 
 export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const { me, locations, currentLocationId, organisations } = loaderData;
+  const relayStatus = useRelayStatus(loaderData.relayStatus);
+  const relayHere = relayStatus.relays.find((r) => r.locationId === currentLocationId);
   const { pathname } = useLocation();
   const page = useMatches()
     .map((m) => m.handle as PageHandle | undefined)
@@ -237,6 +249,13 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
           ))}
         </SidebarNav>
         <SidebarFooter>
+          {relayHere ? (
+            <RelayCard
+              relay={relayHere}
+              now={relayStatus.now}
+              linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
+            />
+          ) : null}
           <div className="flex items-center gap-1">
             <Avatar name={me.user.displayName} />
             <div className="min-w-0 flex-1 leading-tight">
@@ -265,6 +284,10 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
             ) : null}
           </div>
           <div className="flex items-center gap-1.5">
+            <SyncPill
+              relays={relayStatus.relays}
+              linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
+            />
             <ThemeToggle />
             <Avatar name={me.user.displayName} tone="primary" title={me.user.displayName} />
           </div>

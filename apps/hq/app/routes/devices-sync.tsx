@@ -92,7 +92,7 @@ function RetryButton({ event }: { event: QuarantinedEvent }) {
         variant="outline"
         size="sm"
         disabled={fetcher.state !== 'idle'}
-        aria-label={`Retry ${what(event.type)} #${event.seq}`}
+        aria-label={`Retry ${what(event.type)} seq ${event.seq}`}
       >
         <RotateCcw aria-hidden /> Retry
       </Button>
@@ -152,7 +152,7 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
                   <div className="leading-tight">
                     <div className="font-medium">{what(e.type)}</div>
                     <div className="font-mono text-body-sm text-muted-foreground">
-                      {e.type} #{e.seq}
+                      {e.type} · seq {e.seq}
                     </div>
                   </div>
                 </TableCell>
@@ -192,7 +192,9 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
                 <TableRow key={e.id}>
                   <TableCell>
                     {what(e.type)}{' '}
-                    <span className="font-mono text-body-sm text-muted-foreground">#{e.seq}</span>
+                    <span className="font-mono text-body-sm text-muted-foreground">
+                      seq {e.seq}
+                    </span>
                   </TableCell>
                   <TableCell className="tabular-nums">{when(e.occurredAt)}</TableCell>
                   <TableCell>
