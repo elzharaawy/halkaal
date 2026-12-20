@@ -70,19 +70,18 @@ person, and its data folder can be read only by that service, SYSTEM and adminis
 - [ ] **2.5 Keep the PC awake.** Go to **Settings > System > Power** and set the PC never to sleep when plugged
       in. Locking the screen and signing out are fine; sleep stops the Relay.
 - [ ] **2.6 Install the Relay service** from the administrator account.
-  - Copy the release folder Tably provides (`tably-relay`, made with `pnpm --filter @tably/relay package`) to the PC.
-  - Install Node.js 22.18 or newer for all users (into `C:\Program Files\nodejs`).
-  - In an administrator PowerShell, in that folder, run
-    `powershell -ExecutionPolicy Bypass -File .\service\install.ps1 -ApiUrl <Tably cloud API address>`.
+  - Copy the setup Tably provides (`TablyRelaySetup-<version>.exe`) to the PC and run it. It asks for administrator
+    rights and the Tably cloud API address. It brings its own Node.js; nothing else needs installing first.
+    (Silent, for managed PCs: `TablyRelaySetup.exe /quiet /api-url <Tably cloud API address> /log setup.log`.)
   - It installs the **Tably Relay** service, which starts on boot and restarts within 5 to 60 seconds if it stops. It
     puts the programs in `C:\Program Files\Tably\Relay` and the data (SQLite file, settings in `.env`, logs) in
     `C:\ProgramData\Tably\Relay`, which only the service, SYSTEM and administrators can open.
   - Check: **Services** (`services.msc`) shows **Tably Relay** as Running, Automatic, and the console opens at
     `http://127.0.0.1:4101/console/` on this PC.
   - Restart the PC once and check it comes back without anyone signing in (the console's uptime starts again).
-  - To upgrade, run `install.ps1` again from the new release folder (it keeps the data and settings). To remove,
-    `service\uninstall.ps1` (it keeps the data unless `-RemoveData`, and refuses while changes are still waiting to
-    upload).
+  - To upgrade by hand, run a newer setup (it keeps the data and settings). To remove, use **Settings > Apps >
+    Installed apps > Tably Relay > Uninstall** (it asks whether to delete the data too, and refuses while changes are
+    still waiting to upload), or `"C:\Program Files\Tably\Relay\uninstall.exe" /quiet [/remove-data]`.
 - [ ] **2.7 Don't back up the data folder (`C:\ProgramData\Tably\Relay`) elsewhere.** The cloud already has everything once it syncs. A copy on
       a USB drive or network share takes the PIN hashes out of the encrypted disk.
 
@@ -93,7 +92,7 @@ person, and its data folder can be read only by that service, SYSTEM and adminis
   - Past 5 minutes the Relay can no longer sync.
 - [ ] **3.2 Network profile.** Set the venue network to **Private** (**Settings > Network & internet**, then the
       network's properties).
-- [ ] **3.3 Firewall.** `install.ps1` adds the rule **Tably Relay (tablets)**: TCP 4100, **Private networks only**.
+- [ ] **3.3 Firewall.** The setup adds the rule **Tably Relay (tablets)**: TCP 4100, **Private networks only**.
       Check it in **Windows Defender Firewall > Advanced settings > Inbound Rules**, and that no other rule opens
       Node.js on Public networks. The console port (4101) listens on this PC only.
 - [ ] **3.4 Fixed address.** In the router, reserve the PC's LAN address (a DHCP reservation), so the tablets'

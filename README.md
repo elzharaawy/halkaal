@@ -87,12 +87,17 @@ On a venue PC the Relay runs as a Windows service (starts on boot, restarts afte
 
 ```bash
 pnpm build
-pnpm --filter @tably/relay package     # apps/relay/release/tably-relay: the Relay, its apps and service scripts
+pnpm --filter @tably/relay installer   # Windows: apps/relay/release/TablyRelaySetup-<version>.exe
 ```
 
-Copy `tably-relay` to the PC and, in an administrator PowerShell there, run
-`powershell -ExecutionPolicy Bypass -File .\service\install.ps1 -ApiUrl <cloud API URL>` (`uninstall.ps1` removes it).
-The Relay build is self-contained (`dist/main.js` bundles its dependencies, `dist/migrations` its SQLite migrations).
+Run the setup on the PC (it asks for administrator rights and the Tably cloud API address; silently:
+`TablyRelaySetup.exe /quiet /api-url <url> /log setup.log`). It holds Node, so nothing else is installed first. It
+registers the service, the firewall rule and the data folder, and adds **Tably Relay** to Apps & features, whose
+uninstaller removes them again (`uninstall.exe /quiet [/remove-data]`; the data is kept unless asked). Set
+`RELAY_SIGNTOOL_ARGS` (signtool arguments, e.g. `/fd sha256 /tr <timestamp URL> /td sha256 /sha1 <thumbprint>`) to
+sign every `.exe` it makes. `pnpm --filter @tably/relay package` makes just the release folder
+(`apps/relay/release/tably-relay`, runs as `node relay/main.js`). The Relay build is self-contained (`dist/main.js`
+bundles its dependencies, `dist/migrations` its SQLite migrations).
 
 Printers (network ESC/POS receipt printers, port 9100) are added on the Relay console's Printing page; kitchen tickets
 and receipts then print from the Relay, also without internet. Give each printer a fixed address on the router.

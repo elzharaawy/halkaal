@@ -353,11 +353,16 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`scripts/check-dist.mjs`), so a bundle that cannot start fails `pnpm build`. The bundle is self-contained (every
   dependency inlined, a `require` banner for CommonJS ones, SQLite migrations copied to `dist/migrations`); the check
   runs a copy outside the repo in production mode and stops it by closing stdin (`RELAY_STOP_ON_STDIN_END=1`).
-- **Relay as a Windows service** (`apps/relay/service/`): `pnpm --filter @tably/relay package` makes
-  `apps/relay/release/tably-relay`; `install.ps1` (administrator) compiles `TablyRelayService.cs` with the
-  .NET Framework `csc.exe` that ships with Windows, registers `TablyRelay` (automatic, `NT SERVICE\TablyRelay`,
-  restart on failure), data in `C:\ProgramData\Tably\Relay` (ACL: service, SYSTEM, admins). The wrapper exits 1
-  when node dies so Windows' recovery restarts it. C# 5 only (no `$""`, `?.`, `=>` members).
+- **Relay as a Windows service** (`apps/relay/service/`): `pnpm --filter @tably/relay installer` (Windows,
+  `scripts/installer.mjs`) builds `release/TablyRelaySetup-<version>.exe` with the .NET Framework `csc.exe` and
+  `System32\tar.exe` that ship with Windows: `Setup.cs` with the release zip (relay, apps, the building `node.exe`,
+  `TablyRelayService.exe`, `uninstall.exe` = `Setup.cs` without payload) as a resource. It registers `TablyRelay`
+  (automatic, `NT SERVICE\TablyRelay`, restart on failure), the firewall rule (Private, bundled node only), data in
+  `C:\ProgramData\Tably\Relay` (ACL: service, SYSTEM, admins) and the Apps & features entry. `/extract <dir>` unpacks
+  without admin (the Windows-only `installer.test.ts`). `RELAY_SIGNTOOL_ARGS` signs every `.exe`. The wrapper exits 1
+  when node dies so Windows' recovery restarts it. C# 5 only (no `$""`, `?.`, `=>` members). A release finds its apps
+  next to `relay/` (`config.ts`). From Git Bash, `/option` arguments get rewritten as paths: run the setup from
+  PowerShell.
 - **IPv6 loopback refused** on some machines (the maintainer's Windows box: connections to `::1` fail with `EACCES`,
   likely a VPN/firewall adapter; it comes and goes). Node resolves `localhost` to `::1` first. So server-to-server dev
   addresses use `127.0.0.1` (Vite `/api` and `/relay` proxy targets, HQ `API_URL`, Relay `RELAY_API_URL`, Playwright's

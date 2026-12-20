@@ -1,10 +1,18 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// src/ in dev and dist/ in production are both one level below apps/relay.
+// src/ in dev and dist/ in a build are both one level below apps/relay.
 const appsDir = path.resolve(here, '../..');
+// A release (package.mjs, the Windows setup, an update) puts relay/main.js next to apps/terminal, apps/kds and
+// apps/console.
+const releaseApps = path.resolve(here, '../apps');
+const appDist = (release: string, dev: string) =>
+  existsSync(path.join(releaseApps, release))
+    ? path.join(releaseApps, release)
+    : path.join(appsDir, dev);
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -20,9 +28,9 @@ const envSchema = z.object({
   RELAY_API_URL: z.url().default('http://127.0.0.1:4000'),
   RELAY_DB_PATH: z.string().default('./data/relay.sqlite'),
   RELAY_SYNC_INTERVAL_MS: z.coerce.number().int().min(1000).default(15_000),
-  RELAY_TERMINAL_DIST: z.string().default(path.join(appsDir, 'terminal/dist')),
-  RELAY_KDS_DIST: z.string().default(path.join(appsDir, 'kds/dist')),
-  RELAY_CONSOLE_DIST: z.string().default(path.join(appsDir, 'relay-console/dist')),
+  RELAY_TERMINAL_DIST: z.string().default(appDist('terminal', 'terminal/dist')),
+  RELAY_KDS_DIST: z.string().default(appDist('kds', 'kds/dist')),
+  RELAY_CONSOLE_DIST: z.string().default(appDist('console', 'relay-console/dist')),
   /** The address tablets should use, when the Relay picks the wrong network card. */
   RELAY_LAN_ADDRESS: z.string().optional(),
   /** How often an unpaired Relay asks whether its code was entered in HQ. */

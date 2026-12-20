@@ -297,8 +297,15 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   wrapper compiled at install time by the `csc.exe` that ships with Windows, so nothing is downloaded). It starts on
   boot, runs as the virtual account `NT SERVICE\TablyRelay` with its data in `C:\ProgramData\Tably\Relay` (only the
   service, SYSTEM and administrators can read it), logs to `logs\relay.log` (10 MB, one old file) and is restarted by
-  Windows 5 s, 15 s, then 60 s after a failure. `install.ps1` / `uninstall.ps1` take a release folder made by
-  `pnpm --filter @tably/relay package`; the Relay build became self-contained for it. A real installer comes later.
+  Windows 5 s, 15 s, then 60 s after a failure. The Relay build became self-contained for it.
+- ~~Installer~~ (done): `TablyRelaySetup-<version>.exe` (`pnpm --filter @tably/relay installer`, Windows) installs or
+  upgrades everything above from one file: it carries Node, the Relay, the apps, the service wrapper (compiled when
+  the setup is built, so it can be signed) and `uninstall.exe`, asks for administrator rights itself, and adds the
+  firewall rule (Private networks, the bundled `node.exe` only) and an Apps & features entry. Uninstall removes the
+  service, rule, program files and entry, and keeps the data folder unless asked (refused while the outbox has
+  changes, unless `/force`). Quiet: `/quiet /api-url <url> /log <file>`. Not an `.msi`: no WiX on the build machine and
+  nothing to download; every `.exe` carries a version resource and is signed when `RELAY_SIGNTOOL_ARGS` is set (an
+  EV / cloud-HSM certificate is still to buy, so SmartScreen will warn until then).
 - ~~Printing~~ (done): kitchen tickets and receipts go from the Relay to network ESC/POS printers (raw TCP, port 9100) on the LAN, so they print without internet. Printers are set up on the Relay console only (Printing page:
   name, address, port, 80 / 58 mm paper, receipts, which kitchen stations; SQLite `printers`, nothing in the cloud).
   Sending to the kitchen queues one ticket per station and printer in SQLite `print_jobs` **in the same transaction

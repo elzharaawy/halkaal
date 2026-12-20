@@ -1,10 +1,10 @@
-// Tably Relay as a Windows service. install.ps1 compiles this with the C# compiler that ships with Windows
-// (.NET Framework 4, C# 5), so nothing is downloaded.
+// Tably Relay as a Windows service. scripts/installer.mjs compiles this with the C# compiler that ships with Windows
+// (.NET Framework 4, C# 5) and the setup (Setup.cs) registers it.
 //
 // The service runs `node <relay>\main.js` in the data folder (where its .env is) and writes the Relay's log to
 // <data>\logs\relay.log (rolled over at 10 MB, one old file kept). To stop, it closes the Relay's stdin
 // (RELAY_STOP_ON_STDIN_END=1 makes the Relay shut down cleanly) and kills it after 10 seconds. If the Relay
-// exits on its own, this process exits with code 1, and Windows' recovery actions (set by install.ps1) start
+// exits on its own, this process exits with code 1, and Windows' recovery actions (set by the setup) start
 // the service again.
 //
 // Usage:  TablyRelayService.exe <node.exe> <main.js> <data folder>              (started by Windows)
