@@ -400,5 +400,6 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Posting purchases and stock to the ledger, storefront ordering.
+Posting purchases and stock to the ledger (planned in `docs/phase-4-plan.md`: stock, suppliers, purchase orders, recipes,
+deduction on sale, counts; no code yet), storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").
