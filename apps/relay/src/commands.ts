@@ -19,6 +19,7 @@ const ID = /^[A-Za-z0-9-]{8,64}$/;
 
 interface CommandContext {
   commandId: string;
+  deviceId: string | null;
   method: string;
   path: string;
   /** Set once the change committed with its command row: the answer is then saved on it. */
@@ -42,9 +43,12 @@ export async function recordCommand(db: RelayDb, write: () => Promise<void>): Pr
     .where(eq(schema.commands.commandId, ctx.commandId));
   if (seen) throw pending();
   await write();
-  await db
-    .insert(schema.commands)
-    .values({ commandId: ctx.commandId, method: ctx.method, path: ctx.path });
+  await db.insert(schema.commands).values({
+    commandId: ctx.commandId,
+    deviceId: ctx.deviceId,
+    method: ctx.method,
+    path: ctx.path,
+  });
   return () => (ctx.recorded = true);
 }
 
@@ -67,7 +71,16 @@ export function registerCommands(app: FastifyInstance, store: Store) {
       return;
     }
     const path = req.url.split('?')[0] ?? req.url;
-    current.run({ commandId: id, method: req.method, path, recorded: false }, done);
+    current.run(
+      {
+        commandId: id,
+        deviceId: req.relayDevice?.deviceId ?? null,
+        method: req.method,
+        path,
+        recorded: false,
+      },
+      done,
+    );
   });
 
   // A repeat: answer what the first one answered.
@@ -78,7 +91,8 @@ export function registerCommands(app: FastifyInstance, store: Store) {
       db.select().from(schema.commands).where(eq(schema.commands.commandId, ctx.commandId)),
     );
     if (!row) return;
-    if (row.method !== ctx.method || row.path !== ctx.path)
+    // Another tablet's command: never hand it someone else's answer.
+    if (row.deviceId !== ctx.deviceId || row.method !== ctx.method || row.path !== ctx.path)
       throw new RelayError(409, 'COMMAND_REUSED', 'This command id was used for another change.');
     if (row.status === null) throw pending();
     return reply.code(row.status).header(REPLAYED_HEADER, 'true').send(row.response);

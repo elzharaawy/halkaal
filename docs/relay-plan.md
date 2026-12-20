@@ -307,10 +307,12 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 
 - **HTTPS on the venue network**: the Relay serves the terminal, the KDS and its API over TLS, with a certificate
   for a per-Relay hostname that resolves to its LAN address. No plain HTTP outside development.
-- **Device-token auth on every Relay request**: every request from a tablet or kitchen screen carries its
-  device token (`x-device-token`), checked by the Relay, including reads, the menu and the KDS board, not only
-  sign-in. Staff tokens come on top of it, not instead of it. (Slice 4: the Relay checks the device token on the
-  device routes, the kitchen routes and sign-in; staff routes check the staff token, which names its device.)
+- ~~**Device-token auth on every Relay request**~~ (done): one hook (`requireDevice` in `apps/relay/src/auth.ts`)
+  checks `x-device-token` on every `/api/v1` request before anything else, reads included (menu, floor, kitchen
+  board, receipts) and repeats answered from the command log; only `GET /venue` and `POST /devices/pair` (the
+  one-time code) are open. A staff token works only with the token of the tablet it was issued on, and a stored
+  command answer goes back only to the tablet that sent the command (`commands.device_id`). The terminal now sends
+  its device token on every call.
 - **Relay console sign-in**: the console has no login; slice 4 only lets the venue PC itself (loopback) make tablet
   codes and list tablets. A pilot needs a console PIN (a manager's) before anything else is added to it.
 - **PIN hashes on the Relay disk** (intended, so staff can sign in offline): the snapshot carries argon2id PIN

@@ -300,6 +300,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `Store.write` (`commands.ts`, SQLite `commands`) and answers a repeat with the first result (`x-command-replayed`).
   A write that is not the request's change (wrong PIN counted in `checkPin`) passes `{ command: false }`. The terminal
   retries a change once after a network error, on a Relay only.
+  **Device token on every request** (`requireDevice`): every Relay `/api/v1` call needs `x-device-token` except
+  `GET /venue` and `POST /devices/pair`; staff tokens are bound to their tablet; command answers to their device.
   **Clock**: the sync worker measures `clockOffsetMs` (cloud minus Relay) on every batch; the console warns past
   `RELAY_CLOCK_WARN_MS` (2 min); past the 5 min signature window the cloud refuses with `RELAY_CLOCK_SKEW` (details carry
   `cloudTime`) and the Relay runs offline. Failure drills: `relay-sync.test.ts` > "failure drills (slice 7)".

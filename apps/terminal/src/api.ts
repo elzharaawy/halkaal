@@ -68,7 +68,8 @@ async function request<T>(path: string, { method = 'GET', body, as = 'staff', si
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (as === 'staff' && staffToken) headers.authorization = `Bearer ${staffToken}`;
-  if (as === 'device') headers['x-device-token'] = deviceToken.get() ?? '';
+  // The tablet's own token goes with every call: a Relay checks it on reads too (plan §12).
+  if (as !== 'none') headers['x-device-token'] = deviceToken.get() ?? '';
   // Every change carries a command id: the Relay answers a repeat with the first result (plan §8.8).
   if (method !== 'GET') headers['x-command-id'] = crypto.randomUUID();
   const send = () =>

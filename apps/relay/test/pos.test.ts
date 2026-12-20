@@ -150,7 +150,7 @@ async function pairedRelay(dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-')
   const call = async (
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     url: string,
-    opts: { token?: string; device?: string; body?: object; command?: string } = {},
+    opts: { token?: string; device?: string | null; body?: object; command?: string } = {},
   ) =>
     r.app.inject({
       method,
@@ -158,7 +158,10 @@ async function pairedRelay(dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-')
       headers: {
         ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
         ...(opts.command ? { 'x-command-id': opts.command } : {}),
-        ...(opts.device ? { 'x-device-token': opts.device } : {}),
+        // Every call carries a device token (§12); staff calls default to the tablet.
+        ...(opts.device !== null && (opts.device ?? (opts.token ? TABLET : undefined))
+          ? { 'x-device-token': opts.device ?? TABLET }
+          : {}),
       },
       ...(opts.body ? { payload: opts.body } : {}),
     });
@@ -578,6 +581,49 @@ describe('relay terminal API', () => {
       'order.sent',
       'payment.captured',
     ]);
+    await r.app.close();
+  });
+
+  it('wants a device token on every tablet request, reads and repeats included', async () => {
+    const { r, call, signIn } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    // Open: "am I on a Relay?" and pairing with a one-time code.
+    expect((await call('GET', '/api/v1/venue')).statusCode).toBe(200);
+    // Reads need it too: the menu, the floor, the kitchen board.
+    for (const url of [`/api/v1/locations/${L}/menu`, `/api/v1/locations/${L}/floor`]) {
+      const res = await call('GET', url, { token, device: null });
+      expect(res.statusCode, url).toBe(401);
+      expect(res.json().error.code).toBe('DEVICE_UNAUTHORIZED');
+    }
+    expect((await call('GET', '/api/v1/kds/board')).json().error.code).toBe('DEVICE_UNAUTHORIZED');
+    expect((await call('GET', '/api/v1/kds/board', { device: 'stolen' })).statusCode).toBe(401);
+    expect((await call('GET', '/api/v1/kds/board', { device: KDS })).statusCode).toBe(200);
+    // A staff token works only with the tablet it was issued on.
+    const elsewhere = await call('GET', `/api/v1/locations/${L}/floor`, { token, device: KDS });
+    expect(elsewhere.statusCode).toBe(401);
+    expect(elsewhere.json().error.code).toBe('UNAUTHORIZED');
+
+    // A stored answer goes back only to the tablet that sent the command.
+    const OPEN = randomUUID();
+    const body = { locationId: L, type: 'takeaway' };
+    expect((await call('POST', '/api/v1/orders', { token, command: OPEN, body })).statusCode).toBe(
+      201,
+    );
+    const bare = await call('POST', '/api/v1/orders', { token, command: OPEN, body, device: null });
+    expect(bare.statusCode).toBe(401);
+    const kdsLogin = await call('POST', '/api/v1/auth/pin-login', {
+      device: KDS,
+      body: { membershipId: MARCO, pin: '1234' },
+    });
+    const onKds = kdsLogin.json().accessToken as string;
+    const other = await call('POST', '/api/v1/orders', {
+      token: onKds,
+      device: KDS,
+      command: OPEN,
+      body,
+    });
+    expect(other.statusCode).toBe(409);
+    expect(other.json().error.code).toBe('COMMAND_REUSED');
     await r.app.close();
   });
 

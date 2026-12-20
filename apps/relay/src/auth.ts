@@ -1,7 +1,7 @@
 import { schema } from '@tably/db/sqlite';
 import { type Approval, type RelayIdentity, type RelaySnapshot } from '@tably/domain';
 import { eq } from 'drizzle-orm';
-import type { FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { argon2Verify } from 'hash-wasm';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { EventApprover } from '@tably/pos-core';
@@ -34,6 +34,29 @@ export interface DeviceContext {
   deviceId: string;
   name: string;
   kind: 'terminal' | 'kds';
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** The tablet or kitchen screen that sent it, once the device hook checked its token. */
+    relayDevice?: DeviceContext;
+  }
+}
+
+/** Tablet API calls that carry no device token: "am I on a Relay?" and pairing with a one-time code. */
+const OPEN_ROUTES = new Set(['GET /api/v1/venue', 'POST /api/v1/devices/pair']);
+
+/**
+ * Plan §12: every tablet and kitchen-screen request to the Relay's API carries its device token, reads included
+ * (menu, floor, kitchen board) and repeats answered from the command log. Staff tokens come on top of it.
+ */
+export function requireDevice(app: FastifyInstance, auth: RelayAuth) {
+  app.addHook('onRequest', async (req) => {
+    if (!req.url.startsWith('/api/v1/')) return;
+    const path = req.url.split('?')[0];
+    if (OPEN_ROUTES.has(`${req.method} ${path}`)) return;
+    await auth.device(req);
+  });
 }
 
 /** Claims of a staff token issued on the Relay: the same shape as the cloud's, so the terminal reads both. */
@@ -96,8 +119,17 @@ export class RelayAuth {
     return { identity, snapshot };
   }
 
-  /** A tablet or kitchen screen of this location: paired in HQ (from the copy) or on this Relay. */
+  /**
+   * A tablet or kitchen screen of this location: paired in HQ (from the copy) or on this Relay. Checked once per
+   * request by the device hook (`requireDevice`), then read from the request.
+   */
   async device(req: FastifyRequest): Promise<DeviceContext> {
+    if (req.relayDevice) return req.relayDevice;
+    req.relayDevice = await this.findDevice(req);
+    return req.relayDevice;
+  }
+
+  private async findDevice(req: FastifyRequest): Promise<DeviceContext> {
     const { snapshot } = this.venue();
     const token = req.headers[DEVICE_TOKEN_HEADER];
     if (typeof token !== 'string' || !token)
@@ -180,6 +212,9 @@ export class RelayAuth {
       claims.lid !== identity.locationId
     )
       throw fail();
+    // A staff token works only on the tablet it was issued to (with that tablet's own token, §12).
+    const device = await this.device(req);
+    if (claims.did !== device.deviceId) throw fail();
     // Removed in HQ since sign-in (and the copy has caught up): the token stops working.
     const person = this.venue().snapshot.staff.find((m) => m.membershipId === claims.mid);
     if (!person) throw fail();

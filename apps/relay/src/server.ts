@@ -9,7 +9,7 @@ import pkg from '../package.json' with { type: 'json' };
 import type { RelayConfig } from './config';
 import { openRelayDb } from './db';
 import { clearPairing, CloudClient, CloudError, loadKeys, loadPairing } from './cloud';
-import { RelayAuth, RelayError } from './auth';
+import { RelayAuth, RelayError, requireDevice } from './auth';
 import { HqData } from './hq-data';
 import { pruneCommands, registerCommands } from './commands';
 import { registerConsoleRoutes } from './console-routes';
@@ -157,6 +157,8 @@ export async function buildRelay(
     req.log.error({ err: error }, 'unhandled error');
     return reply.code(500).send({ error: { code: 'INTERNAL', message: 'Something went wrong' } });
   });
+  // Every tablet request carries its device token (§12), checked before anything else, replays included.
+  requireDevice(app, auth);
   // Command ids: a tablet's repeat of a change gets the first answer back (commands.ts).
   registerCommands(app, store);
   await pruneCommands(store);

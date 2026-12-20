@@ -224,6 +224,8 @@ export const livePayments = sqliteTable(
  */
 export const commands = sqliteTable('commands', {
   commandId: text('command_id').primaryKey(),
+  /** The tablet that sent it: only that tablet gets its answer again. */
+  deviceId: text('device_id'),
   method: text('method').notNull(),
   path: text('path').notNull(),
   status: integer('status'),

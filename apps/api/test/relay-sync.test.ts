@@ -224,7 +224,7 @@ async function staffOn(r: Relay) {
     r.app.inject({
       method,
       url: `/api/v1${url}`,
-      headers: bearer(token),
+      headers: { ...bearer(token), 'x-device-token': ORG_A.deviceToken },
       payload: payload as never,
     });
 }
@@ -1317,7 +1317,7 @@ describe('relay up-sync', () => {
       r.app.inject({
         method: 'GET',
         url: `/api/v1/shifts/${shift.id}/report`,
-        headers: bearer(await managerToken(r)),
+        headers: { ...bearer(await managerToken(r)), 'x-device-token': ORG_A.deviceToken },
       }),
     );
     const counted = x.shift.expectedMinor - 300;
