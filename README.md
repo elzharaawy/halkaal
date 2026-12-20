@@ -78,6 +78,11 @@ pnpm --filter @tably/relay start     # http://localhost:4100/terminal/ and /kds/
 
 It keeps working when the cloud API is unreachable (health shows `degraded`) and retries with backoff.
 
+That is plain HTTP, for development. In production (`NODE_ENV=production`) the Relay serves HTTPS on the venue
+network with a certificate the cloud issues for its own hostname, and the console moves to
+`http://127.0.0.1:4101/console/` on the venue PC. The API needs a CA for that (`pnpm --filter @tably/api relay:ca`
+prints `RELAY_CA_CERT` and `RELAY_CA_KEY`); see `docs/relay-plan.md` §12. Venue PC setup: `docs/venue-pc-setup.md`.
+
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs format check, lint, typecheck, build and tests against

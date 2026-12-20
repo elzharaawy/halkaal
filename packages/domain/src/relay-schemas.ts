@@ -158,6 +158,14 @@ export const relayStatusSchema = z.object({
   uptimeSeconds: z.number().int(),
   port: z.number().int(),
   lanAddresses: z.array(z.string()),
+  /** Where tablets reach the Relay (its certificate's hostname over HTTPS once it has one). */
+  baseUrl: z.string(),
+  /** HTTPS on the venue network: on in production; the certificate the Relay holds, if any. */
+  https: z.object({
+    on: z.boolean(),
+    name: z.string().nullable(),
+    notAfter: z.string().nullable(),
+  }),
   pairing: relayPairingStateSchema,
   console: relayConsoleSessionSchema,
   /** The HQ data the Relay holds (null before the first download). */
@@ -246,6 +254,28 @@ export const relaySnapshotSchema = z.object({
 export type RelaySnapshot = z.infer<typeof relaySnapshotSchema>;
 
 export const relaySnapshotQuerySchema = z.object({ since: z.string().max(64).optional() });
+
+// ─── HTTPS on the venue network (plan §12) ───────────────────────────────────
+
+/** A Relay asks for a certificate for its own name with the public half of the TLS key it keeps. */
+export const relayCertificateRequestSchema = z.object({
+  /** ECDSA P-256 public key, SPKI PEM. */
+  publicKey: z.string().min(1).max(1000),
+});
+export const relayCertificateSchema = z.object({
+  /** The wildcard the certificate covers: `*.r<device id>.<domain>`. */
+  name: z.string(),
+  certificate: z.string(),
+  /** The CA certificate that issued it. */
+  ca: z.string(),
+  notAfter: z.string(),
+});
+export type RelayCertificate = z.infer<typeof relayCertificateSchema>;
+
+/** The hostname tablets use for a Relay at a LAN address: `192-168-1-20.r<id>.<domain>` (its certificate's wildcard). */
+export function relayHostname(certificateName: string, address: string): string {
+  return `${address.replaceAll('.', '-')}${certificateName.replace(/^\*/, '')}`;
+}
 
 /**
  * The cloud's order numbers for the location's latest trading days. The Relay numbers on from them, so orders

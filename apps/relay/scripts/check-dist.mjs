@@ -23,11 +23,16 @@ const freePort = () =>
 
 const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-dist-'));
 const port = await freePort();
+const consolePort = await freePort();
 const child = spawn(process.execPath, ['dist/main.js'], {
   cwd: root,
   env: {
     ...process.env,
     RELAY_PORT: String(port),
+    // The production mode: HTTPS on the LAN port (no certificate while unpaired), the console over plain HTTP
+    // on loopback, which is where /health is checked.
+    NODE_ENV: 'production',
+    RELAY_CONSOLE_PORT: String(consolePort),
     RELAY_DB_PATH: path.join(dir, 'relay.sqlite'),
     // Nothing listens on port 9: the Relay starts unpaired and offline, which is enough to boot.
     RELAY_API_URL: 'http://127.0.0.1:9',
@@ -45,7 +50,7 @@ async function healthy() {
   while (Date.now() < deadline) {
     if (child.exitCode !== null) return `exited with code ${child.exitCode}`;
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/health`);
+      const res = await fetch(`http://127.0.0.1:${consolePort}/health`);
       const body = await res.json();
       if (res.ok && body.service === 'tably-relay') return null;
     } catch {

@@ -28,6 +28,7 @@ import { meRoutes } from './routes/me';
 import { menuRoutes } from './routes/menu';
 import { kitchenRoutes } from './routes/kitchen';
 import { shiftRoutes } from './routes/shifts';
+import { caIssuer } from './relay/certificates';
 import { relayRoutes } from './routes/relays';
 import { orderRoutes } from './routes/orders';
 
@@ -126,7 +127,7 @@ export async function buildApp(config: Config) {
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });
-      await api.register(relayRoutes, { db, ledger });
+      await api.register(relayRoutes, { db, ledger, certificates: relayIssuer(config) });
     },
     { prefix: API_PREFIX },
   );
@@ -139,4 +140,15 @@ export async function buildApp(config: Config) {
 
   const services: AppServices = { db, ledger, queues };
   return { app, services };
+}
+
+/** The Relay certificate issuer, when a CA is configured (checked at start-up, so a bad key fails fast). */
+function relayIssuer(config: Config) {
+  if (!config.RELAY_CA_CERT || !config.RELAY_CA_KEY) return null;
+  const pem = (v: string) => v.replaceAll('\\n', '\n');
+  return caIssuer({
+    cert: pem(config.RELAY_CA_CERT),
+    key: pem(config.RELAY_CA_KEY),
+    domain: config.RELAY_DOMAIN,
+  });
 }

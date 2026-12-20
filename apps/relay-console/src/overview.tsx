@@ -22,6 +22,7 @@ import {
   Cloud,
   CloudOff,
   Database,
+  LockKeyhole,
   Monitor,
   RefreshCw,
   Tablet,
@@ -151,6 +152,15 @@ export function Overview({ status }: { status: RelayStatus }) {
           </p>
         </Card>
       )}
+      {status.https.on && !status.https.name ? (
+        <Card role="alert" className="flex items-start gap-1.5 border-0 bg-warning-soft p-2.5">
+          <LockKeyhole className="mt-0.5 size-2.5 shrink-0 text-warning" aria-hidden />
+          <p className="text-body-lg">
+            <strong>Waiting for this Relay&apos;s security certificate.</strong> Tablets connect
+            over HTTPS, so they cannot reach the Relay until it arrives from Tably cloud.
+          </p>
+        </Card>
+      ) : null}
       {sync.clockOffsetMs !== null && Math.abs(sync.clockOffsetMs) > RELAY_CLOCK_WARN_MS ? (
         <Card role="alert" className="flex items-start gap-1.5 border-0 bg-warning-soft p-2.5">
           <Clock className="mt-0.5 size-2.5 shrink-0 text-warning" aria-hidden />

@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "db:seed": "tsx scripts/seed.ts"
+    "db:seed": "tsx scripts/seed.ts",
+    "relay:ca": "tsx scripts/relay-ca.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",

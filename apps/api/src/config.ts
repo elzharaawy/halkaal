@@ -21,6 +21,11 @@ const envSchema = z.object({
     ),
   QUEUES_ENABLED: bool.default(true),
   RATE_LIMIT_ENABLED: bool.default(true),
+  /** Relays serve tablets at `<a-b-c-d>.r<device id>.<RELAY_DOMAIN>` (plan §12). */
+  RELAY_DOMAIN: z.string().default('venue.tably.test'),
+  /** The CA that signs Relay certificates (PEM; a literal `\n` may stand for line breaks). Unset: no certificates. */
+  RELAY_CA_CERT: z.string().optional(),
+  RELAY_CA_KEY: z.string().optional(),
 });
 
 export type Config = z.infer<typeof envSchema> & {

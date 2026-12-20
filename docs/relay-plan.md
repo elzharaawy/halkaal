@@ -73,9 +73,9 @@ copied token alone is not enough.
   Manager approval (`approval: { membershipId, pin }`) is checked on the Relay the same way.
 - **KDS**: still polls `GET /kds/board` (now on the Relay, so it is fast and works offline). Server-sent events
   come later.
-- **LAN transport**: plain HTTP from the Relay (`http://relay.local:4100/terminal/`). The tablets load the app
-  from the Relay, so they need no service worker to start offline. HTTPS on the LAN (a certificate for a
-  per-Relay hostname) is required before a real venue pilot (§12).
+- **LAN transport**: HTTPS from the Relay at its own hostname
+  (`https://192-168-1-20.r<device id>.<domain>:4100/terminal/`, §12); plain HTTP in development only. The tablets
+  load the app from the Relay, so they need no service worker to start offline.
 - If the **Relay** cannot be reached, the terminal shows "Relay offline" and blocks changes. Commands already
   sent stay in the terminal's Dexie outbox and are retried (they are idempotent, see §6). There is no fallback
   to the cloud in this phase (§11).
@@ -291,7 +291,8 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   (lines, kitchen tickets, part payments). The Relay finishes and takes payment for them like its own; the cloud's
   rows are overwritten by the order events as usual and the sale is posted once. An order whose table or number the
   Relay already uses is left in the cloud and logged (`skipped`).
-- §12 before any pilot.
+- §12 before any pilot (HTTPS trust and offline DNS are what is left there, plus the venue PC setup in
+  `docs/venue-pc-setup.md`).
 
 ## 11. Decisions
 
@@ -305,8 +306,25 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
 
 ## 12. Required before any real venue pilot
 
-- **HTTPS on the venue network**: the Relay serves the terminal, the KDS and its API over TLS, with a certificate
-  for a per-Relay hostname that resolves to its LAN address. No plain HTTP outside development.
+- ~~**HTTPS on the venue network**~~ (done, with two things left below): the Relay makes an ECDSA P-256 TLS key
+  (SQLite `relay_meta`, never sent anywhere) and, once paired, asks the cloud with a signed
+  `POST /relay/certificate` for a certificate for `*.r<device id>.<RELAY_DOMAIN>`, sending only the public key. It
+  serves the terminal, the KDS and its API over TLS on its LAN port at `<a-b-c-d>.r<device id>.<RELAY_DOMAIN>` (the
+  LAN address in the first label), renews 30 days before the 90-day certificate ends (no restart:
+  `setSecureContext`), keeps serving with the stored certificate offline, and forgets key and certificate when
+  revoked. `NODE_ENV=production` turns HTTPS on and refuses `RELAY_HTTPS=off`; with HTTPS on, the console is also
+  served over plain HTTP on `127.0.0.1:RELAY_CONSOLE_PORT` (4101) for the venue PC itself. The console warns while
+  a certificate is missing, and the tablet QR codes carry the hostname. The cloud signs with a Tably CA
+  (`RELAY_CA_CERT` / `RELAY_CA_KEY`, ECDSA P-256; `pnpm --filter @tably/api relay:ca` makes one; no CA: 503
+  `CERTIFICATES_UNAVAILABLE`). Certificates are built with `node:crypto` (`apps/api/src/relay/certificates.ts`; a
+  test checks them with Node's X509 parser and a real TLS handshake).
+  **Still to do before a pilot**:
+  1. **Trust**: tablets trust the Tably CA only if it is installed on them (an MDM profile, or by hand). For
+     unmanaged tablets, swap the issuer for a public CA (ACME DNS-01 for `*.r<id>.<domain>`) behind
+     `RelayCertificateIssuer`; the Relay does not change.
+  2. **DNS**: `<a-b-c-d>.r<id>.<domain>` must resolve to `a.b.c.d`. That needs a wildcard DNS service for the
+     domain that answers the address in the name (sslip.io-style), with a long TTL, **and** it must work without
+     internet: add a local DNS entry on the venue router (setup checklist) so tablets resolve it offline.
 - ~~**Device-token auth on every Relay request**~~ (done): one hook (`requireDevice` in `apps/relay/src/auth.ts`)
   checks `x-device-token` on every `/api/v1` request before anything else, reads included (menu, floor, kitchen
   board, receipts) and repeats answered from the command log; only `GET /venue` and `POST /devices/pair` (the
@@ -320,5 +338,6 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   on top of that. Unpaired, the pairing code needs no PIN (there is no staff yet).
 - **PIN hashes on the Relay disk** (intended, so staff can sign in offline): the snapshot carries argon2id PIN
   hashes and device-token hashes, stored in the Relay's SQLite file. Before a pilot the venue PC needs disk
-  encryption and an OS account only the venue manager uses; revoking a Relay in HQ already makes it delete its
-  copy at its next cloud check.
+  encryption and an OS account only the venue manager uses: the steps are a checklist in `docs/venue-pc-setup.md`
+  (to be done at each venue; nothing in code checks it). Revoking a Relay in HQ already makes it delete its copy
+  (and now its TLS key) at its next cloud check.

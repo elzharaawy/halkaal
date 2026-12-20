@@ -11,7 +11,7 @@ import {
 } from '@tably/ui';
 import { CloudOff, LayoutGrid, LogOut, Server, Tablet } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { countdown, relayShortId, relayUrl, uptime } from './format';
+import { countdown, relayShortId, uptime } from './format';
 import { Overview } from './overview';
 import { ConsoleSignIn, signOut, useIdleSignOut } from './sign-in';
 import { Terminals } from './terminals';
@@ -121,7 +121,7 @@ export function App() {
             <span>
               v{status.version} · {uptime(status.uptimeSeconds)}
             </span>
-            <span>{relayUrl(status.lanAddresses, status.port)}</span>
+            <span>{status.baseUrl}</span>
           </SidebarFooter>
         ) : null}
       </Sidebar>
@@ -192,7 +192,7 @@ function Pairing({ status }: { status: RelayStatus }) {
         <h2 className="text-title-sm font-semibold">On this network</h2>
         <div className="flex justify-between text-body-lg">
           <span>Address for tablets</span>
-          <span className="tabular-nums">{relayUrl(status.lanAddresses, status.port)}</span>
+          <span className="tabular-nums">{status.baseUrl}</span>
         </div>
         <div className="flex justify-between text-body-lg">
           <span>Tably cloud</span>

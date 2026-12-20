@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { age, countdown, every, offset, relayShortId, relayUrl, size, uptime } from './format';
+import { age, countdown, every, offset, relayShortId, size, uptime } from './format';
 
 describe('console formatting', () => {
   it('formats ids, uptime, countdowns and the LAN address', () => {
@@ -10,8 +10,6 @@ describe('console formatting', () => {
     const now = Date.parse('2026-12-19T12:00:00Z');
     expect(countdown('2026-12-19T12:08:42Z', now)).toBe('8:42');
     expect(countdown('2026-12-19T11:00:00Z', now)).toBe('0:00');
-    expect(relayUrl(['192.168.1.20'], 4100)).toBe('http://192.168.1.20:4100');
-    expect(relayUrl([], 4100)).toBe('http://localhost:4100');
   });
 
   it('formats queue sizes, ages and the retry interval like the design', () => {

@@ -14,10 +14,6 @@ export function countdown(until: string, now: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** The address tablets use, e.g. http://192.168.1.20:4100. */
-export const relayUrl = (lanAddresses: readonly string[], port: number) =>
-  `http://${lanAddresses[0] ?? 'localhost'}:${port}`;
-
 /** "0.8 KB", "182 KB", "1.4 MB" (the design's sizes). */
 export function size(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

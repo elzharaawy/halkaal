@@ -56,8 +56,8 @@ export async function resetDatabase(): Promise<void> {
   await pool.end();
 }
 
-export async function createTestApp() {
-  return buildApp(loadConfig());
+export async function createTestApp(env: Record<string, string> = {}) {
+  return buildApp(loadConfig({ ...process.env, ...env }));
 }
 
 /** Message of a Postgres error, looking through Drizzle's "Failed query" wrapper. */

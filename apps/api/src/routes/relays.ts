@@ -1,6 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
   claimedRelaySchema,
+  relayCertificateRequestSchema,
+  relayCertificateSchema,
   claimRelaySchema,
   createRelayPairingSchema,
   errorResponseSchema,
@@ -55,6 +57,7 @@ import { z } from 'zod';
 import { assertLocationAccess, canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db, type Tx } from '../db';
+import { type RelayCertificateIssuer } from '../relay/certificates';
 import { takeoverOf } from '../relay/takeover';
 import { AppError, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
@@ -135,10 +138,12 @@ function publicKeyOf(base64: string) {
  * for a location; the Relay collects a one-time credential by polling. Afterwards each request carries the
  * credential (x-device-token) plus an ed25519 signature over method, path, timestamp and body.
  */
-export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }> = async (
-  app,
-  { db, ledger },
-) => {
+export const relayRoutes: FastifyPluginAsyncZod<{
+  db: Db;
+  ledger: LedgerService;
+  /** Signs Relay TLS certificates (null: none configured, a Relay then gets 503). */
+  certificates?: RelayCertificateIssuer | null;
+}> = async (app, { db, ledger, certificates = null }) => {
   // Keep the exact body text (only for the routes in this plugin) so signatures can be checked.
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     const text = typeof body === 'string' ? body : body.toString('utf8');
@@ -631,6 +636,33 @@ export const relayRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
             )) as unknown as RelayTakeoverWire)
           : undefined;
       return { changed: true as const, version, snapshot, orderCounters: counters, takeover };
+    },
+  );
+
+  app.post(
+    '/relay/certificate',
+    {
+      preHandler: requireRelay,
+      schema: {
+        tags: ['relays'],
+        summary:
+          "A TLS certificate for the Relay's own name (`*.r<device id>.<domain>`), for the public key it sends; the private key never leaves the Relay",
+        body: relayCertificateRequestSchema,
+        response: { 200: relayCertificateSchema, ...errors, 503: errorResponseSchema },
+      },
+    },
+    async (req) => {
+      if (!certificates)
+        throw new AppError(
+          503,
+          'CERTIFICATES_UNAVAILABLE',
+          'This cloud is not set up to issue Relay certificates',
+        );
+      try {
+        return certificates.issue(req.relay!.deviceId, req.body.publicKey);
+      } catch (err) {
+        throw new AppError(400, 'INVALID_PUBLIC_KEY', (err as Error).message);
+      }
     },
   );
 

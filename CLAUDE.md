@@ -304,6 +304,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `GET /venue` and `POST /devices/pair`; staff tokens are bound to their tablet; command answers to their device.
   **Console PIN**: once paired, console routes (`auth.console`, loopback only) need a manager's PIN session
   (`devices:manage`, `POST /relay/console/sign-in`, httpOnly `tably_console` cookie, 15 min sliding).
+  **HTTPS** (`tls.ts`): with `RELAY_HTTPS=on` (default and required when `NODE_ENV=production`) the Relay keeps a P-256
+  key, gets `*.r<device id>.<RELAY_DOMAIN>` from signed `POST /relay/certificate` (cloud: `relay/certificates.ts`, a
+  Tably CA from `RELAY_CA_CERT` / `RELAY_CA_KEY`, made with `pnpm --filter @tably/api relay:ca`), serves TLS at
+  `<a-b-c-d>.r<id>.<domain>` and the console over plain HTTP on `127.0.0.1:RELAY_CONSOLE_PORT` (4101). Dev stays HTTP.
   **Clock**: the sync worker measures `clockOffsetMs` (cloud minus Relay) on every batch; the console warns past
   `RELAY_CLOCK_WARN_MS` (2 min); past the 5 min signature window the cloud refuses with `RELAY_CLOCK_SKEW` (details carry
   `cloudTime`) and the Relay runs offline. Failure drills: `relay-sync.test.ts` > "failure drills (slice 7)".

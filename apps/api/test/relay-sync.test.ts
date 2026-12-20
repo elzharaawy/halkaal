@@ -10,14 +10,18 @@ import {
 } from '@tably/domain';
 import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
 import { loadRelayConfig } from '@tably/relay/src/config';
+import { CloudClient, loadPairing } from '@tably/relay/src/cloud';
 import { loadState, orderOf } from '@tably/relay/src/pos-routes';
 import { buildRelay } from '@tably/relay/src/server';
 import { asc, eq } from 'drizzle-orm';
 import { mkdtempSync, rmSync } from 'node:fs';
+import https from 'node:https';
+import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
+import { createRelayCa } from '../src/relay/certificates';
 import {
   bearer,
   createTestApp,
@@ -38,8 +42,10 @@ import {
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
 let owner: string;
 const owners = createDb(process.env.DATABASE_OWNER_URL!);
+// The Tably CA this cloud signs Relay certificates with (HTTPS on the venue network, plan §12).
+const CA = createRelayCa('Tably Relay Test CA');
 beforeAll(async () => {
-  ctx = await createTestApp();
+  ctx = await createTestApp({ RELAY_CA_CERT: CA.cert, RELAY_CA_KEY: CA.key });
 });
 afterAll(async () => {
   await ctx.app.close();
@@ -167,18 +173,30 @@ function internet(net: Net): typeof fetch {
 }
 
 /** A new Relay showing its pairing code. */
-async function unpairedRelay(net: Net, batchSize = 5, maxBatchesPerTick?: number) {
+async function unpairedRelay(
+  net: Net,
+  batchSize = 5,
+  maxBatchesPerTick?: number,
+  env: Record<string, string> = {},
+) {
   const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-sync-'));
   dirs.push(dir);
-  const r = await startRelay(dir, net, batchSize, maxBatchesPerTick);
+  const r = await startRelay(dir, net, batchSize, maxBatchesPerTick, env);
   const state = await r.pairing.tick();
   expect(state.status).toBe('unpaired');
   return { r, code: state.status === 'unpaired' ? state.code : '' };
 }
 
 /** Start the Relay whose SQLite file is in `dir` (a new one, or the same box after a restart). */
-async function startRelay(dir: string, net: Net, batchSize = 5, maxBatchesPerTick?: number) {
+async function startRelay(
+  dir: string,
+  net: Net,
+  batchSize = 5,
+  maxBatchesPerTick?: number,
+  env: Record<string, string> = {},
+) {
   const config = loadRelayConfig({
+    ...env,
     RELAY_DB_PATH: path.join(dir, 'relay.sqlite'),
     LOG_LEVEL: 'silent',
     RELAY_TERMINAL_DIST: path.join(dir, 'none'),
@@ -198,8 +216,13 @@ async function startRelay(dir: string, net: Net, batchSize = 5, maxBatchesPerTic
 const relayDirs = new WeakMap<object, string>();
 
 /** A Relay paired with ORG_A's location through the real pairing flow, holding the HQ data. */
-async function pairedRelay(net: Net, batchSize = 5, maxBatchesPerTick?: number) {
-  const { r, code } = await unpairedRelay(net, batchSize, maxBatchesPerTick);
+async function pairedRelay(
+  net: Net,
+  batchSize = 5,
+  maxBatchesPerTick?: number,
+  env: Record<string, string> = {},
+) {
+  const { r, code } = await unpairedRelay(net, batchSize, maxBatchesPerTick, env);
   await ok(cloud('POST', `/locations/${loc}/relays`, { code, name: 'Back office PC' }), 201);
   expect((await r.pairing.tick()).status).toBe('paired');
   await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
@@ -1889,5 +1912,112 @@ describe('failure drills (slice 7)', () => {
       });
     expect((await signIn(STAFF_PIN)).statusCode).toBe(401);
     expect((await signIn('8642')).statusCode).toBe(200);
+  });
+});
+
+describe('HTTPS on the venue network (plan §12)', () => {
+  const HTTPS = { RELAY_HTTPS: 'on', RELAY_LAN_ADDRESS: '127.0.0.1' };
+
+  /** GET over TLS to the Relay on 127.0.0.1, presenting `servername` and trusting only the test CA. */
+  function tlsGet(port: number, servername: string, url: string) {
+    return new Promise<{ status: number; body: string }>((resolve, reject) => {
+      https
+        .get(
+          {
+            host: '127.0.0.1',
+            port,
+            servername,
+            ca: CA.cert,
+            path: url,
+            headers: { host: `${servername}:${port}` },
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (c: Buffer) => (body += c.toString()));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+          },
+        )
+        .on('error', reject);
+    });
+  }
+
+  async function listen(r: { app: { listen: (o: object) => Promise<unknown>; server: unknown } }) {
+    await r.app.listen({ host: '127.0.0.1', port: 0 });
+    return (r.app.server as { address: () => AddressInfo }).address().port;
+  }
+
+  it('serves tablets over TLS with a certificate for its own name, also after an offline restart', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 5, undefined, HTTPS);
+    const identity = r.pairing.state.status === 'paired' ? r.pairing.state.identity : null;
+    const label = `r${identity!.deviceId.replaceAll('-', '')}`;
+    // The cloud check fetched a certificate for the Relay's public key (its private key never left it).
+    const cert = r.tls.cert!;
+    expect(cert.name).toBe(`*.${label}.venue.tably.test`);
+    expect(cert.ca).toBe(CA.cert);
+    const host = `127-0-0-1.${label}.venue.tably.test`;
+    const status = await ok<RelayStatus>(r.app.inject({ method: 'GET', url: '/relay/status' }));
+    expect(status.baseUrl).toBe(`https://${host}:4100`);
+    expect(status.https).toEqual({ on: true, name: cert.name, notAfter: cert.notAfter });
+
+    const port = await listen(r);
+    const venue = await tlsGet(port, host, '/api/v1/venue');
+    expect(venue.status).toBe(200);
+    expect(JSON.parse(venue.body)).toMatchObject({ mode: 'relay' });
+    // Tablet calls still need their device token, over TLS as before.
+    expect((await tlsGet(port, host, '/api/v1/pos/menu')).status).toBe(401);
+    // Another name does not match the certificate: the client refuses it.
+    await expect(
+      tlsGet(port, `127-0-0-1.rsomeoneelse.venue.tably.test`, '/health'),
+    ).rejects.toThrow(/altnames|Hostname/);
+    // Plain HTTP gets nothing on the TLS port.
+    await expect(fetch(`http://127.0.0.1:${port}/api/v1/venue`)).rejects.toThrow();
+
+    // Restart with the internet down: the key and certificate are in SQLite, so HTTPS works offline.
+    await r.app.close();
+    net.down = true;
+    const again = await startRelay(relayDirs.get(r)!, net, 5, undefined, HTTPS);
+    expect(again.tls.cert?.certificate).toBe(cert.certificate);
+    const againPort = await listen(again);
+    expect((await tlsGet(againPort, host, '/api/v1/venue')).status).toBe(200);
+  });
+
+  it('renews 30 days before the end, and forgets the certificate and key when revoked', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 5, undefined, HTTPS);
+    const first = r.tls.cert!;
+    const pairing = await loadPairing(r.db);
+    const signedBy = { keys: r.keys, credential: pairing!.credential };
+    const cloudClient = new CloudClient('http://cloud.test', internet(net));
+    // Well before the end: kept.
+    expect(await r.tls.ensure(cloudClient, signedBy)).toBe(false);
+    // 29 days before the end: a new certificate for the same name, served without a restart.
+    const late = Date.parse(first.notAfter) - 29 * 86_400_000;
+    expect(await r.tls.ensure(cloudClient, signedBy, late)).toBe(true);
+    expect(r.tls.cert!.certificate).not.toBe(first.certificate);
+    expect(r.tls.cert!.name).toBe(first.name);
+    const port = await listen(r);
+    const host = `127-0-0-1${first.name.slice(1)}`;
+    expect((await tlsGet(port, host, '/health')).status).toBe(200);
+
+    // Revoked in HQ: the Relay drops its certificate and makes a new key for the next pairing.
+    const revoke = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/devices/${pairing!.identity.deviceId}`,
+      headers: bearer(owner),
+    });
+    expect(revoke.statusCode, revoke.body).toBe(204);
+    await r.sync.tick();
+    expect(r.tls.cert).toBeNull();
+    const status = await ok<RelayStatus>(r.app.inject({ method: 'GET', url: '/relay/status' }));
+    expect(status.https.name).toBeNull();
+  });
+
+  it('refuses plain HTTP in production', () => {
+    expect(() => loadRelayConfig({ NODE_ENV: 'production', RELAY_HTTPS: 'off' })).toThrow(
+      /development only/,
+    );
+    expect(loadRelayConfig({ NODE_ENV: 'production' }).https).toBe(true);
+    expect(loadRelayConfig({}).https).toBe(false);
   });
 });

@@ -4,6 +4,8 @@ import { count, eq } from 'drizzle-orm';
 import { PosError } from '@tably/pos-core';
 import Fastify, { type FastifyError } from 'fastify';
 import { existsSync, readFileSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import type { RelayConfig } from './config';
@@ -18,6 +20,7 @@ import { registerKitchenRoutes } from './kitchen-routes';
 import { registerPosRoutes } from './pos-routes';
 import { Store } from './store';
 import { takeOver } from './takeover';
+import { RelayTls } from './tls';
 import { registerTabletRoutes } from './tablet-routes';
 import { lanAddresses, PairingWorker } from './pairing';
 import { SyncWorker, type SyncWorkerOptions } from './sync-worker';
@@ -45,12 +48,29 @@ export async function buildRelay(
     sync?: Pick<SyncWorkerOptions, 'batchSize' | 'maxBatchesPerTick'>;
   } = {},
 ) {
+  const { db, sqlite, close } = await openRelayDb(config.RELAY_DB_PATH);
+  // HTTPS on the venue network (plan §12): the LAN port speaks TLS with the certificate for this Relay's name,
+  // and the venue PC also gets the console over plain HTTP on 127.0.0.1 (it never leaves the machine).
+  const tls = await RelayTls.load(db);
+  let consoleServer: http.Server | null = null;
   const app = Fastify({
     logger: config.LOG_LEVEL === 'silent' ? false : { level: config.LOG_LEVEL },
+    ...(config.https
+      ? {
+          serverFactory: (handler: http.RequestListener) => {
+            consoleServer = http.createServer(handler);
+            return https.createServer(tls.secureOptions, handler) as unknown as http.Server;
+          },
+        }
+      : {}),
   });
-  const { db, sqlite, close } = await openRelayDb(config.RELAY_DB_PATH);
+  tls.onChange = (key, cert) => {
+    (app.server as unknown as https.Server).setSecureContext({ key, cert });
+    app.log.info({ name: tls.cert?.name, notAfter: tls.cert?.notAfter }, 'TLS certificate updated');
+  };
   // Live data: one writer, one transaction per change with its events (plan §6).
   const store = new Store(db, sqlite);
+  tls.alone = (fn) => store.alone(fn);
 
   const sync = new SyncWorker({
     db,
@@ -114,6 +134,7 @@ export async function buildRelay(
       try {
         if (await hq.pull(cloud, signedBy))
           app.log.info({ version: hq.version }, 'HQ data updated');
+        if (config.https) await certificate(signedBy);
       } catch (err) {
         if (err instanceof CloudError && err.code === 'RELAY_UNAUTHORIZED') {
           // Its queued changes still go up first (the cloud takes those made before the revocation).
@@ -123,6 +144,7 @@ export async function buildRelay(
           sync.upload = null;
           await clearPairing(db);
           await hq.clear();
+          await tls.clear();
           pairing.state = { status: 'waiting', error: 'Revoked in HQ' };
           pairing.start();
           throw new Error('This Relay was revoked in HQ: pair it again', { cause: err });
@@ -130,6 +152,14 @@ export async function buildRelay(
         throw err;
       }
     };
+  }
+  /** Get or renew the TLS certificate; a cloud that cannot issue one leaves the Relay serving what it has. */
+  async function certificate(signedBy: { keys: typeof keys; credential: string }) {
+    try {
+      await tls.ensure(cloud, signedBy);
+    } catch (err) {
+      app.log.warn({ err }, 'could not get a TLS certificate from the cloud');
+    }
   }
   if (saved) {
     pairing.state = { status: 'paired', identity: saved.identity };
@@ -169,11 +199,15 @@ export async function buildRelay(
   registerTabletRoutes(app, {
     auth,
     store,
-    appUrl: (kind) => {
-      const [address] = lanAddresses(config.RELAY_LAN_ADDRESS);
-      return `http://${address ?? 'localhost'}:${config.RELAY_PORT}/${kind}/`;
-    },
+    appUrl: (kind) => `${baseUrl()}/${kind}/`,
   });
+
+  /** Where tablets reach this Relay: its certificate's hostname over HTTPS, the bare address in development. */
+  function baseUrl(): string {
+    const [address] = lanAddresses(config.RELAY_LAN_ADDRESS);
+    const host = (address && tls.hostname(address)) ?? address ?? 'localhost';
+    return `${config.https ? 'https' : 'http'}://${host}:${config.RELAY_PORT}`;
+  }
 
   // What the Relay console shows (pairing code, then the location it serves).
   app.get('/relay/status', async (req) => {
@@ -185,6 +219,12 @@ export async function buildRelay(
       uptimeSeconds: Math.round(process.uptime()),
       port: config.RELAY_PORT,
       lanAddresses: lanAddresses(config.RELAY_LAN_ADDRESS),
+      baseUrl: baseUrl(),
+      https: {
+        on: config.https,
+        name: tls.cert?.name ?? null,
+        notAfter: tls.cert?.notAfter ?? null,
+      },
       pairing: pairing.state,
       console: await auth.consoleSession(req),
       hqData: hq.summary(),
@@ -267,10 +307,25 @@ export async function buildRelay(
     if (opts.startPairing !== false && pairing.state.status !== 'paired') pairing.start();
   });
   app.addHook('onClose', async () => {
+    const local = consoleServer as http.Server | null;
+    if (local?.listening) await new Promise((resolve) => local.close(resolve));
     sync.stop();
     pairing.stop();
     close();
   });
 
-  return { app, db, sqlite, sync, pairing, keys, hq, store, auth };
+  return {
+    app,
+    db,
+    sqlite,
+    sync,
+    pairing,
+    keys,
+    hq,
+    store,
+    auth,
+    tls,
+    /** With HTTPS on: the plain-HTTP server for the console on 127.0.0.1 (main.ts listens on it). */
+    consoleServer: consoleServer as http.Server | null,
+  };
 }
