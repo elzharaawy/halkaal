@@ -330,7 +330,10 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
      `RelayCertificateIssuer`; the Relay does not change.
   2. **DNS**: `<a-b-c-d>.r<id>.<domain>` must resolve to `a.b.c.d`. That needs a wildcard DNS service for the
      domain that answers the address in the name (sslip.io-style), with a long TTL, **and** it must work without
-     internet: add a local DNS entry on the venue router (setup checklist) so tablets resolve it offline.
+     internet: add a local DNS entry on the venue router so tablets resolve it offline. Router steps and the
+     fallbacks for routers that can't (another router, a LAN DNS server via DHCP, mDNS from the Relay with the Tably
+     CA, hosts entries on Windows devices only) are in `docs/venue-network.md`; the public wildcard DNS is not set
+     up yet, so today the local entry is needed online too.
 - ~~**Device-token auth on every Relay request**~~ (done): one hook (`requireDevice` in `apps/relay/src/auth.ts`)
   checks `x-device-token` on every `/api/v1` request before anything else, reads included (menu, floor, kitchen
   board, receipts) and repeats answered from the command log; only `GET /venue` and `POST /devices/pair` (the

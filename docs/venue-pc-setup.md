@@ -99,9 +99,9 @@ person, and its data folder can be read only by that service, SYSTEM and adminis
 - [ ] **3.4 Fixed address.** In the router, reserve the PC's LAN address (a DHCP reservation), so the tablets'
       address for the Relay doesn't change.
 - [ ] **3.5 Name lookup without internet.** Tablets reach the Relay at the hostname shown in the console's sidebar
-      footer (`https://192-168-…-….r….<domain>:4100`). For that name to work when the internet is down, add it to the
-      router's local DNS entries, pointing at the PC's reserved address. If the router can't hold local DNS entries,
-      tell Tably before the pilot.
+      footer (`https://192-168-…-….r….<domain>:4100`). Make the venue network answer it, also offline: a local DNS
+      entry on the router, or one of the fallbacks in [venue-network.md](venue-network.md). If none fits, tell Tably
+      before the pilot.
 - [ ] **3.6 Tablets trust the certificate.** While the Relay certificate comes from the Tably CA, every tablet
       needs the Tably CA installed (the MDM profile Tably provides). Open the Relay's address on each tablet once and
       check it loads with no certificate warning.
