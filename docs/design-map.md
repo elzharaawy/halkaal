@@ -305,6 +305,15 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   Decision 2 of `docs/relay-plan.md`: no cloud fallback yet. The pairing screens say to use the Relay console's QR
   code when the app is served by a Relay.
 
+**Relay updates** (HQ `/devices/updates`; no design)
+
+- Pause / Resume updates in the page header, a warning banner while paused (who and when), an info card when the cloud
+  has no releases folder, a summary card (newest release, released to everyone or "Pilots only", how many pilots, and
+  **Release x to everyone**), and a table per location: Pilot pill, Relay, version, update state pill with a line in
+  words ("1.4.0 waits for the drawer to close", "1.3.0 failed its health check here and was undone") and **Make
+  pilot** / **Remove from pilots**. Built from the HQ card, table and status pill patterns; linked from Devices
+  ("Relay updates"). Members limited to one business or location see it read-only.
+
 **Relay sync** (HQ `/devices/sync`, Relay slice 5; no design)
 
 - Lists Relay changes the cloud could not apply (plan §8.6, `sync_quarantine`): what it was ("Payment",

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { compareVersions, relayVersionSchema } from './relay-schemas';
+import {
+  compareVersions,
+  relayUpdateState,
+  relayVersionSchema,
+  rolloutOffer,
+  type RelaySoftware,
+} from './relay-schemas';
 
 describe('Relay versions', () => {
   it('orders versions by semver precedence', () => {
@@ -30,5 +36,47 @@ describe('Relay versions', () => {
       expect(relayVersionSchema.safeParse(ok).success).toBe(true);
     for (const bad of ['1.0', 'v1.0.0', '1.0.0/../../x', '1.0.0-', '1.0.0+build'])
       expect(relayVersionSchema.safeParse(bad).success, bad).toBe(false);
+  });
+});
+
+describe('update rollout', () => {
+  const releases = [{ version: '1.3.0' }, { version: '1.2.0' }, { version: '1.1.0' }];
+  const open = { paused: false, everyoneVersion: '1.2.0' };
+
+  it('gives pilots the newest release and everyone else up to what was released to everyone', () => {
+    expect(rolloutOffer(releases, '1.0.0', open, true)).toBe('1.3.0');
+    expect(rolloutOffer(releases, '1.0.0', open, false)).toBe('1.2.0');
+    expect(rolloutOffer(releases, '1.2.0', open, false)).toBeNull();
+    expect(rolloutOffer(releases, '1.3.0', open, true)).toBeNull();
+    expect(
+      rolloutOffer(releases, '1.0.0', { paused: false, everyoneVersion: null }, false),
+    ).toBeNull();
+    expect(rolloutOffer(releases, '1.0.0', { ...open, paused: true }, true)).toBeNull();
+  });
+
+  it('sums a Relay up in one state for HQ', () => {
+    const sw: RelaySoftware = {
+      version: '1.1.0',
+      autoUpdates: true,
+      staged: null,
+      waitingFor: [],
+      lastCheckAt: null,
+      error: null,
+      failed: [],
+    };
+    expect(relayUpdateState(null, null, false)).toBe('unknown');
+    expect(relayUpdateState({ ...sw, autoUpdates: false }, '1.2.0', false)).toBe('off');
+    expect(relayUpdateState({ ...sw, staged: '1.2.0', waitingFor: ['drawer'] }, null, false)).toBe(
+      'waiting',
+    );
+    expect(relayUpdateState({ ...sw, error: 'boom' }, null, false)).toBe('error');
+    expect(relayUpdateState({ ...sw, failed: ['1.2.0'] }, null, false)).toBe('rolled_back');
+    // An old failure, since updated past it, no longer counts.
+    expect(relayUpdateState({ ...sw, version: '1.3.0', failed: ['1.2.0'] }, null, false)).toBe(
+      'up_to_date',
+    );
+    expect(relayUpdateState(sw, '1.2.0', false)).toBe('available');
+    expect(relayUpdateState(sw, null, true)).toBe('paused');
+    expect(relayUpdateState(sw, null, false)).toBe('up_to_date');
   });
 });

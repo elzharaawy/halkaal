@@ -379,6 +379,22 @@ export const relayEventEnvelopeSchema = z.object({
 });
 export type RelayEventEnvelope = z.infer<typeof relayEventEnvelopeSchema>;
 
+/** The Relay's software and automatic-update state, sent with every batch (HQ shows it per location). */
+export const relaySoftwareSchema = z.object({
+  version: z.string().max(60),
+  /** Automatic updates on: running as the service with a release key. */
+  autoUpdates: z.boolean(),
+  /** Downloaded and checked, waiting to be installed. */
+  staged: z.string().max(60).nullable(),
+  /** Why the staged version waits. */
+  waitingFor: z.array(z.enum(['drawer', 'outbox'])).max(2),
+  lastCheckAt: z.iso.datetime({ offset: true }).nullable(),
+  error: z.string().max(500).nullable(),
+  /** Versions that failed their health check here and were rolled back. */
+  failed: z.array(z.string().max(60)).max(50),
+});
+export type RelaySoftware = z.infer<typeof relaySoftwareSchema>;
+
 export const relayEventBatchSchema = z.object({
   /** Consecutive seqs, oldest first. Empty: only report the queue (the Relay's heartbeat). */
   events: z.array(relayEventEnvelopeSchema).max(RELAY_BATCH_MAX_EVENTS),
@@ -389,6 +405,8 @@ export const relayEventBatchSchema = z.object({
     pending: z.number().int().min(0),
     oldestAt: z.iso.datetime({ offset: true }).nullable(),
   }),
+  /** Older Relays leave it out. */
+  software: relaySoftwareSchema.optional(),
 });
 export type RelayEventBatch = z.infer<typeof relayEventBatchSchema>;
 
@@ -684,3 +702,104 @@ export const relayUpdateSchema = z.discriminatedUnion('available', [
   relayReleaseSchema.extend({ available: z.literal(true), url: z.string() }),
 ]);
 export type RelayUpdate = z.infer<typeof relayUpdateSchema>;
+
+// --- update rollout (HQ: pilot locations first, then everyone, with a pause) ---
+
+/**
+ * Which release a Relay is offered (plan §10): none while paused; pilot locations get the newest release as soon as
+ * it is published; every other location gets the newest release up to `everyoneVersion` (what HQ released to
+ * everyone). Only versions newer than the Relay's own count. `releases` newest first.
+ */
+export function rolloutOffer(
+  releases: readonly { version: string }[],
+  current: string,
+  rollout: { paused: boolean; everyoneVersion: string | null },
+  pilot: boolean,
+): string | null {
+  if (rollout.paused) return null;
+  const { everyoneVersion } = rollout;
+  const allowed = pilot
+    ? releases
+    : releases.filter(
+        (r) => everyoneVersion !== null && compareVersions(r.version, everyoneVersion) <= 0,
+      );
+  const next = allowed.find((r) => compareVersions(r.version, current) > 0);
+  return next?.version ?? null;
+}
+
+export const RELAY_UPDATE_STATES = [
+  'unknown',
+  'off',
+  'up_to_date',
+  'available',
+  'waiting',
+  'paused',
+  'rolled_back',
+  'error',
+] as const;
+export type RelayUpdateState = (typeof RELAY_UPDATE_STATES)[number];
+
+/**
+ * One word for HQ: a Relay that has not reported (an older version) is unknown; updates off; rolled back (its last
+ * offered version failed here); an error on the last check; waiting (downloaded, for the drawer or the outbox);
+ * available (offered, downloads at its next check); paused (the rollout is paused and a newer release exists);
+ * else up to date.
+ */
+export function relayUpdateState(
+  software: RelaySoftware | null,
+  offered: string | null,
+  pausedWithNewer: boolean,
+): RelayUpdateState {
+  if (!software) return 'unknown';
+  if (!software.autoUpdates) return 'off';
+  if (software.staged) return 'waiting';
+  if (software.error) return 'error';
+  const lastFailed = software.failed.at(-1);
+  if (lastFailed && compareVersions(lastFailed, software.version) > 0) return 'rolled_back';
+  if (offered) return 'available';
+  return pausedWithNewer ? 'paused' : 'up_to_date';
+}
+
+export const relayRolloutLocationSchema = z.object({
+  locationId: uuidSchema,
+  locationName: z.string(),
+  pilot: z.boolean(),
+  relay: z
+    .object({
+      relayId: uuidSchema,
+      relayName: z.string(),
+      lastSeenAt: z.string().nullable(),
+      software: relaySoftwareSchema.nullable(),
+    })
+    .nullable(),
+  /** The release this location's Relay is offered now. */
+  offered: z.string().nullable(),
+  state: z.enum(RELAY_UPDATE_STATES),
+});
+export type RelayRolloutLocation = z.infer<typeof relayRolloutLocationSchema>;
+
+export const relayRolloutSchema = z.object({
+  /** Published releases, newest first (the latest few). */
+  releases: z.array(z.object({ version: z.string(), createdAt: z.string() })),
+  /** The newest version released to every location (null: pilots only so far). */
+  everyoneVersion: z.string().nullable(),
+  paused: z.boolean(),
+  updatedAt: z.string().nullable(),
+  updatedByName: z.string().nullable(),
+  /** The cloud has a releases folder (RELAY_UPDATES_DIR). */
+  updatesConfigured: z.boolean(),
+  /** Org-wide access: can pause, release to everyone and choose pilots. */
+  canManage: z.boolean(),
+  locations: z.array(relayRolloutLocationSchema),
+});
+export type RelayRollout = z.infer<typeof relayRolloutSchema>;
+
+export const relayRolloutPatchSchema = z
+  .object({
+    paused: z.boolean().optional(),
+    /** Release this version (a published one) to every location. */
+    everyoneVersion: relayVersionSchema.nullable().optional(),
+  })
+  .refine((b) => b.paused !== undefined || b.everyoneVersion !== undefined, 'Nothing to change');
+
+export const relayPilotSchema = z.object({ pilot: z.boolean() });

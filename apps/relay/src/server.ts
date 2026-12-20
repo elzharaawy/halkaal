@@ -87,6 +87,8 @@ export async function buildRelay(
     log: app.log,
     fetch: opts.fetch,
     alone: (fn) => store.alone(fn),
+    // HQ shows each Relay's version and update state (declared below; read when a batch is built).
+    software: () => updates.software(),
     ...opts.sync,
   });
 

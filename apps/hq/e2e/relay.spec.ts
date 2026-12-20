@@ -94,3 +94,32 @@ test('Relay sync: changes the cloud could not apply are listed under Devices', a
   // The seeded venue has no quarantined changes (the API tests cover listing and retrying them).
   await expect(page.getByText('Every change from your Relays has been applied.')).toBeVisible();
 });
+
+test('Relay updates: versions per location, pilots, pause and resume', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/devices');
+  await page.getByRole('link', { name: 'Relay updates' }).click();
+  await expect(page.getByRole('heading', { name: 'Relay updates' })).toBeVisible();
+  const row = page.getByRole('row', { name: /Camden High St/ });
+  await expect(row).toBeVisible();
+  // A run that stopped half-way may have left it a pilot.
+  const remove = row.getByRole('button', { name: 'Remove Camden High St from pilots' });
+  if (await remove.isVisible()) {
+    await remove.click();
+    await expect(remove).toBeHidden();
+  }
+
+  // Pilot first: the location gets new releases before the others.
+  await row.getByRole('button', { name: 'Make Camden High St a pilot' }).click();
+  await expect(row.getByText('Pilot', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 pilot location gets new releases first')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Pause updates' }).click();
+  await expect(page.getByRole('alert')).toContainText('Updates are paused.');
+  await page.getByRole('button', { name: 'Resume updates' }).click();
+  await expect(page.getByRole('alert')).toBeHidden();
+
+  // Back as it was for the other tests.
+  await row.getByRole('button', { name: 'Remove Camden High St from pilots' }).click();
+  await expect(row.getByRole('button', { name: 'Make Camden High St a pilot' })).toBeVisible();
+});

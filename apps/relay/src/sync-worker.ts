@@ -4,6 +4,7 @@ import {
   RELAY_BATCH_MAX_EVENTS,
   type RelayEventAck,
   type RelayEventBatch,
+  type RelaySoftware,
 } from '@tably/domain';
 import { and, asc, count, eq, isNotNull, lt, lte, min, sql, sum } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
@@ -48,6 +49,8 @@ export interface SyncWorkerOptions {
   maxBatchesPerTick?: number;
   /** Events per batch (tests use small batches; default 200). */
   batchSize?: number;
+  /** The Relay's version and update state, reported with every batch (HQ shows it). */
+  software?: () => RelaySoftware;
 }
 
 /** Sent events are kept this long for support, then deleted (plan §6). */
@@ -280,6 +283,7 @@ export class SyncWorker {
         pending: left?.n ?? 0,
         oldestAt: left?.oldest ? new Date(left.oldest).toISOString() : null,
       },
+      ...(this.opts.software ? { software: this.opts.software() } : {}),
     };
   }
 

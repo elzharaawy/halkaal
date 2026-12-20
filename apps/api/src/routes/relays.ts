@@ -34,6 +34,13 @@ import {
   relaySnapshotResponseSchema,
   relayUpdateQuerySchema,
   relayUpdateSchema,
+  relayRolloutSchema,
+  relayRolloutPatchSchema,
+  relayPilotSchema,
+  relayUpdateState,
+  rolloutOffer,
+  compareVersions,
+  type RelayRollout,
   relayVersionSchema,
   uuidSchema,
   type RelayIdentity,
@@ -58,13 +65,19 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { createPublicKey, randomInt, verify } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { z } from 'zod';
-import { assertLocationAccess, canAccessLocation, conflict, isUniqueViolation } from '../authz';
+import {
+  assertLocationAccess,
+  canAccessLocation,
+  conflict,
+  isOrgWide,
+  isUniqueViolation,
+} from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db, type Tx } from '../db';
 import { type RelayCertificateIssuer } from '../relay/certificates';
 import { takeoverOf } from '../relay/takeover';
-import { bundleFile, latestAfter, releasesIn } from '../relay/updates';
-import { AppError, notFound, unauthorized } from '../errors';
+import { bundleFile, releasesIn } from '../relay/updates';
+import { AppError, forbidden, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { type ApplyContext } from '../relay/apply';
 import { applyOrQuarantine, heldCount, replay } from '../relay/quarantine';
@@ -84,6 +97,7 @@ const {
   menuCategories,
   itemLocationOverrides,
   relayStreams,
+  relayRollouts,
   syncQuarantine,
   auditLog,
   orderCounters,
@@ -688,10 +702,24 @@ export const relayRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req) => {
-      const release = updatesDir ? latestAfter(updatesDir, req.query.current) : null;
+      const relay = req.relay!;
+      // The organisation's rollout decides: pilots first, then everyone, nothing while paused.
+      const { rollout, pilot } = await withTenant(db, relay.orgId, async (tx) => ({
+        rollout: await rolloutOf(tx),
+        pilot:
+          (
+            await tx
+              .select({ pilot: locations.relayPilot })
+              .from(locations)
+              .where(eq(locations.id, relay.locationId))
+          )[0]?.pilot ?? false,
+      }));
+      const releases = updatesDir ? releasesIn(updatesDir) : [];
+      const version = rolloutOffer(releases, req.query.current, rollout, pilot);
+      const release = releases.find((r) => r.version === version);
       if (!release) return { available: false as const };
       req.log.info(
-        { relay: req.relay!.deviceId, from: req.query.current, to: release.version },
+        { relay: relay.deviceId, from: req.query.current, to: release.version, pilot },
         'Relay update offered',
       );
       return {
@@ -723,6 +751,175 @@ export const relayRoutes: FastifyPluginAsyncZod<{
         .type('application/octet-stream')
         .header('content-length', release.size)
         .send(createReadStream(bundleFile(updatesDir, release.version)));
+    },
+  );
+
+  /** The organisation's rollout (defaults until HQ first changes it: no release to everyone, not paused). */
+  async function rolloutOf(tx: Tx) {
+    const [row] = await tx.select().from(relayRollouts);
+    return {
+      everyoneVersion: row?.everyoneVersion ?? null,
+      paused: row?.paused ?? false,
+      updatedAt: row?.updatedAt ?? null,
+      updatedByName: row?.updatedByName ?? null,
+    };
+  }
+
+  async function rolloutView(c: FastifyRequest['user']): Promise<RelayRollout> {
+    const releases = updatesDir ? releasesIn(updatesDir) : [];
+    return withTenant(db, c.org, async (tx) => {
+      const rollout = await rolloutOf(tx);
+      const locs = (
+        await tx
+          .select({
+            id: locations.id,
+            businessId: locations.businessId,
+            name: locations.name,
+            pilot: locations.relayPilot,
+          })
+          .from(locations)
+          .orderBy(asc(locations.name))
+      ).filter((l) => canAccessLocation(c, l));
+      const relays = await tx
+        .select({ device: devices, stream: relayStreams })
+        .from(devices)
+        .leftJoin(relayStreams, eq(relayStreams.deviceId, devices.id))
+        .where(and(eq(devices.kind, 'relay'), isNull(devices.revokedAt)));
+      const newest = releases[0]?.version ?? null;
+      return {
+        releases: releases
+          .slice(0, 10)
+          .map((r) => ({ version: r.version, createdAt: r.createdAt })),
+        everyoneVersion: rollout.everyoneVersion,
+        paused: rollout.paused,
+        updatedAt: rollout.updatedAt ? rollout.updatedAt.toISOString() : null,
+        updatedByName: rollout.updatedByName,
+        updatesConfigured: updatesDir !== null,
+        canManage: isOrgWide(c),
+        locations: locs.map((l) => {
+          const r = relays.find((x) => x.device.locationId === l.id);
+          const software = r?.stream?.software ?? null;
+          const offered = software
+            ? rolloutOffer(releases, software.version, rollout, l.pilot)
+            : null;
+          const pausedWithNewer =
+            rollout.paused &&
+            !!software &&
+            !!newest &&
+            compareVersions(newest, software.version) > 0;
+          return {
+            locationId: l.id,
+            locationName: l.name,
+            pilot: l.pilot,
+            relay: r
+              ? {
+                  relayId: r.device.id,
+                  relayName: r.device.name,
+                  lastSeenAt: r.device.lastSeenAt ? r.device.lastSeenAt.toISOString() : null,
+                  software,
+                }
+              : null,
+            offered,
+            state: r ? relayUpdateState(software, offered, pausedWithNewer) : 'unknown',
+          };
+        }),
+      };
+    });
+  }
+
+  /** Pausing, releasing to everyone and choosing pilots act on every location: org-wide access only. */
+  const assertOrgWide = (c: FastifyRequest['user']) => {
+    if (!isOrgWide(c))
+      throw forbidden('Relay updates are managed for the whole organisation', 'OUT_OF_SCOPE');
+  };
+
+  async function changedBy(tx: Tx, userId: string) {
+    const [me] = await tx
+      .select({ name: users.displayName })
+      .from(users)
+      .where(eq(users.id, userId));
+    return me?.name ?? 'HQ';
+  }
+
+  app.get(
+    '/relay-rollout',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary:
+          "Relay software updates: published releases, the rollout (pilots, everyone, paused) and each location's Relay version and update state",
+        security: bearer,
+        response: { 200: relayRolloutSchema, ...errors },
+      },
+    },
+    async (req) => rolloutView(req.user),
+  );
+
+  app.patch(
+    '/relay-rollout',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary: 'Pause or resume Relay updates, or release a published version to every location',
+        security: bearer,
+        body: relayRolloutPatchSchema,
+        response: { 200: relayRolloutSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      assertOrgWide(c);
+      const { paused, everyoneVersion } = req.body;
+      if (
+        everyoneVersion &&
+        !(updatesDir ? releasesIn(updatesDir) : []).some((r) => r.version === everyoneVersion)
+      )
+        throw notFound(`No published Relay release ${everyoneVersion}`);
+      await withTenant(db, c.org, async (tx) => {
+        const name = await changedBy(tx, c.sub);
+        const set = {
+          ...(paused !== undefined ? { paused } : {}),
+          ...(everyoneVersion !== undefined ? { everyoneVersion } : {}),
+          updatedByName: name,
+          updatedAt: new Date(),
+        };
+        await tx
+          .insert(relayRollouts)
+          .values({ orgId: c.org, ...set })
+          .onConflictDoUpdate({ target: relayRollouts.orgId, set });
+      });
+      req.log.info({ paused, everyoneVersion }, 'Relay rollout changed');
+      return rolloutView(c);
+    },
+  );
+
+  app.put(
+    '/locations/:id/relay-pilot',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary: 'Make a location a pilot (it gets new Relay releases first) or a regular one',
+        security: bearer,
+        params: z.object({ id: uuidSchema }),
+        body: relayPilotSchema,
+        response: { 200: relayRolloutSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      assertOrgWide(c);
+      await withTenant(db, c.org, async (tx) => {
+        const rows = await tx
+          .update(locations)
+          .set({ relayPilot: req.body.pilot })
+          .where(eq(locations.id, req.params.id))
+          .returning({ id: locations.id });
+        if (rows.length === 0) throw notFound('Location not found');
+      });
+      return rolloutView(c);
     },
   );
 
@@ -975,7 +1172,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     },
     async (req) => {
       const relay = req.relay!;
-      const { events, sentAt, queue } = req.body;
+      const { events, sentAt, queue, software } = req.body;
       const receivedAt = new Date();
       for (const [i, e] of events.entries())
         if (e.seq !== events[0]!.seq + i)
@@ -1036,6 +1233,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
             clockOffsetMs: receivedAt.getTime() - Date.parse(sentAt),
             queuePending: queue.pending,
             queueOldestAt: queue.oldestAt ? new Date(queue.oldestAt) : null,
+            ...(software ? { softwareVersion: software.version, software } : {}),
           })
           .where(eq(relayStreams.deviceId, relay.deviceId));
         return {

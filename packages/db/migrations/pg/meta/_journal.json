@@ -239,6 +239,20 @@
       "when": 1797748302966,
       "tag": "0033_pin_changed_at",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797787699019,
+      "tag": "0034_relay_rollout",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797787707248,
+      "tag": "0035_relay_rollouts_rls",
+      "breakpoints": true
     }
   ]
 }

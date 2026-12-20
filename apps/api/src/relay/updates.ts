@@ -31,9 +31,3 @@ export function releasesIn(dir: string): RelayRelease[] {
   }
   return out.sort((a, b) => compareVersions(b.version, a.version));
 }
-
-/** The newest release after `current`, if any. */
-export function latestAfter(dir: string, current: string): RelayRelease | null {
-  const [newest] = releasesIn(dir);
-  return newest && compareVersions(newest.version, current) > 0 ? newest : null;
-}

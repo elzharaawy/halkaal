@@ -6,6 +6,7 @@ import {
   RELAY_CLOCK_WARN_MS,
   type AuditEntry,
   type RelayLeftBehind,
+  type RelayRollout,
   type RelayStatus,
 } from '@tably/domain';
 import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
@@ -90,7 +91,7 @@ async function ok<T = Record<string, unknown>>(
   return r.json() as T;
 }
 
-const cloud = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) =>
+const cloud = (method: 'GET' | 'POST' | 'PATCH' | 'PUT', url: string, payload?: unknown) =>
   onCloudClock(() =>
     ctx.app.inject({
       method,
@@ -2085,6 +2086,7 @@ describe('automatic Relay updates', () => {
   it('downloads a signed release, waits for the drawer and the outbox, then installs it', async () => {
     const { privateKey: key } = generateKeyPairSync('ed25519');
     const { r, updateDir } = await updatingRelay(key);
+    await ok(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: true }));
     expect(r.updates.status.current).toBe('0.1.0');
     expect(await r.updates.check()).toBeNull();
     // Older than this Relay: not offered.
@@ -2138,10 +2140,76 @@ describe('automatic Relay updates', () => {
     expect(late.json()).toMatchObject({ error: { code: 'RELAY_UPDATING' } });
   });
 
+  it('rolls out to pilot locations first, then everyone, never while paused, and HQ sees each Relay', async () => {
+    const { privateKey: key } = generateKeyPairSync('ed25519');
+    const { r } = await updatingRelay(key);
+    publish('9.0.0', key);
+    const here = (v: RelayRollout) => v.locations.find((l) => l.locationId === loc)!;
+
+    // Not a pilot, and nothing released to everyone yet: not offered.
+    expect(await r.updates.check()).toBeNull();
+    await r.sync.tick();
+    let view = await ok<RelayRollout>(cloud('GET', '/relay-rollout'));
+    expect(view).toMatchObject({
+      releases: [{ version: '9.0.0' }],
+      everyoneVersion: null,
+      paused: false,
+      updatesConfigured: true,
+      canManage: true,
+    });
+    expect(here(view)).toMatchObject({
+      pilot: false,
+      offered: null,
+      state: 'up_to_date',
+      relay: { relayName: 'Back office PC', software: { version: '0.1.0', autoUpdates: true } },
+    });
+
+    // A pilot gets it at once.
+    view = await ok<RelayRollout>(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: true }));
+    expect(here(view)).toMatchObject({ pilot: true, offered: '9.0.0', state: 'available' });
+
+    // Paused: nobody does.
+    view = await ok<RelayRollout>(cloud('PATCH', '/relay-rollout', { paused: true }));
+    expect(view).toMatchObject({ paused: true, updatedByName: ORG_A.ownerName });
+    expect(here(view)).toMatchObject({ offered: null, state: 'paused' });
+    expect(await r.updates.check()).toBeNull();
+
+    // Resumed, but no longer a pilot: waits until it is released to everyone.
+    await ok(cloud('PATCH', '/relay-rollout', { paused: false }));
+    await ok(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: false }));
+    expect(await r.updates.check()).toBeNull();
+    const unknown = await cloud('PATCH', '/relay-rollout', { everyoneVersion: '9.9.9' });
+    expect(unknown.statusCode).toBe(404);
+    view = await ok<RelayRollout>(cloud('PATCH', '/relay-rollout', { everyoneVersion: '9.0.0' }));
+    expect(view.everyoneVersion).toBe('9.0.0');
+    expect(await r.updates.check()).toBe('9.0.0');
+
+    // Downloaded: HQ sees it ready to install.
+    await r.sync.tick();
+    view = await ok<RelayRollout>(cloud('GET', '/relay-rollout'));
+    expect(here(view)).toMatchObject({
+      state: 'waiting',
+      relay: { software: { staged: '9.0.0' } },
+    });
+
+    // Another organisation sees none of it.
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    const theirs = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relay-rollout',
+      headers: bearer(other),
+    });
+    expect(theirs.json()).toMatchObject({ everyoneVersion: null, paused: false });
+    expect(theirs.json().locations.map((l: { locationId: string }) => l.locationId)).toEqual([
+      ORG_B.ids.location,
+    ]);
+  });
+
   it('refuses a release not signed with its key or not matching its hash, and never one that failed here', async () => {
     const { privateKey: key } = generateKeyPairSync('ed25519');
     const { privateKey: stranger } = generateKeyPairSync('ed25519');
     const { r, updateDir } = await updatingRelay(key);
+    await ok(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: true }));
 
     publish('9.0.0', stranger);
     await expect(r.updates.check()).rejects.toThrow(/signature is not valid/);

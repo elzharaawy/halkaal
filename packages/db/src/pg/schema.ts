@@ -1,4 +1,4 @@
-import { ACCOUNT_TYPES } from '@tably/domain';
+import { ACCOUNT_TYPES, type RelaySoftware } from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import {
   type AnyPgColumn,
@@ -98,6 +98,8 @@ export const locations = pgTable(
     timezone: text('timezone').notNull().default('Europe/London'),
     /** Trading day rolls over at this local hour (0-12): 04 means 03:59 still belongs to yesterday. */
     dayRolloverHour: integer('day_rollover_hour').notNull().default(4),
+    /** A pilot location gets new Relay releases first (plan §10, `relay_rollouts`). */
+    relayPilot: boolean('relay_pilot').notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -1042,6 +1044,9 @@ export const relayStreams = pgTable(
     /** What the Relay said was still queued after its last batch (for HQ's Relay card). */
     queuePending: integer('queue_pending').notNull().default(0),
     queueOldestAt: timestamp('queue_oldest_at', { withTimezone: true }),
+    /** The Relay's version and automatic-update state, from its last batch (`RelaySoftware`). */
+    softwareVersion: text('software_version'),
+    software: jsonb('software').$type<RelaySoftware>(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1133,6 +1138,21 @@ export const auditLog = pgTable(
   ],
 );
 
+/**
+ * How an organisation rolls out Relay releases (plan §10): pilot locations (`locations.relay_pilot`) get each new
+ * release at once; the others get releases up to `everyone_version`; `paused` stops every offer. One row per
+ * organisation, made on first change.
+ */
+export const relayRollouts = pgTable('relay_rollouts', {
+  orgId: uuid('org_id')
+    .primaryKey()
+    .references(() => organisations.id),
+  everyoneVersion: text('everyone_version'),
+  paused: boolean('paused').notNull().default(false),
+  updatedByName: text('updated_by_name'),
+  updatedAt: updatedAt(),
+});
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1163,4 +1183,5 @@ export const TENANT_TABLES = [
   'relay_streams',
   'sync_quarantine',
   'audit_log',
+  'relay_rollouts',
 ] as const;

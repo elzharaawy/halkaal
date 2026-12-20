@@ -292,7 +292,8 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
             <Avatar name={me.user.displayName} tone="primary" title={me.user.displayName} />
           </div>
         </header>
-        <main className="flex flex-1 flex-col gap-3 overflow-auto p-4">
+        {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}
+        <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 [&>*]:shrink-0">
           <Outlet />
         </main>
       </div>

@@ -3,6 +3,7 @@ import {
   compareVersions,
   relayUpdateSignedText,
   relayVersionSchema,
+  type RelaySoftware,
   type RelayUpdate,
 } from '@tably/domain';
 import { count, eq } from 'drizzle-orm';
@@ -158,6 +159,25 @@ export class UpdateService {
 
   get enabled(): boolean {
     return this.o.publicKey !== null;
+  }
+
+  /** What the Relay reports to HQ with every batch. */
+  software(): RelaySoftware {
+    let failed: string[] = [];
+    try {
+      failed = readUpdateState(this.o.dir).failed;
+    } catch {
+      // no readable state: nothing failed yet
+    }
+    return {
+      version: this.o.current,
+      autoUpdates: this.enabled,
+      staged: this.status.staged,
+      waitingFor: this.status.waitingFor,
+      lastCheckAt: this.status.lastCheckAt,
+      error: this.status.error ? this.status.error.slice(0, 500) : null,
+      failed: failed.slice(-50),
+    };
   }
 
   start(): void {

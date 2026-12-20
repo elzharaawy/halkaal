@@ -370,6 +370,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   outbox; the state file `<data>\updates\state` (key=value, read by the C# wrapper) drives trial and rollback (exit
   75 = restart into the update; `TABLY_RELAY_TRIAL_SECONDS`, 120). Tests: `relay-sync.test.ts` > "automatic Relay
   updates" (real API) and the Windows-only `apps/relay/test/service.test.ts` (compiled wrapper, rollback).
+  **Rollout**: batches carry `software` (stored on `relay_streams`); `relay_rollouts` (one row per org: `everyone_version`,
+  `paused`) plus `locations.relay_pilot` decide what `GET /relay/update` offers (`rolloutOffer`: pilots get the newest,
+  others up to `everyone_version`, nothing while paused). HQ `/devices/updates` (`/relay-rollout`); changes need
+  org-wide `devices:manage`.
 - **IPv6 loopback refused** on some machines (the maintainer's Windows box: connections to `::1` fail with `EACCES`,
   likely a VPN/firewall adapter; it comes and goes). Node resolves `localhost` to `::1` first. So server-to-server dev
   addresses use `127.0.0.1` (Vite `/api` and `/relay` proxy targets, HQ `API_URL`, Relay `RELAY_API_URL`, Playwright's

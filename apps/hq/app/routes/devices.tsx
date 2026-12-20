@@ -21,7 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { Monitor, Plus, Server, Tablet, TriangleAlert } from 'lucide-react';
+import { Download, Monitor, Plus, Server, Tablet, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import {
@@ -278,6 +278,11 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
         description="Every tablet, kitchen screen and Relay across your locations."
         actions={
           <>
+            <Button variant="outline" asChild>
+              <Link to="/devices/updates">
+                <Download aria-hidden /> Relay updates
+              </Link>
+            </Button>
             <Button variant="outline" asChild>
               <Link to="/devices/relay">
                 <Server aria-hidden /> Pair a Relay

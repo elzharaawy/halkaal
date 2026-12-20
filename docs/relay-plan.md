@@ -318,7 +318,15 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   check (its own `/health` over the network, with SQLite) and write `state=ok` within 120 s; if it exits or stays
   silent the wrapper stops it, puts the backup back, marks the version failed (never taken again) and starts the
   previous one. Updates replace the Relay and its apps, not Node or the wrapper (those come with the setup, which
-  clears downloaded versions). Not yet: staged rollouts per location, and HQ showing each Relay's version.
+  clears downloaded versions).
+- ~~Rollout and HQ view~~ (done): every batch carries the Relay's `software` (version, updates on, staged, waiting
+  for drawer/outbox, last check, error, versions rolled back), kept on `relay_streams`. Per organisation
+  (`relay_rollouts`) a release goes to **pilot** locations (`locations.relay_pilot`) as soon as it is published and to
+  everyone else only once HQ releases it to everyone (`everyone_version`, the newest allowed); **paused** stops every
+  offer (a version already downloaded still waits). The cloud applies it in `GET /relay/update` (`rolloutOffer`,
+  `@tably/domain`). HQ **Devices > Relay updates** (`GET/PATCH /relay-rollout`, `PUT /locations/:id/relay-pilot`,
+  `devices:manage`; changing it needs org-wide access) lists each location's Relay, version and update state
+  (`relayUpdateState`).
 - ~~Printing~~ (done): kitchen tickets and receipts go from the Relay to network ESC/POS printers (raw TCP, port 9100) on the LAN, so they print without internet. Printers are set up on the Relay console only (Printing page:
   name, address, port, 80 / 58 mm paper, receipts, which kitchen stations; SQLite `printers`, nothing in the cloud).
   Sending to the kitchen queues one ticket per station and printer in SQLite `print_jobs` **in the same transaction
