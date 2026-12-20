@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
 import { spawn, execSync, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,6 +24,53 @@ const OWNER = {
 };
 const relayDir = path.resolve(import.meta.dirname, '../../relay');
 const terminalDir = path.resolve(import.meta.dirname, '../../terminal');
+
+/** Void what was sent, then cancel: the way to close an unpaid order a test made (needs `orders:void`). */
+async function clearOrder(
+  request: APIRequestContext,
+  base: string,
+  headers: Record<string, string>,
+  id: string,
+) {
+  try {
+    const order = await (await request.get(`${base}/orders/${id}`, { headers })).json();
+    let version = order.version as number;
+    for (const line of order.lines.filter((l: { status: string }) => l.status !== 'void')) {
+      const res = await request.delete(
+        `${base}/orders/${id}/lines/${line.id}?version=${version}&reason=e2e`,
+        { headers },
+      );
+      if (res.ok()) version = (await res.json()).version;
+    }
+    await request.post(`${base}/orders/${id}/cancel`, { headers, data: { version } });
+  } catch {
+    // Already closed, or gone: nothing to clean.
+  }
+}
+
+/** The open orders this spec makes: at its own table, and takeaways with nothing but E2E items on them. */
+async function sweep(
+  request: APIRequestContext,
+  base: string,
+  headers: Record<string, string>,
+  locationId: string,
+  tableId?: string,
+) {
+  try {
+    const floor = await (
+      await request.get(`${base}/locations/${locationId}/floor`, { headers })
+    ).json();
+    const mine = (o: { lines: { name: string }[] }) =>
+      o.lines.every((l) => l.name.startsWith('E2E '));
+    const ids = [
+      floor.tables.find((t: { id: string }) => t.id === tableId)?.order?.id,
+      ...floor.takeaways.filter(mine).map((o: { id: string }) => o.id),
+    ].filter(Boolean) as string[];
+    for (const id of ids) await clearOrder(request, base, headers, id);
+  } catch {
+    // The floor could not be read: leave it.
+  }
+}
 
 test('the Relay stops mid-order: the tablet keeps ordering, and everything arrives once', async ({
   page,
@@ -73,7 +120,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
 
   let relayDeviceId: string | null = null;
   let owner: Record<string, string> = {};
-  let locationId: string;
+  let locationId = '';
   const created: { tableId?: string } = {};
   const tablet = (staff?: string) => ({
     'x-device-token': TERMINAL_TOKEN,
@@ -278,10 +325,26 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     for (const id of [seated.id, takeaways[0].id])
       await expect.poll(async () => (await inCloud(id))?.status, { timeout: 60_000 }).toBe('void');
   } finally {
+    // Clean up whatever the test got to, even when it failed half-way: the orders it opened (on the Relay, once
+    // its queue has arrived, and then in the cloud), the Relay's claim on the location, and the table.
+    if (relayDeviceId) {
+      try {
+        if (!relay) await startRelay();
+        const queued = async () =>
+          (await (await fetch(`${RELAY}/relay/status`)).json()).sync?.pending ?? 1;
+        await expect.poll(queued, { timeout: 60_000 }).toBe(0);
+        const ana = await signInOnRelay('Ana Costa', '4321');
+        await sweep(request, `${RELAY}/api/v1`, tablet(ana), locationId, created.tableId);
+        await expect.poll(queued, { timeout: 60_000 }).toBe(0);
+      } catch {
+        // Best effort: the cloud sweep below still runs.
+      }
+    }
     await stopRelay();
-    // The location is the cloud's again, and the e2e table is out of the way.
     if (relayDeviceId)
       await request.delete(`${API}/devices/${relayDeviceId}`, { headers: owner }).catch(() => null);
+    // The location is the cloud's again: anything of ours still open there (or left by an earlier failed run).
+    if (locationId) await sweep(request, API, owner, locationId, created.tableId);
     if (created.tableId)
       await request
         .patch(`${API}/tables/${created.tableId}`, { headers: owner, data: { isActive: false } })
