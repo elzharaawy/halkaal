@@ -5,3 +5,4 @@ export * from './payments';
 export * from './drawer';
 export * from './rules';
 export * from './events';
+export * from './sales';

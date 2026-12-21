@@ -168,9 +168,33 @@ Navigation: **Reports** (hub at `/reports`, the inventory reports from phase 4 m
 
 0. **Designs and decisions** (done): this document approved with the answers in §12; missing boards in
    `docs/design/05 finance/`, recorded in `docs/design-map.md`.
-1. **Sales summary and the reports hub**: `/reports` (hub, favourites), `/reports/sales` (design `Reports – Sales
+1. **Sales summary and the reports hub** (built): `/reports` (hub, favourites), `/reports/sales` (design `Reports – Sales
 summary`: net, tax, tips, refunds, by hour, by category, by payment type), `salesSummary` in pos-core shared with
    the Z report, invariant 2 as a test and as a check in the reconciliation job. Computed on demand.
+   As built:
+   - **A sale's day is its sale entry's date** (`journal_entries` source `order`), a refund's the date of its reversing
+     entry (source `refund`): the cloud dates a sale with the order's trading day, a Relay sale with the trading day it
+     was paid. So the report and the books agree by construction, and a late Relay sale shows on the day it was booked.
+   - pos-core `salesTotals` (the old body of `shiftReport`, which now spreads it) and `salesSummary` (`sales.ts`):
+     totals as the Z report counts them, then net, tax and tips **after refunds** (these are what invariant 2 compares),
+     average order (before tax and refunds), every day of the range (net after refunds, refunds on their own day), by
+     hour paid (location time, before refunds) and by menu category (after refunds; lines without a menu item are
+     "Other").
+   - `GET /businesses/:id/sales-summary?from&to&locationId&compare=previous|none` (`apps/api/src/routes/reports.ts`,
+     `reports/sales.ts`): `reports:read`; without `locationId` every location the member may see; at most
+     `MAX_REPORT_DAYS` (366); answers the previous period of the same length, the ledger's figures (`ledgerSales`:
+     revenue accounts, 2100 and 2200 of sale and refund entries) and `matchesLedger`.
+   - The hourly reconciliation job also runs `reconcileSales` (each location's last 7 trading days; problem
+     `sales_vs_ledger`), so the HQ notice now reads "Stock and sales match the books". It runs for the businesses the
+     stock job already visits (those with stock); the rest get it when the reconciliation targets widen (slice 4).
+   - `report_favourites` (migrations 0053 / 0054; SELECT, INSERT, DELETE for `tably_app`): `GET /me/report-favourites`,
+     `PUT` / `DELETE /me/report-favourites/:key`; keys are `REPORTS` in `@tably/domain` (`report-schemas.ts`), which
+     also drives the hub (unbuilt reports shown muted, "later").
+   - HQ: Reports in the sidebar opens `/reports` (with `reports:read`; inventory-only roles still land on
+     `/reports/inventory`); `/reports/sales` (range chips from the location's trading day, custom dates, location
+     select limited to the member's scope, compare on/off, CSV at `/reports/sales/export`; charts are plain SVG in token
+     colours). The By item and By staff tabs show as coming (slice 2). The hub's Scheduled panel is an empty state until
+     slice 8.
 2. **Rollups and item / staff reports**: `daily_sales_rollups` built by a BullMQ job per location and day (on payment,
    on a Relay batch touching the day, nightly for safety), sales by item (units, revenue, mix), by staff, menu
    engineering (margin from recipe cost, phase 4). Invariant 3.
@@ -207,12 +231,13 @@ Slices 1 to 3 are useful to an owner on their own; 4 to 8 are the bookkeeper's. 
 5. **Manual entries cannot touch system accounts** (inventory 1200-1220, tips 2200, card clearing 1010, cash in
    transit 1020): their balances belong to the flows that feed them, so reconciliation stays meaningful.
 6. **Rollups are a cache**, like `stock_levels`: always rebuildable from the source tables, never the source of truth.
-7. **Permissions** (answer 9): `reports:view` (sales and operations reports) follows the membership's scope: a
+7. **Permissions** (answer 9): `reports:read` (sales and operations reports; the existing permission, which managers
+   and owners already have, rather than a new `reports:view`) follows the membership's scope: a
    location manager sees only their own locations, and a business-wide one sees each location and the whole business.
    `finance:view` (statements, journal, ledger), `finance:manage` (accounts, manual entries, bank, tax, tips),
    `finance:approve` (the second approval of manual entries over $500) and `finance:close` (lock and unlock) need
    **business-wide** scope, like `menu:manage`: only finance roles see the whole business's books. Owners have all;
-   managers get `reports:view`; a new system role **Bookkeeper** gets the four finance permissions and `reports:view`.
+   managers keep `reports:read`; a new system role **Bookkeeper** gets the four finance permissions and `reports:read`.
 8. **Scheduled reports go to members only** (no free-form addresses), so a schedule cannot send a business's figures
    outside the organisation. Each recipient gets only what their own permissions allow.
 9. **Tips are a liability until paid** (answer 7): 2200 Tips payable holds them; they leave through a drawer paid-out or,

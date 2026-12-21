@@ -1,10 +1,47 @@
 import { schema } from '@tably/db/pg';
-import { type StockReconciliation } from '@tably/domain';
+import { addDays, formatMinor, tradingDay, type StockReconciliation } from '@tably/domain';
 import { desc, eq, sql } from 'drizzle-orm';
 import { withTenant, type Db, type Tx } from '../db';
-import { reconcileStock } from './levels';
+import { ledgerSales, loadSalesSummary } from '../reports/sales';
+import { reconcileStock, type StockDiscrepancy } from './levels';
 
-const { stockReconciliations } = schema;
+const { locations, stockReconciliations } = schema;
+
+/** Days of sales the hourly check compares with the books (invariant 2 of docs/phase-5-plan.md). */
+export const SALES_CHECK_DAYS = 7;
+
+/**
+ * The sales summary of each location's last `SALES_CHECK_DAYS` trading days against its sale and refund entries:
+ * net, sales tax and tips must be equal to the cent.
+ */
+export async function reconcileSales(tx: Tx, businessId: string, now = new Date()) {
+  const problems: StockDiscrepancy[] = [];
+  const locs = await tx.select().from(locations).where(eq(locations.businessId, businessId));
+  for (const loc of locs) {
+    const to = tradingDay(now, loc.timezone, loc.dayRolloverHour);
+    const scope = { businessId, locations: [loc], from: addDays(to, 1 - SALES_CHECK_DAYS), to };
+    const report = await loadSalesSummary(tx, scope);
+    const books = await ledgerSales(tx, scope);
+    const parts = (
+      [
+        ['net sales', report.netMinor, books.netMinor],
+        ['sales tax', report.taxMinor, books.taxMinor],
+        ['tips', report.tipsMinor, books.tipsMinor],
+      ] as const
+    ).filter(([, a, b]) => a !== b);
+    if (parts.length)
+      problems.push({
+        what: 'sales_vs_ledger',
+        detail: `${loc.name}, ${scope.from} to ${to}: ${parts
+          .map(
+            ([n, a, b]) =>
+              `${n} ${formatMinor(a)} in the sales report, ${formatMinor(b)} in the books`,
+          )
+          .join('; ')}`,
+      });
+  }
+  return problems;
+}
 
 type Row = typeof stockReconciliations.$inferSelect;
 
@@ -17,14 +54,20 @@ export const toReconciliation = (r: Row): StockReconciliation => ({
   checkedAt: r.checkedAt.toISOString(),
 });
 
-/** Check one business now (levels = movements, inventory accounts = stock value) and keep the result. */
+/**
+ * Check one business now (levels = movements, inventory accounts = stock value, sales report = sale and refund
+ * entries) and keep the result.
+ */
 export async function recordReconciliation(
   tx: Tx,
   orgId: string,
   businessId: string,
   byName: string | null,
 ): Promise<StockReconciliation> {
-  const problems = await reconcileStock(tx, businessId);
+  const problems = [
+    ...(await reconcileStock(tx, businessId)),
+    ...(await reconcileSales(tx, businessId)),
+  ];
   const [row] = await tx
     .insert(stockReconciliations)
     .values({ orgId, businessId, ok: problems.length === 0, problems, byName })

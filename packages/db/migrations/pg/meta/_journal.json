@@ -372,6 +372,20 @@
       "when": 1797851938562,
       "tag": "0052_stock_reconciliations_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797856045885,
+      "tag": "0053_report_favourites",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797856055012,
+      "tag": "0054_report_favourites_rls",
+      "breakpoints": true
     }
   ]
 }

@@ -13,9 +13,16 @@ const ago = (iso: string) => {
   return `${Math.round(hours / 24)} days ago`;
 };
 
+const headline = (problems: StockReconciliation['problems']) => {
+  const sales = problems.some((p) => p.what === 'sales_vs_ledger');
+  const stock = problems.some((p) => p.what !== 'sales_vs_ledger');
+  if (sales && stock) return 'Stock, sales and the books disagree';
+  return sales ? 'Sales and the books disagree' : 'Stock and the books disagree';
+};
+
 /**
  * The stock reconciliation behind the HQ notice (slice 8): a warning when stock levels, movements and the books
- * disagree, otherwise (with `quiet` off) one line saying when they last matched. Posts `intent=reconcile` to the
+ * disagree (and, phase 5, when the sales report and the books do), otherwise (with `quiet` off) one line saying when they last matched. Posts `intent=reconcile` to the
  * page's own action.
  */
 export function StockNotice({
@@ -49,7 +56,7 @@ export function StockNotice({
         <div className="flex gap-1.5">
           <AlertTriangle className="mt-0.5 size-2.5 shrink-0 text-danger" aria-hidden />
           <div className="grid gap-0.5">
-            <strong className="text-body-lg">Stock and the books disagree</strong>
+            <strong className="text-body-lg">{headline(reconciliation.problems)}</strong>
             <p className="text-body text-muted-foreground">
               Found {ago(reconciliation.checkedAt)}
               {reconciliation.byName ? ` by ${reconciliation.byName}` : ' by the hourly check'}.
@@ -71,7 +78,7 @@ export function StockNotice({
       {reconciliation ? (
         <>
           <Check className="size-2 text-success" aria-hidden />
-          <span>Stock matches the books · checked {ago(reconciliation.checkedAt)}</span>
+          <span>Stock and sales match the books · checked {ago(reconciliation.checkedAt)}</span>
         </>
       ) : (
         <span>Stock has not been checked against the books yet.</span>

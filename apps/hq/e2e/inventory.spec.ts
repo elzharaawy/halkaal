@@ -231,7 +231,8 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(after).toContainText('$22.08');
 
     // reports: nothing sold, so the theoretical cost is zero and the $9.20 waste plus the $1.84 count loss are actual
-    await page.getByRole('link', { name: 'Reports' }).click();
+    await page.getByRole('link', { name: 'Reports' }).click(); // the reports hub (phase 5)
+    await page.getByRole('link', { name: /^Theoretical vs actual/ }).click();
     await expect(page.getByRole('link', { name: 'Theoretical vs actual' })).toHaveAttribute(
       'aria-current',
       'page',
@@ -249,7 +250,9 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     expect(csv.headers()['content-type']).toContain('text/csv');
     expect(await csv.text()).toContain(`${firstLabel},`);
     // the reconciliation line (Check now writes a business-wide record, so the test leaves it alone)
-    await expect(page.getByText(/Stock (matches the books|has not been checked)/)).toBeVisible();
+    await expect(
+      page.getByText(/Stock (and sales match the books|has not been checked)/),
+    ).toBeVisible();
   } finally {
     await purgeLocations([locationId]);
     await purgeCatalogue({ items: [shelfItem] });

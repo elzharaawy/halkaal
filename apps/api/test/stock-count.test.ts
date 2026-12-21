@@ -390,7 +390,7 @@ describe('invariants', () => {
           expect(await reconcile()).toEqual([]);
           const b = await balances();
           const total = items.filter((i) => i.qty > 0).reduce((s, i) => s + i.value, 0);
-          expect(-(b['3000'] ?? 0)).toBe(total);
+          expect(0 - (b['3000'] ?? 0)).toBe(total); // 0 - x, not -x: no -0 when nothing was counted
           expect((b['1200'] ?? 0) + (b['1210'] ?? 0) + (b['1220'] ?? 0)).toBe(total);
         },
       ),

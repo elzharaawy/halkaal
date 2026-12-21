@@ -127,18 +127,14 @@ export function countResult(shift: Shift): CountResult | null {
   };
 }
 
-/** X report (shift still open) or Z report (closed): what happened during the shift. */
-export const shiftReportSchema = z.object({
-  kind: z.enum(['X', 'Z']),
-  businessName: z.string(),
-  locationName: z.string(),
-  timezone: z.string(),
-  from: z.string(),
-  to: z.string(),
-  shift: shiftSchema,
+/**
+ * Sales added up: bills paid (net, tax per rate, gross), tips, payments and refunds by method. The X / Z report
+ * and the sales report (phase 5) both use it, through pos-core `salesTotals`.
+ */
+export const salesTotalsSchema = z.object({
   orders: z.number().int(),
   covers: z.number().int(),
-  /** Bills paid during the shift: before tax, tax (per rate), and with tax. */
+  /** Bills paid: before tax, tax (per rate), and with tax. */
   netSalesMinor: z.number().int(),
   taxMinor: z.number().int(),
   taxes: z.array(z.object({ ratePpm: z.number().int(), taxMinor: z.number().int() })),
@@ -167,6 +163,19 @@ export const shiftReportSchema = z.object({
       }),
     ),
   }),
+});
+export type SalesTotals = z.infer<typeof salesTotalsSchema>;
+
+/** X report (shift still open) or Z report (closed): what happened during the shift. */
+export const shiftReportSchema = z.object({
+  kind: z.enum(['X', 'Z']),
+  businessName: z.string(),
+  locationName: z.string(),
+  timezone: z.string(),
+  from: z.string(),
+  to: z.string(),
+  shift: shiftSchema,
+  ...salesTotalsSchema.shape,
   voids: z.object({
     count: z.number().int(),
     amountMinor: z.number().int(),

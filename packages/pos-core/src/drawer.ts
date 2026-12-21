@@ -2,15 +2,14 @@ import {
   CASH_TOLERANCE_MINOR,
   computeTax,
   countTotal,
-  PAYMENT_METHODS,
   type CashMovement,
   type DrawerCount,
   type Order,
-  type PaymentMethod,
   type Shift,
   type ShiftReport,
 } from '@tably/domain';
 import type { ShiftState } from './events';
+import { salesTotals, type ReportMoney } from './sales';
 
 export interface DrawerTotals {
   readonly cashSalesMinor: number;
@@ -110,14 +109,6 @@ export function shiftView(
   };
 }
 
-/** A payment or refund as the report counts it. */
-export interface ReportMoney {
-  readonly kind: 'payment' | 'refund';
-  readonly method: PaymentMethod;
-  readonly amountMinor: number;
-  readonly tipMinor: number;
-}
-
 /** A line voided during the shift. */
 export interface ReportVoid {
   readonly name: string;
@@ -146,15 +137,6 @@ export function shiftReport(input: {
   refundParts: readonly { netMinor: number; taxMinor: number }[];
   voids: readonly ReportVoid[];
 }): ShiftReport {
-  const { paid, money } = input;
-  const taxes = new Map<number, number>();
-  for (const o of paid)
-    for (const l of o.lines)
-      if (l.status !== 'void') taxes.set(l.taxRatePpm, (taxes.get(l.taxRatePpm) ?? 0) + l.taxMinor);
-  const netSalesMinor = paid.reduce((s, o) => s + o.subtotalMinor, 0);
-  const taxMinor = paid.reduce((s, o) => s + o.taxMinor, 0);
-  const taken = money.filter((p) => p.kind === 'payment');
-  const given = money.filter((p) => p.kind === 'refund');
   const voids = input.voids.map((l) => ({
     name: l.name,
     quantity: l.quantity,
@@ -170,40 +152,7 @@ export function shiftReport(input: {
     from: input.from,
     to: input.to,
     shift: input.shift,
-    orders: paid.length,
-    covers: paid.reduce((s, o) => s + o.covers, 0),
-    netSalesMinor,
-    taxMinor,
-    taxes: [...taxes]
-      .filter(([, t]) => t > 0)
-      .sort(([a], [b]) => b - a)
-      .map(([ratePpm, t]) => ({ ratePpm, taxMinor: t })),
-    grossSalesMinor: netSalesMinor + taxMinor,
-    tipsMinor: taken.reduce((s, p) => s + p.tipMinor, 0),
-    payments: PAYMENT_METHODS.map((method) => {
-      const of = taken.filter((p) => p.method === method);
-      return {
-        method,
-        count: of.length,
-        amountMinor: of.reduce((s, p) => s + p.amountMinor, 0),
-        tipMinor: of.reduce((s, p) => s + p.tipMinor, 0),
-      };
-    }),
-    refunds: {
-      count: given.length,
-      netMinor: input.refundParts.reduce((s, r) => s + r.netMinor, 0),
-      taxMinor: input.refundParts.reduce((s, r) => s + r.taxMinor, 0),
-      tipMinor: given.reduce((s, p) => s + p.tipMinor, 0),
-      amountMinor: given.reduce((s, p) => s + p.amountMinor + p.tipMinor, 0),
-      byMethod: PAYMENT_METHODS.map((method) => {
-        const of = given.filter((p) => p.method === method);
-        return {
-          method,
-          count: of.length,
-          amountMinor: of.reduce((s, p) => s + p.amountMinor + p.tipMinor, 0),
-        };
-      }),
-    },
+    ...salesTotals(input),
     voids: {
       count: voids.length,
       amountMinor: voids.reduce((s, v) => s + v.amountMinor, 0),

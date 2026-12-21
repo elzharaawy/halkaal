@@ -2040,6 +2040,26 @@ export const stockReconciliations = pgTable(
   ],
 );
 
+/** A report someone starred on the reports hub (phase 5 slice 1). Per membership; starring again is a no-op. */
+export const reportFavourites = pgTable(
+  'report_favourites',
+  {
+    id: id(),
+    orgId: orgId(),
+    membershipId: uuid('membership_id').notNull(),
+    reportKey: text('report_key').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'report_favourites_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('report_favourites_unique').on(t.membershipId, t.reportKey),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2094,4 +2114,5 @@ export const TENANT_TABLES = [
   'supplier_credits',
   'stock_deduction_runs',
   'stock_reconciliations',
+  'report_favourites',
 ] as const;
