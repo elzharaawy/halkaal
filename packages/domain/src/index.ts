@@ -21,3 +21,4 @@ export * from './operations-reports';
 export * from './finance';
 export * from './manual-entries';
 export * from './statements';
+export * from './bank';

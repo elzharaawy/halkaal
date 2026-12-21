@@ -47,13 +47,11 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertLocationAccess, conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import { payFromDrawer } from '../drawer';
 import { assertVenue } from '../head-office';
 import { AppError, forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
-import { assertNotRelayOwned } from '../relay/owned';
 import { lockLevel, recordStep } from '../stock/levels';
-import { drawerCash } from './shifts';
-import { drawerCounted } from './orders';
 
 const {
   businesses,
@@ -72,8 +70,6 @@ const {
   supplierBills,
   supplierPayments,
   supplierCredits,
-  shifts,
-  cashMovements,
   journalEntries,
   journalLines,
 } = schema;
@@ -1118,29 +1114,13 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
 
         let cashMovementId: string | null = null;
         if (req.body.method === 'cash') {
-          await assertNotRelayOwned(tx, bill.locationId);
-          const [shift] = await tx
-            .select()
-            .from(shifts)
-            .where(and(eq(shifts.locationId, bill.locationId), eq(shifts.status, 'open')))
-            .for('update');
-          if (!shift) throw conflict('Open the cash drawer first to pay from it', 'NO_OPEN_SHIFT');
-          if (shift.countedAt) throw drawerCounted();
-          const now = await drawerCash(tx, shift);
-          if (req.body.amountMinor > now.expectedMinor)
-            throw conflict('There is not that much cash in the drawer', 'NOT_ENOUGH_CASH');
-          const [move] = await tx
-            .insert(cashMovements)
-            .values({
-              orgId: bill.orgId,
-              shiftId: shift.id,
-              kind: 'out',
-              amountMinor: req.body.amountMinor,
-              reason: `Supplier payment: ${supplier?.name ?? ''}`,
-              createdByName: who,
-            })
-            .returning({ id: cashMovements.id });
-          cashMovementId = move!.id;
+          cashMovementId = await payFromDrawer(tx, {
+            orgId: bill.orgId,
+            locationId: bill.locationId,
+            amountMinor: req.body.amountMinor,
+            reason: `Supplier payment: ${supplier?.name ?? ''}`,
+            byName: who,
+          });
         }
 
         const [payment] = await tx

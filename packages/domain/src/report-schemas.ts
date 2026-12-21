@@ -103,7 +103,7 @@ export const REPORTS = [
     name: 'Sales tax report',
     sub: 'Per rate, per period',
     path: '/finance/sales-tax',
-    built: false,
+    built: true,
   },
 ] as const;
 export type ReportKey = (typeof REPORTS)[number]['key'];

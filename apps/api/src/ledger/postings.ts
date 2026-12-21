@@ -1,6 +1,12 @@
 import { schema } from '@tably/db/pg';
 import { type CurrencyCode, type Order } from '@tably/domain';
-import { cashMovementEntry, cashOverShortEntry, refundEntry, saleEntry } from '@tably/ledger';
+import {
+  cashMovementEntry,
+  cashOverShortEntry,
+  refundEntry,
+  saleEntry,
+  shiftTakingsEntry,
+} from '@tably/ledger';
 import { eq } from 'drizzle-orm';
 import type { Tx } from '../db';
 import type { LedgerService } from './ledger-service';
@@ -171,15 +177,24 @@ export async function postCashMovement(
   );
 }
 
-/** At close: an over or short goes to cash over/short; a drawer that balances posts nothing. */
-export async function postOverShort(
+/**
+ * At close: an over or short goes to cash over/short (a drawer that balances posts nothing), and what the drawer took
+ * (count less float) moves to cash in transit, where a bank deposit takes it from.
+ */
+export async function postDrawerClose(
   tx: Tx,
   ledger: LedgerService,
-  input: { shift: DrawerRef; currency: string; differenceMinor: number; entryDate: string },
+  input: {
+    shift: DrawerRef & { openingFloatMinor: number };
+    currency: string;
+    countedMinor: number;
+    differenceMinor: number;
+    entryDate: string;
+  },
 ) {
   const { shift } = input;
   const account = await ledger.accountsByCode(tx, shift.businessId);
-  const entry = cashOverShortEntry({
+  const base = {
     orgId: shift.orgId,
     businessId: shift.businessId,
     locationId: shift.locationId,
@@ -188,8 +203,17 @@ export async function postOverShort(
     cashAccountId: account('1000'),
     shiftId: shift.id,
     drawerName: shift.drawerName,
+  };
+  const overShort = cashOverShortEntry({
+    ...base,
     differenceMinor: input.differenceMinor,
     overShortAccountId: account('6100'),
   });
-  if (entry) await ledger.postInTx(tx, entry);
+  const takings = shiftTakingsEntry({
+    ...base,
+    countedMinor: input.countedMinor,
+    floatMinor: shift.openingFloatMinor,
+    transitAccountId: account('1020'),
+  });
+  for (const entry of [overShort, takings]) if (entry) await ledger.postInTx(tx, entry);
 }

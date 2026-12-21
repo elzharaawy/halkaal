@@ -1,4 +1,6 @@
 import {
+  formatRate,
+  type SalesTaxReport,
   ACCOUNT_TYPE_LABEL,
   journalSourceLabel,
   type GeneralLedger,
@@ -92,6 +94,14 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
       return '/inventory/attention';
     case 'manual':
       return source.refId ? `/finance/manual/${source.refId}` : null;
+    case 'shift_takings':
+    case 'bank_deposit':
+    case 'card_settlement':
+      return '/finance/bank';
+    case 'tax_payment':
+      return '/finance/sales-tax';
+    case 'tip_payout':
+      return `/finance/tips${entry.locationId ? `?location=${entry.locationId}` : ''}`;
     default:
       return null;
   }
@@ -153,5 +163,26 @@ export function journalRows(j: JournalList): string[][] {
       e.locationName ?? '',
       plain(e.totalMinor),
     ]),
+  ];
+}
+
+export function salesTaxRows(r: SalesTaxReport): string[][] {
+  const row = (x: {
+    taxableMinor: number;
+    collectedMinor: number;
+    refundedMinor: number;
+    netTaxMinor: number;
+  }) => [
+    plain(x.taxableMinor),
+    plain(x.collectedMinor),
+    plain(-x.refundedMinor || 0),
+    plain(x.netTaxMinor),
+  ];
+  return [
+    ['Rate', 'Location', 'Taxable sales', 'Tax collected', 'Refunded', 'Net tax'],
+    ...r.rows.map((x) => [`${x.name} ${formatRate(x.ratePpm)}`, x.locationName, ...row(x)]),
+    ['Total', '', ...row(r)],
+    ['Paid', '', '', '', '', plain(r.paidMinor)],
+    ['Due', '', '', '', '', plain(r.dueMinor)],
   ];
 }

@@ -9,7 +9,7 @@ import {
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
-import { postCashMovement, postOverShort, postRefund, postSale } from '../ledger/postings';
+import { postCashMovement, postDrawerClose, postRefund, postSale } from '../ledger/postings';
 import { deductForSale } from '../stock/deduct';
 import { loadOrders } from '../routes/orders';
 import {
@@ -422,9 +422,10 @@ async function applyDrawer(
       entryDate: day,
     });
   } else if (e.type === 'shift.closed') {
-    await postOverShort(tx, ctx.ledger, {
+    await postDrawerClose(tx, ctx.ledger, {
       shift,
       currency: ctx.currency,
+      countedMinor: e.shift.countedMinor ?? 0,
       differenceMinor: e.shift.differenceMinor ?? 0,
       entryDate: day,
     });

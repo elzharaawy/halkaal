@@ -1,9 +1,15 @@
 import { schema } from '@tably/db/pg';
-import { post, type Account, type JournalEntryDraft, type PostedJournalEntry } from '@tably/ledger';
-import { eq, sql } from 'drizzle-orm';
+import {
+  post,
+  reversalOf,
+  type Account,
+  type JournalEntryDraft,
+  type PostedJournalEntry,
+} from '@tably/ledger';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
-import { forbidden } from '../errors';
+import { forbidden, notFound } from '../errors';
 
 const { accounts, journalEntries, journalLines } = schema;
 
@@ -76,6 +82,62 @@ export class LedgerService {
       })),
     );
     return entry;
+  }
+
+  /** A posted entry with its lines, as the ledger package reads it. */
+  async loadEntry(tx: Tx, id: string): Promise<PostedJournalEntry> {
+    const [e] = await tx.select().from(journalEntries).where(eq(journalEntries.id, id));
+    if (!e) throw notFound('Journal entry not found');
+    const lines = await tx
+      .select()
+      .from(journalLines)
+      .where(eq(journalLines.entryId, id))
+      .orderBy(asc(journalLines.lineNo));
+    return {
+      id: e.id,
+      orgId: e.orgId,
+      businessId: e.businessId,
+      locationId: e.locationId,
+      entryDate: e.entryDate,
+      description: e.description,
+      currency: e.currency as PostedJournalEntry['currency'],
+      sourceType: e.sourceType,
+      sourceId: e.sourceId,
+      reversesEntryId: e.reversesEntryId,
+      postedAt: e.postedAt.toISOString(),
+      totalMinor: lines.reduce((s, l) => s + l.debitMinor, 0),
+      lines: lines.map((l) => ({
+        id: l.id,
+        lineNo: l.lineNo,
+        accountId: l.accountId,
+        debitMinor: l.debitMinor,
+        creditMinor: l.creditMinor,
+        memo: l.memo,
+      })),
+    };
+  }
+
+  /** Posts the opposite of the entry a record posted, so undoing the record takes it out of the books. */
+  async reverseSource(
+    tx: Tx,
+    businessId: string,
+    source: { type: string; id: string },
+    entryDate: string,
+    description: string,
+  ): Promise<PostedJournalEntry> {
+    const [row] = await tx
+      .select({ id: journalEntries.id })
+      .from(journalEntries)
+      .where(
+        and(
+          eq(journalEntries.businessId, businessId),
+          eq(journalEntries.sourceType, source.type),
+          eq(journalEntries.sourceId, source.id),
+          isNull(journalEntries.reversesEntryId),
+        ),
+      );
+    if (!row) throw notFound('Journal entry not found');
+    return this.postInTx(tx, reversalOf(await this.loadEntry(tx, row.id), entryDate, description));
   }
 }
 

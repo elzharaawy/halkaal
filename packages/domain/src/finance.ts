@@ -76,6 +76,11 @@ export const JOURNAL_SOURCE_LABEL: Record<string, string> = {
   stock_return: 'Stock return',
   stock_rerun: 'Deduction re-run',
   manual: 'Manual entry',
+  shift_takings: 'Drawer takings',
+  bank_deposit: 'Cash deposit',
+  card_settlement: 'Card payout',
+  tax_payment: 'Sales tax payment',
+  tip_payout: 'Tips paid out',
 };
 
 export const journalSourceLabel = (type: string | null): string =>

@@ -1,4 +1,5 @@
 import {
+  addMonths,
   tradingDay,
   type ChartOfAccounts,
   type GeneralLedger,
@@ -7,6 +8,7 @@ import {
   type TrialBalanceReport,
   type BalanceSheetReport,
   type ProfitLoss,
+  type SalesTaxReport,
 } from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
 import { financeDays, financeRangeOf } from './finance';
@@ -37,6 +39,9 @@ export async function financeQuery(request: Request, context: Ctx) {
     to,
     locationId: location?.id ?? 'all',
     choices: choices.map((l) => ({ id: l.id, name: l.name })),
+    /** The business's locations that sell (no head office), and the one HQ is on. */
+    venues: choices.filter((l) => l.kind === 'venue').map((l) => ({ id: l.id, name: l.name })),
+    anchorId: anchor.id,
   };
 }
 
@@ -128,4 +133,17 @@ export async function loadBalanceSheet(request: Request, context: Ctx) {
     `/businesses/${f.businessId}/balance-sheet?${api.toString()}`,
   );
   return { ...f, report, asOf, compareTo };
+}
+
+/** Sales tax of a month (`/finance/sales-tax?month=2026-11`), by default the month before this one: the one due. */
+export async function loadSalesTax(request: Request, context: Ctx) {
+  const f = await financeQuery(request, context);
+  const raw = f.query.get('month');
+  const month =
+    raw && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw) ? raw : addMonths(f.today.slice(0, 7), -1);
+  const report = await apiOrThrow<SalesTaxReport>(
+    context,
+    `/businesses/${f.businessId}/sales-tax?month=${month}`,
+  );
+  return { report };
 }

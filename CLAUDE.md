@@ -222,7 +222,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - Terminal: Cash drawer (floor) > open with a float, cash in / out, X report, Close shift (design terminal-08: blind count
   by `DENOMINATIONS`, then expected vs counted and over/short; Recount asks a manager), Z report (print).
 - Ledger (`cashMovementEntry` / `cashOverShortEntry` in `@tably/ledger`, posted in the same transaction): cash in debits
-  1000 and credits **1020 Cash in transit** (from the safe or bank; the bookkeeper clears it), a paid out debits
+  1000 and credits **1020 Cash in transit** (from the safe or bank), a paid out debits
   **6200 Paid outs** and credits 1000 (source `cash_movement`); at close an over debits 1000 / credits **6100 Cash
   over/short**, a short the reverse (source `shift_close`, nothing when the drawer balances). Migration 0022 adds the
   three accounts to existing charts.
@@ -402,6 +402,13 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   account code (4 / 5 / 6-7 / 8-9), `report_group` merges accounts into one line. No year-end entry: earlier years'
   "Retained earnings" and "Current year result" are computed from `businesses.fiscal_year_start_month`. HQ
   `/finance/profit-loss|balance-sheet` (`StatementTable`, `lib/statements.ts`).
+- **Bank and clearing** (slice 7, `routes/bank.ts`, reads in `finance/bank.ts`, builders in `@tably/ledger` `bank.ts`): closing a
+  drawer moves its takings (count less float) 1000 → **1020 Cash in transit** (`postDrawerClose`, source `shift_takings`); a
+  deposit takes them 1020 → 1100, a card payout clears 1010 → 1100 + **6400** fees (per location). `bank_deposits`,
+  `card_settlements`, `tax_payments`, `tip_payouts` never change; a mistake is undone (`POST /<record>/:id/undo`, entry
+  reversed, `undone_*` set once). 409 `MORE_THAN_HELD`. Everything queues on `lockBank`. Tips are owed to who took the payment
+  (`earnedTips`), paid from the open drawer (`payFromDrawer`, `drawer.ts`) or the bank. Statements are matched by ticking lines
+  of 1100. HQ `/finance/bank`, `/bank/match`, `/sales-tax`, `/tips` (`components/money-bar.tsx`).
 - **Head office**: `locations.kind` `venue` / `head_office` (one per business, fixed once made) carries overheads only. A route
   that starts tables, orders, drawers, devices or stock at a location calls `assertVenue` (`head-office.ts`, 409
   `HEAD_OFFICE`).
@@ -576,5 +583,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Finance and reports beyond slice 6 of `docs/phase-5-plan.md`, storefront ordering.
+Finance and reports beyond slice 7 of `docs/phase-5-plan.md`, storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

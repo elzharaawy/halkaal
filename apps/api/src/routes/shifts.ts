@@ -28,7 +28,7 @@ import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
 import { forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
-import { postCashMovement, postOverShort } from '../ledger/postings';
+import { postCashMovement, postDrawerClose } from '../ledger/postings';
 import { assertNotRelayOwned } from '../relay/owned';
 import { drawerCounted, loadOrders } from './orders';
 
@@ -476,10 +476,10 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
           })
           .where(eq(shifts.id, row.id))
           .returning();
-        // Over or short goes to cash over/short; a drawer that balances posts nothing.
-        await postOverShort(tx, ledger, {
+        await postDrawerClose(tx, ledger, {
           shift: row,
           ...(await drawerDay(tx, row)),
+          countedMinor: row.countedMinor ?? 0,
           differenceMinor: row.differenceMinor ?? 0,
         });
         return { shift: await shiftDto(tx, closed!), report: await report(tx, closed!) };

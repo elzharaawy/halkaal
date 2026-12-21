@@ -28,6 +28,7 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '6100', name: 'Cash over/short', type: 'expense' },
   { code: '6200', name: 'Paid outs', type: 'expense' },
   { code: '6300', name: 'Cleaning and supplies', type: 'expense' },
+  { code: '6400', name: 'Card processing fees', type: 'expense' },
 ];
 
 /**

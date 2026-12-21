@@ -1,10 +1,11 @@
 import { csvOf } from '../lib/sales-report';
-import { journalRows, ledgerRows, trialBalanceRows } from '../lib/finance';
+import { journalRows, ledgerRows, salesTaxRows, trialBalanceRows } from '../lib/finance';
 import {
   loadBalanceSheet,
   loadJournal,
   loadLedger,
   loadProfitLoss,
+  loadSalesTax,
   loadTrialBalance,
 } from '../lib/finance.server';
 import {
@@ -25,7 +26,7 @@ const csv = (rows: string[][], name: string) =>
 
 /**
  * The finance pages as CSV, with the page's own query
- * (`/finance/export/journal|ledger|trial-balance|profit-loss|balance-sheet`).
+ * (`/finance/export/journal|ledger|trial-balance|profit-loss|balance-sheet|sales-tax`).
  */
 export async function loader({ request, params, context }: Route.LoaderArgs) {
   switch (params.report) {
@@ -74,6 +75,10 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
         ),
         `balance-sheet-${report.asOf}`,
       );
+    }
+    case 'sales-tax': {
+      const { report } = await loadSalesTax(request, context);
+      return csv(salesTaxRows(report), `sales-tax-${report.month}`);
     }
     default:
       throw new Response('Not found', { status: 404 });

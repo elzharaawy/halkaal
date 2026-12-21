@@ -320,11 +320,40 @@ compare=previous|year|none&by=period|location` and `GET /businesses/:id/balance-
      on the first are in both; other spans use the same number of days before.
    - HQ `/finance/profit-loss` and `/finance/balance-sheet` (tabs, CSV at `/finance/export/profit-loss|balance-sheet`; lines
      link to the general ledger), fiscal year in Settings, Kind when adding a location.
-7. **Bank and clearing**: cash deposits (from closed shifts' cash; 1020 to 1100), card payouts typed in by hand with
+7. **Bank and clearing** (built): cash deposits (from closed shifts' cash; 1020 to 1100), card payouts typed in by hand with
    their fees (1010 to 1100 + 6400, through `SettlementSource`), the open items on each clearing account, a simple bank match screen (mark entries as cleared against
    a statement balance; no feed). Sales tax report by rate and period plus "Record payment"; tips payout from the drawer
    (payroll later). The Head office location and `fiscal_year_start_month` come with this slice or slice 6, whichever
    is first.
+   As built:
+   - **Drawer takings.** The plan had deposits take cash from 1020, but nothing put a closed drawer's cash there: it stayed
+     in 1000 for good. Now closing a drawer (cloud or Relay) also posts `shiftTakingsEntry` (source `shift_takings`):
+     counted cash less the float, 1000 to 1020 (the other way when it ends below its float). So 1000 is the open drawers'
+     cash and a closed one leaves nothing there (property test), and 1020 is what waits for the bank. Migration 0065
+     posts it for drawers closed before. This is what makes invariant 7 hold.
+   - `@tably/ledger` `bank.ts`: `shiftTakingsEntry`, `depositEntry`, `cardSettlementEntry`, `salesTaxPaymentEntry`,
+     `tipPayoutEntry`, and `openDays` (which days card clearing still waits for, oldest paid first). `@tably/domain`
+     `bank.ts`: schemas, `earnedTips`, month and week helpers.
+   - Tables (migrations 0064 / 0065): `bank_deposits`, `card_settlements`, `tax_payments`, `tip_payouts`: a row never
+     changes and is never deleted; a mistake is **undone** once (`POST /<record>/:id/undo` with a reason: the entry is
+     reversed today, the row keeps who and why). `bank_statements` + `bank_statement_lines`. New account **6400 Card
+     processing fees**; **2400 Wages payable** waits for payroll.
+   - A card payout is recorded **per location** (the plan said per business), so every fee lands in a location's P&L; a
+     processor that pays several locations at once is typed as one payout each. Sales tax payments belong to no
+     location (one return covers all).
+   - API `routes/bank.ts` (`finance:view` / `finance:manage`, business-wide): `GET /businesses/:id/bank`, `POST
+/businesses/:id/card-settlements|bank-deposits|tax-payments|bank-statements`, `GET /businesses/:id/bank-match|
+sales-tax?month=`, `DELETE /bank-statements/:id` (the newest only), `GET /locations/:id/tips`, `POST
+/locations/:id/tip-payouts`. Nothing takes more than the books hold (409 `MORE_THAN_HELD`), a drawer is deposited
+     once, dates are never in the future; everything queues on one advisory lock per business.
+   - Matching: the last matched balance plus the lines of 1100 ticked must equal the statement's closing balance.
+   - Sales tax: per rate and location from the bills and refunds of the month, compared with what they posted to 2100.
+   - Tips are owed to who took the payment; a refunded tip comes off them, not off who gave the refund. People's
+     balances add up to 2200 at the location. Paid from the open drawer (a paid-out on its count, through
+     `payFromDrawer` in `drawer.ts`, shared with supplier payments) or, **added to the plan**, by bank transfer: a drawer
+     on a Relay cannot pay from HQ.
+   - HQ `/finance/bank`, `/finance/bank/match`, `/finance/sales-tax` (CSV), `/finance/tips` (`MoneyTabs`), reached from the
+     "Bank, tax & tips" tab. e2e `bank.spec.ts` trades at a location of its own and removes it.
 8. **Period close and exports**: `accounting_periods`, lock trigger (invariant 6), the late-event rule of §8,
    "Posted after close" on the month-end report, accountant export (**QuickBooks Online** journal import file first, plus
    a plain journal CSV for any other software; Xero later), scheduled e-mails of any report (`report_schedules`, a

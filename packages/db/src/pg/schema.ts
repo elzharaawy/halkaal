@@ -437,6 +437,7 @@ export const journalLines = pgTable(
   },
   (t) => [
     unique('journal_lines_entry_line_unique').on(t.entryId, t.lineNo),
+    unique('journal_lines_id_org_unique').on(t.id, t.orgId),
     foreignKey({
       name: 'journal_lines_entry_fk',
       columns: [t.entryId, t.orgId],
@@ -2200,6 +2201,163 @@ export const manualEntryRequests = pgTable(
   ],
 );
 
+// ─── Bank and clearing (phase 5 slice 7) ────────────────────────────────────
+
+/**
+ * Columns every bank record shares. What was recorded never changes; a mistake is undone once (its entry is reversed
+ * and the undone_* columns say who and why), and rows are never deleted (trigger).
+ */
+const bankRecord = () => ({
+  id: id(),
+  orgId: orgId(),
+  businessId: uuid('business_id').notNull(),
+  entryDate: date('entry_date', { mode: 'string' }).notNull(),
+  reference: text('reference'),
+  byName: text('by_name').notNull(),
+  createdAt: createdAt(),
+  undoneAt: timestamp('undone_at', { withTimezone: true }),
+  undoneByName: text('undone_by_name'),
+  undoneReason: text('undone_reason'),
+});
+
+/** Cash taken to the bank (Dr 1100, Cr 1020), and the closed drawers it came from. */
+export const bankDeposits = pgTable(
+  'bank_deposits',
+  {
+    ...bankRecord(),
+    locationId: uuid('location_id').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    shiftIds: uuid('shift_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+  },
+  (t) => [
+    businessFk('bank_deposits_business_fk', t),
+    locationFk('bank_deposits_location_fk', t),
+    check('bank_deposits_amount_check', sql`${t.amountMinor} > 0`),
+    index('bank_deposits_business_idx').on(t.businessId, t.entryDate),
+  ],
+);
+
+/** A processor's payout of card sales (Dr 1100 and 6400, Cr 1010). `source`: typed by hand for now. */
+export const cardSettlements = pgTable(
+  'card_settlements',
+  {
+    ...bankRecord(),
+    locationId: uuid('location_id').notNull(),
+    source: text('source').notNull().default('manual'),
+    coversFrom: date('covers_from', { mode: 'string' }).notNull(),
+    coversTo: date('covers_to', { mode: 'string' }).notNull(),
+    grossMinor: minor('gross_minor').notNull(),
+    feesMinor: minor('fees_minor').notNull(),
+  },
+  (t) => [
+    businessFk('card_settlements_business_fk', t),
+    locationFk('card_settlements_location_fk', t),
+    check(
+      'card_settlements_amounts_check',
+      sql`${t.grossMinor} > 0 AND ${t.feesMinor} >= 0 AND ${t.feesMinor} <= ${t.grossMinor}`,
+    ),
+    check('card_settlements_span_check', sql`${t.coversFrom} <= ${t.coversTo}`),
+    index('card_settlements_business_idx').on(t.businessId, t.entryDate),
+  ],
+);
+
+/** Sales tax paid for a month (Dr 2100, Cr 1100). */
+export const taxPayments = pgTable(
+  'tax_payments',
+  {
+    ...bankRecord(),
+    /** "2026-11" */
+    month: text('month').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+  },
+  (t) => [
+    businessFk('tax_payments_business_fk', t),
+    check('tax_payments_amount_check', sql`${t.amountMinor} > 0`),
+    check('tax_payments_month_check', sql`${t.month} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+    index('tax_payments_business_idx').on(t.businessId, t.month),
+  ],
+);
+
+/** Tips handed to the person who earned them (Dr 2200, Cr 1000 from the drawer or 1100). */
+export const tipPayouts = pgTable(
+  'tip_payouts',
+  {
+    ...bankRecord(),
+    locationId: uuid('location_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    staffName: text('staff_name').notNull(),
+    method: text('method').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    /** From the drawer: the paid-out its cash count sees. */
+    cashMovementId: uuid('cash_movement_id'),
+  },
+  (t) => [
+    businessFk('tip_payouts_business_fk', t),
+    locationFk('tip_payouts_location_fk', t),
+    foreignKey({
+      name: 'tip_payouts_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'tip_payouts_cash_movement_fk',
+      columns: [t.cashMovementId, t.orgId],
+      foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    check('tip_payouts_amount_check', sql`${t.amountMinor} > 0`),
+    check(
+      'tip_payouts_method_check',
+      sql`(${t.method} = 'cash' AND ${t.cashMovementId} IS NOT NULL) OR (${t.method} = 'bank' AND ${t.cashMovementId} IS NULL)`,
+    ),
+    index('tip_payouts_location_idx').on(t.locationId, t.entryDate),
+  ],
+);
+
+/** A bank statement whose lines were ticked off against 1100 until they added up to its closing balance. */
+export const bankStatements = pgTable(
+  'bank_statements',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    statementDate: date('statement_date', { mode: 'string' }).notNull(),
+    balanceMinor: minor('balance_minor').notNull(),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('bank_statements_id_org_unique').on(t.id, t.orgId),
+    businessFk('bank_statements_business_fk', t),
+    uniqueIndex('bank_statements_day_unique').on(t.businessId, t.statementDate),
+  ],
+);
+
+/** The journal lines on a matched statement; each line is on one statement at most. */
+export const bankStatementLines = pgTable(
+  'bank_statement_lines',
+  {
+    lineId: uuid('line_id').primaryKey(),
+    orgId: orgId(),
+    statementId: uuid('statement_id').notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'bank_statement_lines_line_fk',
+      columns: [t.lineId, t.orgId],
+      foreignColumns: [journalLines.id, journalLines.orgId],
+    }),
+    foreignKey({
+      name: 'bank_statement_lines_statement_fk',
+      columns: [t.statementId, t.orgId],
+      foreignColumns: [bankStatements.id, bankStatements.orgId],
+    }).onDelete('cascade'),
+    index('bank_statement_lines_statement_idx').on(t.statementId),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2258,4 +2416,10 @@ export const TENANT_TABLES = [
   'report_favourites',
   'daily_sales_rollups',
   'manual_entry_requests',
+  'bank_deposits',
+  'card_settlements',
+  'tax_payments',
+  'tip_payouts',
+  'bank_statements',
+  'bank_statement_lines',
 ] as const;

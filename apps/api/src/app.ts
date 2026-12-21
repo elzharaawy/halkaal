@@ -26,6 +26,7 @@ import { operationsReportRoutes } from './routes/operations-reports';
 import { financeRoutes } from './routes/finance';
 import { manualEntryRoutes } from './routes/manual-entries';
 import { statementRoutes } from './routes/statements';
+import { bankRoutes } from './routes/bank';
 import { authRoutes } from './routes/auth';
 import { deviceRoutes } from './routes/devices';
 import { locationRoutes } from './routes/locations';
@@ -153,6 +154,7 @@ export async function buildApp(config: Config) {
       await api.register(financeRoutes, { db });
       await api.register(manualEntryRoutes, { db, ledger });
       await api.register(statementRoutes, { db });
+      await api.register(bankRoutes, { db, ledger });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });

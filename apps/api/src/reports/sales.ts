@@ -73,7 +73,10 @@ async function entriesOf(tx: Tx, scope: SalesScope, sourceType: 'order' | 'refun
 }
 
 type Sale = ReportSale & { locationId: string };
-type Refund = ReportRefund & { locationId: string };
+type Refund = ReportRefund & {
+  locationId: string;
+  parts: readonly { taxRatePpm: number; netMinor: number; taxMinor: number }[];
+};
 
 /** The scope's sales and refunds, each with its day (its entry's date) and location. */
 async function loadSalesData(tx: Tx, scope: SalesScope) {
@@ -109,6 +112,7 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
           menuItemId: orderLines.menuItemId,
           name: orderLines.name,
           quantity: refundLines.quantity,
+          taxRatePpm: orderLines.taxRatePpm,
           netMinor: refundLines.netMinor,
           taxMinor: refundLines.taxMinor,
         })
@@ -140,6 +144,47 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
   const categoryOf = (id: string | null): ReportCategory =>
     (id ? byItem.get(id) : undefined) ?? { id: null, name: 'Other' };
   return { sales, refunds, categoryOf };
+}
+
+export interface TaxLine {
+  locationId: string;
+  ratePpm: number;
+  /** Sales before tax, less refunds. */
+  taxableMinor: number;
+  collectedMinor: number;
+  refundedMinor: number;
+}
+
+/** Sales tax per location and rate from the bills and refunds of the scope's days, and how many refunds. */
+export async function salesTaxLines(tx: Tx, scope: SalesScope) {
+  const { sales, refunds } = await loadSalesData(tx, scope);
+  const rows = new Map<string, TaxLine>();
+  const at = (locationId: string, ratePpm: number) => {
+    const key = `${locationId}|${ratePpm}`;
+    const row = rows.get(key) ?? {
+      locationId,
+      ratePpm,
+      taxableMinor: 0,
+      collectedMinor: 0,
+      refundedMinor: 0,
+    };
+    rows.set(key, row);
+    return row;
+  };
+  for (const s of sales)
+    for (const l of s.order.lines) {
+      if (l.status === 'void') continue;
+      const row = at(s.locationId, l.taxRatePpm);
+      row.taxableMinor += l.netMinor;
+      row.collectedMinor += l.taxMinor;
+    }
+  for (const r of refunds)
+    for (const p of r.parts) {
+      const row = at(r.locationId, p.taxRatePpm);
+      row.taxableMinor -= p.netMinor;
+      row.refundedMinor += p.taxMinor;
+    }
+  return { rows: [...rows.values()], refunds: refunds.length };
 }
 
 /** The sales summary of the scope's days, straight from orders and refunds (no rollups). */

@@ -123,7 +123,7 @@ async function journal(sourceId: string) {
         .innerJoin(schema.journalEntries, eq(schema.journalEntries.id, schema.journalLines.entryId))
         .innerJoin(schema.accounts, eq(schema.accounts.id, schema.journalLines.accountId))
         .where(eq(schema.journalEntries.sourceId, sourceId))
-        .orderBy(schema.journalLines.lineNo),
+        .orderBy(schema.journalEntries.sourceType, schema.journalLines.lineNo),
     );
   } finally {
     await pool.end();
@@ -293,10 +293,13 @@ describe('shifts and cash-up', () => {
       differenceMinor: -100,
       closedByName: ORG_A.staffName,
     });
-    // $1 short: debit cash over/short, credit cash on hand.
+    // $1 short: debit cash over/short, credit cash on hand. What was counted above the $150 float leaves the drawer.
+    const takings = expected - 100 - shift.openingFloatMinor;
     expect(await journal(shift.id)).toEqual([
       { code: '6100', debit: 100, credit: 0, sourceType: 'shift_close' },
       { code: '1000', debit: 0, credit: 100, sourceType: 'shift_close' },
+      { code: '1020', debit: takings, credit: 0, sourceType: 'shift_takings' },
+      { code: '1000', debit: 0, credit: takings, sourceType: 'shift_takings' },
     ]);
     const z = closed.report;
     expect(z.kind).toBe('Z');
@@ -353,6 +356,8 @@ describe('shifts and cash-up', () => {
     expect(await journal(over.id)).toEqual([
       { code: '1000', debit: 250, credit: 0, sourceType: 'shift_close' },
       { code: '6100', debit: 0, credit: 250, sourceType: 'shift_close' },
+      { code: '1020', debit: 250, credit: 0, sourceType: 'shift_takings' },
+      { code: '1000', debit: 0, credit: 250, sourceType: 'shift_takings' },
     ]);
     const even = await openDrawer(10_000);
     await ok(api('POST', `/shifts/${even.id}/count`, staff, { count: { '100': 100 } }));

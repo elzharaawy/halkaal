@@ -699,6 +699,8 @@ describe('relay up-sync', () => {
       ['cash_movement', '2026-12-12', 2_000],
       ['refund', '2026-12-14', given],
       ['shift_close', '2026-12-14', 100],
+      // The drawer ends below its $100 float (the paid out and the refund), so cash comes back from transit.
+      ['shift_takings', '2026-12-14', 10_000 - (expected - 100)],
     ]);
     expect(books.debits).toBe(books.credits);
     expect(books.entries.every((e) => e.locationId === loc)).toBe(true);
@@ -1094,6 +1096,8 @@ describe('relay up-sync', () => {
       ['cash_movement', 1_000],
       ['cash_movement', 500],
       ['shift_close', 200],
+      // $203.00 counted less the $200.00 float.
+      ['shift_takings', 300],
     ]);
     expect(debits).toBe(credits);
   });
@@ -1197,11 +1201,12 @@ describe('relay up-sync', () => {
         ['cash', shift.id],
       ]),
     );
-    // One sale entry: the tenders with their tips, against sales, tax and tips payable. A drawer that
-    // balances posts nothing.
+    // One sale entry: the tenders with their tips, against sales, tax and tips payable. The drawer
+    // balances, so only its takings (the cash and its tip) move to cash in transit.
     const { entries, debits, credits, debitOf } = await journal();
     expect(entries.map((e) => [e.sourceType, e.sourceId, debitOf(e.id)])).toEqual([
       ['order', orderId, total + 300],
+      ['shift_takings', shift.id, rest + 100],
     ]);
     expect(debits).toBe(credits);
   });
@@ -1293,6 +1298,7 @@ describe('relay up-sync', () => {
       ['order', total + 200],
       ['refund', burger],
       ['refund', total - burger + 200],
+      ['shift_takings', expected - 10_000],
     ]);
     expect(debits).toBe(credits);
   });
@@ -1395,7 +1401,7 @@ describe('relay up-sync', () => {
     expect(await ok(cloud('GET', `/shifts/${shift.id}/report`))).toEqual(relayZ);
     expect(relayZ).toMatchObject({ kind: 'Z', orders: 2, shift: { differenceMinor: -300 } });
 
-    // Books: the two sales, the refund, the paid out and the short, balanced.
+    // Books: the two sales, the refund, the paid out, the short and the drawer's takings, balanced.
     const { entries, debits, credits } = await journal();
     expect(entries.map((e) => e.sourceType).sort()).toEqual([
       'cash_movement',
@@ -1403,6 +1409,7 @@ describe('relay up-sync', () => {
       'order',
       'refund',
       'shift_close',
+      'shift_takings',
     ]);
     expect(debits).toBe(credits);
   });
@@ -1779,7 +1786,12 @@ describe('failure drills (slice 7)', () => {
     expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
     expect(await ok(cloud('GET', `/shifts/${shift.id}/report`))).toEqual(relayZ);
     const { entries, debits, credits } = await journal();
-    expect(entries.map((e) => e.sourceType).sort()).toEqual(['cash_movement', 'order', 'order']);
+    expect(entries.map((e) => e.sourceType).sort()).toEqual([
+      'cash_movement',
+      'order',
+      'order',
+      'shift_takings',
+    ]);
     expect(debits).toBe(credits);
   });
 
