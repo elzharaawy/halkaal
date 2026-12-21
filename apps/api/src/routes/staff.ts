@@ -122,6 +122,8 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       const body = req.body;
       if (body.roleKey === 'owner' && !c.perms.includes('org:manage'))
         throw forbidden('Only owners can create owners');
+      if (body.roleKey === 'bookkeeper' && !c.perms.includes('finance:manage'))
+        throw forbidden('Only finance managers can add bookkeepers');
       if (!body.locationId && !isOrgWide(c))
         throw forbidden('You can only add staff to a location', 'OUT_OF_SCOPE');
 
@@ -217,6 +219,12 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           !c.perms.includes('org:manage')
         ) {
           throw forbidden('Only owners can change owners');
+        }
+        if (
+          (patch.roleKey === 'bookkeeper' || target.roleKey === 'bookkeeper') &&
+          !c.perms.includes('finance:manage')
+        ) {
+          throw forbidden('Only finance managers can change bookkeepers');
         }
         if (patch.roleKey) {
           const [role] = await tx.select().from(roles).where(eq(roles.key, patch.roleKey));

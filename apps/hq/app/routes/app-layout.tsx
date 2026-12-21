@@ -16,6 +16,7 @@ import {
 } from '@tably/ui';
 import {
   ChartColumn,
+  Landmark,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -31,7 +32,7 @@ import { useState } from 'react';
 import {
   Form,
   isRouteErrorResponse,
-  NavLink,
+  Link,
   Outlet,
   useFetcher,
   useLocation,
@@ -88,6 +89,7 @@ const NAV = [
   { to: '/purchasing', label: 'Purchasing', icon: Truck, permission: 'inventory:view' },
   { to: '/reports', label: 'Reports', icon: ChartColumn, permission: 'reports:read' },
   { to: '/reports/inventory', label: 'Reports', icon: ChartColumn, permission: 'inventory:view' },
+  { to: '/finance/accounts', label: 'Finance', icon: Landmark, permission: 'finance:view' },
   { to: '/staff', label: 'Staff', icon: Users, permission: 'staff:manage' },
   { to: '/devices', label: 'Devices', icon: Tablet, permission: 'devices:manage' },
   // Locations is a Settings tab in the design; either permission opens the Settings section.
@@ -232,7 +234,9 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
       ? pathname === '/'
       : SETTINGS_PATHS.includes(to)
         ? SETTINGS_PATHS.some((p) => pathname.startsWith(p))
-        : pathname.startsWith(to);
+        : to.startsWith('/finance/')
+          ? pathname.startsWith('/finance')
+          : pathname.startsWith(to);
   return (
     <div className="flex h-dvh bg-background">
       <Sidebar>
@@ -252,10 +256,10 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
         <SidebarNav>
           {allowed.map((n) => (
             <SidebarItem key={n.to} asChild active={isActive(n.to)}>
-              <NavLink to={n.to}>
+              <Link to={n.to}>
                 <n.icon aria-hidden />
                 <span className="truncate">{n.label}</span>
-              </NavLink>
+              </Link>
             </SidebarItem>
           ))}
         </SidebarNav>

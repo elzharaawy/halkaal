@@ -1,0 +1,154 @@
+import {
+  ACCOUNT_TYPE_LABEL,
+  journalSourceLabel,
+  type GeneralLedger,
+  type JournalEntryDetail,
+  type JournalList,
+  type TrialBalanceReport,
+} from '@tably/domain';
+import { formatMoney } from './money';
+import { rangeDays } from './sales-report';
+
+/** Range chips of the finance pages (design `05 finance/general-ledger`). */
+export const FINANCE_RANGES = [
+  { key: 'month', label: 'This month' },
+  { key: 'last-month', label: 'Last month' },
+  { key: 'year', label: 'This year' },
+  { key: 'custom', label: 'Custom…' },
+] as const;
+export type FinanceRange = (typeof FINANCE_RANGES)[number]['key'];
+
+export const financeRangeOf = (v: string | null): FinanceRange =>
+  FINANCE_RANGES.some((r) => r.key === v) ? (v as FinanceRange) : 'month';
+
+/** The days of a range chip, `today` being the location's trading day now. "This year" is the calendar year. */
+export function financeDays(
+  range: FinanceRange,
+  today: string,
+  custom: { from: string | null; to: string | null },
+): { from: string; to: string } {
+  if (range === 'year') return { from: `${today.slice(0, 4)}-01-01`, to: today };
+  return rangeDays(range, today, custom);
+}
+
+/** Debit / credit cells: blank for zero. */
+export const side = (v: number) => (v === 0 ? '' : formatMoney(v));
+
+/** A balance on the account's normal side; a balance on the other side in parentheses. */
+export const balance = (v: number) => (v < 0 ? `(${formatMoney(-v)})` : formatMoney(v));
+
+/** Tone of a journal source pill (design: sale grey, refund red, payouts blue). */
+export function sourceTone(
+  type: string | null,
+): 'neutral' | 'danger' | 'info' | 'warning' | 'success' {
+  switch (type) {
+    case 'refund':
+    case 'stock_waste':
+    case 'stock_shortfall':
+      return 'danger';
+    case null:
+      return 'warning';
+    case 'goods_receipt':
+    case 'supplier_bill':
+    case 'supplier_payment':
+    case 'supplier_credit':
+      return 'info';
+    case 'stock_opening':
+    case 'stock_count':
+      return 'success';
+    default:
+      return 'neutral';
+  }
+}
+
+/** Where HQ shows the record behind an entry, or null when HQ has no page for it. */
+export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): string | null {
+  const { entry, source } = d;
+  if (!source) return null;
+  const day = new URLSearchParams({ range: 'custom', from: entry.entryDate, to: entry.entryDate });
+  if (entry.locationId) day.set('location', entry.locationId);
+  switch (entry.sourceType) {
+    case 'order':
+      return `/reports/sales?${day.toString()}`;
+    case 'refund':
+      day.set('kind', 'refund');
+      return `/reports/operations/voids?${day.toString()}`;
+    case 'goods_receipt':
+      return source.refId ? `/purchasing/${source.refId}` : '/purchasing';
+    case 'supplier_bill':
+    case 'supplier_payment':
+    case 'supplier_credit':
+      return '/purchasing/bills';
+    case 'stock_opening':
+    case 'stock_count':
+      return source.refId ? `/inventory/counts/${source.refId}` : '/inventory/counts';
+    case 'stock_waste':
+      return '/inventory/waste';
+    case 'stock_sale':
+    case 'stock_shortfall':
+    case 'stock_return':
+    case 'stock_rerun':
+      return '/inventory/attention';
+    default:
+      return null;
+  }
+}
+
+const plain = (v: number) => (v / 100).toFixed(2);
+
+export function ledgerRows(gl: GeneralLedger): string[][] {
+  return [
+    ['Date', 'Entry', 'Source', 'Description', 'Location', 'Debit', 'Credit', 'Balance'],
+    ['', '', '', 'Opening balance', '', '', '', plain(gl.openingMinor)],
+    ...[...gl.rows]
+      .reverse()
+      .map((r) => [
+        r.entryDate,
+        r.ref,
+        journalSourceLabel(r.sourceType),
+        r.memo ? `${r.description} · ${r.memo}` : r.description,
+        r.locationName ?? '',
+        r.debitMinor ? plain(r.debitMinor) : '',
+        r.creditMinor ? plain(r.creditMinor) : '',
+        plain(r.balanceMinor),
+      ]),
+    [
+      '',
+      '',
+      '',
+      'Closing balance',
+      '',
+      plain(gl.debitMinor),
+      plain(gl.creditMinor),
+      plain(gl.closingMinor),
+    ],
+  ];
+}
+
+export function trialBalanceRows(tb: TrialBalanceReport): string[][] {
+  return [
+    ['Code', 'Account', 'Type', 'Debit', 'Credit'],
+    ...tb.rows.map((r) => [
+      r.code,
+      r.name,
+      ACCOUNT_TYPE_LABEL[r.type],
+      r.debitMinor ? plain(r.debitMinor) : '',
+      r.creditMinor ? plain(r.creditMinor) : '',
+    ]),
+    ['', 'Total', '', plain(tb.totalDebitMinor), plain(tb.totalCreditMinor)],
+  ];
+}
+
+export function journalRows(j: JournalList): string[][] {
+  return [
+    ['Date', 'Entry', 'Source', 'Description', 'Location', 'Amount'],
+    ...j.entries.map((e) => [
+      e.entryDate,
+      e.ref,
+      journalSourceLabel(e.sourceType),
+      e.description,
+      e.locationName ?? '',
+      plain(e.totalMinor),
+    ]),
+  ];
+}

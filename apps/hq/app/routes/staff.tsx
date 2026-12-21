@@ -46,6 +46,7 @@ export const handle: PageHandle = { section: 'Staff', title: 'Staff' };
 const ROLES = [
   { key: 'staff', label: 'Staff' },
   { key: 'manager', label: 'Manager' },
+  { key: 'bookkeeper', label: 'Bookkeeper' },
   { key: 'owner', label: 'Owner' },
 ] as const;
 

@@ -323,6 +323,10 @@ export const accounts = pgTable(
     name: text('name').notNull(),
     type: accountType('type').notNull(),
     currency: text('currency').notNull().default('USD'),
+    /** A heading for the statements ("Occupancy"); null = the type's default layout. */
+    reportGroup: text('report_group'),
+    /** Fed only by Tably's own flows (phase 5 decision 5): no manual lines, no rename or archive. */
+    isSystem: boolean('is_system').notNull().default(false),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

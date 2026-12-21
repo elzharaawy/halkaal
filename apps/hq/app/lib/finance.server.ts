@@ -1,0 +1,95 @@
+import {
+  tradingDay,
+  type ChartOfAccounts,
+  type GeneralLedger,
+  type JournalList,
+  type Location,
+  type TrialBalanceReport,
+} from '@tably/domain';
+import { apiOrThrow, type Ctx } from './api.server';
+import { financeDays, financeRangeOf } from './finance';
+import { readLocationId } from './session.server';
+
+/**
+ * What a finance page asks for. The business is the selected location's; the books are the whole business's unless
+ * `location` names one of its locations (`all` by default: finance is consolidated). The days are the selected
+ * location's trading days.
+ */
+export async function financeQuery(request: Request, context: Ctx) {
+  const q = new URL(request.url).searchParams;
+  const { locations } = await apiOrThrow<{ locations: Location[] }>(context, '/locations');
+  const saved = await readLocationId(request);
+  const anchor = locations.find((l) => l.id === saved) ?? locations[0];
+  if (!anchor) throw new Response('Add a location first', { status: 404 });
+  const choices = locations.filter((l) => l.businessId === anchor.businessId);
+  const location = choices.find((l) => l.id === q.get('location')) ?? null;
+  const range = financeRangeOf(q.get('range'));
+  const today = tradingDay(new Date(), anchor.timezone, anchor.dayRolloverHour);
+  const { from, to } = financeDays(range, today, { from: q.get('from'), to: q.get('to') });
+  return {
+    businessId: anchor.businessId,
+    query: q,
+    today,
+    range,
+    from,
+    to,
+    locationId: location?.id ?? 'all',
+    choices: choices.map((l) => ({ id: l.id, name: l.name })),
+  };
+}
+
+export function loadChart(context: Ctx, businessId: string) {
+  return apiOrThrow<ChartOfAccounts>(context, `/businesses/${businessId}/accounts`);
+}
+
+/** The journal page (`/finance/journal`): search, range, location, account, page. */
+export async function loadJournal(request: Request, context: Ctx, limit?: number) {
+  const f = await financeQuery(request, context);
+  const api = new URLSearchParams({ from: f.from, to: f.to });
+  if (f.locationId !== 'all') api.set('locationId', f.locationId);
+  const search = f.query.get('q')?.trim();
+  if (search) api.set('q', search);
+  const account = f.query.get('account');
+  if (account) api.set('accountId', account);
+  const offset = Math.max(0, Number(f.query.get('offset')) || 0);
+  api.set('offset', String(offset));
+  if (limit) api.set('limit', String(limit));
+  const journal = await apiOrThrow<JournalList>(
+    context,
+    `/businesses/${f.businessId}/journal?${api.toString()}`,
+  );
+  return { ...f, journal, search: search ?? '', account };
+}
+
+/** The general ledger of the chosen account (`account`, default the first with lines). */
+export async function loadLedger(request: Request, context: Ctx) {
+  const f = await financeQuery(request, context);
+  const chart = await loadChart(context, f.businessId);
+  const wanted = f.query.get('account');
+  const account =
+    chart.accounts.find((a) => a.id === wanted) ??
+    chart.accounts.find((a) => a.lines > 0) ??
+    chart.accounts[0];
+  if (!account) throw new Response('This business has no chart of accounts', { status: 404 });
+  const api = new URLSearchParams({ accountId: account.id, from: f.from, to: f.to });
+  if (f.locationId !== 'all') api.set('locationId', f.locationId);
+  const ledger = await apiOrThrow<GeneralLedger>(
+    context,
+    `/businesses/${f.businessId}/general-ledger?${api.toString()}`,
+  );
+  return { ...f, chart: chart.accounts, ledger };
+}
+
+/** The trial balance as of `asOf` (default today). */
+export async function loadTrialBalance(request: Request, context: Ctx) {
+  const f = await financeQuery(request, context);
+  const raw = f.query.get('asOf');
+  const asOf = raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : f.today;
+  const api = new URLSearchParams({ asOf });
+  if (f.locationId !== 'all') api.set('locationId', f.locationId);
+  const report = await apiOrThrow<TrialBalanceReport>(
+    context,
+    `/businesses/${f.businessId}/trial-balance?${api.toString()}`,
+  );
+  return { ...f, report };
+}

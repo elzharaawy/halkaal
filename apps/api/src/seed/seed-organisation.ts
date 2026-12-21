@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/pg';
 import { PERMISSIONS, type Permission, type SystemRole } from '@tably/domain';
-import { US_HOSPITALITY_CHART } from '@tably/ledger';
+import { SYSTEM_ACCOUNT_CODES, US_HOSPITALITY_CHART } from '@tably/ledger';
 import { hashSecret, sha256 } from '../auth/crypto';
 import type { Db } from '../db';
 
@@ -25,6 +25,8 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'inventory:count',
   ],
   staff: ['pos:use', 'kds:use', 'payments:take'],
+  // Phase 5 decision 7: the books of the whole business, and the reports.
+  bookkeeper: ['finance:view', 'finance:manage', 'reports:read'],
 };
 
 export interface OrganisationSeed {
@@ -185,6 +187,7 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
           name: a.name,
           type: a.type,
           currency: 'USD',
+          isSystem: SYSTEM_ACCOUNT_CODES.includes(a.code),
         })),
       )
       .onConflictDoNothing();
@@ -200,6 +203,7 @@ export const DEMO_SEED_IDS: OrganisationSeed['ids'] = {
     owner: '019b2a00-0000-7000-8000-000000000011',
     manager: '019b2a00-0000-7000-8000-000000000012',
     staff: '019b2a00-0000-7000-8000-000000000013',
+    bookkeeper: '019b2a00-0000-7000-8000-000000000014',
   },
   ownerUser: '019b2a00-0000-7000-8000-000000000021',
   ownerMembership: '019b2a00-0000-7000-8000-000000000031',

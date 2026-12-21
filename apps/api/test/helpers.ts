@@ -15,7 +15,7 @@ function seedFor(n: 1 | 2): OrganisationSeed {
       org: id('01'),
       business: id('02'),
       location: id('03'),
-      roles: { owner: id('11'), manager: id('12'), staff: id('13') },
+      roles: { owner: id('11'), manager: id('12'), staff: id('13'), bookkeeper: id('14') },
       ownerUser: id('21'),
       ownerMembership: id('31'),
       staffUser: id('22'),

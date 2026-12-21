@@ -166,3 +166,28 @@ describe('database ledger guarantees', () => {
     );
   });
 });
+
+describe('account guards (phase 5 slice 4)', () => {
+  const update = (code: string, set: Partial<typeof schema.accounts.$inferInsert>) =>
+    withTenant(db, ORG_A.ids.org, (tx) =>
+      tx.update(schema.accounts).set(set).where(eq(schema.accounts.id, acct[code]!)),
+    );
+
+  it('keeps codes and types, and system accounts as they are', async () => {
+    await expectPgError(update('4000', { code: '4999' }), /cannot change its code/);
+    await expectPgError(update('6300', { type: 'asset' }), /cannot change its code/);
+    await expectPgError(update('2200', { name: 'Gratuities' }), /system account/);
+    await expectPgError(update('1200', { isActive: false }), /system account/);
+    await expectPgError(update('1010', { isSystem: false }), /system account/);
+    await update('4000', { name: 'Kitchen sales', reportGroup: 'Sales' });
+  });
+
+  it('never deletes an account', async () => {
+    await expectPgError(
+      withTenant(db, ORG_A.ids.org, (tx) =>
+        tx.delete(schema.accounts).where(eq(schema.accounts.id, acct['6300']!)),
+      ),
+      /permission denied/,
+    );
+  });
+});

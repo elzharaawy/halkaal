@@ -3,7 +3,7 @@
 export const ACCOUNT_TYPES = ['asset', 'liability', 'equity', 'revenue', 'expense'] as const;
 export type AccountType = (typeof ACCOUNT_TYPES)[number];
 
-export const SYSTEM_ROLES = ['owner', 'manager', 'staff'] as const;
+export const SYSTEM_ROLES = ['owner', 'manager', 'staff', 'bookkeeper'] as const;
 export type SystemRole = (typeof SYSTEM_ROLES)[number];
 
 export const PERMISSIONS = [
@@ -26,6 +26,8 @@ export const PERMISSIONS = [
   'inventory:manage',
   'inventory:receive',
   'inventory:count',
+  'finance:view',
+  'finance:manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 

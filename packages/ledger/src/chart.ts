@@ -29,3 +29,17 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '6200', name: 'Paid outs', type: 'expense' },
   { code: '6300', name: 'Cleaning and supplies', type: 'expense' },
 ];
+
+/**
+ * Accounts only Tably's own flows may post to (phase 5 decision 5): card clearing and cash in transit (cleared by
+ * settlements and deposits), inventory (stock movements) and tips payable (tip payouts). Manual entries cannot touch
+ * them, and HQ cannot rename or archive them, so their reconciliations stay meaningful.
+ */
+export const SYSTEM_ACCOUNT_CODES: readonly string[] = [
+  '1010',
+  '1020',
+  '1200',
+  '1210',
+  '1220',
+  '2200',
+];

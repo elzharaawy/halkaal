@@ -238,9 +238,32 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
    - HQ `/reports/operations` (covers), `/reports/operations/kitchen`, `/reports/operations/voids` (All / Voids /
      Refunds), CSV at `/reports/operations/export/:report`; the shared header and the `HourBars` chart serve the sales
      and operations pages alike.
-4. **Chart of accounts and the journal**: `/finance/accounts` (add, rename, archive; `report_group`; system accounts
+4. **Chart of accounts and the journal** (built): `/finance/accounts` (add, rename, archive; `report_group`; system accounts
    locked), `/finance/journal` (search entries, entry detail with its source link), general ledger per account with
    a running balance, trial balance.
+   As built:
+   - Permissions `finance:view` and `finance:manage` (the approve and close ones come with slices 5 and 8), both
+     business-wide (`assertBusinessWide`): a location-scoped member gets 403 `OUT_OF_SCOPE`. Owners have them; the new
+     system role **bookkeeper** has both plus `reports:read`; only someone with `finance:manage` may give or take the role.
+   - `accounts.report_group` (free text, a heading for the statements) and `accounts.is_system` (migrations 0057 / 0058):
+     1010, 1020, 1200-1220 and 2200 (`SYSTEM_ACCOUNT_CODES` in `@tably/ledger`) cannot be renamed or archived. The
+     starter chart's other accounts (`isBuiltIn`) can be renamed but not archived, because Tably posts to them by code.
+     An archive needs a zero balance (409 `ACCOUNT_HAS_BALANCE`) and no menu category or open order posting to it (409
+     `ACCOUNT_IN_USE`). The database backs this up: a trigger keeps every account's code, type and business and a system
+     account's name and status, and `tably_app` cannot delete accounts. A code fits its type (`codeFitsType`: 1 assets,
+     2 liabilities, 3 equity, 4 / 8 revenue, 5-7 / 9 expenses).
+   - API `routes/finance.ts`: `GET|POST /businesses/:id/accounts` (balances on the normal side), `PATCH /accounts/:id`,
+     `GET /businesses/:id/journal` (range, location, account, search by description or `JE-` reference, pages of 50),
+     `GET /journal-entries/:id` (lines, the source read from its record: "Order #431", "Delivery on PO-0012"; reverses and
+     reversed by), `GET /businesses/:id/general-ledger` (opening, debits, credits, closing; the newest 1 000 lines with the
+     balance after each, worked back from the closing balance by `balancesNewestFirst`) and
+     `GET /businesses/:id/trial-balance` (`netTrialBalance`: each balance in one column). A location filter keeps that
+     location's entries (each entry has one location, so the filtered books still balance).
+   - Entries have no number: HQ shows `JE-` + the last six characters of the id (`journalRef`; random in a UUIDv7).
+   - HQ `/finance` (opens the chart), `/finance/accounts`, `/finance/journal`, `/finance/journal/:id` (a read-only view in
+     the `Journal entry` design; the manual form is slice 5), `/finance/ledger`, `/finance/trial-balance`, CSV at
+     `/finance/export/journal|ledger|trial-balance`. Finance in the sidebar with `finance:view`. The books are the whole
+     business's by default (a location select narrows them); the days are the selected location's.
 5. **Manual entries and reversal**: `manualEntry` builder, a second approver over **$500** (`finance:approve`, not the
    person who typed it), reverse from
    the entry screen (`reverse()`), audit of who did what.
