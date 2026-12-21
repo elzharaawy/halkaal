@@ -70,3 +70,13 @@ export async function loadSalesStaff(request: Request, context: Ctx) {
   );
   return { report, ...rest };
 }
+
+/** An operations report (`covers`, `kitchen-times` or `voids-refunds`) for the page's range and location. */
+export async function loadOperations<T>(request: Request, context: Ctx, report: string) {
+  const { businessId, api, query, ...rest } = await salesQuery(request, context);
+  const data = await apiOrThrow<T>(
+    context,
+    `/businesses/${businessId}/${report}?${api.toString()}`,
+  );
+  return { report: data, kind: query.get('kind'), ...rest };
+}

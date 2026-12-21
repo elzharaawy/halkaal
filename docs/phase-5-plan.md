@@ -221,8 +221,23 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
      current ones. `GET /businesses/:id/sales-staff`. Both `reports:read` in the member's scope.
    - HQ `/reports/sales/items` (category select, tiles, table, menu engineering quadrants; "No recipe" links to the
      recipe) and `/reports/sales/staff`, each with CSV; the three sales pages share `SalesReportBar`.
-3. **Operations reports**: covers and table turns, kitchen times by station (from ticket bump times), voids and
+3. **Operations reports** (built): covers and table turns, kitchen times by station (from ticket bump times), voids and
    refunds with reasons and approvers.
+   As built:
+   - Computed on demand from the operational records (no rollups): a paid bill belongs to its order's trading day, a
+     ticket to the trading day it was sent, a void or refund to the trading day it happened (rows are read with a
+     two-day margin in UTC, then kept by `tradingDay()` of their own location).
+   - `@tably/domain` `operations-reports.ts`: schemas and the pure maths (`ticketStats`, nearest-rank `percentile`,
+     `kitchenSummary`: per station, late from `KITCHEN_LATE_MINUTES`, slowest weekday-hour with at least 3 tickets, the
+     late peak; `coversSummary`: covers per bill, time at the table = opened to paid, turns = bills with a table /
+     (active tables × days with sales)).
+   - API `routes/operations-reports.ts` (`reports:read`, the member's scope, `scopeOf` shared with the sales reports):
+     `GET /businesses/:id/kitchen-times` (bumped tickets only, with the previous period's average),
+     `/covers`, `/voids-refunds` (voided lines at their gross, refunds with tips; "Whole bill" when a refund gives
+     back every item; newest first; `approved` = rows with a manager's approval).
+   - HQ `/reports/operations` (covers), `/reports/operations/kitchen`, `/reports/operations/voids` (All / Voids /
+     Refunds), CSV at `/reports/operations/export/:report`; the shared header and the `HourBars` chart serve the sales
+     and operations pages alike.
 4. **Chart of accounts and the journal**: `/finance/accounts` (add, rename, archive; `report_group`; system accounts
    locked), `/finance/journal` (search entries, entry detail with its source link), general ledger per account with
    a running balance, trial balance.

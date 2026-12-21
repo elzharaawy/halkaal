@@ -44,7 +44,7 @@ const bearer = [{ bearerAuth: [] }];
  * scope: a location manager sees their own location, a business-wide member every location of the business.
  */
 /** Checks the range and the member's scope; returns the locations the report covers, by name. */
-async function scopeOf(
+export async function scopeOf(
   tx: Tx,
   c: AccessClaims,
   businessId: string,

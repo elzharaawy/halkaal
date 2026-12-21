@@ -17,3 +17,4 @@ export * from './purchasing';
 export * from './recipe-schemas';
 export * from './stock-reports';
 export * from './report-schemas';
+export * from './operations-reports';

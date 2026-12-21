@@ -4,7 +4,6 @@ import {
   type SalesItemsReport,
   type SalesReport,
   type SalesStaffReport,
-  type SalesSummary,
 } from '@tably/domain';
 import { formatMoney } from './money';
 import { day, money } from './reports';
@@ -66,17 +65,6 @@ export function change(now: number, before: number | undefined): number | null {
 export const changeLabel = (c: number) =>
   `${c > 0 ? '+' : c < 0 ? '−' : ''}${Math.abs(c).toFixed(1)}%`;
 
-/** The hours of the "By hour" chart: from the first to the last hour with sales (at least 11 am to 10 pm). */
-export function hourRange(s: SalesSummary): { hour: number; netMinor: number }[] {
-  const hours = s.byHour.map((h) => h.hour);
-  const lo = Math.min(11, ...hours);
-  const hi = Math.max(22, ...hours);
-  const of = new Map(s.byHour.map((h) => [h.hour, h.netMinor]));
-  return Array.from({ length: hi - lo + 1 }, (_, i) => ({
-    hour: lo + i,
-    netMinor: of.get(lo + i) ?? 0,
-  }));
-}
 export const hourLabel = (h: number) =>
   h === 0 ? '12a' : h < 12 ? `${h}a` : h === 12 ? '12p' : `${h - 12}p`;
 

@@ -22,6 +22,7 @@ import authPlugin from './plugins/auth';
 import { startQueues, type Queues } from './queues';
 import { stockReportRoutes } from './routes/stock-reports';
 import { reportRoutes } from './routes/reports';
+import { operationsReportRoutes } from './routes/operations-reports';
 import { authRoutes } from './routes/auth';
 import { deviceRoutes } from './routes/devices';
 import { locationRoutes } from './routes/locations';
@@ -145,6 +146,7 @@ export async function buildApp(config: Config) {
       await api.register(stockCorrectionRoutes, { db, ledger });
       await api.register(stockReportRoutes, { db });
       await api.register(reportRoutes, { db });
+      await api.register(operationsReportRoutes, { db });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });

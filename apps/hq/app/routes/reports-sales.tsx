@@ -16,18 +16,11 @@ import {
 } from '@tably/ui';
 import { AlertTriangle, Check } from 'lucide-react';
 import { Link } from 'react-router';
+import { HourBars } from '../components/hour-bars';
 import { SalesReportBar, useQueryLink } from '../components/sales-report-bar';
 import { formatMoney } from '../lib/money';
 import { day, pct } from '../lib/reports';
-import {
-  categoryRows,
-  change,
-  changeLabel,
-  daysLabel,
-  hourLabel,
-  hourRange,
-  salesMoney,
-} from '../lib/sales-report';
+import { categoryRows, change, changeLabel, daysLabel, salesMoney } from '../lib/sales-report';
 import { loadSalesReport } from '../lib/sales-report.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/reports-sales';
@@ -153,7 +146,11 @@ export default function SalesSummaryPage({ loaderData }: Route.ComponentProps) {
             <span className="text-body-sm text-muted-foreground">net, all days</span>
           </CardHeader>
           <CardContent>
-            <HourChart report={report} />
+            <HourBars
+              label="Net sales by hour"
+              values={report.current.byHour.map((h) => ({ hour: h.hour, value: h.netMinor }))}
+              format={formatMoney}
+            />
           </CardContent>
         </Card>
       </div>
@@ -370,50 +367,6 @@ function DayChart({ report }: { report: SalesReport }) {
           {day(days[i]!.day)}
         </text>
       ))}
-    </svg>
-  );
-}
-
-function HourChart({ report }: { report: SalesReport }) {
-  const hours = hourRange(report.current);
-  const max = Math.max(1, ...hours.map((h) => h.netMinor));
-  const w = 330;
-  const slot = w / hours.length;
-  const top = hours.reduce((t, h) => (h.netMinor > t.netMinor ? h : t), hours[0]!);
-  return (
-    <svg
-      viewBox={`0 0 ${w} ${H}`}
-      className="h-auto w-full"
-      role="img"
-      aria-label="Net sales by hour"
-    >
-      {hours.map((h, i) => {
-        const bh = Math.max(h.netMinor > 0 ? 2 : 0, ((H - 24) * Math.max(0, h.netMinor)) / max);
-        return (
-          <g key={h.hour}>
-            <rect
-              x={i * slot + 3}
-              y={H - 20 - bh}
-              width={slot - 6}
-              height={bh}
-              rx={3}
-              className={h === top && h.netMinor > 0 ? 'fill-primary' : 'fill-primary-soft'}
-            >
-              <title>{`${hourLabel(h.hour)}: ${formatMoney(h.netMinor)}`}</title>
-            </rect>
-            {i % 2 === 0 ? (
-              <text
-                x={i * slot + slot / 2}
-                y={H - 4}
-                textAnchor="middle"
-                className="fill-muted-foreground text-caption"
-              >
-                {hourLabel(h.hour)}
-              </text>
-            ) : null}
-          </g>
-        );
-      })}
     </svg>
   );
 }

@@ -7,10 +7,17 @@ import { PageHeader } from './bits';
 import { selectClass } from './po-form';
 
 /** The tabs of the sales reports (designs `sales-summary`, `sales-by-item`, `sales-by-staff`). */
-const SALES_TABS = [
+export const SALES_TABS = [
   { label: 'Summary', to: '/reports/sales' },
   { label: 'By item', to: '/reports/sales/items' },
   { label: 'By staff', to: '/reports/sales/staff' },
+] as const;
+
+/** The tabs of the operations reports (designs `kitchen-times`, `voids-refunds`). */
+export const OPS_TABS = [
+  { label: 'Covers & table turns', to: '/reports/operations' },
+  { label: 'Kitchen times', to: '/reports/operations/kitchen' },
+  { label: 'Voids & refunds', to: '/reports/operations/voids' },
 ] as const;
 
 /** `?…` with some search params changed (null removes one). */
@@ -66,6 +73,7 @@ export function QuerySelect({
  * Custom…) and a line saying which days and locations are shown.
  */
 export function SalesReportBar({
+  tabs = SALES_TABS,
   tab,
   range,
   from,
@@ -76,8 +84,10 @@ export function SalesReportBar({
   exportPath,
   actions,
   note = 'trading days',
+  aside,
 }: {
-  tab: (typeof SALES_TABS)[number]['label'];
+  tabs?: readonly { label: string; to: string }[];
+  tab: string;
   range: SalesRange;
   from: string;
   to: string;
@@ -88,6 +98,8 @@ export function SalesReportBar({
   exportPath: string;
   actions?: ReactNode;
   note?: string;
+  /** Shown at the end of the range row instead of the days line. */
+  aside?: ReactNode;
 }) {
   const [params] = useSearchParams();
   const link = useQueryLink();
@@ -123,11 +135,11 @@ export function SalesReportBar({
           </>
         }
       />
-      <TabNav label="Sales report">
-        {SALES_TABS.map((t) => (
+      <TabNav label="Report">
+        {tabs.map((t) => (
           <Link
             key={t.label}
-            to={t.to + link({ category: null })}
+            to={t.to + link({ category: null, kind: null })}
             aria-current={t.label === tab ? 'page' : undefined}
             className={cn(tabNavItemClass, t.label === tab && tabNavItemActiveClass)}
           >
@@ -184,9 +196,11 @@ export function SalesReportBar({
             </Form>
           ) : null}
         </div>
-        <p className="text-body text-muted-foreground">
-          {daysLabel(from, to)} · {note} · {where}
-        </p>
+        {aside ?? (
+          <p className="text-body text-muted-foreground">
+            {daysLabel(from, to)} · {note} · {where}
+          </p>
+        )}
       </div>
     </>
   );

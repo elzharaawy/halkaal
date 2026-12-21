@@ -59,6 +59,26 @@ test('reports: star the sales summary on the hub, open it, export it', async ({ 
     await page.getByRole('link', { name: 'Custom…' }).click();
     await expect(page.getByLabel('From')).toBeVisible();
 
+    // slice 3: the operations reports, from the hub
+    await page.goto('/reports');
+    await page.getByRole('link', { name: /^Kitchen times/ }).click();
+    await expect(page.getByRole('heading', { name: 'Kitchen times' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: '90th pct' })).toBeVisible();
+    await page.getByRole('link', { name: 'Voids & refunds' }).click();
+    await expect(page.getByRole('heading', { name: 'Voids & refunds' })).toBeVisible();
+    await page.getByRole('link', { name: 'Voids', exact: true }).click();
+    await expect(page).toHaveURL(/kind=void/);
+    await expect(page.getByText('Approved by a manager')).toBeVisible();
+    await page.getByRole('link', { name: 'Covers & table turns' }).click();
+    await expect(page.getByRole('heading', { name: 'Covers & table turns' })).toBeVisible();
+    await expect(page.getByText('Turns per table / day')).toBeVisible();
+    for (const r of ['covers', 'kitchen-times', 'voids-refunds']) {
+      const file = await page.request.get(`/reports/operations/export/${r}?range=7d`);
+      expect(file.headers()['content-type']).toContain('text/csv');
+    }
+    await page.goto('/reports/sales?range=custom');
+    await expect(page.getByLabel('From')).toBeVisible();
+
     const csv = await page.request.get('/reports/sales/export?range=7d');
     expect(csv.headers()['content-type']).toContain('text/csv');
     const text = await csv.text();

@@ -39,7 +39,7 @@ export const REPORTS = [
     name: 'Covers & table turns',
     sub: 'Seats used, time at the table',
     path: '/reports/operations',
-    built: false,
+    built: true,
   },
   {
     key: 'kitchen-times',
@@ -47,7 +47,7 @@ export const REPORTS = [
     name: 'Kitchen times',
     sub: 'Ticket to bump, by station',
     path: '/reports/operations/kitchen',
-    built: false,
+    built: true,
   },
   {
     key: 'voids-refunds',
@@ -55,7 +55,7 @@ export const REPORTS = [
     name: 'Voids & refunds',
     sub: 'With reasons and approvers',
     path: '/reports/operations/voids',
-    built: false,
+    built: true,
   },
   {
     key: 'stock-value',

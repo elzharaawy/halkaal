@@ -373,6 +373,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   add rollups up (`mergeSummaries`, `mergeItems`, `mergeStaff`); `freshSalesSummary` skips them (invariant 3 compares).
   `GET /businesses/:id/sales-items` (mix, cost each from today's recipe via `menuItemCosts`, margin, `menuEngineering`
   class) and `/sales-staff` (by who opened the order; tips by who took the payment).
+- **Operations reports** (slice 3, `routes/operations-reports.ts`, maths in `@tably/domain` `operations-reports.ts`):
+  `GET /businesses/:id/kitchen-times|covers|voids-refunds`, on demand from tickets, orders, voided lines and refunds
+  (each by its own trading day). HQ `/reports/operations`, `/kitchen`, `/voids`, CSV at `/reports/operations/export/:report`.
 - HQ: `/reports` (hub, favourites, unbuilt reports muted), `/reports/sales/items` and `/reports/sales/staff` (shared
   `SalesReportBar`), `/reports/sales` (range chips from the location's trading day,
   custom dates, location select, compare, CSV at `/reports/sales/export`; helpers in `lib/sales-report.ts` and
