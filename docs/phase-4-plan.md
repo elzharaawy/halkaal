@@ -1,7 +1,8 @@
 # Phase 4 plan: inventory and purchasing
 
 Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Slice 0
-(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count), 3 (purchasing), 4 (recipes) and 5 (deduction on sale) are built; 6 follows (see §10).
+(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count), 3 (purchasing), 4 (recipes), 5 (deduction on sale), 6 (waste and transfers) and 7 (regular counts, returns, credit notes, re-run of
+deductions) are built; 8 follows (see §10).
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -109,6 +110,9 @@ Ledger side: new builders in `@tably/ledger` next to `saleEntry()` and `cashMove
 | `stockSaleEntry()`       | 5000 / 5010 / 5020 cost of sales | 1200 / 1210 / 1220 inventory | `stock_sale`                                |
 | `wasteEntry()`           | 5100 waste and spoilage          | 1200 / 1210 / 1220 inventory | `stock_waste`                               |
 | `countAdjustmentEntry()` | 5100 (loss) or inventory         | inventory or 5100 (gain)     | `stock_count`                               |
+| `stockReturnEntry()`     | 1200 / 1210 / 1220 inventory     | 5000 / 5010 / 5020           | `stock_return`                              |
+| `supplierCreditEntry()`  | 2300 accounts payable            | inventory (+ cost of sales)  | `supplier_credit`                           |
+| `deductionRerunEntry()`  | cost of sales or inventory       | inventory or cost of sales   | `stock_rerun`                               |
 
 The split follows the stock item's category: food, beverage or **packaging** (takeaway boxes, bags, cups: a stock item
 that recipes can use). The chart already has 1200/1210 and 5000/5010; **1220 Inventory - packaging** and **5020 Cost of
@@ -264,6 +268,24 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
 7. **Regular stock counts**: count sessions (the first count already exists from slice 2) with a **blind count** (expected quantities hidden until submitted, like the
    cash drawer), variance, a tolerance above which a manager must approve (like `CASH_TOLERANCE_MINOR`),
    `countAdjustmentEntry`, recount, count history; re-run of deductions for a corrected recipe (§8).
+   **Built**, with the two items moved from slice 6. Decided while building:
+   - A regular count covers everything, one storage area or one category; one regular count is open at a time per location.
+     Counting needs the first count posted (409 `INVENTORY_NOT_LIVE`).
+   - **Submit** freezes what was expected at that moment (`expected_milli` per line); blanks are refused unless the counter
+     chooses "count blank as zero". Posting applies counted − expected, so sales between submit and post are not lost.
+   - A loss leaves at the average cost; a gain comes in at the average cost, else the last supplier price.
+   - Tolerance: a net loss above **$150** (`COUNT_TOLERANCE_MINOR`) needs `inventory:manage` or a manager's PIN; a recount of
+     chosen lines after submit always does (the expected values have been seen).
+   - A **credit note** is against one bill: for goods it names one item on that bill; with a quantity sent back the stock
+     leaves at book value, as an allowance (no quantity) it lowers the stock value by at most what is on hand, and whatever
+     is not inventory goes to cost of sales. An expense bill's credit goes back to the bill's expense account. More than
+     the bill still owes is 409 `MORE_THAN_OWED`; a bill's balance is total − paid − credited.
+   - A **return to stock** needs a refund on the order (409 `NOT_REFUNDED`), at most what the sale took (409
+     `MORE_THAN_TAKEN`), and comes back at the value it left with (`giveBack`, proportional, the last part returns the rest).
+   - A **re-run of deductions** takes paid orders in a date range (at most 31 days, after inventory went live) and compares
+     what their sales took with what **today's** recipes take; each difference is a `correction` movement (source
+     `sale_rerun`, id = order:run) and one `deductionRerunEntry` for the run. Needs `inventory:manage`. "Sold without a
+     recipe" issues covered by a re-run (and now having a recipe) leave the attention list.
 8. **Reports and the floor**: stock value, usage, theoretical vs actual, waste, price history, low stock list;
    the reconciliation job and its HQ notice; optional: stock-out list in the Relay snapshot so an item whose
    ingredient hits zero is 86'd on the tablets, read-only and off by default per business.

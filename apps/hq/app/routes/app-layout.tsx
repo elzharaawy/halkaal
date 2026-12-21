@@ -96,6 +96,8 @@ const NAV = [
 export interface PageHandle {
   section: string;
   title: string;
+  /** A title that depends on the page's data (falls back to `title`). */
+  titleFrom?: (loaderData: unknown) => string | null;
 }
 
 function ThemeToggle() {
@@ -208,9 +210,11 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const relayStatus = useRelayStatus(loaderData.relayStatus);
   const relayHere = relayStatus.relays.find((r) => r.locationId === currentLocationId);
   const { pathname } = useLocation();
-  const page = useMatches()
-    .map((m) => m.handle as PageHandle | undefined)
-    .findLast((h) => h?.title);
+  const match = useMatches().findLast((m) => (m.handle as PageHandle | undefined)?.title);
+  const handle = match?.handle as PageHandle | undefined;
+  const page = handle
+    ? { ...handle, title: handle.titleFrom?.(match?.loaderData) ?? handle.title }
+    : undefined;
   const perms = me.membership.permissions;
   // One entry per label: Settings opens whichever settings tab the user may see.
   const allowed = NAV.filter(

@@ -13,11 +13,52 @@ import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
 import type { OrderRef } from '../ledger/postings';
 import { lockLevel, recordStep } from './levels';
-import { asRecipe, loadRecipeBook } from './recipes';
+import { asRecipe, loadRecipeBook, type RecipeBook } from './recipes';
 
 const { stockCounts, stockDeductionIssues, stockItems, stockMovements } = schema;
 
 type IssueRow = typeof stockDeductionIssues.$inferInsert;
+
+/** When inventory went live at a location (its first count was posted), or null: before it, no deduction. */
+export async function inventoryLiveSince(tx: Tx, locationId: string): Promise<Date | null> {
+  const [row] = await tx
+    .select({ postedAt: stockCounts.postedAt })
+    .from(stockCounts)
+    .where(
+      and(
+        eq(stockCounts.locationId, locationId),
+        eq(stockCounts.kind, 'first'),
+        eq(stockCounts.status, 'posted'),
+      ),
+    )
+    .limit(1);
+  return row?.postedAt ?? null;
+}
+
+/**
+ * What an order uses, by stock item (exact, rounded once per item): every non-void line's menu item recipe and its
+ * modifier options' recipes in force at `at`, expanded through prepared items. Lines without a recipe are returned
+ * so the caller can record them.
+ */
+export function orderUsage(book: RecipeBook, order: Order, at: Date) {
+  const parts: RecipePart[] = [];
+  const noRecipe: Order['lines'] = [];
+  for (const line of order.lines) {
+    if (line.status === 'void' || line.quantity <= 0 || !line.menuItemId) continue;
+    const quantityMilli = line.quantity * ONE_PORTION;
+    const recipe = book.at('menu_item', line.menuItemId, at);
+    if (recipe) parts.push({ recipe: asRecipe(recipe), quantityMilli });
+    else noRecipe.push(line);
+    for (const m of line.modifiers) {
+      const extra = book.at('modifier_option', m.optionId, at);
+      if (extra) parts.push({ recipe: asRecipe(extra), quantityMilli });
+    }
+  }
+  const usage = explode(parts, book.subRecipesAt(at)).sort((a, b) =>
+    a.stockItemId < b.stockItemId ? -1 : 1,
+  );
+  return { usage, noRecipe };
+}
 
 /** Inventory starts at a location with its first count (docs/phase-4-plan.md decision 10): before it, no deduction. */
 async function inventoryLive(tx: Tx, locationId: string): Promise<boolean> {
@@ -112,31 +153,15 @@ async function deduct(
   base: Omit<IssueRow, 'kind' | 'name'>,
 ) {
   const book = await loadRecipeBook(tx, row.businessId);
-  const parts: RecipePart[] = [];
-  const issues: IssueRow[] = [];
-  for (const line of order.lines) {
-    if (line.status === 'void' || line.quantity <= 0 || !line.menuItemId) continue;
-    const quantityMilli = line.quantity * ONE_PORTION;
-    const recipe = book.at('menu_item', line.menuItemId, at);
-    if (recipe) parts.push({ recipe: asRecipe(recipe), quantityMilli });
-    else
-      issues.push({
-        ...base,
-        kind: 'no_recipe',
-        menuItemId: line.menuItemId,
-        name: line.name,
-        quantity: line.quantity,
-        netMinor: line.netMinor,
-      });
-    for (const m of line.modifiers) {
-      const extra = book.at('modifier_option', m.optionId, at);
-      if (extra) parts.push({ recipe: asRecipe(extra), quantityMilli });
-    }
-  }
-
-  const usage = explode(parts, book.subRecipesAt(at)).sort((a, b) =>
-    a.stockItemId < b.stockItemId ? -1 : 1,
-  );
+  const { usage, noRecipe } = orderUsage(book, order, at);
+  const issues: IssueRow[] = noRecipe.map((line) => ({
+    ...base,
+    kind: 'no_recipe',
+    menuItemId: line.menuItemId,
+    name: line.name,
+    quantity: line.quantity,
+    netMinor: line.netMinor,
+  }));
   const items = usage.length
     ? await tx
         .select()

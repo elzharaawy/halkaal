@@ -17,6 +17,7 @@ import {
   spreadExtra,
   supplierBalancesSchema,
   supplierBillSchema,
+  supplierCreditInputSchema,
   supplierBillsSchema,
   tradingDay,
   uuidSchema,
@@ -35,10 +36,11 @@ import {
   goodsReceiptEntry,
   stockSaleEntry,
   supplierBillEntry,
+  supplierCreditEntry,
   supplierPaymentEntry,
   type StockOutAmount,
 } from '@tably/ledger';
-import { receive, settleShortfall, StockError } from '@tably/stock';
+import { issue, receive, settleShortfall, StockError } from '@tably/stock';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -68,8 +70,11 @@ const {
   goodsReceiptLines,
   supplierBills,
   supplierPayments,
+  supplierCredits,
   shifts,
   cashMovements,
+  journalEntries,
+  journalLines,
 } = schema;
 
 const errors = {
@@ -860,10 +865,32 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         ),
       )
       .orderBy(asc(supplierPayments.paidAt));
+    const receiptIds = bills.flatMap((b) => (b.bill.receiptId ? [b.bill.receiptId] : []));
+    const receiptItems = receiptIds.length
+      ? await tx
+          .selectDistinct({
+            receiptId: goodsReceiptLines.receiptId,
+            stockItemId: goodsReceiptLines.stockItemId,
+          })
+          .from(goodsReceiptLines)
+          .where(inArray(goodsReceiptLines.receiptId, receiptIds))
+      : [];
+    const credits = await tx
+      .select()
+      .from(supplierCredits)
+      .where(
+        inArray(
+          supplierCredits.billId,
+          bills.map((b) => b.bill.id),
+        ),
+      )
+      .orderBy(asc(supplierCredits.createdAt));
     return bills.map((b) => {
       const mine = pays.filter((p) => p.billId === b.bill.id);
       const paid = mine.reduce((s, p) => s + p.amountMinor, 0);
-      const balance = b.bill.totalMinor - paid;
+      const myCredits = credits.filter((c) => c.billId === b.bill.id);
+      const credited = myCredits.reduce((s, c) => s + c.amountMinor, 0);
+      const balance = b.bill.totalMinor - paid - credited;
       return {
         id: b.bill.id,
         locationId: b.bill.locationId,
@@ -890,8 +917,36 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           entryDate: p.entryDate,
           byName: p.byName,
         })),
+        creditedMinor: credited,
+        stockItemIds: receiptItems
+          .filter((r) => r.receiptId === b.bill.receiptId)
+          .map((r) => r.stockItemId),
+        credits: myCredits.map((c) => ({
+          id: c.id,
+          billId: c.billId,
+          amountMinor: c.amountMinor,
+          reason: c.reason,
+          creditNumber: c.creditNumber,
+          stockItemId: c.stockItemId,
+          qtyMilli: c.qtyMilli,
+          createdByName: c.createdByName,
+          createdAt: c.createdAt.toISOString(),
+        })),
       };
     });
+  }
+
+  /** What a bill still owes: its total less payments and credit notes (call under the bill's advisory lock). */
+  async function owedOn(tx: Tx, bill: typeof supplierBills.$inferSelect): Promise<number> {
+    const [paidRow] = await tx
+      .select({ paid: sql<string>`coalesce(sum(${supplierPayments.amountMinor}), 0)` })
+      .from(supplierPayments)
+      .where(eq(supplierPayments.billId, bill.id));
+    const [creditRow] = await tx
+      .select({ credited: sql<string>`coalesce(sum(${supplierCredits.amountMinor}), 0)` })
+      .from(supplierCredits)
+      .where(eq(supplierCredits.billId, bill.id));
+    return bill.totalMinor - Number(paidRow?.paid ?? 0) - Number(creditRow?.credited ?? 0);
   }
 
   app.get(
@@ -1046,11 +1101,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const place = await placeOf(tx, req, bill.locationId);
         // Bills are insert-only (no row lock for the runtime role): payments of one bill queue on this lock.
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bill.id}, 0))`);
-        const [paidRow] = await tx
-          .select({ paid: sql<string>`coalesce(sum(${supplierPayments.amountMinor}), 0)` })
-          .from(supplierPayments)
-          .where(eq(supplierPayments.billId, bill.id));
-        const balance = bill.totalMinor - Number(paidRow?.paid ?? 0);
+        const balance = await owedOn(tx, bill);
         if (req.body.amountMinor > balance)
           throw conflict(
             balance === 0 ? 'This bill is already paid' : 'That is more than is still owed',
@@ -1118,6 +1169,168 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             amountMinor: req.body.amountMinor,
             payableAccountId: account('2300'),
             paidFromAccountId: account(req.body.method === 'cash' ? '1000' : '1100'),
+          }),
+        );
+        const [out] = await loadBills(tx, eq(supplierBills.id, bill.id), () => place.today());
+        return out!;
+      });
+      return reply.code(201).send(result);
+    },
+  );
+
+  app.post(
+    '/supplier-bills/:id/credits',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['purchasing'],
+        summary:
+          "Record a supplier's credit note against a bill: it owes less, and the value comes off the stock item (goods sent back, or a price allowance) or the bill's expense account",
+        security: bearer,
+        params: idParam,
+        body: supplierCreditInputSchema,
+        response: { 201: supplierBillSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const result = await withTenant(db, req.user.org, async (tx) => {
+        const [bill] = await tx
+          .select()
+          .from(supplierBills)
+          .where(eq(supplierBills.id, req.params.id));
+        if (!bill) throw notFound('Bill not found');
+        const place = await placeOf(tx, req, bill.locationId);
+        // the same queue as payments: a credit and a payment of one bill never both take the last of the balance
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bill.id}, 0))`);
+        const balance = await owedOn(tx, bill);
+        const amount = req.body.amountMinor;
+        if (amount > balance)
+          throw conflict(
+            balance === 0
+              ? 'This bill is settled already'
+              : 'A credit note cannot be more than is still owed',
+            'MORE_THAN_OWED',
+          );
+        const [supplier] = await tx
+          .select()
+          .from(suppliers)
+          .where(eq(suppliers.id, bill.supplierId));
+        const who = await whoAmI(tx, req.user.mid);
+        const account = await ledger.accountsByCode(tx, bill.businessId);
+        const qty = req.body.qtyMilli;
+        let stockPart:
+          | { inventoryAccountId: string; inventoryMinor: number; costOfSalesAccountId: string }
+          | undefined;
+        let expenseAccountId: string | undefined;
+
+        const [credit] = await tx
+          .insert(supplierCredits)
+          .values({
+            orgId: bill.orgId,
+            businessId: bill.businessId,
+            locationId: bill.locationId,
+            billId: bill.id,
+            amountMinor: amount,
+            reason: req.body.reason,
+            creditNumber: req.body.creditNumber || null,
+            stockItemId: bill.kind === 'goods' ? (req.body.stockItemId ?? null) : null,
+            qtyMilli: bill.kind === 'goods' ? qty : 0,
+            createdByName: who,
+          })
+          .returning();
+
+        if (bill.kind === 'goods') {
+          const itemId = req.body.stockItemId ?? null;
+          if (!itemId)
+            throw new AppError(400, 'ITEM_REQUIRED', 'Say which stock item the credit note is for');
+          const [onBill] = await tx
+            .select({ id: goodsReceiptLines.id })
+            .from(goodsReceiptLines)
+            .where(
+              and(
+                eq(goodsReceiptLines.receiptId, bill.receiptId!),
+                eq(goodsReceiptLines.stockItemId, itemId),
+              ),
+            )
+            .limit(1);
+          if (!onBill)
+            throw new AppError(400, 'NOT_ON_BILL', 'That stock item is not on this bill');
+          const [item] = await tx.select().from(stockItems).where(eq(stockItems.id, itemId));
+          const key = {
+            orgId: bill.orgId,
+            businessId: bill.businessId,
+            locationId: bill.locationId,
+            stockItemId: itemId,
+          };
+          const level = await lockLevel(tx, key);
+          let out: { qtyMilli: number; valueMinor: number } | null = null;
+          let after = level;
+          if (qty > 0) {
+            // goods sent back leave at their book value
+            if (qty > level.qtyMilli)
+              throw conflict(`There is not that much ${item!.name} on hand`, 'NOT_ENOUGH_STOCK');
+            const step = issue(level, qty);
+            out = step.movement;
+            after = step.level;
+          } else {
+            // an allowance lowers the value of what is still on hand; on stock already used it is a cost saving
+            const off = level.qtyMilli > 0 ? Math.min(amount, level.valueMinor) : 0;
+            if (off > 0) {
+              out = { qtyMilli: 0, valueMinor: -off };
+              after = { qtyMilli: level.qtyMilli, valueMinor: level.valueMinor - off };
+            }
+          }
+          if (out)
+            await recordStep(
+              tx,
+              key,
+              { level: after, movement: out },
+              {
+                kind: 'supplier_credit',
+                occurredAt: new Date(),
+                sourceType: 'supplier_credit',
+                sourceId: credit!.id,
+                note: `Credit note from ${supplier?.name ?? 'supplier'}: ${req.body.reason}`,
+                byName: who,
+              },
+            );
+          const cat = item!.category as StockCategory;
+          stockPart = {
+            inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
+            inventoryMinor: out ? -out.valueMinor : 0,
+            costOfSalesAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
+          };
+        } else {
+          // the expense account the bill was entered against
+          const [line] = await tx
+            .select({ accountId: journalLines.accountId })
+            .from(journalLines)
+            .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+            .where(
+              and(
+                eq(journalEntries.sourceType, 'supplier_bill'),
+                eq(journalEntries.sourceId, bill.id),
+                sql`${journalLines.debitMinor} > 0`,
+              ),
+            )
+            .limit(1);
+          expenseAccountId = line?.accountId ?? account('6300');
+        }
+
+        await ledger.postInTx(
+          tx,
+          supplierCreditEntry({
+            orgId: bill.orgId,
+            businessId: bill.businessId,
+            locationId: bill.locationId,
+            entryDate: place.today(),
+            currency: place.currency,
+            creditId: credit!.id,
+            supplierName: supplier?.name ?? 'supplier',
+            amountMinor: amount,
+            payableAccountId: account('2300'),
+            stock: stockPart,
+            expenseAccountId,
           }),
         );
         const [out] = await loadBills(tx, eq(supplierBills.id, bill.id), () => place.today());

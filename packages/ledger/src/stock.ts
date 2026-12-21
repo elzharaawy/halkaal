@@ -146,3 +146,161 @@ export function wasteEntry(input: WasteInput): JournalEntryDraft | null {
     input.amounts,
   );
 }
+
+/**
+ * Stock value moving either way between inventory and an expense account. A positive `valueMinor` leaves inventory
+ * for the expense (a loss, more used); a negative one comes back into inventory (a gain, stock returned). Debits and
+ * credits are kept gross, so a count with losses and gains shows both.
+ */
+export interface StockShift {
+  readonly expenseAccountId: string;
+  readonly inventoryAccountId: string;
+  readonly valueMinor: number;
+}
+
+function stockShiftEntry(
+  input: StockEntryBase,
+  head: { sourceType: string; sourceId: string; description: string },
+  shifts: readonly StockShift[],
+): JournalEntryDraft | null {
+  const debit = new Map<string, number>();
+  const credit = new Map<string, number>();
+  const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v);
+  for (const s of shifts) {
+    if (!Number.isSafeInteger(s.valueMinor))
+      throw new LedgerError('INVALID_AMOUNT', 'Stock values are whole cents');
+    if (s.valueMinor > 0) {
+      add(debit, s.expenseAccountId, s.valueMinor);
+      add(credit, s.inventoryAccountId, s.valueMinor);
+    } else if (s.valueMinor < 0) {
+      add(debit, s.inventoryAccountId, -s.valueMinor);
+      add(credit, s.expenseAccountId, -s.valueMinor);
+    }
+  }
+  if (debit.size === 0) return null;
+  return {
+    orgId: input.orgId,
+    businessId: input.businessId,
+    locationId: input.locationId ?? null,
+    entryDate: input.entryDate,
+    description: head.description,
+    currency: input.currency,
+    sourceType: head.sourceType,
+    sourceId: head.sourceId,
+    lines: [
+      ...[...debit].map(([accountId, v]) => ({ accountId, debitMinor: v })),
+      ...[...credit].map(([accountId, v]) => ({ accountId, creditMinor: v })),
+    ],
+  };
+}
+
+export interface CountAdjustmentInput extends StockEntryBase {
+  readonly countId: string;
+  readonly label: string;
+  /** Per category, against 5100: positive = a loss (Dr 5100, Cr inventory), negative = a gain. */
+  readonly shifts: readonly StockShift[];
+}
+
+/** A regular count's differences: losses to waste and spoilage, gains back into inventory. Null when it matched. */
+export function countAdjustmentEntry(input: CountAdjustmentInput): JournalEntryDraft | null {
+  return stockShiftEntry(
+    input,
+    {
+      sourceType: 'stock_count',
+      sourceId: input.countId,
+      description: `Stock count ${input.label}`,
+    },
+    input.shifts,
+  );
+}
+
+export interface StockReturnInput extends StockEntryBase {
+  readonly returnId: string;
+  readonly label: string;
+  /** Back from cost of sales into inventory (Dr inventory, Cr 5000 / 5010 / 5020). */
+  readonly amounts: readonly StockOutAmount[];
+}
+
+/** Stock put back after a refund: the reverse of the cost of sales it left with. */
+export function stockReturnEntry(input: StockReturnInput): JournalEntryDraft | null {
+  return stockShiftEntry(
+    input,
+    {
+      sourceType: 'stock_return',
+      sourceId: input.returnId,
+      description: `Returned to stock: ${input.label}`,
+    },
+    input.amounts.map((a) => ({ ...a, valueMinor: -a.valueMinor })),
+  );
+}
+
+export interface DeductionRerunInput extends StockEntryBase {
+  readonly runId: string;
+  readonly label: string;
+  /** Against cost of sales: positive = the corrected recipes used more, negative = less. */
+  readonly shifts: readonly StockShift[];
+}
+
+/** The correction a re-run of deductions makes, all its orders in one entry. Null when nothing changed. */
+export function deductionRerunEntry(input: DeductionRerunInput): JournalEntryDraft | null {
+  return stockShiftEntry(
+    input,
+    {
+      sourceType: 'stock_rerun',
+      sourceId: input.runId,
+      description: `Deductions re-run ${input.label}`,
+    },
+    input.shifts,
+  );
+}
+
+export interface SupplierCreditInput extends StockEntryBase {
+  readonly creditId: string;
+  readonly supplierName: string;
+  readonly amountMinor: number;
+  readonly payableAccountId: string;
+  /**
+   * Goods bill: the stock value the credit takes out of inventory (goods sent back at their book value, or an
+   * allowance on what is still on hand), and the cost-of-sales account that takes the rest (an allowance on stock already
+   * used, or the difference between the credit and the book value of what was sent back; it may be negative).
+   */
+  readonly stock?: {
+    readonly inventoryAccountId: string;
+    readonly inventoryMinor: number;
+    readonly costOfSalesAccountId: string;
+  };
+  /** Expense bill: the expense account the bill was entered against. */
+  readonly expenseAccountId?: string;
+}
+
+/** A supplier's credit note: owe less (Dr 2300), and take the value off what the bill bought. */
+export function supplierCreditEntry(input: SupplierCreditInput): JournalEntryDraft {
+  const amount = input.amountMinor;
+  if (!Number.isSafeInteger(amount) || amount <= 0)
+    throw new LedgerError('INVALID_AMOUNT', 'A credit note needs a positive amount');
+  const lines: { accountId: string; debitMinor?: number; creditMinor?: number }[] = [
+    { accountId: input.payableAccountId, debitMinor: amount },
+  ];
+  if (input.stock) {
+    const inv = input.stock.inventoryMinor;
+    if (!Number.isSafeInteger(inv) || inv < 0)
+      throw new LedgerError('INVALID_AMOUNT', 'Stock values are whole cents of zero or more');
+    if (inv > 0) lines.push({ accountId: input.stock.inventoryAccountId, creditMinor: inv });
+    const rest = amount - inv;
+    if (rest > 0) lines.push({ accountId: input.stock.costOfSalesAccountId, creditMinor: rest });
+    if (rest < 0) lines.push({ accountId: input.stock.costOfSalesAccountId, debitMinor: -rest });
+  } else if (input.expenseAccountId) {
+    lines.push({ accountId: input.expenseAccountId, creditMinor: amount });
+  } else throw new LedgerError('TOO_FEW_LINES', 'A credit note needs stock or an expense account');
+  return {
+    orgId: input.orgId,
+    businessId: input.businessId,
+    locationId: input.locationId ?? null,
+    entryDate: input.entryDate,
+    description: `Credit note from ${input.supplierName}`,
+    currency: input.currency,
+    sourceType: 'supplier_credit',
+    sourceId: input.creditId,
+    lines,
+  };
+}

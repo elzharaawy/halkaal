@@ -22,6 +22,7 @@ export const STOCK_MOVEMENT_KINDS = [
   'transfer_out',
   'return',
   'correction',
+  'supplier_credit',
 ] as const;
 export type StockMovementKind = (typeof STOCK_MOVEMENT_KINDS)[number];
 

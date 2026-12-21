@@ -145,3 +145,49 @@ export function settleShortfall(
     movement: { qtyMilli: 0, valueMinor: -value },
   };
 }
+
+/**
+ * Move a level by a counted difference (a regular count, docs/phase-4-plan.md slice 7): the count says there are
+ * `deltaMilli` more (or fewer) than expected when it was submitted. Applying the difference, not the counted total,
+ * keeps what was sold between submitting and posting. A loss is an issue at the average cost; a gain is valued at the
+ * average cost, or at `gainValueMinor` when there is none (nothing on hand, or stock below zero).
+ */
+export function adjustBy(
+  level: StockLevel,
+  deltaMilli: number,
+  options: { gainValueMinor?: number } = {},
+): StockStep {
+  if (!isInt(deltaMilli))
+    throw badRequest('INVALID_QUANTITY', 'A difference must be whole milli units');
+  if (deltaMilli === 0) return { level, movement: { qtyMilli: 0, valueMinor: 0 } };
+  if (deltaMilli < 0) return issue(level, -deltaMilli);
+  const value =
+    level.qtyMilli > 0 && level.valueMinor > 0
+      ? safe(
+          divRoundHalfEven(BigInt(level.valueMinor) * BigInt(deltaMilli), BigInt(level.qtyMilli)),
+          'Value',
+        )
+      : (options.gainValueMinor ?? 0);
+  return receive(level, { qtyMilli: deltaMilli, valueMinor: value });
+}
+
+/**
+ * Part of an earlier issue comes back (stock returned after a refund, a sale re-run with a smaller recipe): it comes
+ * back at the value it left with, `takenValue × qty / takenQty` half-even, and all of it when everything comes back.
+ */
+export function giveBack(
+  level: StockLevel,
+  qtyMilli: number,
+  taken: { qtyMilli: number; valueMinor: number },
+): StockStep {
+  if (!isInt(qtyMilli) || qtyMilli <= 0 || qtyMilli > taken.qtyMilli)
+    throw badRequest('INVALID_QUANTITY', 'More is coming back than was taken');
+  const value =
+    qtyMilli === taken.qtyMilli
+      ? taken.valueMinor
+      : safe(
+          divRoundHalfEven(BigInt(taken.valueMinor) * BigInt(qtyMilli), BigInt(taken.qtyMilli)),
+          'Value',
+        );
+  return receive(level, { qtyMilli, valueMinor: value });
+}

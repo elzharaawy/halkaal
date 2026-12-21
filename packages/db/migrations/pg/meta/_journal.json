@@ -344,6 +344,20 @@
       "when": 1797844560700,
       "tag": "0048_stock_waste_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797850569344,
+      "tag": "0049_stock_counts_regular",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797850573192,
+      "tag": "0050_stock_counts_regular_rls",
+      "breakpoints": true
     }
   ]
 }

@@ -498,6 +498,117 @@ describe('bills and payments', () => {
   });
 });
 
+describe('supplier credit notes (phase 4 slice 7)', () => {
+  it('lowers what a goods bill owes and takes the value off the stock, the rest to cost of sales', async () => {
+    // 25 kg of flour for $100.00
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const other = await makeItem('Sugar', 'food', 'g', 1_000_000);
+    const s = await makeSupplier('Molino');
+    const order = await draft(s.id, [
+      {
+        stockItemId: flour.id,
+        unitId: flour.units[0]!.id,
+        orderedMilli: 1_000,
+        unitPriceMinor: 10_000,
+      },
+    ]);
+    await ok(await sendIt(order.id));
+    const res = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [{ poLineId: order.lines[0].id, receivedMilli: 1_000, unitPriceMinor: 10_000 }],
+      }),
+      201,
+    );
+    const billId = res.receipt.billId as string;
+    const credit = (body: object) => api('POST', `/supplier-bills/${billId}/credits`, owner, body);
+    const level = async () =>
+      (await ok(await api('GET', `/locations/${loc}/stock-levels`, owner))).levels.find(
+        (l: { stockItemId: string }) => l.stockItemId === flour.id,
+      );
+
+    // a price allowance on what is still on hand lowers its value
+    const allowed = await ok(
+      await credit({ amountMinor: 1_500, reason: 'Price agreed lower', stockItemId: flour.id }),
+      201,
+    );
+    expect(allowed).toMatchObject({ creditedMinor: 1_500, balanceMinor: 8_500, status: 'open' });
+    expect(allowed.credits[0]).toMatchObject({ amountMinor: 1_500, qtyMilli: 0 });
+    expect(await level()).toMatchObject({ qtyMilli: 25_000_000, valueMinor: 8_500 });
+
+    // 5 kg sent back for $20.00: they were worth $17.00 on the books, so $3.00 is a saving on cost of sales
+    const back = await ok(
+      await credit({
+        amountMinor: 2_000,
+        reason: 'Damaged bags',
+        creditNumber: 'CN-12',
+        stockItemId: flour.id,
+        qtyMilli: 5_000_000,
+      }),
+      201,
+    );
+    expect(back.balanceMinor).toBe(6_500);
+    expect(await level()).toMatchObject({ qtyMilli: 20_000_000, valueMinor: 6_800 });
+    const b = await balances();
+    expect(b['1200']).toBe(6_800);
+    expect(b['2300']).toBe(-6_500);
+    expect(b['5000']).toBe(-300);
+
+    const refuse = async (body: object, code: string) =>
+      expect((await credit(body)).json().error.code).toBe(code);
+    await refuse({ amountMinor: 6_501, reason: 'x', stockItemId: flour.id }, 'MORE_THAN_OWED');
+    await refuse({ amountMinor: 100, reason: 'x' }, 'ITEM_REQUIRED');
+    await refuse({ amountMinor: 100, reason: 'x', stockItemId: other.id }, 'NOT_ON_BILL');
+    await refuse(
+      { amountMinor: 100, reason: 'x', stockItemId: flour.id, qtyMilli: 20_000_001 },
+      'NOT_ENOUGH_STOCK',
+    );
+    // the payment sees the credits
+    expect(
+      (
+        await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+          method: 'bank',
+          amountMinor: 6_501,
+        })
+      ).json().error.code,
+    ).toBe('OVERPAYMENT');
+    const paid = await ok(
+      await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 6_500,
+      }),
+      201,
+    );
+    expect(paid).toMatchObject({ balanceMinor: 0, status: 'paid' });
+    expect((await balances())['2300']).toBe(0);
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('credits an expense bill against its expense account', async () => {
+    const cleaner = await makeSupplier('CleanCo', { expenseOnly: true });
+    const bill = await ok(
+      await api('POST', `/locations/${loc}/supplier-bills`, owner, {
+        supplierId: cleaner.id,
+        description: 'Sanitiser',
+        amountMinor: 4_500,
+      }),
+      201,
+    );
+    const out = await ok(
+      await api('POST', `/supplier-bills/${bill.id}/credits`, owner, {
+        amountMinor: 500,
+        reason: 'One box missing',
+      }),
+      201,
+    );
+    expect(out).toMatchObject({ balanceMinor: 4_000, creditedMinor: 500 });
+    const b = await balances();
+    expect(b['6300']).toBe(4_000);
+    expect(b['2300']).toBe(-4_000);
+    const bal = await ok(await api('GET', `/businesses/${biz}/supplier-balances`, owner));
+    expect(bal.balances[0].owedMinor).toBe(4_000);
+  });
+});
+
 describe('history and access', () => {
   it('never lets a receipt, bill or payment change, or the lines of a sent order', async () => {
     const flour = await makeItem('Flour', 'food', 'g', 25_000_000);

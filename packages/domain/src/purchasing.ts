@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { allocate, money } from './money';
 import { divRoundHalfEven, MAX_QTY_MILLI } from './quantity';
 import { uuidSchema } from './schemas';
+import { supplierCreditSchema } from './stock-schemas';
 
 /**
  * Purchasing (docs/phase-4-plan.md slice 3). Order quantities are in **purchase units, in milli** (20 bags =
@@ -205,6 +206,11 @@ export const supplierBillSchema = z.object({
   balanceMinor: z.number().int(),
   status: z.enum(BILL_STATUSES),
   payments: z.array(supplierPaymentSchema),
+  /** Credit notes against the bill (they lower the balance like payments). */
+  creditedMinor: z.number().int(),
+  credits: z.array(supplierCreditSchema),
+  /** Goods bill: the stock items it was for (what a credit note can be against). */
+  stockItemIds: z.array(uuidSchema),
 });
 export type SupplierBill = z.infer<typeof supplierBillSchema>;
 

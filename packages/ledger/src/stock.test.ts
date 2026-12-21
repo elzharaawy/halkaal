@@ -2,7 +2,15 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { LedgerError } from './errors';
 import { post } from './post';
-import { openingStockEntry, stockSaleEntry, wasteEntry } from './stock';
+import {
+  countAdjustmentEntry,
+  deductionRerunEntry,
+  openingStockEntry,
+  stockReturnEntry,
+  stockSaleEntry,
+  supplierCreditEntry,
+  wasteEntry,
+} from './stock';
 import type { Account } from './types';
 
 const ORG = '01900000-0000-7000-8000-000000000001';
@@ -24,6 +32,8 @@ const chart = [
   acc('cos-food', '5000', 'expense'),
   acc('cos-bev', '5010', 'expense'),
   acc('waste', '5100', 'expense'),
+  acc('ap', '2300', 'liability'),
+  acc('supplies', '6300', 'expense'),
 ];
 const base = {
   orgId: ORG,
@@ -233,6 +243,117 @@ describe('stockSaleEntry() and wasteEntry()', () => {
         if (values.every((v) => v === 0)) expect(draft).toBeNull();
         else expect(() => post(draft!, chart)).not.toThrow();
       }),
+    );
+  });
+});
+
+describe('slice 7 entries', () => {
+  const head = { orgId: ORG, businessId: BIZ, entryDate: '2026-12-21', currency: 'USD' as const };
+  const lineOf = (draft: Parameters<typeof post>[0]) => {
+    const entry = post(draft, chart);
+    return (id: string) => entry.lines.find((l) => l.accountId === id);
+  };
+
+  it('countAdjustmentEntry() books losses and gains gross, and nothing when the count matched', () => {
+    const l = lineOf(
+      countAdjustmentEntry({
+        ...head,
+        countId: 'c-2',
+        label: '21 Dec',
+        shifts: [
+          { expenseAccountId: 'waste', inventoryAccountId: 'food', valueMinor: 25_055 },
+          { expenseAccountId: 'waste', inventoryAccountId: 'bev', valueMinor: -3_815 },
+        ],
+      })!,
+    );
+    expect(l('waste')).toMatchObject({ debitMinor: 25_055, creditMinor: 0 });
+    expect(l('food')?.creditMinor).toBe(25_055);
+    expect(l('bev')?.debitMinor).toBe(3_815);
+    expect(countAdjustmentEntry({ ...head, countId: 'c-3', label: 'x', shifts: [] })).toBeNull();
+  });
+
+  it('stockReturnEntry() and deductionRerunEntry() move value between cost of sales and inventory', () => {
+    const r = stockReturnEntry({
+      ...head,
+      returnId: 'r-1',
+      label: 'Beef',
+      amounts: [{ expenseAccountId: 'cos-food', inventoryAccountId: 'food', valueMinor: 450 }],
+    })!;
+    expect(r.sourceType).toBe('stock_return');
+    expect(lineOf(r)('food')?.debitMinor).toBe(450);
+    const run = deductionRerunEntry({
+      ...head,
+      runId: 'run-1',
+      label: '1 to 7 Dec',
+      shifts: [
+        { expenseAccountId: 'cos-food', inventoryAccountId: 'food', valueMinor: 1_000 },
+        { expenseAccountId: 'cos-bev', inventoryAccountId: 'bev', valueMinor: -200 },
+      ],
+    })!;
+    const l = lineOf(run);
+    expect(l('cos-food')?.debitMinor).toBe(1_000);
+    expect(l('bev')?.debitMinor).toBe(200);
+  });
+
+  it('supplierCreditEntry() owes less and takes the value off stock, the rest to cost of sales', () => {
+    const stock = { inventoryAccountId: 'food', costOfSalesAccountId: 'cos-food' };
+    const more = lineOf(
+      supplierCreditEntry({
+        ...head,
+        creditId: 'cr-1',
+        supplierName: 'Fresh Co',
+        amountMinor: 1_000,
+        payableAccountId: 'ap',
+        stock: { ...stock, inventoryMinor: 700 },
+      }),
+    );
+    expect(more('ap')?.debitMinor).toBe(1_000);
+    expect(more('food')?.creditMinor).toBe(700);
+    expect(more('cos-food')?.creditMinor).toBe(300);
+    // goods sent back worth more on the books than the credit: the difference is a cost
+    const less = lineOf(
+      supplierCreditEntry({
+        ...head,
+        creditId: 'cr-2',
+        supplierName: 'Fresh Co',
+        amountMinor: 500,
+        payableAccountId: 'ap',
+        stock: { ...stock, inventoryMinor: 650 },
+      }),
+    );
+    expect(less('cos-food')?.debitMinor).toBe(150);
+    const expense = lineOf(
+      supplierCreditEntry({
+        ...head,
+        creditId: 'cr-3',
+        supplierName: 'Clean Co',
+        amountMinor: 250,
+        payableAccountId: 'ap',
+        expenseAccountId: 'supplies',
+      }),
+    );
+    expect(expense('supplies')?.creditMinor).toBe(250);
+  });
+
+  it('every re-run or count entry balances for any mix of shifts', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.integer({ min: -1_000_000, max: 1_000_000 }), { maxLength: 6 }),
+        (values) => {
+          const draft = deductionRerunEntry({
+            ...head,
+            runId: 'p',
+            label: 'p',
+            shifts: values.map((v, i) => ({
+              expenseAccountId: i % 2 ? 'cos-food' : 'cos-bev',
+              inventoryAccountId: i % 3 ? 'food' : 'bev',
+              valueMinor: v,
+            })),
+          });
+          if (values.every((v) => v === 0)) expect(draft).toBeNull();
+          else expect(() => post(draft!, chart)).not.toThrow();
+        },
+      ),
     );
   });
 });

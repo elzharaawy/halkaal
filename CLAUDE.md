@@ -330,7 +330,20 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   more than the sender holds is 409 `NOT_ENOUGH_STOCK`; a receiver below zero settles the shortfall like a delivery. API:
   `GET|POST /locations/:id/stock-waste`, `GET|POST /locations/:id/stock-transfers`. HQ: `/inventory/waste` (design `waste`: list,
   Log waste dialog with item search, average cost and the posting), Transfer button on `/inventory/:id`.
-- Not built yet: return to stock after a refund and supplier credit notes (deferred to slice 7), regular counts, reports (7-8).
+- **Regular counts and corrections** (slice 7): `POST /locations/:id/stock-counts {kind:'regular', area?|category?}` (one open per
+  location, needs the first count), lines as before (quantities only), `POST /stock-counts/:id/submit` (`blankAsZero`; freezes
+  `expected_milli`; until then every response hides expected values: a **blind count**), `POST /stock-counts/:id/recount` (chosen
+  lines reopen; needs `inventory:manage` or approval), `GET /stock-counts/:id/approvers`, `POST /stock-counts/:id/post` (applies
+  counted − expected: `count_gain` / `count_loss` movements, `countAdjustmentEntry`; a net loss over `COUNT_TOLERANCE_MINOR` $150
+  needs `inventory:manage` or a manager PIN, 403 `APPROVAL_REQUIRED`). `@tably/stock` `adjustBy` and `giveBack`.
+  `routes/stock-corrections.ts`: `GET /locations/:id/refunded-sales`, `POST /orders/:id/stock-returns` (refunded orders only, at the
+  value the sale took, `stockReturnEntry`), `GET|POST /locations/:id/deduction-runs` (re-run with today's recipes, ≤ 31 days,
+  `correction` movements source `sale_rerun`, `deductionRerunEntry`). Credit notes: `POST /supplier-bills/:id/credits` (one item on a
+  goods bill, sent back at book value or an allowance; expense bills credit their expense account; `supplierCreditEntry`);
+  bills carry `creditedMinor` and `credits`. Tables `stock_returns`, `supplier_credits`, `stock_deduction_runs` (insert-only).
+  HQ: `/inventory/counts/:id` (designs `count-blind` / `count-review`), re-run and returns on `/inventory/attention`, Credit on
+  `/purchasing/bills`.
+- Not built yet: inventory reports (slice 8).
 
 ## Currency, tax and the chart of accounts
 
@@ -498,5 +511,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Regular counts, returns to stock, supplier credit and inventory reports (`docs/phase-4-plan.md` slices 7-8), storefront ordering.
+Inventory reports (`docs/phase-4-plan.md` slice 8), storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

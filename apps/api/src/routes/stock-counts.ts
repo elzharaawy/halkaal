@@ -1,7 +1,13 @@
 import { schema } from '@tably/db/pg';
 import {
+  approversSchema,
+  COUNT_TOLERANCE_MINOR,
+  divRoundHalfEven,
   errorResponseSchema,
   INVENTORY_ACCOUNT,
+  postStockCountSchema,
+  recountSchema,
+  submitStockCountSchema,
   startStockCountSchema,
   stockCountLinesInputSchema,
   stockCountSchema,
@@ -12,12 +18,13 @@ import {
   uuidSchema,
   type CurrencyCode,
   type StockCategory,
+  type Approval,
   type StockCount,
   type StockCountSummary,
   type StockMovementKind,
 } from '@tably/domain';
-import { openingStockEntry } from '@tably/ledger';
-import { receive, StockError } from '@tably/stock';
+import { countAdjustmentEntry, openingStockEntry, type StockShift } from '@tably/ledger';
+import { adjustBy, EMPTY_LEVEL, receive, StockError, type StockLevel } from '@tably/stock';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -25,8 +32,10 @@ import { z } from 'zod';
 import { assertLocationAccess, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
+import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { lockLevel, recordStep } from '../stock/levels';
+import { loadCosts } from '../stock/recipes';
 
 const {
   businesses,
@@ -53,10 +62,25 @@ const idParam = z.object({ id: uuidSchema });
 
 type CountRow = typeof stockCounts.$inferSelect;
 
-export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }> = async (
-  app,
-  { db, ledger },
-) => {
+/**
+ * What a counted difference does to a level: a loss at the average cost, a gain at the average cost or, with nothing
+ * on hand, at what the item costs elsewhere (the last supplier price), else at nothing.
+ */
+function differenceStep(level: StockLevel, deltaMilli: number, cost: StockLevel | null) {
+  const gainValueMinor =
+    cost && cost.qtyMilli > 0 && deltaMilli > 0
+      ? Number(
+          divRoundHalfEven(BigInt(cost.valueMinor) * BigInt(deltaMilli), BigInt(cost.qtyMilli)),
+        )
+      : 0;
+  return adjustBy(level, deltaMilli, { gainValueMinor });
+}
+
+export const stockCountRoutes: FastifyPluginAsyncZod<{
+  db: Db;
+  ledger: LedgerService;
+  auth: AuthService;
+}> = async (app, { db, ledger, auth }) => {
   const view = app.requirePermission('inventory:view');
   const count = app.requirePermission('inventory:count');
   /** Looking at counts is for anyone who may view stock or run counts. */
@@ -90,25 +114,89 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     return row;
   }
 
+  /** The active stock items a count covers: everything, or one storage area or one category. */
+  async function scopeItems(tx: Tx, row: CountRow) {
+    return tx
+      .select()
+      .from(stockItems)
+      .where(
+        and(
+          eq(stockItems.businessId, row.businessId),
+          eq(stockItems.isActive, true),
+          row.scopeArea ? eq(stockItems.area, row.scopeArea) : undefined,
+          row.scopeCategory ? eq(stockItems.category, row.scopeCategory) : undefined,
+        ),
+      )
+      .orderBy(asc(stockItems.name));
+  }
+
   async function toCount(tx: Tx, row: CountRow): Promise<StockCount> {
     const lines = await tx
       .select()
       .from(stockCountLines)
       .where(eq(stockCountLines.countId, row.id))
       .orderBy(asc(stockCountLines.countedAt), asc(stockCountLines.id));
-    return {
-      ...summaryOf(
-        row,
-        lines.length,
-        lines.reduce((s, l) => s + (l.valueMinor ?? 0), 0),
-      ),
-      lines: lines.map((l) => ({
+    const items = await scopeItems(tx, row);
+    // Blind count: nothing about what the system expects is shown before the count is submitted.
+    const shown = row.kind === 'regular' && row.status !== 'open';
+    let valueOf: (l: (typeof lines)[number]) => number | null = () => null;
+    if (shown && row.status === 'counted') {
+      // a preview at today's average cost; posting books the values it really moves
+      const levels = await tx
+        .select()
+        .from(stockLevels)
+        .where(eq(stockLevels.locationId, row.locationId));
+      const levelOf = new Map(levels.map((l) => [l.stockItemId, l]));
+      const costOf = await loadCosts(tx, row.businessId, row.locationId);
+      valueOf = (l) =>
+        differenceStep(
+          levelOf.get(l.stockItemId) ?? EMPTY_LEVEL,
+          l.countedMilli - (l.expectedMilli ?? 0),
+          costOf(l.stockItemId),
+        ).movement.valueMinor;
+    } else if (shown) valueOf = (l) => l.adjustmentValueMinor;
+    const out = lines.map((l) => {
+      const difference = shown ? l.countedMilli - (l.expectedMilli ?? 0) : null;
+      return {
         stockItemId: l.stockItemId,
         countedMilli: l.countedMilli,
         valueMinor: l.valueMinor,
         countedByName: l.countedByName,
         countedAt: l.countedAt.toISOString(),
-      })),
+        expectedMilli: shown ? l.expectedMilli : null,
+        differenceMilli: difference,
+        differenceValueMinor: shown ? (valueOf(l) ?? 0) : null,
+      };
+    });
+    let review: StockCount['review'] = null;
+    if (shown) {
+      const values = out.map((l) => l.differenceValueMinor ?? 0);
+      const lossMinor = -values.filter((v) => v < 0).reduce((s, v) => s + v, 0);
+      const gainMinor = values.filter((v) => v > 0).reduce((s, v) => s + v, 0);
+      const netMinor = gainMinor - lossMinor;
+      const different = out.filter((l) => l.differenceMilli !== 0).length;
+      review = {
+        matched: out.length - different,
+        different,
+        lossMinor,
+        gainMinor,
+        netMinor,
+        toleranceMinor: COUNT_TOLERANCE_MINOR,
+        needsApproval: -netMinor > COUNT_TOLERANCE_MINOR,
+        countedBy: [...new Set(lines.map((l) => l.countedByName).filter((n) => n !== null))],
+      };
+    }
+    return {
+      ...summaryOf(
+        row,
+        lines.length,
+        row.kind === 'regular'
+          ? lines.reduce((s, l) => s + (l.adjustmentValueMinor ?? 0), 0)
+          : lines.reduce((s, l) => s + (l.valueMinor ?? 0), 0),
+      ),
+      lines: out,
+      itemIds: items.map((i) => i.id),
+      review,
     };
   }
 
@@ -126,6 +214,11 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     postedByName: row.postedByName,
     postedAt: row.postedAt?.toISOString() ?? null,
     entryDate: row.entryDate,
+    scopeArea: row.scopeArea,
+    scopeCategory: row.scopeCategory as StockCategory | null,
+    submittedByName: row.submittedByName,
+    submittedAt: row.submittedAt?.toISOString() ?? null,
+    approvedByName: row.approvedByName,
     lineCount,
     totalValueMinor,
   });
@@ -233,7 +326,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           .select({
             countId: stockCountLines.countId,
             lines: sql<string>`count(*)`,
-            value: sql<string>`coalesce(sum(${stockCountLines.valueMinor}), 0)`,
+            value: sql<string>`coalesce(sum(coalesce(${stockCountLines.valueMinor}, ${stockCountLines.adjustmentValueMinor})), 0)`,
           })
           .from(stockCountLines)
           .innerJoin(stockCounts, eq(stockCounts.id, stockCountLines.countId))
@@ -259,7 +352,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       schema: {
         tags: ['inventory'],
         summary:
-          'Start the first count (opening stock) of a location; answers the one in progress if there is one',
+          'Start the first count (opening stock) or a regular count of a location; answers the one in progress if there is one',
         security: bearer,
         params: locationParam,
         body: startStockCountSchema,
@@ -273,7 +366,25 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           .select()
           .from(stockCounts)
           .where(and(eq(stockCounts.locationId, loc.id), eq(stockCounts.kind, req.body.kind)));
-        if (existing.some((c) => c.status === 'posted'))
+        const body = req.body;
+        if (body.kind === 'regular') {
+          const [first] = await tx
+            .select({ id: stockCounts.id })
+            .from(stockCounts)
+            .where(
+              and(
+                eq(stockCounts.locationId, loc.id),
+                eq(stockCounts.kind, 'first'),
+                eq(stockCounts.status, 'posted'),
+              ),
+            );
+          if (!first)
+            throw conflict(
+              `${loc.name} has no stock yet: post its first count first`,
+              'INVENTORY_NOT_LIVE',
+            );
+        }
+        if (body.kind === 'first' && existing.some((c) => c.status === 'posted'))
           throw conflict(
             'This location already has its opening stock. Use a regular count from now on.',
             'FIRST_COUNT_DONE',
@@ -288,9 +399,11 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
                 orgId: req.user.org,
                 businessId: loc.businessId,
                 locationId: loc.id,
-                kind: req.body.kind,
+                kind: body.kind,
                 status: 'open',
                 startedByName: await whoAmI(sp, req.user.mid),
+                scopeArea: body.kind === 'regular' ? (body.area ?? null) : null,
+                scopeCategory: body.kind === 'regular' ? (body.category ?? null) : null,
               })
               .returning();
             return r!;
@@ -342,6 +455,11 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       withTenant(db, req.user.org, async (tx) => {
         const row = await countOf(tx, req, req.params.id, true);
         if (row.status === 'posted') throw conflict('This count is already posted', 'COUNT_POSTED');
+        if (row.status === 'counted')
+          throw conflict(
+            'This count is submitted: recount items to change them',
+            'COUNT_SUBMITTED',
+          );
         const ids = [...new Set(req.body.lines.map((l) => l.stockItemId))];
         const items = await tx
           .select({ id: stockItems.id, isActive: stockItems.isActive })
@@ -355,7 +473,8 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         for (const l of req.body.lines) {
           const values = {
             countedMilli: l.countedMilli,
-            valueMinor: l.valueMinor ?? null,
+            // a regular count is valued by the books, never by hand
+            valueMinor: row.kind === 'first' ? (l.valueMinor ?? null) : null,
             countedAt: new Date(),
             countedByName: who,
           };
@@ -378,9 +497,10 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       schema: {
         tags: ['inventory'],
         summary:
-          "Post a first count: the counted stock becomes the location's opening stock (inventory up, owner's equity up)",
+          "Post a count. First count: the counted stock becomes the location's opening stock (inventory up, owner's equity up). Regular count (submitted): the differences are booked, losses to waste and spoilage; a net loss over the tolerance needs inventory:manage or a manager's PIN",
         security: bearer,
         params: idParam,
+        body: postStockCountSchema.nullish(),
         response: { 200: stockCountSchema, ...errors },
       },
     },
@@ -388,6 +508,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       withTenant(db, req.user.org, async (tx) => {
         const row = await countOf(tx, req, req.params.id, true);
         if (row.status === 'posted') throw conflict('This count is already posted', 'COUNT_POSTED');
+        if (row.kind === 'regular') return postRegular(tx, req, row, req.body?.approval);
         // What goes into the books as opening stock is decided by someone who manages inventory.
         if (!req.user.perms.includes('inventory:manage'))
           throw forbidden('Posting opening stock needs inventory:manage', 'MISSING_PERMISSION');
@@ -488,5 +609,261 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           .returning();
         return toCount(tx, posted!);
       }),
+  );
+
+  // ─── regular counts (slice 7) ──────────────────────────────────────────────
+
+  /** Someone who may approve: the caller with inventory:manage, else a manager's PIN at the count's location. */
+  async function approverName(
+    tx: Tx,
+    req: FastifyRequest,
+    row: CountRow,
+    approval: Approval | undefined,
+    what: string,
+  ): Promise<string> {
+    if (req.user.perms.includes('inventory:manage')) return whoAmI(tx, req.user.mid);
+    if (!approval)
+      throw new AppError(403, 'APPROVAL_REQUIRED', `${what} needs a manager's approval`);
+    const ok = await auth.approve(
+      { orgId: row.orgId, businessId: row.businessId, locationId: row.locationId },
+      approval.membershipId,
+      approval.pin,
+      'inventory:manage',
+    );
+    return ok.displayName;
+  }
+
+  async function postRegular(
+    tx: Tx,
+    req: FastifyRequest,
+    row: CountRow,
+    approval: Approval | undefined,
+  ): Promise<StockCount> {
+    if (row.status !== 'counted')
+      throw conflict('Submit the count before posting it', 'NOT_SUBMITTED');
+    const [place] = await tx
+      .select({ location: locations, currency: businesses.currency })
+      .from(locations)
+      .innerJoin(businesses, eq(businesses.id, locations.businessId))
+      .where(eq(locations.id, row.locationId));
+    if (!place) throw notFound('Location not found');
+    const lines = await tx
+      .select()
+      .from(stockCountLines)
+      .where(eq(stockCountLines.countId, row.id))
+      .orderBy(asc(stockCountLines.stockItemId));
+    const itemIds = lines.map((l) => l.stockItemId);
+    const items = itemIds.length
+      ? await tx.select().from(stockItems).where(inArray(stockItems.id, itemIds))
+      : [];
+    const itemOf = new Map(items.map((i) => [i.id, i]));
+    const costOf = await loadCosts(tx, row.businessId, row.locationId);
+    const account = await ledger.accountsByCode(tx, row.businessId);
+    const who = await whoAmI(tx, req.user.mid);
+    const now = new Date();
+    const entryDate = tradingDay(now, place.location.timezone, place.location.dayRolloverHour);
+
+    const shifts: StockShift[] = [];
+    let net = 0;
+    try {
+      // in item id order, like every other writer, so two writers never lock levels in opposite orders
+      for (const l of lines) {
+        const delta = l.countedMilli - (l.expectedMilli ?? 0);
+        let value = 0;
+        if (delta !== 0) {
+          const key = {
+            orgId: row.orgId,
+            businessId: row.businessId,
+            locationId: row.locationId,
+            stockItemId: l.stockItemId,
+          };
+          const step = differenceStep(await lockLevel(tx, key), delta, costOf(l.stockItemId));
+          await recordStep(tx, key, step, {
+            kind: delta > 0 ? 'count_gain' : 'count_loss',
+            occurredAt: now,
+            sourceType: 'stock_count',
+            sourceId: row.id,
+            note: 'Stock count',
+            byName: who,
+          });
+          value = step.movement.valueMinor;
+          const cat = itemOf.get(l.stockItemId)!.category as StockCategory;
+          shifts.push({
+            expenseAccountId: account('5100'),
+            inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
+            valueMinor: -value,
+          });
+        }
+        net += value;
+        await tx
+          .update(stockCountLines)
+          .set({ adjustmentValueMinor: value })
+          .where(eq(stockCountLines.id, l.id));
+      }
+    } catch (err) {
+      if (err instanceof StockError) throw new AppError(err.statusCode, err.code, err.message);
+      throw err;
+    }
+    // A loss over the tolerance needs a manager (decision 8), checked on the values really booked.
+    let approvedByName: string | null = null;
+    if (-net > COUNT_TOLERANCE_MINOR)
+      approvedByName = await approverName(tx, req, row, approval, 'A loss over the tolerance');
+
+    const draft = countAdjustmentEntry({
+      orgId: row.orgId,
+      businessId: row.businessId,
+      locationId: row.locationId,
+      entryDate,
+      currency: place.currency as CurrencyCode,
+      countId: row.id,
+      label: `${entryDate} at ${place.location.name}`,
+      shifts,
+    });
+    if (draft) await ledger.postInTx(tx, draft);
+    const [posted] = await tx
+      .update(stockCounts)
+      .set({ status: 'posted', postedAt: now, postedByName: who, entryDate, approvedByName })
+      .where(eq(stockCounts.id, row.id))
+      .returning();
+    return toCount(tx, posted!);
+  }
+
+  app.post(
+    '/stock-counts/:id/submit',
+    {
+      preHandler: count,
+      schema: {
+        tags: ['inventory'],
+        summary:
+          'Submit a regular count: what the system expects is fixed now and shown with the differences',
+        security: bearer,
+        params: idParam,
+        body: submitStockCountSchema,
+        response: { 200: stockCountSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const row = await countOf(tx, req, req.params.id, true);
+        if (row.kind !== 'regular')
+          throw conflict('Only a regular count is submitted', 'NOT_A_REGULAR_COUNT');
+        if (row.status !== 'open')
+          throw conflict('This count is already submitted', 'COUNT_SUBMITTED');
+        const items = await scopeItems(tx, row);
+        const lines = await tx
+          .select()
+          .from(stockCountLines)
+          .where(eq(stockCountLines.countId, row.id));
+        const counted = new Set(lines.map((l) => l.stockItemId));
+        const missing = items.filter((i) => !counted.has(i.id));
+        if (missing.length > 0 && !req.body.blankAsZero)
+          throw new AppError(
+            409,
+            'UNCOUNTED_ITEMS',
+            `${missing.length} stock item${missing.length === 1 ? ' is' : 's are'} not counted yet`,
+            { count: missing.length, names: missing.slice(0, 10).map((i) => i.name) },
+          );
+        const who = await whoAmI(tx, req.user.mid);
+        const now = new Date();
+        if (missing.length > 0)
+          await tx.insert(stockCountLines).values(
+            missing.map((i) => ({
+              orgId: row.orgId,
+              countId: row.id,
+              stockItemId: i.id,
+              countedMilli: 0,
+              countedAt: now,
+              countedByName: who,
+            })),
+          );
+        // What the system holds right now is what the count is compared with.
+        const levels = await tx
+          .select()
+          .from(stockLevels)
+          .where(eq(stockLevels.locationId, row.locationId));
+        const levelOf = new Map(levels.map((l) => [l.stockItemId, l.qtyMilli]));
+        const all = await tx
+          .select()
+          .from(stockCountLines)
+          .where(eq(stockCountLines.countId, row.id));
+        for (const l of all)
+          await tx
+            .update(stockCountLines)
+            .set({ expectedMilli: levelOf.get(l.stockItemId) ?? 0 })
+            .where(eq(stockCountLines.id, l.id));
+        const [submitted] = await tx
+          .update(stockCounts)
+          .set({ status: 'counted', submittedAt: now, submittedByName: who })
+          .where(eq(stockCounts.id, row.id))
+          .returning();
+        return toCount(tx, submitted!);
+      }),
+  );
+
+  app.post(
+    '/stock-counts/:id/recount',
+    {
+      preHandler: count,
+      schema: {
+        tags: ['inventory'],
+        summary:
+          'Count some items of a submitted count again: their counts are cleared and the count is blind again (needs inventory:manage or approval)',
+        security: bearer,
+        params: idParam,
+        body: recountSchema,
+        response: { 200: stockCountSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const row = await countOf(tx, req, req.params.id, true);
+        if (row.kind !== 'regular' || row.status !== 'counted')
+          throw conflict('Only a submitted regular count can be recounted', 'NOT_SUBMITTED');
+        // whoever recounts has seen what is expected: a manager decides it (like a cash recount)
+        await approverName(tx, req, row, req.body.approval, 'A recount');
+        await tx
+          .delete(stockCountLines)
+          .where(
+            and(
+              eq(stockCountLines.countId, row.id),
+              inArray(stockCountLines.stockItemId, req.body.stockItemIds),
+            ),
+          );
+        await tx
+          .update(stockCountLines)
+          .set({ expectedMilli: null })
+          .where(eq(stockCountLines.countId, row.id));
+        const [open] = await tx
+          .update(stockCounts)
+          .set({ status: 'open', submittedAt: null, submittedByName: null })
+          .where(eq(stockCounts.id, row.id))
+          .returning();
+        return toCount(tx, open!);
+      }),
+  );
+
+  app.get(
+    '/stock-counts/:id/approvers',
+    {
+      preHandler: viewOrCount,
+      schema: {
+        tags: ['inventory'],
+        summary:
+          'Staff who can approve this count with their PIN (inventory:manage at its location)',
+        security: bearer,
+        params: idParam,
+        response: { 200: approversSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const row = await withTenant(db, req.user.org, (tx) => countOf(tx, req, req.params.id));
+      const staff = await auth.approversFor(
+        { orgId: row.orgId, businessId: row.businessId, locationId: row.locationId },
+        'inventory:manage',
+      );
+      return {
+        approvers: staff.map((s) => ({ membershipId: s.membershipId, name: s.displayName })),
+      };
+    },
   );
 };

@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { StockError } from './errors';
 import {
   EMPTY_LEVEL,
+  adjustBy,
   adjustTo,
+  giveBack,
   averageCostMinor,
   issue,
   receive,
@@ -232,5 +234,34 @@ describe('settleShortfall', () => {
         },
       ),
     );
+  });
+});
+
+describe('adjustBy', () => {
+  it('takes a loss at the average cost and values a gain at it', () => {
+    const l = { qtyMilli: 2_000_000, valueMinor: 3_000 };
+    expect(adjustBy(l, -500_000)).toEqual({
+      level: { qtyMilli: 1_500_000, valueMinor: 2_250 },
+      movement: { qtyMilli: -500_000, valueMinor: -750 },
+    });
+    expect(adjustBy(l, 200_000).movement).toEqual({ qtyMilli: 200_000, valueMinor: 300 });
+    expect(adjustBy(l, 0).movement).toEqual({ qtyMilli: 0, valueMinor: 0 });
+  });
+  it('values a gain with no cost on hand at the given price', () => {
+    expect(adjustBy({ qtyMilli: -100, valueMinor: 0 }, 1_100, { gainValueMinor: 55 })).toEqual({
+      level: { qtyMilli: 1_000, valueMinor: 55 },
+      movement: { qtyMilli: 1_100, valueMinor: 55 },
+    });
+    expect(adjustBy(EMPTY_LEVEL, 1_000).movement.valueMinor).toBe(0);
+  });
+});
+
+describe('giveBack', () => {
+  it('returns stock at the value it left with, all of it at the end', () => {
+    const taken = { qtyMilli: 3_000, valueMinor: 100 };
+    const a = giveBack(EMPTY_LEVEL, 1_000, taken);
+    expect(a.movement).toEqual({ qtyMilli: 1_000, valueMinor: 33 });
+    expect(giveBack(EMPTY_LEVEL, 3_000, taken).movement.valueMinor).toBe(100);
+    expect(() => giveBack(EMPTY_LEVEL, 3_001, taken)).toThrow(/More is coming back/);
   });
 });

@@ -1397,6 +1397,14 @@ export const stockCounts = pgTable(
     /** The trading day the count's entry and movements are dated. */
     entryDate: date('entry_date', { mode: 'string' }),
     note: text('note'),
+    /** Regular count of one storage area or one category; null = every active item. */
+    scopeArea: text('scope_area'),
+    scopeCategory: text('scope_category'),
+    /** Regular count: when it was submitted (the expected quantities are fixed then). */
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    submittedByName: text('submitted_by_name'),
+    /** Who approved a loss over the tolerance (a manager's PIN, or the poster with inventory:manage). */
+    approvedByName: text('approved_by_name'),
   },
   (t) => [
     unique('stock_counts_id_org_unique').on(t.id, t.orgId),
@@ -1415,6 +1423,14 @@ export const stockCounts = pgTable(
     uniqueIndex('stock_counts_first_posted_unique')
       .on(t.locationId)
       .where(sql`${t.kind} = 'first' and ${t.status} = 'posted'`),
+    // One regular count in progress per location.
+    uniqueIndex('stock_counts_regular_open_unique')
+      .on(t.locationId)
+      .where(sql`${t.kind} = 'regular' and ${t.status} <> 'posted'`),
+    check(
+      'stock_counts_scope_category_check',
+      sql`${t.scopeCategory} is null or ${t.scopeCategory} in (${sqlList(STOCK_CATEGORIES)})`,
+    ),
     index('stock_counts_location_idx').on(t.locationId, t.startedAt),
   ],
 );
@@ -1431,6 +1447,10 @@ export const stockCountLines = pgTable(
     valueMinor: minor('value_minor'),
     countedAt: timestamp('counted_at', { withTimezone: true }).notNull().defaultNow(),
     countedByName: text('counted_by_name'),
+    /** Regular count: the quantity the system held when the count was submitted. */
+    expectedMilli: bigint('expected_milli', { mode: 'number' }),
+    /** Regular count, once posted: the value the difference moved (a loss is negative). */
+    adjustmentValueMinor: minor('adjustment_value_minor'),
   },
   (t) => [
     unique('stock_count_lines_unique').on(t.countId, t.stockItemId),
@@ -1888,6 +1908,114 @@ export const stockTransfers = pgTable(
   ],
 );
 
+/**
+ * Stock put back after a refund (slice 7): part of what a paid order took, returned at the value it left with. A
+ * `return` movement (source `stock_return`, id = this row) and `stockReturnEntry` (Dr inventory, Cr cost of sales).
+ */
+export const stockReturns = pgTable(
+  'stock_returns',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    note: text('note'),
+    byName: text('by_name').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_returns_business_fk', t),
+    locationFk('stock_returns_location_fk', t),
+    foreignKey({
+      name: 'stock_returns_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'stock_returns_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_returns_qty_positive', sql`${t.qtyMilli} > 0`),
+    check('stock_returns_value_check', sql`${t.valueMinor} >= 0`),
+    index('stock_returns_order_idx').on(t.orderId),
+  ],
+);
+
+/**
+ * A supplier's credit note against one bill (slice 7). It lowers what the bill owes like a payment; goods bills
+ * take the value off the stock item (goods sent back, or a price allowance), expense bills off the expense account.
+ * Insert-only.
+ */
+export const supplierCredits = pgTable(
+  'supplier_credits',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    billId: uuid('bill_id').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    reason: text('reason').notNull(),
+    creditNumber: text('credit_number'),
+    stockItemId: uuid('stock_item_id'),
+    /** Goods sent back to the supplier (milli base units); 0 for a price allowance. */
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull().default(0),
+    createdByName: text('created_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('supplier_credits_business_fk', t),
+    locationFk('supplier_credits_location_fk', t),
+    foreignKey({
+      name: 'supplier_credits_bill_fk',
+      columns: [t.billId, t.orgId],
+      foreignColumns: [supplierBills.id, supplierBills.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_credits_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('supplier_credits_amount_check', sql`${t.amountMinor} > 0`),
+    check('supplier_credits_qty_check', sql`${t.qtyMilli} >= 0`),
+    index('supplier_credits_bill_idx').on(t.billId),
+  ],
+);
+
+/**
+ * A re-run of deductions (slice 7): a location's paid sales between two trading days, deducted again with the
+ * recipes of the day it ran, as `correction` movements (source `sale_rerun`, id = order:run) and one
+ * `deductionRerunEntry` (source `stock_rerun`, id = this row). Insert-only.
+ */
+export const stockDeductionRuns = pgTable(
+  'stock_deduction_runs',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    fromDay: date('from_day', { mode: 'string' }).notNull(),
+    toDay: date('to_day', { mode: 'string' }).notNull(),
+    orders: integer('orders').notNull(),
+    changed: integer('changed').notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_deduction_runs_business_fk', t),
+    locationFk('stock_deduction_runs_location_fk', t),
+    check('stock_deduction_runs_days_check', sql`${t.fromDay} <= ${t.toDay}`),
+    index('stock_deduction_runs_location_idx').on(t.locationId, t.createdAt),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1938,4 +2066,7 @@ export const TENANT_TABLES = [
   'stock_deduction_issues',
   'stock_waste',
   'stock_transfers',
+  'stock_returns',
+  'supplier_credits',
+  'stock_deduction_runs',
 ] as const;

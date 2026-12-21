@@ -205,6 +205,30 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(wasted).toContainText('Spoiled');
     await expect(wasted).toContainText('Left out overnight');
     await expect(page.getByText(/\$9\.20 at average cost\./)).toBeVisible();
+
+    // regular count (blind): 1.3 kg are expected, 1.2 kg are on the shelf; the rest counts as zero.
+    // 100 g short at $23.92 / 1.3 kg = $1.84, under the tolerance, so no manager is needed.
+    await page.getByRole('link', { name: 'Counts' }).click();
+    await page.getByRole('button', { name: 'Start count' }).click();
+    await page.getByRole('button', { name: 'Start counting' }).click();
+    await expect(page.getByText(/What the system expects is hidden/)).toBeVisible();
+    await expect(page.getByText('1.3 kg')).toHaveCount(0);
+    await page.getByRole('row', { name: new RegExp(firstLabel) }).click();
+    await page.getByLabel(`Counted ${firstLabel}`).fill('1.2');
+    await page.getByText(/^Count the \d+ blank as zero$/).click();
+    await page.getByRole('button', { name: 'Submit count' }).click();
+    await expect(page.getByRole('button', { name: 'Post count' })).toBeVisible();
+    const diff = page.getByRole('row', { name: new RegExp(firstLabel) });
+    await expect(diff).toContainText('1.3 kg');
+    await expect(diff).toContainText('1.2 kg');
+    await expect(diff).toContainText('−100 g');
+    await expect(diff).toContainText('−$1.84');
+    await page.getByRole('button', { name: 'Post count' }).click();
+    await expect(page.getByText(/Posted.* on .* by /).first()).toBeVisible();
+    await page.getByRole('link', { name: 'Stock items' }).click();
+    const after = page.getByRole('row', { name: new RegExp(firstLabel) });
+    await expect(after).toContainText('1.2 kg');
+    await expect(after).toContainText('$22.08');
   } finally {
     await purgeLocations([locationId]);
     await purgeCatalogue({ items: [shelfItem] });

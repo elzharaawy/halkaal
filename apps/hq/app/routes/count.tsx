@@ -5,6 +5,7 @@ import {
   STOCK_CATEGORIES,
   unitCostOf,
   valueAtUnitCost,
+  type Approvers,
   type StockCount,
   type StockItem,
 } from '@tably/domain';
@@ -22,7 +23,8 @@ import {
 } from '@tably/ui';
 import { ArrowLeft, Check, Info } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useFetcher } from 'react-router';
+import { Link, redirect, useFetcher } from 'react-router';
+import { RegularCount } from '../components/regular-count';
 import {
   FormError,
   InventoryTabs,
@@ -40,12 +42,23 @@ import type { Route } from './+types/count';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Stock count · Tably HQ' }];
 
-export const handle: PageHandle = { section: 'Inventory', title: 'Opening stock' };
+export const handle: PageHandle = {
+  section: 'Inventory',
+  title: 'Stock count',
+  titleFrom: (data) =>
+    (data as { count?: { kind: string } } | undefined)?.count?.kind === 'first'
+      ? 'Opening stock'
+      : null,
+};
 
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   const data = await loadInventoryContext(request, context);
   const count = await apiOrThrow<StockCount>(context, `/stock-counts/${params.id}`);
-  return { ...data, count };
+  const approvers =
+    count.kind === 'regular' && count.status === 'counted'
+      ? (await apiOrThrow<Approvers>(context, `/stock-counts/${params.id}/approvers`)).approvers
+      : [];
+  return { ...data, count, approvers };
 }
 
 interface Row {
@@ -60,9 +73,31 @@ export async function action({
   request,
   context,
   params,
-}: Route.ActionArgs): Promise<ActionResult> {
+}: Route.ActionArgs): Promise<ActionResult | Response> {
   const form = await request.formData();
   const kind = text(form, 'kind');
+  const approvalOf = () =>
+    text(form, 'approver')
+      ? { membershipId: text(form, 'approver'), pin: text(form, 'pin') }
+      : undefined;
+  if (kind === 'recount') {
+    const done = await api(context, `/stock-counts/${params.id}/recount`, {
+      method: 'POST',
+      body: { stockItemIds: JSON.parse(text(form, 'ids') || '[]'), approval: approvalOf() },
+    });
+    return done.ok
+      ? { ok: true, message: 'Count those items again' }
+      : fail(done.error?.message ?? 'Could not reopen the count');
+  }
+  if (kind === 'post-regular') {
+    const done = await api(context, `/stock-counts/${params.id}/post`, {
+      method: 'POST',
+      body: { approval: approvalOf() },
+    });
+    return done.ok
+      ? { ok: true, message: 'Count posted' }
+      : fail(done.error?.message ?? 'Could not post the count');
+  }
   const rows = JSON.parse(text(form, 'rows') || '[]') as Row[];
   const { items } = await apiOrThrow<{ items: StockItem[] }>(
     context,
@@ -92,6 +127,16 @@ export async function action({
     });
     if (!saved.ok) return fail(saved.error?.message ?? 'Could not save the count');
   }
+  if (kind === 'submit') {
+    const done = await api(context, `/stock-counts/${params.id}/submit`, {
+      method: 'POST',
+      body: { blankAsZero: text(form, 'blankAsZero') === 'true' },
+    });
+    return done.ok
+      ? { ok: true, message: 'Count submitted' }
+      : fail(done.error?.message ?? 'Could not submit the count');
+  }
+  if (kind === 'save' && text(form, 'regular') === 'true') return redirect('/inventory/counts');
   if (kind === 'post') {
     const posted = await api(context, `/stock-counts/${params.id}/post`, { method: 'POST' });
     if (!posted.ok) return fail(posted.error?.message ?? 'Could not post the count');
@@ -105,6 +150,21 @@ type Filter = string;
 const NO_AREA = '\u0000none';
 
 export default function CountPage({ loaderData }: Route.ComponentProps) {
+  const { count, items, locationName, approvers, businessId } = loaderData;
+  if (count.kind === 'regular')
+    return (
+      <RegularCount
+        businessId={businessId}
+        count={count}
+        items={items}
+        locationName={locationName}
+        approvers={approvers}
+      />
+    );
+  return <FirstCount loaderData={loaderData} />;
+}
+
+function FirstCount({ loaderData }: { loaderData: Route.ComponentProps['loaderData'] }) {
   const { count, items, suppliers, locationName, businessId } = loaderData;
   const perms = usePermissions();
   const posted = count.status === 'posted';

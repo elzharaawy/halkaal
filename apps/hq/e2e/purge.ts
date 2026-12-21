@@ -109,6 +109,8 @@ export async function purgeCatalogue(names: { items?: string[]; suppliers?: stri
     await q(`delete from stock_count_lines where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_waste where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_transfers where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_returns where stock_item_id in ${item}`, [items]);
+    await q(`delete from supplier_credits where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_movements where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_levels where stock_item_id in ${item}`, [items]);
     await q(

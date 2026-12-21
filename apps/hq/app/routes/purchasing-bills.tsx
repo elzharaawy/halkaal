@@ -1,4 +1,4 @@
-import type { SupplierBill, Suppliers } from '@tably/domain';
+import type { StockItem, SupplierBill, Suppliers } from '@tably/domain';
 import {
   Button,
   Modal,
@@ -16,7 +16,7 @@ import {
   TableRow,
   cn,
 } from '@tably/ui';
-import { HandCoins, Plus } from 'lucide-react';
+import { FileMinus, HandCoins, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useFetcher, useSearchParams } from 'react-router';
 import {
@@ -35,6 +35,7 @@ import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
 import { poNumber, shortDate } from '../lib/purchasing';
+import { COUNT_UNIT, readQuantity } from '../lib/quantity';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/purchasing-bills';
 
@@ -52,7 +53,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     context,
     `/businesses/${data.businessId}/suppliers`,
   );
-  return { locationId: data.locationId, locationName: data.locationName, bills, suppliers };
+  return {
+    locationId: data.locationId,
+    locationName: data.locationName,
+    bills,
+    suppliers,
+    items: data.items,
+  };
 }
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
@@ -75,6 +82,26 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
         },
       }),
     );
+  if (kind === 'credit') {
+    if (!text(form, 'reason')) return fail('Say what the credit note is for');
+    const base = (text(form, 'baseUnit') || 'g') as StockItem['baseUnit'];
+    const back = text(form, 'quantity');
+    const qty = back ? readQuantity(back, base, COUNT_UNIT[base]) : 0;
+    if (qty === null || qty === undefined)
+      return fail(`"${back}" is not a quantity, like 5 ${COUNT_UNIT[base]}`);
+    return done(
+      await api(context, `/supplier-bills/${text(form, 'billId')}/credits`, {
+        method: 'POST',
+        body: {
+          amountMinor: amount,
+          reason: text(form, 'reason'),
+          creditNumber: text(form, 'creditNumber') || null,
+          stockItemId: text(form, 'stockItemId') || null,
+          qtyMilli: qty,
+        },
+      }),
+    );
+  }
   if (kind === 'expense') {
     if (!text(form, 'supplierId')) return fail('Choose a supplier');
     if (!text(form, 'description')) return fail('Say what the bill is for');
@@ -134,6 +161,97 @@ function PayDialog({ bill }: { bill: SupplierBill }) {
             </ModalClose>
             <Button type="submit" disabled={fetcher.state !== 'idle'}>
               {fetcher.state !== 'idle' ? 'Paying…' : 'Record payment'}
+            </Button>
+          </ModalFooter>
+        </fetcher.Form>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+function CreditDialog({ bill, items }: { bill: SupplierBill; items: StockItem[] }) {
+  const fetcher = useFetcher<typeof action>();
+  const [open, setOpen] = useDialogState(fetcher.data);
+  const onBill = items.filter((i) => bill.stockItemIds.includes(i.id));
+  const [itemId, setItemId] = useState(onBill[0]?.id ?? '');
+  const item = onBill.find((i) => i.id === itemId);
+  const unit = item ? (COUNT_UNIT[item.baseUnit] === 'l' ? 'L' : COUNT_UNIT[item.baseUnit]) : '';
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button size="sm" variant="ghost">
+          <FileMinus aria-hidden /> Credit note
+        </Button>
+      </ModalTrigger>
+      <ModalContent
+        title={`Credit note from ${bill.supplierName}`}
+        description={
+          bill.kind === 'goods'
+            ? 'It lowers what this bill owes. Goods sent back leave stock at their cost; a price allowance lowers the value of what is still on hand (on stock already used it lowers cost of sales).'
+            : 'It lowers what this bill owes and the expense it was entered against.'
+        }
+      >
+        <fetcher.Form method="post" className="grid gap-2">
+          <input type="hidden" name="kind" value="credit" />
+          <input type="hidden" name="billId" value={bill.id} />
+          <input type="hidden" name="baseUnit" value={item?.baseUnit ?? ''} />
+          <div className="grid grid-cols-2 gap-2">
+            <TextField
+              id={`credit-amount-${bill.id}`}
+              name="amount"
+              label="Amount"
+              inputMode="decimal"
+              hint={`Up to ${formatMoney(bill.balanceMinor)}`}
+              required
+            />
+            <TextField
+              id={`credit-number-${bill.id}`}
+              name="creditNumber"
+              label="Credit note no. (optional)"
+            />
+          </div>
+          <TextField
+            id={`credit-reason-${bill.id}`}
+            name="reason"
+            label="Reason"
+            required
+            maxLength={200}
+          />
+          {bill.kind === 'goods' ? (
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Stock item" htmlFor={`credit-item-${bill.id}`}>
+                <select
+                  id={`credit-item-${bill.id}`}
+                  name="stockItemId"
+                  className={selectClass}
+                  value={itemId}
+                  onChange={(e) => setItemId(e.target.value)}
+                >
+                  {onBill.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <TextField
+                id={`credit-qty-${bill.id}`}
+                name="quantity"
+                label="Sent back (optional)"
+                hint={`Blank for a price allowance; a bare number is ${unit}`}
+                inputMode="decimal"
+              />
+            </div>
+          ) : null}
+          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+          <ModalFooter>
+            <ModalClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </ModalClose>
+            <Button type="submit" disabled={fetcher.state !== 'idle'}>
+              Record credit note
             </Button>
           </ModalFooter>
         </fetcher.Form>
@@ -209,7 +327,7 @@ const FILTERS = [
 ] as const;
 
 export default function Bills({ loaderData }: Route.ComponentProps) {
-  const { locationId, locationName, bills, suppliers } = loaderData;
+  const { locationId, locationName, bills, suppliers, items } = loaderData;
   const canManage = usePermissions().includes('inventory:manage');
   const [params, setParams] = useSearchParams();
   const [seen] = useState(() => Date.now());
@@ -312,7 +430,14 @@ export default function Bills({ loaderData }: Route.ComponentProps) {
               <TableCell>{b.invoiceNumber ?? '—'}</TableCell>
               <TableCell>{shortDate(b.dueDate, false)}</TableCell>
               <TableCell className="text-right tabular-nums">{formatMoney(b.totalMinor)}</TableCell>
-              <TableCell className="text-right tabular-nums">{formatMoney(b.paidMinor)}</TableCell>
+              <TableCell className="text-right tabular-nums">
+                {formatMoney(b.paidMinor)}
+                {b.creditedMinor > 0 ? (
+                  <div className="text-caption text-muted-foreground">
+                    + {formatMoney(b.creditedMinor)} credit
+                  </div>
+                ) : null}
+              </TableCell>
               <TableCell className="text-right tabular-nums">
                 {formatMoney(b.balanceMinor)}
               </TableCell>
@@ -326,7 +451,12 @@ export default function Bills({ loaderData }: Route.ComponentProps) {
                 </StatusPill>
               </TableCell>
               <TableCell className="text-right">
-                {canManage && b.balanceMinor > 0 ? <PayDialog bill={b} /> : null}
+                {canManage && b.balanceMinor > 0 ? (
+                  <span className="inline-flex gap-0.5">
+                    <CreditDialog bill={b} items={items} />
+                    <PayDialog bill={b} />
+                  </span>
+                ) : null}
               </TableCell>
             </TableRow>
           ))}

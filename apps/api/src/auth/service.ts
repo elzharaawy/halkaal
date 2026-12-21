@@ -201,6 +201,30 @@ export class AuthService {
     );
   }
 
+  /** Staff with a PIN at a location who hold a permission: who can approve something there. */
+  async approversFor(
+    place: { orgId: string; businessId: string; locationId: string },
+    permission: string,
+  ) {
+    return withTenant(this.db, place.orgId, (tx) =>
+      tx
+        .select({ membershipId: memberships.id, displayName: users.displayName })
+        .from(memberships)
+        .innerJoin(users, eq(users.id, memberships.userId))
+        .innerJoin(roles, eq(roles.id, memberships.roleId))
+        .where(
+          and(
+            eq(memberships.isActive, true),
+            eq(users.isActive, true),
+            sql`${memberships.pinHash} is not null`,
+            sql`${roles.permissions} @> array[${permission}]::text[]`,
+            scopeCovers(place),
+          ),
+        )
+        .orderBy(users.displayName),
+    );
+  }
+
   /**
    * Check a staff PIN at a device's location, counting failures (5 wrong locks it for 15 minutes).
    * Runs in its own transaction so a failed attempt is recorded even when the caller then fails.

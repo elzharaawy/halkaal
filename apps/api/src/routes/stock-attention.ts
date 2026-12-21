@@ -55,23 +55,42 @@ export const stockAttentionRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (ap
           gte(stockDeductionIssues.occurredAt, from),
         );
 
-        const grouped = await tx
+        // A re-run of deductions (slice 7) after the issue, covering its sale's trading day, has dealt with it (written
+        // out in SQL: a correlated subquery built from Drizzle columns would leave them unqualified).
+        const rerunSince = sql<boolean>`exists (
+          select 1 from stock_deduction_runs r join orders o on o.id = stock_deduction_issues.order_id
+          where r.location_id = stock_deduction_issues.location_id
+            and r.created_at > stock_deduction_issues.created_at
+            and o.trading_day between r.from_day and r.to_day)`;
+        const book = await loadRecipeBook(tx, loc.businessId);
+        const noRecipeRows = await tx
           .select({
             menuItemId: stockDeductionIssues.menuItemId,
-            name: sql<string>`max(${stockDeductionIssues.name})`,
-            quantity: sql<string>`sum(${stockDeductionIssues.quantity})`,
-            netMinor: sql<string>`sum(${stockDeductionIssues.netMinor})`,
+            name: stockDeductionIssues.name,
+            quantity: stockDeductionIssues.quantity,
+            netMinor: stockDeductionIssues.netMinor,
+            rerun: rerunSince,
           })
           .from(stockDeductionIssues)
-          .where(and(inWindow, eq(stockDeductionIssues.kind, 'no_recipe')))
-          .groupBy(stockDeductionIssues.menuItemId)
-          .orderBy(desc(sql`sum(${stockDeductionIssues.netMinor})`));
-        const book = await loadRecipeBook(tx, loc.businessId);
+          .where(and(inWindow, eq(stockDeductionIssues.kind, 'no_recipe')));
+        const byItem = new Map<string, { name: string; quantity: number; netMinor: number }>();
+        for (const r of noRecipeRows) {
+          if (!r.menuItemId) continue;
+          // re-run with a recipe in place: those sales deducted after all
+          if (r.rerun && book.at('menu_item', r.menuItemId, now) !== null) continue;
+          const cur = byItem.get(r.menuItemId) ?? { name: r.name, quantity: 0, netMinor: 0 };
+          cur.quantity += r.quantity;
+          cur.netMinor += r.netMinor;
+          byItem.set(r.menuItemId, cur);
+        }
+        const grouped = [...byItem]
+          .map(([menuItemId, g]) => ({ menuItemId, ...g }))
+          .sort((a, b) => b.netMinor - a.netMinor);
 
         const failed = await tx
           .select()
           .from(stockDeductionIssues)
-          .where(and(inWindow, ne(stockDeductionIssues.kind, 'no_recipe')))
+          .where(and(inWindow, ne(stockDeductionIssues.kind, 'no_recipe'), sql`not ${rerunSince}`))
           .orderBy(desc(stockDeductionIssues.occurredAt))
           .limit(100);
 
@@ -102,19 +121,10 @@ export const stockAttentionRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (ap
         return {
           locationId: loc.id,
           since: from.toISOString().slice(0, 10),
-          noRecipe: grouped.flatMap((g) =>
-            g.menuItemId
-              ? [
-                  {
-                    menuItemId: g.menuItemId,
-                    name: g.name,
-                    quantity: Number(g.quantity),
-                    netMinor: Number(g.netMinor),
-                    hasRecipeNow: book.at('menu_item', g.menuItemId, now) !== null,
-                  },
-                ]
-              : [],
-          ),
+          noRecipe: grouped.map((g) => ({
+            ...g,
+            hasRecipeNow: book.at('menu_item', g.menuItemId, now) !== null,
+          })),
           failed: failed.map((f) => ({
             id: f.id,
             orderId: f.orderId,
