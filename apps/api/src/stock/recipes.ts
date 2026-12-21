@@ -1,6 +1,13 @@
 import { schema } from '@tably/db/pg';
 import type { RecipeTargetKind, RecipeVersion } from '@tably/domain';
-import type { Recipe, StockLevel, SubRecipeLookup } from '@tably/stock';
+import {
+  ONE_PORTION,
+  recipeCost,
+  StockError,
+  type Recipe,
+  type StockLevel,
+  type SubRecipeLookup,
+} from '@tably/stock';
 import { and, asc, desc, eq, isNotNull } from 'drizzle-orm';
 import type { Tx } from '../db';
 
@@ -152,4 +159,37 @@ export async function loadCosts(
   for (const l of levels)
     if (l.qtyMilli > 0) out.set(l.stockItemId, { qtyMilli: l.qtyMilli, valueMinor: l.valueMinor });
   return (id) => out.get(id) ?? null;
+}
+
+/**
+ * The cost of one portion of each menu item's recipe in force at `at`, at the location's costs (phase 5 slice 2,
+ * sales by item). Modifier recipes are not included. Null for an item without a recipe, or whose recipe cannot be
+ * costed in full (an ingredient without a cost) or is broken: the report never guesses.
+ */
+export async function menuItemCosts(
+  tx: Tx,
+  businessId: string,
+  locationId: string,
+  menuItemIds: readonly string[],
+  at = new Date(),
+): Promise<Map<string, number | null>> {
+  const book = await loadRecipeBook(tx, businessId);
+  const costs = await loadCosts(tx, businessId, locationId);
+  const subRecipes = book.subRecipesAt(at);
+  const out = new Map<string, number | null>();
+  for (const id of menuItemIds) {
+    const version = book.at('menu_item', id, at);
+    if (!version) {
+      out.set(id, null);
+      continue;
+    }
+    try {
+      const c = recipeCost(asRecipe(version), ONE_PORTION, costs, subRecipes);
+      out.set(id, c.complete ? c.costMinor : null);
+    } catch (err) {
+      if (!(err instanceof StockError)) throw err;
+      out.set(id, null);
+    }
+  }
+  return out;
 }

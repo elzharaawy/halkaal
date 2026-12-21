@@ -7,6 +7,7 @@ import {
   STOCK_COUNT_STATUSES,
   STOCK_MOVEMENT_KINDS,
   WASTE_REASONS,
+  type DayRollup,
   type RelaySoftware,
 } from '@tably/domain';
 import { sql } from 'drizzle-orm';
@@ -2060,6 +2061,31 @@ export const reportFavourites = pgTable(
   ],
 );
 
+/**
+ * One location's sales on one trading day (phase 5 slice 2): the day's summary, items and staff, built from the
+ * sale and refund entries dated that day. A cache, like stock_levels: always rebuildable. `entries` is how many of
+ * those entries it was built from; a different count now means the day changed (they are insert-only), so it is
+ * rebuilt.
+ */
+export const dailySalesRollups = pgTable(
+  'daily_sales_rollups',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    entries: integer('entries').notNull(),
+    data: jsonb('data').$type<DayRollup>().notNull(),
+    builtAt: timestamp('built_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    businessFk('daily_sales_rollups_business_fk', t),
+    locationFk('daily_sales_rollups_location_fk', t),
+    uniqueIndex('daily_sales_rollups_unique').on(t.locationId, t.day),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2115,4 +2141,5 @@ export const TENANT_TABLES = [
   'stock_deduction_runs',
   'stock_reconciliations',
   'report_favourites',
+  'daily_sales_rollups',
 ] as const;

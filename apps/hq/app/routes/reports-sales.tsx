@@ -13,14 +13,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  TabNav,
-  tabNavItemActiveClass,
-  tabNavItemClass,
 } from '@tably/ui';
-import { AlertTriangle, Check, Download } from 'lucide-react';
-import { Form, Link, useSearchParams, useSubmit } from 'react-router';
-import { PageHeader } from '../components/bits';
-import { selectClass } from '../components/po-form';
+import { AlertTriangle, Check } from 'lucide-react';
+import { Link } from 'react-router';
+import { SalesReportBar, useQueryLink } from '../components/sales-report-bar';
 import { formatMoney } from '../lib/money';
 import { day, pct } from '../lib/reports';
 import {
@@ -30,7 +26,6 @@ import {
   daysLabel,
   hourLabel,
   hourRange,
-  SALES_RANGES,
   salesMoney,
 } from '../lib/sales-report';
 import { loadSalesReport } from '../lib/sales-report.server';
@@ -43,13 +38,6 @@ export const handle: PageHandle = { section: 'Reports', title: 'Sales summary' }
 export async function loader({ request, context }: Route.LoaderArgs) {
   return loadSalesReport(request, context);
 }
-
-/** Sales tabs: By item and By staff come with the daily rollups (phase 5 slice 2). */
-const SALES_TABS = [
-  { label: 'Summary', to: '/reports/sales' },
-  { label: 'By item', to: null },
-  { label: 'By staff', to: null },
-] as const;
 
 function Change({ now, before, suffix }: { now: number; before?: number; suffix?: string }) {
   const c = change(now, before);
@@ -66,145 +54,29 @@ function Change({ now, before, suffix }: { now: number; before?: number; suffix?
 
 export default function SalesSummaryPage({ loaderData }: Route.ComponentProps) {
   const { report, range, compare, locationId, choices } = loaderData;
-  const [params] = useSearchParams();
-  const submit = useSubmit();
+  const link = useQueryLink();
   const s = report.current;
   const p = report.previous?.summary;
-  const link = (next: Record<string, string | null>) => {
-    const q = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(next)) {
-      if (v === null) q.delete(k);
-      else q.set(k, v);
-    }
-    return `?${q.toString()}`;
-  };
-  const chip = (active: boolean) =>
-    cn(
-      'flex h-4.5 items-center rounded-full border px-2 text-body transition-colors',
-      active ? 'border-primary bg-primary-soft text-primary' : 'bg-surface hover:bg-muted',
-    );
-  const where =
-    report.locations.length === 1
-      ? report.locations[0]!.name
-      : `${report.locations.length} locations`;
-  const exportQuery = new URLSearchParams(params);
 
   return (
     <div className="grid gap-3">
-      <PageHeader
+      <SalesReportBar
+        tab="Summary"
+        range={range}
+        from={report.from}
+        to={report.to}
+        locationId={locationId}
+        choices={choices}
+        shown={report.locations}
+        exportPath="/reports/sales/export"
         actions={
-          <>
-            {choices.length > 1 ? (
-              <Form method="get" onChange={(e) => submit(e.currentTarget)}>
-                {[...params].map(([k, v]) =>
-                  k === 'location' ? null : <input key={k} type="hidden" name={k} value={v} />,
-                )}
-                <label htmlFor="sales-location" className="sr-only">
-                  Location
-                </label>
-                <select
-                  id="sales-location"
-                  name="location"
-                  className={cn(selectClass, 'w-auto')}
-                  defaultValue={locationId}
-                >
-                  <option value="all">All locations</option>
-                  {choices.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.name}
-                    </option>
-                  ))}
-                </select>
-              </Form>
-            ) : null}
-            <Button asChild variant="outline">
-              <Link to={link({ compare: compare === 'previous' ? 'none' : null })}>
-                {compare === 'previous' ? 'Compare: previous period' : 'Compare: off'}
-              </Link>
-            </Button>
-            <Button asChild>
-              <a href={`/reports/sales/export?${exportQuery.toString()}`} download>
-                <Download aria-hidden /> Export CSV
-              </a>
-            </Button>
-          </>
+          <Button asChild variant="outline">
+            <Link to={link({ compare: compare === 'previous' ? 'none' : null })}>
+              {compare === 'previous' ? 'Compare: previous period' : 'Compare: off'}
+            </Link>
+          </Button>
         }
       />
-      <TabNav label="Sales report">
-        {SALES_TABS.map((t) =>
-          t.to ? (
-            <Link
-              key={t.label}
-              to={t.to + link({})}
-              aria-current="page"
-              className={cn(tabNavItemClass, tabNavItemActiveClass)}
-            >
-              {t.label}
-            </Link>
-          ) : (
-            <span
-              key={t.label}
-              className={cn(tabNavItemClass, 'cursor-default opacity-60')}
-              title="Coming soon"
-            >
-              {t.label}
-            </span>
-          ),
-        )}
-      </TabNav>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Range">
-          {SALES_RANGES.map((r) => (
-            <Link
-              key={r.key}
-              to={link({
-                range: r.key,
-                from: r.key === 'custom' ? report.from : null,
-                to: r.key === 'custom' ? report.to : null,
-              })}
-              aria-current={range === r.key ? 'true' : undefined}
-              className={chip(range === r.key)}
-            >
-              {r.label}
-            </Link>
-          ))}
-          {range === 'custom' ? (
-            <Form method="get" className="flex items-center gap-1">
-              {[...params].map(([k, v]) =>
-                k === 'from' || k === 'to' ? null : (
-                  <input key={k} type="hidden" name={k} value={v} />
-                ),
-              )}
-              <label className="sr-only" htmlFor="sales-from">
-                From
-              </label>
-              <input
-                id="sales-from"
-                type="date"
-                name="from"
-                defaultValue={report.from}
-                className={cn(selectClass, 'w-auto')}
-              />
-              <label className="sr-only" htmlFor="sales-to">
-                To
-              </label>
-              <input
-                id="sales-to"
-                type="date"
-                name="to"
-                defaultValue={report.to}
-                className={cn(selectClass, 'w-auto')}
-              />
-              <Button type="submit" variant="outline" size="sm">
-                Show
-              </Button>
-            </Form>
-          ) : null}
-        </div>
-        <p className="text-body text-muted-foreground">
-          {daysLabel(report.from, report.to)} · trading days · {where}
-        </p>
-      </div>
 
       <div className="grid gap-2 md:grid-cols-3 xl:grid-cols-5">
         <StatTile

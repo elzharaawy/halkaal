@@ -72,7 +72,7 @@ export async function recordStep(
 }
 
 export interface StockDiscrepancy {
-  what: 'level_vs_movements' | 'value_vs_ledger' | 'sales_vs_ledger';
+  what: 'level_vs_movements' | 'value_vs_ledger' | 'sales_vs_ledger' | 'rollup_vs_fresh';
   detail: string;
 }
 

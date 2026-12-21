@@ -195,9 +195,32 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
      select limited to the member's scope, compare on/off, CSV at `/reports/sales/export`; charts are plain SVG in token
      colours). The By item and By staff tabs show as coming (slice 2). The hub's Scheduled panel is an empty state until
      slice 8.
-2. **Rollups and item / staff reports**: `daily_sales_rollups` built by a BullMQ job per location and day (on payment,
+2. **Rollups and item / staff reports** (built): `daily_sales_rollups` built by a BullMQ job per location and day (on payment,
    on a Relay batch touching the day, nightly for safety), sales by item (units, revenue, mix), by staff, menu
    engineering (margin from recipe cost, phase 4). Invariant 3.
+   As built:
+   - `daily_sales_rollups` (migrations 0055 / 0056; SELECT, INSERT, UPDATE for `tably_app`): one row per location and
+     trading day with the day's `DayRollup` (summary, items, staff) and `entries`, the number of sale and refund
+     entries it was built from. Entries are insert-only, so **a different count means the day changed** and its rollup
+     is stale; this catches payments, refunds, Relay batches and late sales alike, with no hook in those routes.
+   - **Freshness on read**: `loadRollups` (`apps/api/src/reports/sales.ts`) compares the counts for the range and
+     rebuilds stale days in the request before answering, so a report is never behind the books. The BullMQ job
+     `sales-rollup` (every 5 minutes, `rollStaleDays` in `reports/rollup-job.ts`) rebuilds stale days of the last 35
+     days of every organisation, listed by the SECURITY DEFINER `sales_rollup_targets(since)` (ids and days only). That
+     replaces the per-payment and per-batch triggers and the nightly run of the plan: one scan covers all three.
+   - The sales summary now adds up rollups (`mergeSummaries` in pos-core); `freshSalesSummary` computes from the orders
+     and refunds. Invariant 3: a pos-core property test (each day's summary, items and staff added up equal the whole
+     range at once), an API test, and the reconciliation job (problem `rollup_vs_fresh`).
+   - pos-core `salesByItem` (after refunds, voids left out, lines without a menu item grouped by name) and `salesByStaff`
+     (orders, covers and net before refunds by who opened the order; tips by who took the payment; voids by who voided;
+     refunds by who gave them; keyed by the names on the records).
+   - `GET /businesses/:id/sales-items?from&to&locationId&categoryId`: mix, cost each (one portion of the menu item's
+     recipe in force today at each location's costs, weighted by units sold per location; modifiers not costed; an
+     incomplete cost counts as not costed), margin each, and the class from `menuEngineering` (`@tably/domain`: popular
+     at 70% of an even share, profitable at the units-weighted average margin; Kasavana and Smith). Names are the menu's
+     current ones. `GET /businesses/:id/sales-staff`. Both `reports:read` in the member's scope.
+   - HQ `/reports/sales/items` (category select, tiles, table, menu engineering quadrants; "No recipe" links to the
+     recipe) and `/reports/sales/staff`, each with CSV; the three sales pages share `SalesReportBar`.
 3. **Operations reports**: covers and table turns, kitchen times by station (from ticket bump times), voids and
    refunds with reasons and approvers.
 4. **Chart of accounts and the journal**: `/finance/accounts` (add, rename, archive; `report_group`; system accounts

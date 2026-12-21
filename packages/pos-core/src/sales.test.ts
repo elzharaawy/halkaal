@@ -1,7 +1,17 @@
 import { computeTax, type Order, type OrderLine, type Payment } from '@tably/domain';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { salesSummary, salesTotals, type ReportRefund, type ReportSale } from './sales';
+import {
+  mergeItems,
+  mergeStaff,
+  mergeSummaries,
+  salesByItem,
+  salesByStaff,
+  salesSummary,
+  salesTotals,
+  type ReportRefund,
+  type ReportSale,
+} from './sales';
 
 const RATE = 88_750;
 const PIZZA = 'pizza-item';
@@ -18,7 +28,7 @@ function line(id: string, menuItemId: string | null, quantity: number, unit: num
   return {
     id,
     menuItemId,
-    name: id,
+    name: menuItemId === PIZZA ? 'Margherita' : menuItemId === WINE ? 'Chianti' : id,
     quantity,
     unitPriceMinor: unit,
     taxRatePpm: RATE,
@@ -93,7 +103,7 @@ function order(id: string, lines: OrderLine[], method: 'cash' | 'card', tip: num
 }
 
 describe('salesSummary', () => {
-  const voided = { ...line('v', PIZZA, 1, 999), status: 'void' as const };
+  const voided = { ...line('v', PIZZA, 1, 999), status: 'void' as const, voidedByName: 'Ana' };
   const a = order(
     'a',
     [line('a1', PIZZA, 2, 1500), line('a2', WINE, 1, 1200), voided],
@@ -110,10 +120,17 @@ describe('salesSummary', () => {
     {
       day: '2026-12-03',
       method: 'card',
+      takenByName: 'Ana',
       amountMinor: wineBack.grossMinor,
       tipMinor: 0,
       parts: [
-        { menuItemId: WINE, quantity: 1, netMinor: wineBack.netMinor, taxMinor: wineBack.taxMinor },
+        {
+          menuItemId: WINE,
+          name: 'Chianti',
+          quantity: 1,
+          netMinor: wineBack.netMinor,
+          taxMinor: wineBack.taxMinor,
+        },
       ],
     },
   ];
@@ -147,6 +164,35 @@ describe('salesSummary', () => {
     expect(s.byCategory.find((c) => c.name === 'Other')?.categoryId).toBeNull();
   });
 
+  it('lists items after refunds and staff by who opened, took and voided', () => {
+    const items = salesByItem({ sales, refunds, categoryOf });
+    expect(items.find((i) => i.menuItemId === PIZZA)).toMatchObject({
+      units: 3,
+      netMinor: 4500,
+      categoryName: 'Pizza',
+    });
+    expect(items.find((i) => i.menuItemId === WINE)).toMatchObject({ units: 0, netMinor: 0 });
+    expect(items.find((i) => i.menuItemId === null)).toMatchObject({
+      name: 'b2',
+      categoryName: 'Other',
+      netMinor: 300,
+    });
+    const staff = salesByStaff({ sales, refunds });
+    expect(staff.find((x) => x.name === 'Marco')).toMatchObject({
+      orders: 2,
+      covers: 4,
+      netMinor: 6000,
+      tipsMinor: 500,
+      voids: 0,
+    });
+    expect(staff.find((x) => x.name === 'Ana')).toMatchObject({
+      orders: 0,
+      voids: 1,
+      refunds: 1,
+      refundedMinor: wineBack.grossMinor,
+    });
+  });
+
   it('days, hours and categories each add up to the totals (property)', () => {
     fc.assert(
       fc.property(
@@ -174,11 +220,13 @@ describe('salesSummary', () => {
               {
                 day: days[3]!,
                 method: 'cash' as const,
+                takenByName: 'Ana',
                 amountMinor: l.grossMinor,
                 tipMinor: 0,
                 parts: [
                   {
                     menuItemId: l.menuItemId,
+                    name: l.name,
                     quantity: l.quantity,
                     netMinor: l.netMinor,
                     taxMinor: l.taxMinor,
@@ -204,5 +252,83 @@ describe('salesTotals', () => {
     const t = salesTotals({ paid: [], money: [], refundParts: [] });
     expect(t.payments.map((p) => p.method)).toEqual(['cash', 'card']);
     expect(t.grossSalesMinor).toBe(0);
+  });
+});
+
+describe('rollups (invariant 3)', () => {
+  const days = ['2026-12-01', '2026-12-02', '2026-12-03'];
+  it('summaries, items and staff of each day added up equal the whole range at once (property)', () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            qty: fc.integer({ min: 1, max: 4 }),
+            unit: fc.integer({ min: 1, max: 4000 }),
+            wine: fc.boolean(),
+            day: fc.integer({ min: 0, max: 2 }),
+            backDay: fc.option(fc.integer({ min: 0, max: 2 })),
+            tip: fc.integer({ min: 0, max: 300 }),
+            hour: fc.integer({ min: 10, max: 23 }),
+          }),
+          { maxLength: 10 },
+        ),
+        (rows) => {
+          const sales = rows.map((r, i) => ({
+            order: order(
+              `o${i}`,
+              [line(`l${i}`, r.wine ? WINE : PIZZA, r.qty, r.unit)],
+              i % 2 ? 'cash' : 'card',
+              r.tip,
+            ),
+            day: days[r.day]!,
+            hour: r.hour,
+          }));
+          const refunds = rows.flatMap((r, i) => {
+            if (r.backDay === null) return [];
+            const l = sales[i]!.order.lines[0]!;
+            return [
+              {
+                day: days[r.backDay]!,
+                method: 'card' as const,
+                takenByName: 'Ana',
+                amountMinor: l.grossMinor,
+                tipMinor: 0,
+                parts: [
+                  {
+                    menuItemId: l.menuItemId,
+                    name: l.name,
+                    quantity: l.quantity,
+                    netMinor: l.netMinor,
+                    taxMinor: l.taxMinor,
+                  },
+                ],
+              },
+            ];
+          });
+          const all = salesSummary({ sales, refunds, days, categoryOf });
+          const perDay = days.map((day) => {
+            const input = {
+              sales: sales.filter((x) => x.day === day),
+              refunds: refunds.filter((x) => x.day === day),
+            };
+            return {
+              summary: salesSummary({ ...input, days: [day], categoryOf }),
+              items: salesByItem({ ...input, categoryOf }),
+              staff: salesByStaff(input),
+            };
+          });
+          expect(
+            mergeSummaries(
+              perDay.map((d) => d.summary),
+              days,
+            ),
+          ).toEqual(all);
+          expect(mergeItems(perDay.map((d) => d.items))).toEqual(
+            salesByItem({ sales, refunds, categoryOf }),
+          );
+          expect(mergeStaff(perDay.map((d) => d.staff))).toEqual(salesByStaff({ sales, refunds }));
+        },
+      ),
+    );
   });
 });

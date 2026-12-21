@@ -3,16 +3,21 @@ import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Db } from './db';
 import type { LedgerService } from './ledger/ledger-service';
+import { rollStaleDays } from './reports/rollup-job';
 import { reconcileEveryBusiness } from './stock/reconcile-job';
 
 export const QUEUE_NAMES = {
   ledgerPosting: 'ledger-posting',
   sync: 'sync',
   stockReconcile: 'stock-reconcile',
+  salesRollup: 'sales-rollup',
 } as const;
 
 /** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
 export const STOCK_RECONCILE_EVERY_MS = 60 * 60 * 1000;
+
+/** How often days with new sales or refunds get their rollup rebuilt (phase 5 slice 2). */
+export const SALES_ROLLUP_EVERY_MS = 5 * 60 * 1000;
 
 export interface LedgerPostingJob {
   orgId: string;
@@ -29,6 +34,7 @@ export interface Queues {
   ledgerPosting: Queue<LedgerPostingJob>;
   sync: Queue<SyncJob>;
   stockReconcile: Queue;
+  salesRollup: Queue;
   close(): Promise<void>;
 }
 
@@ -56,6 +62,11 @@ export function startQueues(
   void stockReconcile
     .upsertJobScheduler('hourly', { every: STOCK_RECONCILE_EVERY_MS }, { name: 'reconcile' })
     .catch(() => undefined); // Redis down: reported by /health and the error handler below
+
+  const salesRollup = new Queue(QUEUE_NAMES.salesRollup, { connection });
+  void salesRollup
+    .upsertJobScheduler('every-5-min', { every: SALES_ROLLUP_EVERY_MS }, { name: 'roll' })
+    .catch(() => undefined);
 
   const workers = [
     new Worker<LedgerPostingJob>(
@@ -86,6 +97,7 @@ export function startQueues(
       },
       { connection },
     ),
+    new Worker(QUEUE_NAMES.salesRollup, async () => rollStaleDays(db), { connection }),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -97,6 +109,7 @@ export function startQueues(
   ledgerPosting.on('error', onError);
   sync.on('error', onError);
   stockReconcile.on('error', onError);
+  salesRollup.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -108,12 +121,14 @@ export function startQueues(
     ledgerPosting,
     sync,
     stockReconcile,
+    salesRollup,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
         ledgerPosting.close(),
         sync.close(),
         stockReconcile.close(),
+        salesRollup.close(),
       ]);
     },
   };

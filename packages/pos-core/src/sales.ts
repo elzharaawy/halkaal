@@ -1,5 +1,7 @@
 import {
   PAYMENT_METHODS,
+  type ItemSales,
+  type StaffSales,
   type Order,
   type PaymentMethod,
   type SalesSummary,
@@ -84,8 +86,12 @@ export interface ReportRefund {
   readonly method: PaymentMethod;
   readonly amountMinor: number;
   readonly tipMinor: number;
+  /** Who gave the refund. */
+  readonly takenByName: string;
   readonly parts: readonly {
     menuItemId: string | null;
+    /** The line's name (groups lines without a menu item). */
+    name: string;
     quantity: number;
     netMinor: number;
     taxMinor: number;
@@ -191,5 +197,234 @@ export function salesSummary(input: {
         grossMinor: c.netMinor + c.taxMinor,
       }))
       .sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name)),
+  };
+}
+
+/** Menu items sold, after refunds; voids left out. Lines without a menu item are grouped by name. */
+export function salesByItem(input: {
+  sales: readonly ReportSale[];
+  refunds: readonly ReportRefund[];
+  categoryOf: (menuItemId: string | null) => ReportCategory;
+}): ItemSales[] {
+  const out = new Map<string, ItemSales>();
+  const rowOf = (menuItemId: string | null, name: string) => {
+    const key = menuItemId ?? `name:${name}`;
+    let row = out.get(key);
+    if (!row) {
+      const c = input.categoryOf(menuItemId);
+      out.set(
+        key,
+        (row = {
+          menuItemId,
+          name,
+          categoryId: c.id,
+          categoryName: c.name,
+          units: 0,
+          netMinor: 0,
+          taxMinor: 0,
+        }),
+      );
+    }
+    return row;
+  };
+  for (const { order } of input.sales)
+    for (const l of order.lines) {
+      if (l.status === 'void') continue;
+      const r = rowOf(l.menuItemId, l.name);
+      r.units += l.quantity;
+      r.netMinor += l.netMinor;
+      r.taxMinor += l.taxMinor;
+    }
+  for (const refund of input.refunds)
+    for (const p of refund.parts) {
+      const r = rowOf(p.menuItemId, p.name);
+      r.units -= p.quantity;
+      r.netMinor -= p.netMinor;
+      r.taxMinor -= p.taxMinor;
+    }
+  return sortItems([...out.values()]);
+}
+
+const sortItems = (items: ItemSales[]) =>
+  items.sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name));
+
+/**
+ * Sales per person: orders, covers and net (before refunds) by who opened the order, tips by who took the payment,
+ * voids by who voided the line, refunds by who gave them.
+ */
+export function salesByStaff(input: {
+  sales: readonly ReportSale[];
+  refunds: readonly ReportRefund[];
+}): StaffSales[] {
+  const out = new Map<string, StaffSales>();
+  const of = (name: string) => {
+    let row = out.get(name);
+    if (!row)
+      out.set(
+        name,
+        (row = {
+          name,
+          orders: 0,
+          covers: 0,
+          netMinor: 0,
+          tipsMinor: 0,
+          voids: 0,
+          refunds: 0,
+          refundedMinor: 0,
+        }),
+      );
+    return row;
+  };
+  for (const { order } of input.sales) {
+    const opener = of(order.openedByName ?? 'Unknown');
+    opener.orders += 1;
+    opener.covers += order.covers;
+    opener.netMinor += order.subtotalMinor;
+    for (const p of order.payments)
+      if (p.kind === 'payment' && p.tipMinor) of(p.takenByName).tipsMinor += p.tipMinor;
+    for (const l of order.lines)
+      if (l.status === 'void') of(l.voidedByName ?? 'Unknown').voids += 1;
+  }
+  for (const r of input.refunds) {
+    const row = of(r.takenByName);
+    row.refunds += 1;
+    row.refundedMinor += r.amountMinor + r.tipMinor;
+  }
+  return sortStaff([...out.values()]);
+}
+
+const sortStaff = (staff: StaffSales[]) =>
+  staff.sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name));
+
+const addBy = <T, K>(rows: readonly T[], key: (r: T) => K, add: (into: T, r: T) => void) => {
+  const out = new Map<K, T>();
+  for (const r of rows) {
+    const k = key(r);
+    const have = out.get(k);
+    if (have) add(have, r);
+    else out.set(k, JSON.parse(JSON.stringify(r)) as T);
+  }
+  return [...out.values()];
+};
+
+/** Item rows of several days (or locations) added together. */
+export const mergeItems = (parts: readonly (readonly ItemSales[])[]): ItemSales[] =>
+  sortItems(
+    addBy(
+      parts.flat(),
+      (r) => r.menuItemId ?? `name:${r.name}`,
+      (a, b) => {
+        a.units += b.units;
+        a.netMinor += b.netMinor;
+        a.taxMinor += b.taxMinor;
+      },
+    ),
+  );
+
+/** Staff rows of several days (or locations) added together. */
+export const mergeStaff = (parts: readonly (readonly StaffSales[])[]): StaffSales[] =>
+  sortStaff(
+    addBy(
+      parts.flat(),
+      (r) => r.name,
+      (a, b) => {
+        a.orders += b.orders;
+        a.covers += b.covers;
+        a.netMinor += b.netMinor;
+        a.tipsMinor += b.tipsMinor;
+        a.voids += b.voids;
+        a.refunds += b.refunds;
+        a.refundedMinor += b.refundedMinor;
+      },
+    ),
+  );
+
+/**
+ * Summaries of separate days or locations as one: what `salesSummary` gives for all their sales at once (invariant 3
+ * of docs/phase-5-plan.md: rollups added up equal a fresh computation). `days` lists every day of the range.
+ */
+export function mergeSummaries(
+  parts: readonly SalesSummary[],
+  days: readonly string[],
+): SalesSummary {
+  const t = parts.map((p) => p.totals);
+  const sum = <T>(xs: readonly T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0);
+  const orders = sum(t, (x) => x.orders);
+  const netSalesMinor = sum(t, (x) => x.netSalesMinor);
+  const taxMinor = sum(t, (x) => x.taxMinor);
+  const taxes = addBy(
+    t.flatMap((x) => x.taxes),
+    (r) => r.ratePpm,
+    (a, b) => {
+      a.taxMinor += b.taxMinor;
+    },
+  ).sort((a, b) => b.ratePpm - a.ratePpm);
+  const totals: SalesTotals = {
+    orders,
+    covers: sum(t, (x) => x.covers),
+    netSalesMinor,
+    taxMinor,
+    taxes,
+    grossSalesMinor: netSalesMinor + taxMinor,
+    tipsMinor: sum(t, (x) => x.tipsMinor),
+    payments: PAYMENT_METHODS.map((method) => {
+      const of = t.flatMap((x) => x.payments.filter((p) => p.method === method));
+      return {
+        method,
+        count: sum(of, (p) => p.count),
+        amountMinor: sum(of, (p) => p.amountMinor),
+        tipMinor: sum(of, (p) => p.tipMinor),
+      };
+    }),
+    refunds: {
+      count: sum(t, (x) => x.refunds.count),
+      netMinor: sum(t, (x) => x.refunds.netMinor),
+      taxMinor: sum(t, (x) => x.refunds.taxMinor),
+      tipMinor: sum(t, (x) => x.refunds.tipMinor),
+      amountMinor: sum(t, (x) => x.refunds.amountMinor),
+      byMethod: PAYMENT_METHODS.map((method) => {
+        const of = t.flatMap((x) => x.refunds.byMethod.filter((p) => p.method === method));
+        return {
+          method,
+          count: sum(of, (p) => p.count),
+          amountMinor: sum(of, (p) => p.amountMinor),
+        };
+      }),
+    },
+  };
+  const byDay = new Map(days.map((day) => [day, { day, orders: 0, netMinor: 0 }]));
+  for (const d of parts.flatMap((p) => p.byDay)) {
+    const have = byDay.get(d.day);
+    if (have) {
+      have.orders += d.orders;
+      have.netMinor += d.netMinor;
+    } else byDay.set(d.day, { ...d });
+  }
+  return {
+    totals,
+    netMinor: sum(parts, (p) => p.netMinor),
+    taxMinor: sum(parts, (p) => p.taxMinor),
+    tipsMinor: sum(parts, (p) => p.tipsMinor),
+    averageOrderMinor: orders ? Math.round(netSalesMinor / orders) : 0,
+    byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
+    byHour: addBy(
+      parts.flatMap((p) => p.byHour),
+      (h) => h.hour,
+      (a, b) => {
+        a.orders += b.orders;
+        a.netMinor += b.netMinor;
+      },
+    ).sort((a, b) => a.hour - b.hour),
+    byCategory: addBy(
+      parts.flatMap((p) => p.byCategory),
+      (c) => c.categoryId ?? '',
+      (a, b) => {
+        a.orders += b.orders;
+        a.units += b.units;
+        a.netMinor += b.netMinor;
+        a.taxMinor += b.taxMinor;
+        a.grossMinor += b.grossMinor;
+      },
+    ).sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name)),
   };
 }

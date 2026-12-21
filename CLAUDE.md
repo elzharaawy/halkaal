@@ -84,7 +84,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Global tables** (no RLS): `users`, `sessions`, `relay_pairing_requests` (a Relay before it belongs to anyone). A person can belong to several organisations through
   `memberships`. Before the tenant is known (login, device lookup) use the `SECURITY DEFINER` functions
   `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads (plus
-  `stock_reconcile_targets()`, ids only, for the hourly stock check).
+  `stock_reconcile_targets()`, ids only, for the hourly stock check, and `sales_rollup_targets()`, ids and days, for the
+  rollup job).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -366,7 +367,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   previous period, `ledger` and `matchesLedger`). The hourly reconciliation also runs `reconcileSales` (last 7 trading
   days per location, problem `sales_vs_ledger`). `report_favourites` (per membership): `GET /me/report-favourites`,
   `PUT|DELETE /me/report-favourites/:key`; keys and the hub's cards are `REPORTS` in `@tably/domain` (`report-schemas.ts`).
-- HQ: `/reports` (hub, favourites, unbuilt reports muted), `/reports/sales` (range chips from the location's trading day,
+- **Rollups** (slice 2): `daily_sales_rollups` (one per location and trading day: summary, items, staff; `entries` = the
+  number of sale + refund entries it was built from). A different count = stale: `loadRollups` rebuilds stale days on
+  read, the BullMQ `sales-rollup` job (every 5 min, `rollStaleDays`, `sales_rollup_targets()`) keeps them warm. Reports
+  add rollups up (`mergeSummaries`, `mergeItems`, `mergeStaff`); `freshSalesSummary` skips them (invariant 3 compares).
+  `GET /businesses/:id/sales-items` (mix, cost each from today's recipe via `menuItemCosts`, margin, `menuEngineering`
+  class) and `/sales-staff` (by who opened the order; tips by who took the payment).
+- HQ: `/reports` (hub, favourites, unbuilt reports muted), `/reports/sales/items` and `/reports/sales/staff` (shared
+  `SalesReportBar`), `/reports/sales` (range chips from the location's trading day,
   custom dates, location select, compare, CSV at `/reports/sales/export`; helpers in `lib/sales-report.ts` and
   `.server.ts`; SVG charts in token colours).
 
@@ -536,5 +544,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Finance and reports beyond slice 1 of `docs/phase-5-plan.md`, storefront ordering.
+Finance and reports beyond slice 2 of `docs/phase-5-plan.md`, storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

@@ -40,6 +40,22 @@ test('reports: star the sales summary on the hub, open it, export it', async ({ 
     // the summary and the books agree for the same days (invariant 2)
     await expect(page.getByText('Matches the books for these days')).toBeVisible();
 
+    // slice 2: by item (menu engineering) and by staff, from the daily rollups
+    await page.getByRole('link', { name: 'By item' }).click();
+    await expect(page.getByRole('heading', { name: 'Sales by item' })).toBeVisible();
+    await expect(page).toHaveURL(/items\?.*range=7d/);
+    await expect(page.getByText('Menu engineering')).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Cost each' })).toBeVisible();
+    await page.getByRole('link', { name: 'By staff' }).click();
+    await expect(page.getByRole('heading', { name: 'Sales by staff' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Average order' })).toBeVisible();
+    const people = await page.request.get('/reports/sales/staff/export?range=7d');
+    expect(await people.text()).toContain('Staff,Orders,Covers');
+    const items = await page.request.get('/reports/sales/items/export?range=7d');
+    expect(await items.text()).toContain('Menu item,Category,Sold');
+    await page.getByRole('link', { name: 'Summary' }).click();
+    await expect(page.getByRole('heading', { name: 'Sales summary' })).toBeVisible();
+
     await page.getByRole('link', { name: 'Custom…' }).click();
     await expect(page.getByLabel('From')).toBeVisible();
 

@@ -1,41 +1,72 @@
-import { tradingDay, type Location, type SalesReport } from '@tably/domain';
+import {
+  tradingDay,
+  type Location,
+  type SalesItemsReport,
+  type SalesReport,
+  type SalesStaffReport,
+} from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
 import { rangeDays, salesRangeOf } from './sales-report';
 import { readLocationId } from './session.server';
 
 /**
- * The sales report for the page's query: `range` (chip), `from` / `to` (custom), `location` (an id or `all`, default
- * the selected location) and `compare` (`none` turns the previous period off). The days are trading days of the
- * chosen location, or of the first one for "all".
+ * What a sales report page asks for: `range` (chip), `from` / `to` (custom), `location` (an id or `all`; default the
+ * selected location, or all when none is selected) and `compare` (`none` turns the previous period off). The days
+ * are trading days of the chosen location, or of the first one for "all".
  */
-export async function loadSalesReport(request: Request, context: Ctx) {
-  const url = new URL(request.url);
-  const q = url.searchParams;
+async function salesQuery(request: Request, context: Ctx) {
+  const q = new URL(request.url).searchParams;
   const { locations } = await apiOrThrow<{ locations: Location[] }>(context, '/locations');
-  const saved = await readLocationId(request);
-  const anchor = locations.find((l) => l.id === (q.get('location') ?? saved)) ?? locations[0];
+  const wanted = q.get('location') ?? (await readLocationId(request));
+  const anchor = locations.find((l) => l.id === wanted) ?? locations[0];
   if (!anchor) throw new Response('Add a location first', { status: 404 });
   const choices = locations.filter((l) => l.businessId === anchor.businessId);
-  const location =
-    q.get('location') === 'all' && choices.length > 1
-      ? null
-      : (choices.find((l) => l.id === (q.get('location') ?? saved)) ??
-        (choices.length === 1 ? anchor : null));
+  const location = choices.length === 1 ? anchor : (choices.find((l) => l.id === wanted) ?? null);
   const range = salesRangeOf(q.get('range'));
   const today = tradingDay(new Date(), anchor.timezone, anchor.dayRolloverHour);
   const { from, to } = rangeDays(range, today, { from: q.get('from'), to: q.get('to') });
-  const compare = q.get('compare') === 'none' ? 'none' : 'previous';
-  const params = new URLSearchParams({ from, to, compare });
-  if (location) params.set('locationId', location.id);
-  const report = await apiOrThrow<SalesReport>(
-    context,
-    `/businesses/${anchor.businessId}/sales-summary?${params.toString()}`,
-  );
+  const api = new URLSearchParams({ from, to });
+  if (location) api.set('locationId', location.id);
   return {
-    report,
+    businessId: anchor.businessId,
+    api,
+    query: q,
     range,
-    compare,
     locationId: location?.id ?? 'all',
     choices: choices.map((l) => ({ id: l.id, name: l.name })),
   };
+}
+
+/** The sales summary (`/reports/sales`). */
+export async function loadSalesReport(request: Request, context: Ctx) {
+  const { businessId, api, query, ...rest } = await salesQuery(request, context);
+  const compare = query.get('compare') === 'none' ? 'none' : 'previous';
+  api.set('compare', compare);
+  const report = await apiOrThrow<SalesReport>(
+    context,
+    `/businesses/${businessId}/sales-summary?${api.toString()}`,
+  );
+  return { report, compare, ...rest };
+}
+
+/** Sales by item (`/reports/sales/items`), optionally one menu category. */
+export async function loadSalesItems(request: Request, context: Ctx) {
+  const { businessId, api, query, ...rest } = await salesQuery(request, context);
+  const category = query.get('category');
+  if (category) api.set('categoryId', category);
+  const report = await apiOrThrow<SalesItemsReport>(
+    context,
+    `/businesses/${businessId}/sales-items?${api.toString()}`,
+  );
+  return { report, category: category ?? 'all', ...rest };
+}
+
+/** Sales by staff (`/reports/sales/staff`). */
+export async function loadSalesStaff(request: Request, context: Ctx) {
+  const { businessId, api, query: _query, ...rest } = await salesQuery(request, context);
+  const report = await apiOrThrow<SalesStaffReport>(
+    context,
+    `/businesses/${businessId}/sales-staff?${api.toString()}`,
+  );
+  return { report, ...rest };
 }

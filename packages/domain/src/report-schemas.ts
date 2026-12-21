@@ -23,7 +23,7 @@ export const REPORTS = [
     name: 'Sales by item',
     sub: 'Units, revenue, mix, margin',
     path: '/reports/sales/items',
-    built: false,
+    built: true,
   },
   {
     key: 'sales-staff',
@@ -31,7 +31,7 @@ export const REPORTS = [
     name: 'Sales by staff',
     sub: 'Orders, covers, tips per person',
     path: '/reports/sales/staff',
-    built: false,
+    built: true,
   },
   {
     key: 'covers',
@@ -176,6 +176,108 @@ export const salesReportSchema = z.object({
   matchesLedger: z.boolean(),
 });
 export type SalesReport = z.infer<typeof salesReportSchema>;
+
+/** One menu item's sales on a day (or a range): after refunds, voids left out. Lines without a menu item by name. */
+export const itemSalesSchema = z.object({
+  menuItemId: uuidSchema.nullable(),
+  name: z.string(),
+  categoryId: uuidSchema.nullable(),
+  categoryName: z.string(),
+  units: z.number().int(),
+  netMinor: z.number().int(),
+  taxMinor: z.number().int(),
+});
+export type ItemSales = z.infer<typeof itemSalesSchema>;
+
+/**
+ * One person's sales: orders, covers and net (before refunds) of the orders they opened; tips of the payments they
+ * took; lines they voided on those orders; refunds they gave.
+ */
+export const staffSalesSchema = z.object({
+  name: z.string(),
+  orders: z.number().int(),
+  covers: z.number().int(),
+  netMinor: z.number().int(),
+  tipsMinor: z.number().int(),
+  voids: z.number().int(),
+  refunds: z.number().int(),
+  refundedMinor: z.number().int(),
+});
+export type StaffSales = z.infer<typeof staffSalesSchema>;
+
+/** What `daily_sales_rollups` keeps for one location and trading day (phase 5 slice 2). A cache: always rebuildable. */
+export const dayRollupSchema = z.object({
+  summary: salesSummarySchema,
+  items: z.array(itemSalesSchema),
+  staff: z.array(staffSalesSchema),
+});
+export type DayRollup = z.infer<typeof dayRollupSchema>;
+
+export const MENU_CLASSES = ['star', 'plowhorse', 'puzzle', 'dog', 'no_recipe'] as const;
+export type MenuClass = (typeof MENU_CLASSES)[number];
+
+export const salesItemsQuerySchema = salesSummaryQuerySchema
+  .omit({ compare: true })
+  .extend({ categoryId: uuidSchema.optional() });
+
+export const salesItemsReportSchema = z.object({
+  businessId: uuidSchema,
+  locations: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  from: z.string(),
+  to: z.string(),
+  categories: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  items: z.array(
+    itemSalesSchema.extend({
+      /** Share of the units sold, parts per million. */
+      mixPpm: z.number().int(),
+      /** One portion of the menu item's recipe in force today, at today's costs (modifiers not included). */
+      costEachMinor: z.number().int().nullable(),
+      /** Net per unit sold minus the cost each; null without a recipe. */
+      marginEachMinor: z.number().int().nullable(),
+      class: z.enum(MENU_CLASSES),
+    }),
+  ),
+  totals: z.object({
+    units: z.number().int(),
+    netMinor: z.number().int(),
+    costMinor: z.number().int(),
+    /** Net sales of items without a recipe (not costed). */
+    uncostedNetMinor: z.number().int(),
+    withoutRecipe: z.number().int(),
+  }),
+});
+export type SalesItemsReport = z.infer<typeof salesItemsReportSchema>;
+
+export const salesStaffReportSchema = z.object({
+  businessId: uuidSchema,
+  locations: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  from: z.string(),
+  to: z.string(),
+  staff: z.array(staffSalesSchema),
+});
+export type SalesStaffReport = z.infer<typeof salesStaffReportSchema>;
+
+/**
+ * Menu engineering (Kasavana and Smith): an item is popular when its share of units is at least 70% of an even share
+ * (1 / number of costed items), and profitable when its margin each is at least the units-weighted average margin of
+ * the costed items. Items without a recipe are not classed.
+ */
+export function menuEngineering(
+  items: readonly { units: number; marginEachMinor: number | null }[],
+): MenuClass[] {
+  const costed = items.filter((i) => i.marginEachMinor !== null && i.units > 0);
+  const units = costed.reduce((s, i) => s + i.units, 0);
+  if (costed.length === 0 || units === 0)
+    return items.map((i) => (i.marginEachMinor === null ? 'no_recipe' : 'dog'));
+  const margin = costed.reduce((s, i) => s + i.units * i.marginEachMinor!, 0) / units;
+  // units / total >= 0.7 / n, kept in integers: units * n * 10 >= total * 7
+  return items.map((i) => {
+    if (i.marginEachMinor === null) return 'no_recipe';
+    const popular = i.units > 0 && i.units * costed.length * 10 >= units * 7;
+    const profitable = i.marginEachMinor >= margin;
+    return popular ? (profitable ? 'star' : 'plowhorse') : profitable ? 'puzzle' : 'dog';
+  });
+}
 
 export const reportFavouritesSchema = z.object({ keys: z.array(reportKeySchema) });
 

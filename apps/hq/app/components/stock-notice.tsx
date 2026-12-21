@@ -14,8 +14,9 @@ const ago = (iso: string) => {
 };
 
 const headline = (problems: StockReconciliation['problems']) => {
-  const sales = problems.some((p) => p.what === 'sales_vs_ledger');
-  const stock = problems.some((p) => p.what !== 'sales_vs_ledger');
+  const isSales = (what: string) => what === 'sales_vs_ledger' || what === 'rollup_vs_fresh';
+  const sales = problems.some((p) => isSales(p.what));
+  const stock = problems.some((p) => !isSales(p.what));
   if (sales && stock) return 'Stock, sales and the books disagree';
   return sales ? 'Sales and the books disagree' : 'Stock and the books disagree';
 };

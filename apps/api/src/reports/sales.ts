@@ -1,23 +1,41 @@
 import { schema } from '@tably/db/pg';
 import {
   daysBetween,
+  type DayRollup,
   type LedgerSales,
   type PaymentMethod,
   type SalesSummary,
 } from '@tably/domain';
-import { salesSummary, type ReportRefund } from '@tably/pos-core';
+import {
+  mergeSummaries,
+  salesByItem,
+  salesByStaff,
+  salesSummary,
+  type ReportCategory,
+  type ReportRefund,
+  type ReportSale,
+} from '@tably/pos-core';
 import { and, between, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { loadOrders } from '../routes/orders';
 
 /*
- * Sales reports (phase 5 slice 1), computed on demand. A sale belongs to the day its sale entry is dated (the
+ * Sales reports (phase 5 slices 1 and 2), read from daily rollups kept current against the books. A sale belongs to the day its sale entry is dated (the
  * order's trading day, or for a Relay sale the trading day it was paid), a refund to the day of its reversing
  * entry: so the summary adds up to the books for the same days (invariant 2), which `ledgerSales` reads.
  */
 
-const { journalEntries, menuCategories, menuItems, orderLines, orders, payments, refundLines } =
-  schema;
+const {
+  dailySalesRollups,
+  journalEntries,
+  locations,
+  menuCategories,
+  menuItems,
+  orderLines,
+  orders,
+  payments,
+  refundLines,
+} = schema;
 
 export interface SalesScope {
   businessId: string;
@@ -54,8 +72,11 @@ async function entriesOf(tx: Tx, scope: SalesScope, sourceType: 'order' | 'refun
     );
 }
 
-/** The sales summary of the scope's days. */
-export async function loadSalesSummary(tx: Tx, scope: SalesScope): Promise<SalesSummary> {
+type Sale = ReportSale & { locationId: string };
+type Refund = ReportRefund & { locationId: string };
+
+/** The scope's sales and refunds, each with its day (its entry's date) and location. */
+async function loadSalesData(tx: Tx, scope: SalesScope) {
   const saleEntries = await entriesOf(tx, scope, 'order');
   const dayOfOrder = new Map(saleEntries.map((e) => [e.sourceId ?? '', e.day]));
   const orderRows = dayOfOrder.size
@@ -66,8 +87,9 @@ export async function loadSalesSummary(tx: Tx, scope: SalesScope): Promise<Sales
     : [];
   const loaded = await loadOrders(tx, orderRows);
   const hourAt = new Map(scope.locations.map((l) => [l.id, hourIn(l.timezone)]));
-  const sales = loaded.map((order) => ({
+  const sales: Sale[] = loaded.map((order) => ({
     order,
+    locationId: order.locationId,
     day: dayOfOrder.get(order.id) ?? scope.from,
     hour: hourAt.get(order.locationId)?.(new Date(order.closedAt ?? order.openedAt)) ?? 0,
   }));
@@ -85,6 +107,7 @@ export async function loadSalesSummary(tx: Tx, scope: SalesScope): Promise<Sales
         .select({
           paymentId: refundLines.paymentId,
           menuItemId: orderLines.menuItemId,
+          name: orderLines.name,
           quantity: refundLines.quantity,
           netMinor: refundLines.netMinor,
           taxMinor: refundLines.taxMinor,
@@ -98,11 +121,13 @@ export async function loadSalesSummary(tx: Tx, scope: SalesScope): Promise<Sales
           ),
         )
     : [];
-  const refunds: ReportRefund[] = refundRows.map((r) => ({
+  const refunds: Refund[] = refundRows.map((r) => ({
+    locationId: r.locationId,
     day: dayOfRefund.get(r.id) ?? scope.from,
     method: r.method as PaymentMethod,
     amountMinor: r.amountMinor,
     tipMinor: r.tipMinor,
+    takenByName: r.takenByName,
     parts: partRows.filter((p) => p.paymentId === r.id),
   }));
 
@@ -111,14 +136,216 @@ export async function loadSalesSummary(tx: Tx, scope: SalesScope): Promise<Sales
     .from(menuItems)
     .innerJoin(menuCategories, eq(menuCategories.id, menuItems.categoryId))
     .where(eq(menuItems.businessId, scope.businessId));
-  const categoryOf = new Map(categories.map((c) => [c.itemId, { id: c.id, name: c.name }]));
+  const byItem = new Map(categories.map((c) => [c.itemId, { id: c.id, name: c.name }]));
+  const categoryOf = (id: string | null): ReportCategory =>
+    (id ? byItem.get(id) : undefined) ?? { id: null, name: 'Other' };
+  return { sales, refunds, categoryOf };
+}
 
-  return salesSummary({
-    sales,
-    refunds,
-    days: daysBetween(scope.from, scope.to),
-    categoryOf: (id) => (id ? categoryOf.get(id) : undefined) ?? { id: null, name: 'Other' },
+/** The sales summary of the scope's days, straight from orders and refunds (no rollups). */
+export async function freshSalesSummary(tx: Tx, scope: SalesScope): Promise<SalesSummary> {
+  const data = await loadSalesData(tx, scope);
+  return salesSummary({ ...data, days: daysBetween(scope.from, scope.to) });
+}
+
+const keyOf = (locationId: string, day: string) => `${locationId}|${day}`;
+
+/** Each location and day of the scope that has sales or refunds, computed now. */
+export async function freshRollups(tx: Tx, scope: SalesScope): Promise<Map<string, DayRollup>> {
+  const { sales, refunds, categoryOf } = await loadSalesData(tx, scope);
+  const keys = new Set([
+    ...sales.map((x) => keyOf(x.locationId, x.day)),
+    ...refunds.map((x) => keyOf(x.locationId, x.day)),
+  ]);
+  const out = new Map<string, DayRollup>();
+  for (const key of keys) {
+    const day = key.slice(key.indexOf('|') + 1);
+    const input = {
+      sales: sales.filter((x) => keyOf(x.locationId, x.day) === key),
+      refunds: refunds.filter((x) => keyOf(x.locationId, x.day) === key),
+    };
+    out.set(key, {
+      summary: salesSummary({ ...input, days: [day], categoryOf }),
+      items: salesByItem({ ...input, categoryOf }),
+      staff: salesByStaff(input),
+    });
+  }
+  return out;
+}
+
+const emptyRollup = (day: string): DayRollup => ({
+  summary: salesSummary({
+    sales: [],
+    refunds: [],
+    days: [day],
+    categoryOf: () => ({ id: null, name: 'Other' }),
+  }),
+  items: [],
+  staff: [],
+});
+
+/** How many sale and refund entries each location and day of the scope has. */
+async function entryCounts(tx: Tx, scope: SalesScope): Promise<Map<string, number>> {
+  if (scope.locations.length === 0) return new Map();
+  const rows = await tx
+    .select({
+      locationId: journalEntries.locationId,
+      day: journalEntries.entryDate,
+      n: sql<number>`count(*)::int`,
+    })
+    .from(journalEntries)
+    .where(
+      and(
+        eq(journalEntries.businessId, scope.businessId),
+        inArray(journalEntries.sourceType, ['order', 'refund']),
+        inArray(
+          journalEntries.locationId,
+          scope.locations.map((l) => l.id),
+        ),
+        between(journalEntries.entryDate, scope.from, scope.to),
+      ),
+    )
+    .groupBy(journalEntries.locationId, journalEntries.entryDate);
+  return new Map(rows.map((r) => [keyOf(r.locationId ?? '', r.day), Number(r.n)]));
+}
+
+/**
+ * Rebuild the rollups of the given location days (all within the scope) and store them. A day whose entries are
+ * gone (none left) gets an empty rollup.
+ */
+async function rebuild(
+  tx: Tx,
+  scope: SalesScope,
+  stale: readonly { locationId: string; day: string }[],
+  counts: Map<string, number>,
+): Promise<Map<string, DayRollup>> {
+  const built = new Map<string, DayRollup>();
+  if (stale.length === 0) return built;
+  const days = stale.map((x) => x.day).sort();
+  const ids = new Set(stale.map((x) => x.locationId));
+  const fresh = await freshRollups(tx, {
+    ...scope,
+    locations: scope.locations.filter((l) => ids.has(l.id)),
+    from: days[0]!,
+    to: days[days.length - 1]!,
   });
+  for (const { locationId, day } of stale) {
+    const key = keyOf(locationId, day);
+    const data = fresh.get(key) ?? emptyRollup(day);
+    await tx
+      .insert(dailySalesRollups)
+      .values({
+        orgId: sql`app_current_org_id()`,
+        businessId: scope.businessId,
+        locationId,
+        day,
+        entries: counts.get(key) ?? 0,
+        data,
+      })
+      .onConflictDoUpdate({
+        target: [dailySalesRollups.locationId, dailySalesRollups.day],
+        set: { entries: counts.get(key) ?? 0, data, builtAt: sql`now()` },
+      });
+    built.set(key, data);
+  }
+  return built;
+}
+
+/**
+ * The scope's rollups, one per location and day that has sales or refunds. A rollup built from fewer (or more) entries
+ * than its day has now is rebuilt first, so the answer is always current; the job (`rollStaleDays`) keeps them warm.
+ */
+export interface StoredRollup {
+  locationId: string;
+  day: string;
+  data: DayRollup;
+}
+
+export async function loadRollups(tx: Tx, scope: SalesScope): Promise<StoredRollup[]> {
+  if (scope.locations.length === 0) return [];
+  const counts = await entryCounts(tx, scope);
+  const rows = await tx
+    .select({
+      locationId: dailySalesRollups.locationId,
+      day: dailySalesRollups.day,
+      entries: dailySalesRollups.entries,
+      data: dailySalesRollups.data,
+    })
+    .from(dailySalesRollups)
+    .where(
+      and(
+        inArray(
+          dailySalesRollups.locationId,
+          scope.locations.map((l) => l.id),
+        ),
+        between(dailySalesRollups.day, scope.from, scope.to),
+      ),
+    );
+  const have = new Map(rows.map((r) => [keyOf(r.locationId, r.day), r]));
+  const stale: { locationId: string; day: string }[] = [];
+  for (const [key, n] of counts)
+    if (have.get(key)?.entries !== n) {
+      const [locationId, day] = key.split('|') as [string, string];
+      stale.push({ locationId, day });
+    }
+  for (const r of rows)
+    if (!counts.has(keyOf(r.locationId, r.day)) && r.entries !== 0)
+      stale.push({ locationId: r.locationId, day: r.day });
+  const built = await rebuild(tx, scope, stale, counts);
+  const out: StoredRollup[] = [];
+  for (const key of new Set([...counts.keys(), ...have.keys()])) {
+    const data = built.get(key) ?? have.get(key)?.data;
+    const [locationId, day] = key.split('|') as [string, string];
+    if (data && (counts.get(key) ?? 0) > 0) out.push({ locationId, day, data });
+  }
+  return out;
+}
+
+/** The sales summary of the scope's days, added up from the rollups. */
+export async function loadSalesSummary(tx: Tx, scope: SalesScope): Promise<SalesSummary> {
+  const rollups = await loadRollups(tx, scope);
+  return mergeSummaries(
+    rollups.map((r) => r.data.summary),
+    daysBetween(scope.from, scope.to),
+  );
+}
+
+/**
+ * The job's part: rebuild the given stale days of one organisation (from `sales_rollup_targets()`), each location
+ * with its own scope. Call inside `withTenant`.
+ */
+export async function rebuildDays(
+  tx: Tx,
+  targets: readonly { locationId: string; day: string }[],
+): Promise<number> {
+  if (targets.length === 0) return 0;
+  const locs = await tx
+    .select()
+    .from(locations)
+    .where(inArray(locations.id, [...new Set(targets.map((t) => t.locationId))]));
+  let n = 0;
+  for (const loc of locs) {
+    const days = targets
+      .filter((t) => t.locationId === loc.id)
+      .map((t) => t.day)
+      .sort();
+    const scope = {
+      businessId: loc.businessId,
+      locations: [loc],
+      from: days[0]!,
+      to: days[days.length - 1]!,
+    };
+    const counts = await entryCounts(tx, scope);
+    n += (
+      await rebuild(
+        tx,
+        scope,
+        days.map((day) => ({ locationId: loc.id, day })),
+        counts,
+      )
+    ).size;
+  }
+  return n;
 }
 
 /** Revenue, sales tax (2100) and tips (2200) of the sale and refund entries of the scope's days. */

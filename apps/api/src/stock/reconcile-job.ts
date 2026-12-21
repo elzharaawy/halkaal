@@ -1,8 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import { schema } from '@tably/db/pg';
 import { addDays, formatMinor, tradingDay, type StockReconciliation } from '@tably/domain';
 import { desc, eq, sql } from 'drizzle-orm';
 import { withTenant, type Db, type Tx } from '../db';
-import { ledgerSales, loadSalesSummary } from '../reports/sales';
+import { freshSalesSummary, ledgerSales, loadSalesSummary } from '../reports/sales';
 import { reconcileStock, type StockDiscrepancy } from './levels';
 
 const { locations, stockReconciliations } = schema;
@@ -20,7 +21,13 @@ export async function reconcileSales(tx: Tx, businessId: string, now = new Date(
   for (const loc of locs) {
     const to = tradingDay(now, loc.timezone, loc.dayRolloverHour);
     const scope = { businessId, locations: [loc], from: addDays(to, 1 - SALES_CHECK_DAYS), to };
-    const report = await loadSalesSummary(tx, scope);
+    const report = await freshSalesSummary(tx, scope);
+    // invariant 3: the rollups (rebuilt first where their day changed) add up to the same summary
+    if (!isDeepStrictEqual(await loadSalesSummary(tx, scope), report))
+      problems.push({
+        what: 'rollup_vs_fresh',
+        detail: `${loc.name}, ${scope.from} to ${to}: the daily sales rollups differ from the orders and refunds`,
+      });
     const books = await ledgerSales(tx, scope);
     const parts = (
       [

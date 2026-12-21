@@ -2,6 +2,8 @@ import { computeTax, newId } from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, withTenant, type Db } from '../src/db';
+import { rollStaleDays } from '../src/reports/rollup-job';
+import { freshSalesSummary, loadSalesSummary } from '../src/reports/sales';
 import { reconcileSales } from '../src/stock/reconcile-job';
 import { bearer, createTestApp, loginAs, ORG_A, resetDatabase, STAFF_PIN } from './helpers';
 
@@ -240,5 +242,142 @@ describe('sales summary (phase 5 slice 1)', () => {
       204,
     );
     expect(await ok(await api('GET', '/me/report-favourites', owner))).toEqual({ keys: ['waste'] });
+  });
+});
+
+describe('rollups, sales by item and by staff (phase 5 slice 2)', () => {
+  const rollups = async () =>
+    (
+      await ownerDb.execute<{ day: string; entries: number }>(
+        sql`select day::text as day, entries from daily_sales_rollups where location_id = ${loc}`,
+      )
+    ).rows;
+  const scopeFor = async (day: string) => {
+    const [l] = (
+      await ownerDb.execute<{ id: string; timezone: string }>(
+        sql`select id, timezone from locations where id = ${loc}`,
+      )
+    ).rows;
+    return { businessId: biz, locations: [l!], from: day, to: day };
+  };
+
+  it('keeps one rollup per day, rebuilt when the day gets a new entry, equal to a fresh computation', async () => {
+    const a = await sell([{ menuItemId: m.pizza }, { menuItemId: m.wine }]);
+    const day = a.tradingDay;
+    // the job finds the new day and builds it; a second run has nothing to do
+    expect(await rollStaleDays(db)).toEqual({ organisations: 1, days: 1 });
+    expect(await rollStaleDays(db)).toEqual({ organisations: 0, days: 0 });
+    expect(await rollups()).toEqual([{ day, entries: 1 }]);
+
+    // a refund the same day: the rollup no longer matches its entries, so the report rebuilds it
+    await post(`/orders/${a.id}/refunds`, {
+      method: 'card',
+      reason: 'Corked',
+      lines: [{ lineId: a.lines[1]!.id, quantity: 1 }],
+    });
+    const r = await ok(await summary(day));
+    expect(r.current.netMinor).toBe(1_500);
+    expect(r.matchesLedger).toBe(true);
+    expect(await rollups()).toEqual([{ day, entries: 2 }]);
+
+    // invariant 3: added-up rollups equal the summary computed straight from orders and refunds
+    const scope = await scopeFor(day);
+    await withTenant(db, ORG_A.ids.org, async (tx) =>
+      expect(await loadSalesSummary(tx, scope)).toEqual(await freshSalesSummary(tx, scope)),
+    );
+    expect(await withTenant(db, ORG_A.ids.org, (tx) => reconcileSales(tx, biz))).toEqual([]);
+  });
+
+  it('lists items with mix, recipe cost, margin and class, and staff with orders, tips and refunds', async () => {
+    // a recipe for the pizza: 200 g of cheese at $1.00 per 100 g = $2.00 a portion
+    const cheese = await post(`/businesses/${biz}/stock-items`, {
+      name: 'Mozzarella',
+      category: 'food',
+      baseUnit: 'g',
+    });
+    await post(`/businesses/${biz}/recipes`, {
+      target: { kind: 'menu_item', id: m.pizza },
+      yieldMilli: 1_000,
+      validFrom: '2026-01-01T00:00:00Z',
+      lines: [{ stockItemId: cheese.id, qtyMilli: 200_000 }],
+    });
+    const count = await post(`/locations/${loc}/stock-counts`, { kind: 'first' });
+    await ok(
+      await api('PUT', `/stock-counts/${count.id}/lines`, owner, {
+        lines: [{ stockItemId: cheese.id, countedMilli: 10_000_000, valueMinor: 10_000 }],
+      }),
+    );
+    await ok(await api('POST', `/stock-counts/${count.id}/post`, owner));
+
+    const a = await sell([{ menuItemId: m.pizza, quantity: 3 }, { menuItemId: m.wine }], 200);
+    await sell([{ menuItemId: m.pizza }]);
+    await post(`/orders/${a.id}/refunds`, {
+      method: 'card',
+      reason: 'Cold',
+      lines: [{ lineId: a.lines[0]!.id, quantity: 1 }],
+    });
+    const day = a.tradingDay;
+
+    const items = await ok(
+      await api('GET', `/businesses/${biz}/sales-items?from=${day}&to=${day}`, owner),
+    );
+    expect(items.categories.map((c: { name: string }) => c.name)).toEqual(['Pizza', 'Wine']);
+    const pizza = items.items.find((i: { menuItemId: string }) => i.menuItemId === m.pizza);
+    const wine = items.items.find((i: { menuItemId: string }) => i.menuItemId === m.wine);
+    // 3 pizzas sold after the refund (4 - 1), 1 wine: mix 75% / 25%
+    expect(pizza).toMatchObject({
+      name: 'Margherita',
+      units: 3,
+      netMinor: 4_500,
+      mixPpm: 750_000,
+      costEachMinor: 200,
+      marginEachMinor: 1_300,
+      class: 'star',
+    });
+    expect(wine).toMatchObject({ units: 1, costEachMinor: null, class: 'no_recipe' });
+    expect(items.totals).toEqual({
+      units: 4,
+      netMinor: 5_700,
+      costMinor: 600,
+      uncostedNetMinor: 1_200,
+      withoutRecipe: 1,
+    });
+    const onlyWine = await ok(
+      await api(
+        'GET',
+        `/businesses/${biz}/sales-items?from=${day}&to=${day}&categoryId=${m.wineCat}`,
+        owner,
+      ),
+    );
+    expect(onlyWine.items.map((i: { name: string }) => i.name)).toEqual(['Chianti']);
+
+    const people = await ok(
+      await api('GET', `/businesses/${biz}/sales-staff?from=${day}&to=${day}`, owner),
+    );
+    expect(people.staff).toEqual([
+      {
+        name: ORG_A.staffName,
+        orders: 2,
+        covers: 4,
+        netMinor: 7_200,
+        tipsMinor: 200,
+        voids: 0,
+        refunds: 0,
+        refundedMinor: 0,
+      },
+      {
+        name: ORG_A.ownerName,
+        orders: 0,
+        covers: 0,
+        netMinor: 0,
+        tipsMinor: 0,
+        voids: 0,
+        refunds: 1,
+        refundedMinor: computeTax(1_500, RATE).grossMinor,
+      },
+    ]);
+    expect(
+      (await api('GET', `/businesses/${biz}/sales-staff?from=${day}&to=${day}`, staff)).statusCode,
+    ).toBe(403);
   });
 });
