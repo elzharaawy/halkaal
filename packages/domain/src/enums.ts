@@ -28,6 +28,7 @@ export const PERMISSIONS = [
   'inventory:count',
   'finance:view',
   'finance:manage',
+  'finance:approve',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 

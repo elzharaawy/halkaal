@@ -75,6 +75,7 @@ export const JOURNAL_SOURCE_LABEL: Record<string, string> = {
   stock_waste: 'Waste',
   stock_return: 'Stock return',
   stock_rerun: 'Deduction re-run',
+  manual: 'Manual entry',
 };
 
 export const journalSourceLabel = (type: string | null): string =>

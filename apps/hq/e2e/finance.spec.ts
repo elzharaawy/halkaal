@@ -84,3 +84,49 @@ test('finance: chart of accounts, journal, general ledger and trial balance', as
   const tb = await page.request.get('/finance/export/trial-balance');
   expect(await tb.text()).toContain('Code,Account,Type,Debit,Credit');
 });
+
+// Phase 5 slice 5: a manual journal posts at once up to $500 and is reversed from its entry; above $500 it waits
+// for someone else (the owner typed it, so the owner cannot approve it) and is withdrawn. The books end as they began.
+test('finance: manual journal, reversal and the second approver', async ({ page }) => {
+  await signIn(page);
+  const journal = async (description: string, amount: string) => {
+    await page.goto('/finance/journal');
+    await page.getByRole('link', { name: 'New journal' }).click();
+    await expect(page.getByRole('heading', { name: 'New journal' })).toBeVisible();
+    await page.getByLabel('Reference').fill(description);
+    await page
+      .getByLabel('Account of line 1')
+      .selectOption({ label: '6300 Cleaning and supplies' });
+    await page.getByLabel('Debit of line 1').fill(amount);
+    await page.getByLabel('Account of line 2').selectOption({ label: '2300 Accounts payable' });
+    await page.getByLabel('Credit of line 2').fill(String(Number(amount) - 1));
+    await expect(page.getByText(/Out of balance by \$1\.00/)).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /Post journal|Send for approval/ }),
+    ).toBeDisabled();
+    await page.getByLabel('Credit of line 2').fill(amount);
+    await expect(page.getByText(/^Balanced\./)).toBeVisible();
+  };
+
+  await journal('E2E accrual small', '120.00');
+  await page.getByRole('button', { name: 'Post journal' }).click();
+  await expect(page.getByRole('heading', { name: /^JE-\d{6}$/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Manual entry' })).toBeVisible();
+  await page.getByRole('button', { name: 'Reverse' }).click();
+  const dialog = page.getByRole('dialog', { name: /^Reverse JE-/ });
+  await dialog.getByLabel('Reason').fill('E2E clean up');
+  await dialog.getByRole('button', { name: 'Reverse' }).click();
+  await expect(page.getByRole('heading', { name: /^Reversal JE-\d{6}$/ })).toBeVisible();
+  await expect(page.getByText('Posted', { exact: true })).toBeVisible();
+
+  await journal('E2E accrual large', '650.00');
+  await page.getByRole('button', { name: 'Send for approval' }).click();
+  await expect(page.getByRole('heading', { name: 'Manual entry' })).toBeVisible();
+  await expect(page.getByText(/must approve it before it posts/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Approve and post' })).toHaveCount(0);
+  await page.goto('/finance/journal');
+  await expect(page.getByRole('link', { name: 'E2E accrual large' })).toBeVisible();
+  await page.getByRole('link', { name: 'E2E accrual large' }).click();
+  await page.getByRole('button', { name: 'Withdraw' }).click();
+  await expect(page.getByText('Withdrawn', { exact: true })).toBeVisible();
+});

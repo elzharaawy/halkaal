@@ -242,7 +242,7 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
    locked), `/finance/journal` (search entries, entry detail with its source link), general ledger per account with
    a running balance, trial balance.
    As built:
-   - Permissions `finance:view` and `finance:manage` (the approve and close ones come with slices 5 and 8), both
+   - Permissions `finance:view` and `finance:manage` (approve came with slice 5, close comes with slice 8), both
      business-wide (`assertBusinessWide`): a location-scoped member gets 403 `OUT_OF_SCOPE`. Owners have them; the new
      system role **bookkeeper** has both plus `reports:read`; only someone with `finance:manage` may give or take the role.
    - `accounts.report_group` (free text, a heading for the statements) and `accounts.is_system` (migrations 0057 / 0058):
@@ -272,6 +272,32 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
 5. **Manual entries and reversal**: `manualEntry` builder, a second approver over **$500** (`finance:approve`, not the
    person who typed it), reverse from
    the entry screen (`reverse()`), audit of who did what.
+   As built:
+   - Permission `finance:approve` (business-wide like the others); owners and the bookkeeper role have it.
+   - `@tably/ledger` `manual.ts`: `manualEntryProblem` (at least two lines, one side each, whole cents, active accounts of
+     the business, **no system account** = new `LedgerError` code `SYSTEM_ACCOUNT`, balanced) and `manualEntry` (source
+     `manual`, id = the request). Property test: any balanced set of lines on ordinary accounts posts.
+   - `manual_entry_requests` (tenant table, migrations 0061 / 0062): the lines as typed (JSON) until the request posts,
+     then `entry_id` (and `auto_reversal_entry_id`). Status draft → pending → posted | rejected | withdrawn (or draft →
+     posted / withdrawn); who typed it and who decided, with names and times, stay on the row. A trigger keeps the
+     requester, kind and business, refuses changes to the content once it left draft and any change once closed, and
+     `tably_app` cannot delete. This row is the audit (`audit_log` needs a location).
+   - API `routes/manual-entries.ts`: `GET|POST /businesses/:id/manual-entries`, `GET|PUT /manual-entries/:id` (PUT = drafts
+     only, 409 `NOT_A_DRAFT`), `POST /manual-entries/:id/withdraw|approve|reject` and `POST /journal-entries/:id/reverse`.
+     Typing, submitting and reversing need `finance:manage`; up to `MANUAL_ENTRY_APPROVAL_MINOR` ($500.00, the larger of
+     debits and credits) it posts at once, above it it waits for **someone else** with `finance:approve` (403
+     `SAME_PERSON`). A draft may be unbalanced or half typed but never names a system account. Optional automatic
+     reversal on a later day (accruals), posted with the entry. Reversing (only manual, non-reversal entries: 409
+     `NOT_MANUAL`; once: 409 `ALREADY_REVERSED`, backed by a partial unique index; not before the entry: 400 `BAD_DATE`)
+     is a request too, with the same $500 rule, and posts `reversalOf` the original.
+   - Deviation: the location is one per entry (as each journal entry has one), not one per line as in the `Journal entry`
+     design; an entry split across locations is typed as one entry per location.
+   - HQ: `/finance/journal/new` (design `Journal entry`: date, reference, location, auto-reverse, lines, totals, balanced /
+     out-of-balance banner; Save draft, Post journal or Send for approval; `?draft=` edits a draft),
+     `/finance/manual/:id` (design `manual-entry`: status, who typed it, the over-$500 banner, lines, description, rules,
+     Reject with a reason / Approve and post, Withdraw, Edit draft), "New journal" and the requests not posted yet on
+     `/finance/journal`, Reverse (date and reason) on `/finance/journal/:id` for manual entries. The period rule shows "No
+     closed periods yet" until slice 8.
 6. **Statements**: P&L (design; consolidated, by location, comparisons, % of sales, export) and balance sheet as of
    any date. Invariants 4 and 5 as property tests on generated ledgers.
 7. **Bank and clearing**: cash deposits (from closed shifts' cash; 1020 to 1100), card payouts typed in by hand with

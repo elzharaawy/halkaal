@@ -1,7 +1,13 @@
-import { journalSourceLabel, type JournalEntryDetail } from '@tably/domain';
+import { journalSourceLabel, type JournalEntryDetail, type ManualEntry } from '@tably/domain';
 import {
+  Button,
   Card,
   CardContent,
+  Modal,
+  ModalClose,
+  ModalContent,
+  ModalFooter,
+  ModalTrigger,
   StatusPill,
   Table,
   TableBody,
@@ -10,11 +16,19 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { ArrowLeft } from 'lucide-react';
-import { Link } from 'react-router';
-import { PageHeader } from '../components/bits';
+import { ArrowLeft, Undo2 } from 'lucide-react';
+import { Link, redirect, useFetcher } from 'react-router';
+import {
+  FormError,
+  PageHeader,
+  TextField,
+  fail,
+  useDialogState,
+  usePermissions,
+  type ActionResult,
+} from '../components/bits';
 import { side, sourcePath, sourceTone } from '../lib/finance';
-import { apiOrThrow } from '../lib/api.server';
+import { api, apiOrThrow } from '../lib/api.server';
 import { formatMoney } from '../lib/money';
 import { day } from '../lib/reports';
 import type { PageHandle } from './app-layout';
@@ -34,6 +48,24 @@ export async function loader({ params, context }: Route.LoaderArgs) {
   return { detail };
 }
 
+/** Reverse a manual entry: posts the opposite entry, or asks a second approver above $500. */
+export async function action({
+  request,
+  params,
+  context,
+}: Route.ActionArgs): Promise<ActionResult> {
+  const form = await request.formData();
+  const done = await api<ManualEntry>(context, `/journal-entries/${params.id}/reverse`, {
+    method: 'POST',
+    body: {
+      entryDate: String(form.get('entryDate') ?? ''),
+      reason: String(form.get('reason') ?? '').trim(),
+    },
+  });
+  if (!done.ok) return fail(done.error?.message ?? 'Could not reverse the entry');
+  throw redirect(`/finance/manual/${done.data.id}`);
+}
+
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-2 py-0.5">
@@ -49,17 +81,25 @@ export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
   const path = sourcePath(d);
   const debits = d.lines.reduce((s, l) => s + l.debitMinor, 0);
   const credits = d.lines.reduce((s, l) => s + l.creditMinor, 0);
+  const reversible =
+    usePermissions().includes('finance:manage') &&
+    e.sourceType === 'manual' &&
+    !d.reverses &&
+    d.reversedBy.length === 0;
   return (
     <div className="grid gap-3">
       <PageHeader
         description={`${e.description} · posted to the ledger and cannot be edited, only reversed`}
         actions={
-          <Link
-            to="/finance/journal"
-            className="flex items-center gap-0.5 text-body text-primary hover:underline"
-          >
-            <ArrowLeft aria-hidden className="size-2" /> Journal
-          </Link>
+          <>
+            <Link
+              to="/finance/journal"
+              className="mr-1 flex items-center gap-0.5 text-body text-primary hover:underline"
+            >
+              <ArrowLeft aria-hidden className="size-2" /> Journal
+            </Link>
+            {reversible ? <Reverse entryDate={e.entryDate} entryRef={e.ref} /> : null}
+          </>
         }
       />
       <div className="grid items-start gap-3 lg:grid-cols-[1fr_360px]">
@@ -160,5 +200,47 @@ export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
         </Card>
       </div>
     </div>
+  );
+}
+
+function Reverse({ entryDate, entryRef }: { entryDate: string; entryRef: string }) {
+  const fetcher = useFetcher<typeof action>();
+  const [open, setOpen] = useDialogState(fetcher.data);
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button variant="outline">
+          <Undo2 aria-hidden /> Reverse
+        </Button>
+      </ModalTrigger>
+      <ModalContent
+        title={`Reverse ${entryRef}`}
+        description="Posts the opposite entry on the day you choose; the original stays as it is. Above $500 someone else with finance approval approves it first."
+      >
+        <fetcher.Form method="post" className="grid gap-2">
+          <TextField
+            id="reverse-date"
+            name="entryDate"
+            label="Reversal date"
+            type="date"
+            min={entryDate}
+            defaultValue={entryDate}
+            required
+          />
+          <TextField id="reverse-reason" name="reason" label="Reason" maxLength={200} required />
+          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+          <ModalFooter>
+            <ModalClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </ModalClose>
+            <Button type="submit" disabled={fetcher.state !== 'idle'}>
+              Reverse
+            </Button>
+          </ModalFooter>
+        </fetcher.Form>
+      </ModalContent>
+    </Modal>
   );
 }

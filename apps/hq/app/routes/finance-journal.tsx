@@ -1,4 +1,4 @@
-import { journalSourceLabel } from '@tably/domain';
+import { journalSourceLabel, MANUAL_STATUS_LABEL, type ManualEntryList } from '@tably/domain';
 import {
   Button,
   Card,
@@ -11,9 +11,11 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { Search } from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import { Form, Link, useSearchParams } from 'react-router';
+import { usePermissions } from '../components/bits';
 import { FinanceBar } from '../components/finance-bar';
+import { apiOrThrow } from '../lib/api.server';
 import { useQueryLink } from '../components/sales-report-bar';
 import { sourceTone } from '../lib/finance';
 import { loadJournal } from '../lib/finance.server';
@@ -27,11 +29,19 @@ export const meta: Route.MetaFunction = () => [{ title: 'Journal · Tably HQ' }]
 export const handle: PageHandle = { section: 'Finance', title: 'Journal' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  return loadJournal(request, context);
+  const data = await loadJournal(request, context);
+  // Manual entries still open (drafts, and those waiting for a second approver) are not in the books yet.
+  const { entries } = await apiOrThrow<ManualEntryList>(
+    context,
+    `/businesses/${data.businessId}/manual-entries`,
+  );
+  const open = entries.filter((e) => e.status === 'draft' || e.status === 'pending');
+  return { ...data, open };
 }
 
 export default function JournalPage({ loaderData }: Route.ComponentProps) {
-  const { journal: j, range, locationId, choices, search } = loaderData;
+  const { journal: j, range, locationId, choices, search, open } = loaderData;
+  const canManage = usePermissions().includes('finance:manage');
   const [params] = useSearchParams();
   const link = useQueryLink();
   const first = j.total === 0 ? 0 : j.offset + 1;
@@ -45,25 +55,34 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
         exportPath="/finance/export/journal"
         range={{ range, from: j.from, to: j.to }}
         actions={
-          <Form method="get" role="search" className="relative">
-            {[...params].map(([k, v]) =>
-              k === 'q' || k === 'offset' ? null : (
-                <input key={k} type="hidden" name={k} value={v} />
-              ),
-            )}
-            <Search
-              aria-hidden
-              className="pointer-events-none absolute left-1.5 top-1/2 size-2 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              type="search"
-              name="q"
-              aria-label="Search entries"
-              placeholder="Search descriptions or JE-…"
-              defaultValue={search}
-              className="w-[280px] pl-4.5"
-            />
-          </Form>
+          <div className="flex items-center gap-1">
+            {canManage ? (
+              <Button asChild>
+                <Link to="/finance/journal/new">
+                  <Plus aria-hidden /> New journal
+                </Link>
+              </Button>
+            ) : null}
+            <Form method="get" role="search" className="relative">
+              {[...params].map(([k, v]) =>
+                k === 'q' || k === 'offset' ? null : (
+                  <input key={k} type="hidden" name={k} value={v} />
+                ),
+              )}
+              <Search
+                aria-hidden
+                className="pointer-events-none absolute left-1.5 top-1/2 size-2 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                type="search"
+                name="q"
+                aria-label="Search entries"
+                placeholder="Search descriptions or JE-…"
+                defaultValue={search}
+                className="w-[280px] pl-4.5"
+              />
+            </Form>
+          </div>
         }
         aside={
           <p className="text-body-lg text-muted-foreground">
@@ -72,6 +91,43 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
           </p>
         }
       />
+      {open.length > 0 ? (
+        <Card className="overflow-hidden p-0">
+          <p className="px-2 pt-2 text-title-sm font-semibold">Not posted yet</p>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Description</TableHead>
+                <TableHead>Typed by</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {open.map((m) => (
+                <TableRow key={m.id}>
+                  <TableCell className="whitespace-nowrap">{day(m.entryDate)}</TableCell>
+                  <TableCell>
+                    <StatusPill tone={m.status === 'pending' ? 'warning' : 'neutral'}>
+                      {MANUAL_STATUS_LABEL[m.status]}
+                    </StatusPill>
+                  </TableCell>
+                  <TableCell>
+                    <Link to={`/finance/manual/${m.id}`} className="font-medium hover:underline">
+                      {m.description}
+                    </Link>
+                  </TableCell>
+                  <TableCell>{m.requestedByName}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatMoney(Math.max(m.debitMinor, m.creditMinor))}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Card>
+      ) : null}
       <Card className="overflow-hidden p-0">
         <Table>
           <TableHeader>

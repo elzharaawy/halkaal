@@ -25,8 +25,9 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'inventory:count',
   ],
   staff: ['pos:use', 'kds:use', 'payments:take'],
-  // Phase 5 decision 7: the books of the whole business, and the reports.
-  bookkeeper: ['finance:view', 'finance:manage', 'reports:read'],
+  // Phase 5 decision 7: the books of the whole business, and the reports. finance:approve lets a bookkeeper be the
+  // second person on a manual entry over $500 that someone else typed (decision 11).
+  bookkeeper: ['finance:view', 'finance:manage', 'finance:approve', 'reports:read'],
 };
 
 export interface OrganisationSeed {

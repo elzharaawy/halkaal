@@ -428,6 +428,20 @@
       "when": 1797873997293,
       "tag": "0060_journal_numbers_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797875176738,
+      "tag": "0061_manual_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797875184044,
+      "tag": "0062_manual_entries_rules",
+      "breakpoints": true
     }
   ]
 }

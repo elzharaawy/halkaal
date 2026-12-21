@@ -2113,6 +2113,81 @@ export const dailySalesRollups = pgTable(
   ],
 );
 
+/**
+ * Manual journal entries and reversals typed in HQ (phase 5 slice 5). The lines are kept as typed (JSON) until the
+ * request posts; then `entry_id` is the journal entry (source `manual`, this id). Status moves forward only and the
+ * content changes only while a draft (trigger); rows are never deleted.
+ */
+export const manualEntryRequests = pgTable(
+  'manual_entry_requests',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id'),
+    /** `entry` or `reversal` (of `reverses_entry_id`). */
+    kind: text('kind').notNull().default('entry'),
+    /** draft, pending (waiting for a second approver), posted, rejected, withdrawn. */
+    status: text('status').notNull().default('draft'),
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    description: text('description').notNull(),
+    note: text('note'),
+    autoReverseOn: date('auto_reverse_on', { mode: 'string' }),
+    lines: jsonb('lines')
+      .$type<
+        { accountId: string; debitMinor: number; creditMinor: number; memo: string | null }[]
+      >()
+      .notNull(),
+    debitMinor: minor('debit_minor').notNull(),
+    creditMinor: minor('credit_minor').notNull(),
+    reversesEntryId: uuid('reverses_entry_id'),
+    requestedByUserId: uuid('requested_by_user_id').notNull(),
+    requestedByName: text('requested_by_name').notNull(),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    decidedByUserId: uuid('decided_by_user_id'),
+    decidedByName: text('decided_by_name'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: text('reject_reason'),
+    entryId: uuid('entry_id'),
+    autoReversalEntryId: uuid('auto_reversal_entry_id'),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('manual_entry_requests_business_fk', t),
+    locationFk('manual_entry_requests_location_fk', t),
+    foreignKey({
+      name: 'manual_entry_requests_entry_fk',
+      columns: [t.entryId, t.orgId],
+      foreignColumns: [journalEntries.id, journalEntries.orgId],
+    }),
+    foreignKey({
+      name: 'manual_entry_requests_auto_reversal_fk',
+      columns: [t.autoReversalEntryId, t.orgId],
+      foreignColumns: [journalEntries.id, journalEntries.orgId],
+    }),
+    foreignKey({
+      name: 'manual_entry_requests_reverses_fk',
+      columns: [t.reversesEntryId, t.orgId],
+      foreignColumns: [journalEntries.id, journalEntries.orgId],
+    }),
+    check(
+      'manual_entry_requests_status',
+      sql`${t.status} IN ('draft', 'pending', 'posted', 'rejected', 'withdrawn')`,
+    ),
+    check('manual_entry_requests_kind', sql`${t.kind} IN ('entry', 'reversal')`),
+    check(
+      'manual_entry_requests_reversal',
+      sql`(${t.kind} = 'reversal') = (${t.reversesEntryId} IS NOT NULL)`,
+    ),
+    // One live reversal per entry.
+    uniqueIndex('manual_entry_requests_one_reversal')
+      .on(t.reversesEntryId)
+      .where(sql`${t.kind} = 'reversal' AND ${t.status} IN ('draft', 'pending', 'posted')`),
+    index('manual_entry_requests_business_idx').on(t.businessId, t.status),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2170,4 +2245,5 @@ export const TENANT_TABLES = [
   'stock_reconciliations',
   'report_favourites',
   'daily_sales_rollups',
+  'manual_entry_requests',
 ] as const;

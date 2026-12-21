@@ -376,8 +376,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Operations reports** (slice 3, `routes/operations-reports.ts`, maths in `@tably/domain` `operations-reports.ts`):
   `GET /businesses/:id/kitchen-times|covers|voids-refunds`, on demand from tickets, orders, voided lines and refunds
   (each by its own trading day). HQ `/reports/operations`, `/kitchen`, `/voids`, CSV at `/reports/operations/export/:report`.
-- **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only**; owners and the
-  **bookkeeper** role (+ `reports:read`; only `finance:manage` may grant it). `accounts.report_group`, `accounts.is_system`
+- **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only** (and `finance:approve`, slice 5); owners and the
+  **bookkeeper** role (all three + `reports:read`; only `finance:manage` may grant it). `accounts.report_group`, `accounts.is_system`
   (`SYSTEM_ACCOUNT_CODES` 1010, 1020, 1200-1220, 2200: no rename, archive or manual lines); starter-chart codes are never
   archived (Tably posts to them by code); archive needs a zero balance and no category / open order using it. A trigger
   keeps code, type and system accounts; `tably_app` cannot DELETE accounts. API: `/businesses/:id/accounts|journal|
@@ -389,6 +389,14 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   at commit. Ledger maths: `balancesNewestFirst`, `netTrialBalance`.
   HQ `/finance/accounts|journal|journal/:id|ledger|trial-balance`, CSV at `/finance/export/:report` (`lib/finance.ts`,
   `.server.ts`, `FinanceBar`).
+- **Manual entries** (slice 5, `routes/manual-entries.ts`): `manual_entry_requests` (tenant table; lines as typed in JSON,
+  status draft / pending / posted / rejected / withdrawn moves forward only, content changes only as a draft, no DELETE;
+  the row is the audit: who typed and who decided). `finance:manage` types, edits drafts, submits, withdraws and reverses;
+  up to `MANUAL_ENTRY_APPROVAL_MINOR` ($500) it posts at once, above it **someone else** with `finance:approve` approves
+  (403 `SAME_PERSON`) or rejects with a reason. Ledger `manualEntry` / `manualEntryProblem` (source `manual`, id = the
+  request; never a system account, `SYSTEM_ACCOUNT`); optional automatic reversal on a later day. Reverse only manual
+  entries (`POST /journal-entries/:id/reverse`, a request with the same rule; once). HQ `/finance/journal/new`
+  (`?draft=`), `/finance/manual/:id`, Reverse on `/finance/journal/:id`. Location is per entry, not per line.
 - HQ: `/reports` (hub, favourites, unbuilt reports muted), `/reports/sales/items` and `/reports/sales/staff` (shared
   `SalesReportBar`), `/reports/sales` (range chips from the location's trading day,
   custom dates, location select, compare, CSV at `/reports/sales/export`; helpers in `lib/sales-report.ts` and
@@ -560,5 +568,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Finance and reports beyond slice 4 of `docs/phase-5-plan.md`, storefront ordering.
+Finance and reports beyond slice 5 of `docs/phase-5-plan.md`, storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

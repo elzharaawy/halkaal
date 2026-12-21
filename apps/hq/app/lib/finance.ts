@@ -47,6 +47,7 @@ export function sourceTone(
     case 'stock_shortfall':
       return 'danger';
     case null:
+    case 'manual':
       return 'warning';
     case 'goods_receipt':
     case 'supplier_bill':
@@ -89,6 +90,8 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
     case 'stock_return':
     case 'stock_rerun':
       return '/inventory/attention';
+    case 'manual':
+      return source.refId ? `/finance/manual/${source.refId}` : null;
     default:
       return null;
   }
