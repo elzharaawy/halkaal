@@ -27,6 +27,8 @@ export default [
     route('purchasing/:id', 'routes/purchasing-order.tsx'),
     route('purchasing/:id/edit', 'routes/purchasing-edit.tsx'),
     route('purchasing/:id/receive', 'routes/purchasing-receive.tsx'),
+    route('reports/inventory', 'routes/reports-inventory.tsx'),
+    route('reports/inventory/export', 'routes/reports-inventory-export.ts'),
     route('settings', 'routes/settings.tsx'),
     route('switch', 'routes/switch.tsx'),
     route('relay-status', 'routes/relay-status.ts'),

@@ -42,9 +42,11 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
-import { api } from '../lib/api.server';
+import { StockNotice } from '../components/stock-notice';
+import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
+import type { StockReconciliation } from '@tably/domain';
 import { CATEGORY_LABEL, UNIT_LABEL, readQuantity } from '../lib/quantity';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/inventory';
@@ -54,13 +56,25 @@ export const meta: Route.MetaFunction = () => [{ title: 'Stock items · Tably HQ
 export const handle: PageHandle = { section: 'Inventory', title: 'Stock items' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  return loadInventoryContext(request, context);
+  const data = await loadInventoryContext(request, context);
+  const { reconciliation } = await apiOrThrow<{ reconciliation: StockReconciliation | null }>(
+    context,
+    `/locations/${data.locationId}/stock-reconciliation`,
+  );
+  return { ...data, reconciliation };
 }
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
 
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
   const form = await request.formData();
+  if (form.get('intent') === 'reconcile') {
+    const r = await api(context, `/locations/${text(form, 'locationId')}/stock-reconciliations`, {
+      method: 'POST',
+      body: {},
+    });
+    return r.ok ? { ok: true } : fail(r.error?.message ?? 'Something went wrong');
+  }
   const baseUnit = text(form, 'baseUnit') as StockBaseUnit;
   const par = readQuantity(text(form, 'par'), baseUnit);
   if (par === null)
@@ -190,7 +204,8 @@ function AddItem({ businessId }: { businessId: string }) {
 type Filter = 'all' | StockCategory | 'archived';
 
 export default function Inventory({ loaderData }: Route.ComponentProps) {
-  const { businessId, businessName, locationName, items, suppliers, levels } = loaderData;
+  const { businessId, businessName, locationName, items, suppliers, levels, reconciliation } =
+    loaderData;
   const levelOf = new Map(levels.map((l) => [l.stockItemId, l]));
   const stockValue = levels.reduce((sum, l) => sum + l.valueMinor, 0);
   const canManage = usePermissions().includes('inventory:manage');
@@ -219,6 +234,7 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
         description={`What ${businessName} buys and counts. On hand and value are for ${locationName}${stockValue > 0 ? `: ${formatMoney(stockValue)} of stock` : ''}.`}
         actions={canManage ? <AddItem businessId={businessId} /> : undefined}
       />
+      <StockNotice reconciliation={reconciliation} locationId={loaderData.locationId} quiet />
       <InventoryTabs />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="Category" className="flex flex-wrap gap-1">

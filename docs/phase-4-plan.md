@@ -1,8 +1,8 @@
 # Phase 4 plan: inventory and purchasing
 
 Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Slice 0
-(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count), 3 (purchasing), 4 (recipes), 5 (deduction on sale), 6 (waste and transfers) and 7 (regular counts, returns, credit notes, re-run of
-deductions) are built; 8 follows (see §10).
+(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count), 3 (purchasing), 4 (recipes), 5 (deduction on sale), 6 (waste and transfers), 7 (regular counts, returns, credit notes, re-run of
+deductions) and 8 (reports and the reconciliation job) are built: the phase is complete (see §10).
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -289,6 +289,21 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
 8. **Reports and the floor**: stock value, usage, theoretical vs actual, waste, price history, low stock list;
    the reconciliation job and its HQ notice; optional: stock-out list in the Relay snapshot so an item whose
    ingredient hits zero is 86'd on the tablets, read-only and off by default per business.
+   **Built** (without the optional stock-out list). Decided while building:
+   - One report answer feeds the five tabs (`GET /locations/:id/inventory-report?range=7d|30d|count`). Ranges are
+     the last 7 or 30 days or since the latest posted count (30 days when there is none); sales use the trading days of
+     the range.
+   - Theoretical usage = what sales took (sale movements, re-run corrections, less returns). Actual = theoretical +
+     waste + count differences, which equals opening + received + transfers - closing for every item (tested). Price
+     changes compare each delivery with the previous one from the same supplier, item and unit.
+   - The low stock list (below par) is a card on the Stock value tab, not a tab of its own.
+   - Reconciliation: an hourly BullMQ job (`stock-reconcile`, one scheduler however many API processes) checks every
+     business that keeps stock and stores the result in `stock_reconciliations` (insert-only); "Check now" does the
+     same by hand (`inventory:manage`). HQ shows a warning on `/inventory` and the reports when the latest check
+     failed. The job finds businesses through `stock_reconcile_targets()`, a SECURITY DEFINER function that returns
+     ids only.
+   - **Not built**: the stock-out list in the Relay snapshot (optional, off by default in the plan); it can come with
+     the next Relay work.
 
 Slices 1 to 5 are the useful core (know what you have, buy it, cost it, deduct it). 6 to 8 round it out and can be
 reordered.

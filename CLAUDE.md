@@ -83,7 +83,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   to `TENANT_TABLES` in `packages/db/src/pg/schema.ts` (a test fails if they drift).
 - **Global tables** (no RLS): `users`, `sessions`, `relay_pairing_requests` (a Relay before it belongs to anyone). A person can belong to several organisations through
   `memberships`. Before the tenant is known (login, device lookup) use the `SECURITY DEFINER` functions
-  `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads.
+  `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads (plus
+  `stock_reconcile_targets()`, ids only, for the hourly stock check).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -343,7 +344,15 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   bills carry `creditedMinor` and `credits`. Tables `stock_returns`, `supplier_credits`, `stock_deduction_runs` (insert-only).
   HQ: `/inventory/counts/:id` (designs `count-blind` / `count-review`), re-run and returns on `/inventory/attention`, Credit on
   `/purchasing/bills`.
-- Not built yet: inventory reports (slice 8).
+- **Reports and reconciliation** (slice 8, `routes/stock-reports.ts`): `GET /locations/:id/inventory-report?range=7d|30d|count`
+  (`inventory:view`; per item opening, received, transfers, sold = theoretical, waste, count, on hand and their values;
+  actual = sold + waste + count; net sales from the ledger's revenue accounts; waste by reason; price changes between
+  deliveries; `@tably/domain` `stock-reports.ts`). `stock_reconciliations` (insert-only): the hourly BullMQ job
+  (`queues.ts`, `reconcileEveryBusiness` in `stock/reconcile-job.ts`) and `POST /locations/:id/stock-reconciliations`
+  (`inventory:manage`) store `reconcileStock`'s result; `GET /locations/:id/stock-reconciliation` gives the latest. HQ:
+  `/reports/inventory` (Reports in the sidebar; tabs Stock value, Usage, Theoretical vs actual, Waste, Price changes;
+  CSV from `/reports/inventory/export`; helpers in `lib/reports.ts`), `StockNotice` on `/inventory` and the reports.
+- Not built yet: the stock-out list in the Relay snapshot (optional in the plan).
 
 ## Currency, tax and the chart of accounts
 
@@ -511,5 +520,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Inventory reports (`docs/phase-4-plan.md` slice 8), storefront ordering.
+Finance and reports beyond inventory (`docs/phase-5-plan.md`, draft), storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

@@ -15,6 +15,7 @@ import {
   SidebarNav,
 } from '@tably/ui';
 import {
+  ChartColumn,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -85,6 +86,7 @@ const NAV = [
   { to: '/menu', label: 'Menus', icon: Utensils, permission: 'menu:manage' },
   { to: '/inventory', label: 'Inventory', icon: Package, permission: 'inventory:view' },
   { to: '/purchasing', label: 'Purchasing', icon: Truck, permission: 'inventory:view' },
+  { to: '/reports/inventory', label: 'Reports', icon: ChartColumn, permission: 'inventory:view' },
   { to: '/staff', label: 'Staff', icon: Users, permission: 'staff:manage' },
   { to: '/devices', label: 'Devices', icon: Tablet, permission: 'devices:manage' },
   // Locations is a Settings tab in the design; either permission opens the Settings section.

@@ -2016,6 +2016,30 @@ export const stockDeductionRuns = pgTable(
   ],
 );
 
+/**
+ * A stock reconciliation (slice 8): levels = movements, and each inventory account's balance = the stock value.
+ * Written by the hourly job and by "Check now" in HQ; the latest one per business drives the HQ notice. Insert-only.
+ */
+export const stockReconciliations = pgTable(
+  'stock_reconciliations',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    ok: boolean('ok').notNull(),
+    problems: jsonb('problems')
+      .$type<{ what: string; detail: string }[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    byName: text('by_name'),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    businessFk('stock_reconciliations_business_fk', t),
+    index('stock_reconciliations_business_idx').on(t.businessId, t.checkedAt),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2069,4 +2093,5 @@ export const TENANT_TABLES = [
   'stock_returns',
   'supplier_credits',
   'stock_deduction_runs',
+  'stock_reconciliations',
 ] as const;

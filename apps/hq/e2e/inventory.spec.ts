@@ -229,6 +229,27 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     const after = page.getByRole('row', { name: new RegExp(firstLabel) });
     await expect(after).toContainText('1.2 kg');
     await expect(after).toContainText('$22.08');
+
+    // reports: nothing sold, so the theoretical cost is zero and the $9.20 waste plus the $1.84 count loss are actual
+    await page.getByRole('link', { name: 'Reports' }).click();
+    await expect(page.getByRole('link', { name: 'Theoretical vs actual' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await expect(page.getByText('Theoretical cost of sales')).toBeVisible();
+    await expect(page.getByText('$11.04', { exact: true })).toBeVisible();
+    await expect(page.getByText('−$11.04', { exact: true }).first()).toBeVisible();
+    const used = page.getByRole('row', { name: new RegExp(firstLabel) });
+    await expect(used).toContainText('600 g');
+    await expect(used).toContainText('−$11.04');
+    await expect(page.getByText('Total waste')).toBeVisible();
+    await page.getByRole('link', { name: 'Stock value' }).click();
+    await expect(page.getByRole('row', { name: new RegExp(firstLabel) })).toContainText('$22.08');
+    const csv = await page.request.get('/reports/inventory/export?tab=value&range=7d');
+    expect(csv.headers()['content-type']).toContain('text/csv');
+    expect(await csv.text()).toContain(`${firstLabel},`);
+    // the reconciliation line (Check now writes a business-wide record, so the test leaves it alone)
+    await expect(page.getByText(/Stock (matches the books|has not been checked)/)).toBeVisible();
   } finally {
     await purgeLocations([locationId]);
     await purgeCatalogue({ items: [shelfItem] });

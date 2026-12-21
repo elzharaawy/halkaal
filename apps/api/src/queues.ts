@@ -1,9 +1,18 @@
 import type { JournalEntryDraft } from '@tably/ledger';
 import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
+import type { Db } from './db';
 import type { LedgerService } from './ledger/ledger-service';
+import { reconcileEveryBusiness } from './stock/reconcile-job';
 
-export const QUEUE_NAMES = { ledgerPosting: 'ledger-posting', sync: 'sync' } as const;
+export const QUEUE_NAMES = {
+  ledgerPosting: 'ledger-posting',
+  sync: 'sync',
+  stockReconcile: 'stock-reconcile',
+} as const;
+
+/** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
+export const STOCK_RECONCILE_EVERY_MS = 60 * 60 * 1000;
 
 export interface LedgerPostingJob {
   orgId: string;
@@ -19,6 +28,7 @@ export interface SyncJob {
 export interface Queues {
   ledgerPosting: Queue<LedgerPostingJob>;
   sync: Queue<SyncJob>;
+  stockReconcile: Queue;
   close(): Promise<void>;
 }
 
@@ -28,7 +38,7 @@ export interface Queues {
  */
 export function startQueues(
   redisUrl: string,
-  ledger: LedgerService,
+  { ledger, db }: { ledger: LedgerService; db: Db },
   log: FastifyBaseLogger,
 ): Queues {
   const url = new URL(redisUrl);
@@ -41,6 +51,11 @@ export function startQueues(
 
   const ledgerPosting = new Queue<LedgerPostingJob>(QUEUE_NAMES.ledgerPosting, { connection });
   const sync = new Queue<SyncJob>(QUEUE_NAMES.sync, { connection });
+  const stockReconcile = new Queue(QUEUE_NAMES.stockReconcile, { connection });
+  // One scheduler, however many API processes start: upserting the same id keeps a single repeat.
+  void stockReconcile
+    .upsertJobScheduler('hourly', { every: STOCK_RECONCILE_EVERY_MS }, { name: 'reconcile' })
+    .catch(() => undefined); // Redis down: reported by /health and the error handler below
 
   const workers = [
     new Worker<LedgerPostingJob>(
@@ -62,6 +77,15 @@ export function startQueues(
       },
       { connection },
     ),
+    new Worker(
+      QUEUE_NAMES.stockReconcile,
+      async () => {
+        const result = await reconcileEveryBusiness(db);
+        if (result.failed > 0) log.warn(result, 'stock reconciliation found differences');
+        return result;
+      },
+      { connection },
+    ),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -72,6 +96,7 @@ export function startQueues(
   };
   ledgerPosting.on('error', onError);
   sync.on('error', onError);
+  stockReconcile.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -82,11 +107,13 @@ export function startQueues(
   return {
     ledgerPosting,
     sync,
+    stockReconcile,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
         ledgerPosting.close(),
         sync.close(),
+        stockReconcile.close(),
       ]);
     },
   };

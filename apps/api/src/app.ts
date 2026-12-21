@@ -20,6 +20,7 @@ import { PosError } from '@tably/pos-core';
 import { StockError } from '@tably/stock';
 import authPlugin from './plugins/auth';
 import { startQueues, type Queues } from './queues';
+import { stockReportRoutes } from './routes/stock-reports';
 import { authRoutes } from './routes/auth';
 import { deviceRoutes } from './routes/devices';
 import { locationRoutes } from './routes/locations';
@@ -65,7 +66,9 @@ export async function buildApp(config: Config) {
   const { db, pool } = createDb(config.DATABASE_URL);
   const health = new HealthChecker(db, config.REDIS_URL);
   const ledger = new LedgerService(db);
-  const queues = config.QUEUES_ENABLED ? startQueues(config.REDIS_URL, ledger, app.log) : null;
+  const queues = config.QUEUES_ENABLED
+    ? startQueues(config.REDIS_URL, { ledger, db }, app.log)
+    : null;
 
   app.setErrorHandler((error: FastifyError, req, reply) => {
     if (hasZodFastifySchemaValidationErrors(error)) {
@@ -139,6 +142,7 @@ export async function buildApp(config: Config) {
       await api.register(stockAttentionRoutes, { db });
       await api.register(stockWasteRoutes, { db, ledger });
       await api.register(stockCorrectionRoutes, { db, ledger });
+      await api.register(stockReportRoutes, { db });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });
