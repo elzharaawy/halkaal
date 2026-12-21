@@ -277,7 +277,27 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `GET /locations/:id/stock-items/:itemId/movements`, `GET /locations/:id/stock-counts`, `GET /stock-counts/:id`. Once an item
   has a movement its base unit is locked. HQ: `/inventory` shows on hand, average cost and value for the selected location,
   `/inventory/:id` its movements, `/inventory/counts` and `/inventory/counts/:id` (type "1.8 kg"; a bare number is kg / L / each).
-- Not built yet: purchase orders and receiving (slice 3), recipes, deduction on sale, waste, regular counts, reports (4-8).
+- **Purchasing** (slice 3, `routes/purchasing.ts`, tenant tables at location level): `purchase_orders` (number per location, status
+  draft / sent / part_received / received / cancelled; lines editable only while a draft, trigger) + `purchase_order_lines` (quantity in
+  **purchase units, milli**: 20 bags = 20_000; price in cents per unit; `lineTotalMinor` half-even), `goods_receipts` +
+  `goods_receipt_lines`, `supplier_bills`, `supplier_payments` (all four **insert-only**: no UPDATE/DELETE for `tably_app`, trigger for
+  the owner). Permissions: `inventory:manage` drafts, sends, cancels, closes, pays and enters bills; `inventory:receive` receives
+  (location scope is enough); `inventory:view` reads. API: `GET|POST /locations/:id/purchase-orders`, `GET|PUT /purchase-orders/:id`
+  (PUT = draft only), `POST /purchase-orders/:id/send|cancel|close|receive`, `GET|POST /locations/:id/supplier-bills` (POST = a bill for
+  an expense, default 6300), `GET /supplier-bills/:id`, `POST /supplier-bills/:id/payments`, `GET /businesses/:id/supplier-balances`.
+  **Receiving** (`POST .../receive`: lines with received quantity and the price on the delivery note, `extraMinor` = sales tax and
+  delivery, `complete`): tax and delivery are **part of the cost**, spread over the lines with `spreadExtra` (`allocate`), so stock
+  value = what is owed to the cent; one `receipt` movement per item (source `goods_receipt`), `goodsReceiptEntry` (Dr 1200 / 1210 / 1220,
+  Cr 2300) in the same transaction, a bill due after the supplier's terms, `supplier_items.last_price_minor` updated; partial,
+  short and over deliveries are fine (status part_received until everything arrived or `complete`); a delivery price 5% or more
+  from the last one (`PRICE_JUMP_PPM`) is returned as `priceJumps` and warned about on the HQ screen. **Paying** a bill: `bank` (Dr 2300, Cr 1100)
+  or `cash` from the open, uncounted drawer (409 `NO_OPEN_SHIFT` / `DRAWER_COUNTED` / `NOT_ENOUGH_CASH`; not on a Relay location,
+  `RELAY_OWNED`): it adds a `cash_movements` paid-out row so the drawer count sees it, but the entry is `supplierPaymentEntry`
+  (Dr 2300, Cr 1000), not the usual 6200 paid-out expense. Bills are insert-only, so payments of one bill queue on a transaction
+  advisory lock, not `FOR UPDATE`. HQ: `/purchasing` (orders, filters, stat tiles), `/purchasing/new`, `/purchasing/:id` (print, copy
+  text, send, cancel, close), `/purchasing/:id/edit`, `/purchasing/:id/receive` (steppers, price warning), `/purchasing/bills` (pay,
+  bill for supplies). Ledger: `goodsReceiptEntry`, `supplierBillEntry`, `supplierPaymentEntry`.
+- Not built yet: recipes, deduction on sale, waste, regular counts, reports (4-8).
 
 ## Currency, tax and the chart of accounts
 
@@ -445,6 +465,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Posting purchases and stock to the ledger (`docs/phase-4-plan.md`: the catalogue and suppliers exist; stock levels, purchase
-orders, recipes, deduction on sale and counts are the next slices), storefront ordering.
+Recipes and deduction on sale (`docs/phase-4-plan.md` slices 4-5), waste, regular counts and inventory reports (6-8), storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

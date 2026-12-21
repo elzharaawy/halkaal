@@ -1,5 +1,6 @@
 import {
   ACCOUNT_TYPES,
+  PO_STATUSES,
   STOCK_BASE_UNITS,
   STOCK_CATEGORIES,
   STOCK_COUNT_KINDS,
@@ -920,6 +921,7 @@ export const cashMovements = pgTable(
       columns: [t.shiftId, t.orgId],
       foreignColumns: [shifts.id, shifts.orgId],
     }),
+    unique('cash_movements_id_org_unique').on(t.id, t.orgId),
     check('cash_movements_kind_check', sql`${t.kind} in ('in', 'out')`),
     check('cash_movements_amount_positive', sql`${t.amountMinor} > 0`),
     index('cash_movements_shift_idx').on(t.shiftId),
@@ -1443,6 +1445,238 @@ export const stockCountLines = pgTable(
   ],
 );
 
+/** A purchase order to a supplier for one location. Numbers count up per location (PO-0042). */
+export const purchaseOrders = pgTable(
+  'purchase_orders',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    number: integer('number').notNull(),
+    status: text('status').notNull().default('draft'),
+    expectedDate: date('expected_date', { mode: 'string' }),
+    notes: text('notes'),
+    /** Estimated sales tax and delivery (the real figure is entered when receiving). */
+    extraMinor: minor('extra_minor').notNull().default(0),
+    createdByName: text('created_by_name'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    sentByName: text('sent_by_name'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('purchase_orders_id_org_unique').on(t.id, t.orgId),
+    unique('purchase_orders_number_unique').on(t.locationId, t.number),
+    businessFk('purchase_orders_business_fk', t),
+    locationFk('purchase_orders_location_fk', t),
+    foreignKey({
+      name: 'purchase_orders_supplier_fk',
+      columns: [t.supplierId, t.orgId],
+      foreignColumns: [suppliers.id, suppliers.orgId],
+    }),
+    check('purchase_orders_status_check', sql`${t.status} in (${sqlList(PO_STATUSES)})`),
+    check('purchase_orders_extra_check', sql`${t.extraMinor} >= 0`),
+    index('purchase_orders_location_idx').on(t.locationId, t.status),
+  ],
+);
+
+export const purchaseOrderLines = pgTable(
+  'purchase_order_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    orderId: uuid('order_id').notNull(),
+    position: integer('position').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    unitId: uuid('unit_id').notNull(),
+    /** Purchase units ordered, in milli (20 bags = 20_000). */
+    orderedMilli: bigint('ordered_milli', { mode: 'number' }).notNull(),
+    unitPriceMinor: minor('unit_price_minor').notNull(),
+  },
+  (t) => [
+    unique('purchase_order_lines_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'purchase_order_lines_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [purchaseOrders.id, purchaseOrders.orgId],
+    }),
+    foreignKey({
+      name: 'purchase_order_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    foreignKey({
+      name: 'purchase_order_lines_unit_fk',
+      columns: [t.unitId, t.orgId],
+      foreignColumns: [stockItemUnits.id, stockItemUnits.orgId],
+    }),
+    check('purchase_order_lines_qty_check', sql`${t.orderedMilli} > 0`),
+    check('purchase_order_lines_price_check', sql`${t.unitPriceMinor} >= 0`),
+    index('purchase_order_lines_order_idx').on(t.orderId, t.position),
+  ],
+);
+
+/** What actually arrived against an order (partial, over or under). Insert-only, like a payment. */
+export const goodsReceipts = pgTable(
+  'goods_receipts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+    /** The trading day the stock and the entry are dated. */
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    goodsMinor: minor('goods_minor').notNull(),
+    extraMinor: minor('extra_minor').notNull().default(0),
+    totalMinor: minor('total_minor').notNull(),
+    invoiceNumber: text('invoice_number'),
+    note: text('note'),
+    byName: text('by_name'),
+  },
+  (t) => [
+    unique('goods_receipts_id_org_unique').on(t.id, t.orgId),
+    businessFk('goods_receipts_business_fk', t),
+    locationFk('goods_receipts_location_fk', t),
+    foreignKey({
+      name: 'goods_receipts_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [purchaseOrders.id, purchaseOrders.orgId],
+    }),
+    foreignKey({
+      name: 'goods_receipts_supplier_fk',
+      columns: [t.supplierId, t.orgId],
+      foreignColumns: [suppliers.id, suppliers.orgId],
+    }),
+    check('goods_receipts_total_check', sql`${t.totalMinor} = ${t.goodsMinor} + ${t.extraMinor}`),
+    index('goods_receipts_order_idx').on(t.orderId),
+  ],
+);
+
+export const goodsReceiptLines = pgTable(
+  'goods_receipt_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    receiptId: uuid('receipt_id').notNull(),
+    orderLineId: uuid('order_line_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    unitId: uuid('unit_id').notNull(),
+    /** Purchase units that arrived, in milli. */
+    receivedMilli: bigint('received_milli', { mode: 'number' }).notNull(),
+    unitPriceMinor: minor('unit_price_minor').notNull(),
+    /** The same quantity in base units (milli), as stocked. */
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    goodsMinor: minor('goods_minor').notNull(),
+    /** The stock value of the line: goods plus its share of tax and delivery. */
+    valueMinor: minor('value_minor').notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'goods_receipt_lines_receipt_fk',
+      columns: [t.receiptId, t.orgId],
+      foreignColumns: [goodsReceipts.id, goodsReceipts.orgId],
+    }),
+    foreignKey({
+      name: 'goods_receipt_lines_order_line_fk',
+      columns: [t.orderLineId, t.orgId],
+      foreignColumns: [purchaseOrderLines.id, purchaseOrderLines.orgId],
+    }),
+    foreignKey({
+      name: 'goods_receipt_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    foreignKey({
+      name: 'goods_receipt_lines_unit_fk',
+      columns: [t.unitId, t.orgId],
+      foreignColumns: [stockItemUnits.id, stockItemUnits.orgId],
+    }),
+    check('goods_receipt_lines_value_check', sql`${t.valueMinor} >= ${t.goodsMinor}`),
+    index('goods_receipt_lines_receipt_idx').on(t.receiptId),
+    index('goods_receipt_lines_order_line_idx').on(t.orderLineId),
+  ],
+);
+
+/** What is owed to a supplier: one per goods receipt, or a bill for an expense. Insert-only; payments settle it. */
+export const supplierBills = pgTable(
+  'supplier_bills',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    kind: text('kind').notNull(),
+    receiptId: uuid('receipt_id'),
+    invoiceNumber: text('invoice_number'),
+    description: text('description'),
+    billDate: date('bill_date', { mode: 'string' }).notNull(),
+    dueDate: date('due_date', { mode: 'string' }).notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    createdByName: text('created_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('supplier_bills_id_org_unique').on(t.id, t.orgId),
+    unique('supplier_bills_receipt_unique').on(t.receiptId),
+    businessFk('supplier_bills_business_fk', t),
+    locationFk('supplier_bills_location_fk', t),
+    foreignKey({
+      name: 'supplier_bills_supplier_fk',
+      columns: [t.supplierId, t.orgId],
+      foreignColumns: [suppliers.id, suppliers.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_bills_receipt_fk',
+      columns: [t.receiptId, t.orgId],
+      foreignColumns: [goodsReceipts.id, goodsReceipts.orgId],
+    }),
+    check('supplier_bills_kind_check', sql`${t.kind} in ('goods', 'expense')`),
+    check('supplier_bills_total_check', sql`${t.totalMinor} > 0`),
+    index('supplier_bills_location_idx').on(t.locationId, t.dueDate),
+    index('supplier_bills_supplier_idx').on(t.supplierId),
+  ],
+);
+
+/** Money paid against a bill, from the bank or the drawer. Insert-only. */
+export const supplierPayments = pgTable(
+  'supplier_payments',
+  {
+    id: id(),
+    orgId: orgId(),
+    billId: uuid('bill_id').notNull(),
+    method: text('method').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    reference: text('reference'),
+    paidAt: timestamp('paid_at', { withTimezone: true }).notNull().defaultNow(),
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    byName: text('by_name'),
+    /** A payment from the drawer is also a paid-out in the open shift (the drawer's cash count sees it). */
+    cashMovementId: uuid('cash_movement_id'),
+  },
+  (t) => [
+    foreignKey({
+      name: 'supplier_payments_bill_fk',
+      columns: [t.billId, t.orgId],
+      foreignColumns: [supplierBills.id, supplierBills.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_payments_cash_movement_fk',
+      columns: [t.cashMovementId, t.orgId],
+      foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    check('supplier_payments_method_check', sql`${t.method} in ('bank', 'cash')`),
+    check('supplier_payments_amount_check', sql`${t.amountMinor} > 0`),
+    index('supplier_payments_bill_idx').on(t.billId),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1482,4 +1716,10 @@ export const TENANT_TABLES = [
   'stock_movements',
   'stock_counts',
   'stock_count_lines',
+  'purchase_orders',
+  'purchase_order_lines',
+  'goods_receipts',
+  'goods_receipt_lines',
+  'supplier_bills',
+  'supplier_payments',
 ] as const;

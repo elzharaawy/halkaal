@@ -1,4 +1,4 @@
-import type { StockItem, Supplier } from '@tably/domain';
+import type { StockItem, Supplier, SupplierBalances } from '@tably/domain';
 import {
   Button,
   Card,
@@ -38,7 +38,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
-import { api } from '../lib/api.server';
+import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
 import type { PageHandle } from './app-layout';
@@ -53,7 +53,11 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const wanted = new URL(request.url).searchParams.get('supplier');
   const selectedId =
     data.suppliers.find((s) => s.id === wanted)?.id ?? data.suppliers[0]?.id ?? null;
-  return { ...data, selectedId };
+  const { balances } = await apiOrThrow<SupplierBalances>(
+    context,
+    `/businesses/${data.businessId}/supplier-balances`,
+  );
+  return { ...data, selectedId, balances };
 }
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
@@ -362,7 +366,7 @@ function AddItemForm({ supplier, items }: { supplier: Supplier; items: StockItem
 }
 
 export default function Suppliers({ loaderData }: Route.ComponentProps) {
-  const { businessId, suppliers, items, selectedId } = loaderData;
+  const { businessId, suppliers, items, selectedId, balances } = loaderData;
   const canManage = usePermissions().includes('inventory:manage');
   const selected = suppliers.find((s) => s.id === selectedId);
   const itemById = new Map(items.map((i) => [i.id, i]));
@@ -423,6 +427,9 @@ export default function Suppliers({ loaderData }: Route.ComponentProps) {
                 <CardTitle>{selected.name}</CardTitle>
                 <p className="text-body text-muted-foreground">
                   Net {selected.paymentTermsDays} days
+                  {(balances.find((b) => b.supplierId === selected.id)?.owedMinor ?? 0) > 0
+                    ? ` · we owe ${formatMoney(balances.find((b) => b.supplierId === selected.id)!.owedMinor)}`
+                    : ''}
                   {selected.expenseOnly ? ' · expense only' : ` · ${selected.items.length} items`}
                   {selected.phone ? ` · ${selected.phone}` : ''}
                   {selected.email ? ` · ${selected.email}` : ''}

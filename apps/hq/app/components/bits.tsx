@@ -152,12 +152,16 @@ export function InventoryTabs() {
   );
 }
 
-/** Sub-navigation of purchasing (purchase orders and bills arrive with slice 3). */
+/** Sub-navigation of purchasing. */
 export function PurchasingTabs() {
   return (
     <Tabs
       label="Purchasing sections"
-      tabs={[{ to: '/purchasing/suppliers', label: 'Suppliers' }]}
+      tabs={[
+        { to: '/purchasing', label: 'Purchase orders', end: true },
+        { to: '/purchasing/suppliers', label: 'Suppliers' },
+        { to: '/purchasing/bills', label: 'Bills' },
+      ]}
     />
   );
 }

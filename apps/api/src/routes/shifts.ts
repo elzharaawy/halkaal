@@ -59,7 +59,7 @@ type ShiftRow = typeof shifts.$inferSelect;
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 /** The drawer's cash so far: expected = float + cash taken - cash refunded + in - out. */
-async function drawerCash(tx: Tx, row: ShiftRow) {
+export async function drawerCash(tx: Tx, row: ShiftRow) {
   const cash = await tx
     .select({ kind: payments.kind, amount: payments.amountMinor, tip: payments.tipMinor })
     .from(payments)

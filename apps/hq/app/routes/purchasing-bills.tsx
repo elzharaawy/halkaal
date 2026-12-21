@@ -1,0 +1,337 @@
+import type { SupplierBill, Suppliers } from '@tably/domain';
+import {
+  Button,
+  Modal,
+  ModalClose,
+  ModalContent,
+  ModalFooter,
+  ModalTrigger,
+  StatTile,
+  StatusPill,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  cn,
+} from '@tably/ui';
+import { HandCoins, Plus } from 'lucide-react';
+import { useState } from 'react';
+import { Link, useFetcher, useSearchParams } from 'react-router';
+import {
+  Field,
+  FormError,
+  PageHeader,
+  PurchasingTabs,
+  TextField,
+  fail,
+  useDialogState,
+  usePermissions,
+  type ActionResult,
+} from '../components/bits';
+import { selectClass } from '../components/po-form';
+import { api, apiOrThrow } from '../lib/api.server';
+import { loadInventoryContext } from '../lib/inventory.server';
+import { formatMoney, parseMajor, toMajor } from '../lib/money';
+import { poNumber, shortDate } from '../lib/purchasing';
+import type { PageHandle } from './app-layout';
+import type { Route } from './+types/purchasing-bills';
+
+export const meta: Route.MetaFunction = () => [{ title: 'Bills · Tably HQ' }];
+
+export const handle: PageHandle = { section: 'Purchasing', title: 'Bills' };
+
+export async function loader({ request, context }: Route.LoaderArgs) {
+  const data = await loadInventoryContext(request, context);
+  const { bills } = await apiOrThrow<{ bills: SupplierBill[] }>(
+    context,
+    `/locations/${data.locationId}/supplier-bills`,
+  );
+  const { suppliers } = await apiOrThrow<Suppliers>(
+    context,
+    `/businesses/${data.businessId}/suppliers`,
+  );
+  return { locationId: data.locationId, locationName: data.locationName, bills, suppliers };
+}
+
+const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
+
+export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
+  const form = await request.formData();
+  const kind = text(form, 'kind');
+  const amount = parseMajor(text(form, 'amount'));
+  if (amount === null || amount <= 0) return fail('Enter an amount like 45.00');
+  const done = (r: Awaited<ReturnType<typeof api>>): ActionResult =>
+    r.ok ? { ok: true } : fail(r.error?.message ?? 'Something went wrong');
+  if (kind === 'pay')
+    return done(
+      await api(context, `/supplier-bills/${text(form, 'billId')}/payments`, {
+        method: 'POST',
+        body: {
+          method: text(form, 'method') === 'cash' ? 'cash' : 'bank',
+          amountMinor: amount,
+          reference: text(form, 'reference') || null,
+        },
+      }),
+    );
+  if (kind === 'expense') {
+    if (!text(form, 'supplierId')) return fail('Choose a supplier');
+    if (!text(form, 'description')) return fail('Say what the bill is for');
+    return done(
+      await api(context, `/locations/${text(form, 'locationId')}/supplier-bills`, {
+        method: 'POST',
+        body: {
+          supplierId: text(form, 'supplierId'),
+          description: text(form, 'description'),
+          amountMinor: amount,
+          invoiceNumber: text(form, 'invoice') || null,
+        },
+      }),
+    );
+  }
+  return fail('Unknown action');
+}
+
+function PayDialog({ bill }: { bill: SupplierBill }) {
+  const fetcher = useFetcher<typeof action>();
+  const [open, setOpen] = useDialogState(fetcher.data);
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button size="sm" variant="outline">
+          <HandCoins aria-hidden /> Pay
+        </Button>
+      </ModalTrigger>
+      <ModalContent title={`Pay ${bill.supplierName}`}>
+        <fetcher.Form method="post" className="grid gap-2">
+          <input type="hidden" name="kind" value="pay" />
+          <input type="hidden" name="billId" value={bill.id} />
+          <p className="text-body text-muted-foreground">
+            {formatMoney(bill.balanceMinor)} is still owed on this bill.
+          </p>
+          <TextField
+            id={`pay-amount-${bill.id}`}
+            name="amount"
+            label="Amount"
+            inputMode="decimal"
+            defaultValue={toMajor(bill.balanceMinor)}
+            required
+          />
+          <Field label="Paid from" htmlFor={`pay-method-${bill.id}`}>
+            <select id={`pay-method-${bill.id}`} name="method" className={selectClass}>
+              <option value="bank">Bank</option>
+              <option value="cash">Cash drawer (a paid-out in the open shift)</option>
+            </select>
+          </Field>
+          <TextField id={`pay-ref-${bill.id}`} name="reference" label="Reference (optional)" />
+          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+          <ModalFooter>
+            <ModalClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </ModalClose>
+            <Button type="submit" disabled={fetcher.state !== 'idle'}>
+              {fetcher.state !== 'idle' ? 'Paying…' : 'Record payment'}
+            </Button>
+          </ModalFooter>
+        </fetcher.Form>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+function ExpenseDialog({
+  locationId,
+  suppliers,
+}: {
+  locationId: string;
+  suppliers: Suppliers['suppliers'];
+}) {
+  const fetcher = useFetcher<typeof action>();
+  const [open, setOpen] = useDialogState(fetcher.data);
+  const usable = suppliers.filter((s) => s.isActive);
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button variant="outline">
+          <Plus aria-hidden /> Bill for supplies
+        </Button>
+      </ModalTrigger>
+      <ModalContent title="Bill for something that is not stock">
+        <fetcher.Form method="post" className="grid gap-2">
+          <input type="hidden" name="kind" value="expense" />
+          <input type="hidden" name="locationId" value={locationId} />
+          <p className="text-body text-muted-foreground">
+            Cleaning supplies, repairs and the like go straight to an expense (6300 Cleaning and
+            supplies). They are never counted or put in recipes.
+          </p>
+          <Field label="Supplier" htmlFor="exp-supplier">
+            <select id="exp-supplier" name="supplierId" className={selectClass} defaultValue="">
+              <option value="" disabled>
+                Choose a supplier
+              </option>
+              {usable.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <TextField id="exp-desc" name="description" label="What is it for" required />
+          <div className="grid grid-cols-2 gap-2">
+            <TextField id="exp-amount" name="amount" label="Amount" inputMode="decimal" required />
+            <TextField id="exp-invoice" name="invoice" label="Invoice number" />
+          </div>
+          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+          <ModalFooter>
+            <ModalClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </ModalClose>
+            <Button type="submit" disabled={fetcher.state !== 'idle'}>
+              {fetcher.state !== 'idle' ? 'Saving…' : 'Save bill'}
+            </Button>
+          </ModalFooter>
+        </fetcher.Form>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+const FILTERS = [
+  { key: 'unpaid', label: 'Unpaid' },
+  { key: 'overdue', label: 'Overdue' },
+  { key: 'paid', label: 'Paid' },
+  { key: 'all', label: 'All' },
+] as const;
+
+export default function Bills({ loaderData }: Route.ComponentProps) {
+  const { locationId, locationName, bills, suppliers } = loaderData;
+  const canManage = usePermissions().includes('inventory:manage');
+  const [params, setParams] = useSearchParams();
+  const [seen] = useState(() => Date.now());
+  const filter = params.get('show') ?? 'unpaid';
+  const shown = bills.filter((b) =>
+    filter === 'all'
+      ? true
+      : filter === 'paid'
+        ? b.status === 'paid'
+        : filter === 'overdue'
+          ? b.status === 'overdue'
+          : b.status !== 'paid',
+  );
+  const owed = bills.reduce((s, b) => s + b.balanceMinor, 0);
+  const overdue = bills.filter((b) => b.status === 'overdue');
+  const soon = bills.filter(
+    (b) =>
+      b.status === 'open' &&
+      new Date(`${b.dueDate}T00:00:00Z`).getTime() - seen < 7 * 24 * 3600 * 1000,
+  );
+  const paidTotal = bills.reduce((s, b) => s + b.paidMinor, 0);
+  const chip = (active: boolean) =>
+    cn(
+      'rounded-full border px-1.5 py-0.5 text-body transition-colors',
+      active ? 'border-primary bg-primary-soft text-primary' : 'bg-surface hover:bg-muted',
+    );
+
+  return (
+    <>
+      <PageHeader
+        description={`What ${locationName} owes its suppliers, and what has been paid.`}
+        actions={
+          canManage ? <ExpenseDialog locationId={locationId} suppliers={suppliers} /> : undefined
+        }
+      />
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+        <StatTile
+          label="We owe suppliers"
+          value={formatMoney(owed)}
+          detail={`${bills.filter((b) => b.balanceMinor > 0).length} unpaid bills`}
+        />
+        <StatTile
+          label="Overdue"
+          value={formatMoney(overdue.reduce((s, b) => s + b.balanceMinor, 0))}
+          detail={`${overdue.length} bill${overdue.length === 1 ? '' : 's'}`}
+        />
+        <StatTile
+          label="Due in 7 days"
+          value={formatMoney(soon.reduce((s, b) => s + b.balanceMinor, 0))}
+          detail={`${soon.length} bill${soon.length === 1 ? '' : 's'} · ${formatMoney(paidTotal)} paid so far`}
+        />
+      </div>
+      <PurchasingTabs />
+      <div className="flex flex-wrap gap-1">
+        {FILTERS.map((f) => (
+          <button
+            key={f.key}
+            type="button"
+            className={chip(filter === f.key)}
+            onClick={() => setParams({ show: f.key }, { replace: true })}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Supplier</TableHead>
+            <TableHead>For</TableHead>
+            <TableHead>Invoice</TableHead>
+            <TableHead>Due</TableHead>
+            <TableHead className="text-right">Total</TableHead>
+            <TableHead className="text-right">Paid</TableHead>
+            <TableHead className="text-right">Owed</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {shown.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={9} className="text-center text-muted-foreground">
+                No bills here.
+              </TableCell>
+            </TableRow>
+          ) : null}
+          {shown.map((b) => (
+            <TableRow key={b.id}>
+              <TableCell className="font-medium">{b.supplierName}</TableCell>
+              <TableCell>
+                {b.purchaseOrderId && b.purchaseOrderNumber !== null ? (
+                  <Link to={`/purchasing/${b.purchaseOrderId}`} className="hover:underline">
+                    {poNumber(b.purchaseOrderNumber)}
+                  </Link>
+                ) : (
+                  (b.description ?? '—')
+                )}
+              </TableCell>
+              <TableCell>{b.invoiceNumber ?? '—'}</TableCell>
+              <TableCell>{shortDate(b.dueDate, false)}</TableCell>
+              <TableCell className="text-right tabular-nums">{formatMoney(b.totalMinor)}</TableCell>
+              <TableCell className="text-right tabular-nums">{formatMoney(b.paidMinor)}</TableCell>
+              <TableCell className="text-right tabular-nums">
+                {formatMoney(b.balanceMinor)}
+              </TableCell>
+              <TableCell>
+                <StatusPill
+                  tone={
+                    b.status === 'paid' ? 'success' : b.status === 'overdue' ? 'danger' : 'info'
+                  }
+                >
+                  {b.status === 'paid' ? 'Paid' : b.status === 'overdue' ? 'Overdue' : 'Open'}
+                </StatusPill>
+              </TableCell>
+              <TableCell className="text-right">
+                {canManage && b.balanceMinor > 0 ? <PayDialog bill={b} /> : null}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </>
+  );
+}

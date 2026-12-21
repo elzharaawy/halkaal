@@ -83,6 +83,7 @@ test('catalogue: add a stock item, buy it from a new supplier, archive both', as
 
     // a supplier that sells it
     await page.getByRole('link', { name: 'Purchasing' }).click();
+    await page.getByRole('link', { name: 'Suppliers' }).click();
     await expect(page).toHaveURL(/\/purchasing\/suppliers/);
     await page.getByRole('button', { name: 'New supplier' }).click();
     await page.getByRole('dialog').getByLabel('Name').fill(supplier);
@@ -195,4 +196,93 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
   // the same location cannot be opened twice
   await page.goto('/inventory/counts');
   await expect(page.getByRole('button', { name: /opening stock count/ })).toHaveCount(0);
+});
+
+// Orders, receiving and bills at a location of the test's own (stock and the books are history, so they stay).
+test('purchasing: order, receive with a price jump and tax, then pay the bill', async ({
+  page,
+}) => {
+  const name = unique('E2E Buy');
+  const item = unique('E2E Semolina');
+  const supplier = unique('E2E Granary');
+  const { headers, businessId } = await ownerApi();
+  const post = async (path: string, body: unknown) => {
+    const res = await fetch(`${API}/api/v1${path}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    expect(res.status, path).toBe(201);
+    return (await res.json()) as { id: string; units: { id: string }[] };
+  };
+  try {
+    await post('/locations', { businessId, name, timezone: 'America/New_York' });
+    const stock = await post(`/businesses/${businessId}/stock-items`, {
+      name: item,
+      category: 'food',
+      baseUnit: 'g',
+      units: [{ name: 'Sack 25 kg', factorMilli: 25_000_000, isDefault: true }],
+    });
+    const seller = await post(`/businesses/${businessId}/suppliers`, {
+      name: supplier,
+      paymentTermsDays: 14,
+    });
+    await post(`/suppliers/${seller.id}/items`, {
+      stockItemId: stock.id,
+      unitId: stock.units[0]!.id,
+      priceMinor: 3800,
+    });
+
+    await signIn(page);
+    await page.getByRole('combobox', { name: 'Location' }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+      page.getByRole('option', { name, exact: true }).click(),
+    ]);
+    await page.getByRole('link', { name: 'Purchasing' }).click();
+    await expect(page.getByText('No purchase orders yet')).toBeVisible();
+
+    // draft an order for four sacks at the supplier's price
+    await page.getByRole('link', { name: 'New purchase order' }).click();
+    await page.getByLabel('Supplier', { exact: true }).selectOption({ label: supplier });
+    await page.getByRole('button', { name: 'Add line' }).click();
+    await expect(page.getByLabel('Stock item')).toHaveValue(stock.id);
+    await page.getByLabel('Quantity').fill('4');
+    await expect(page.getByRole('cell', { name: '$152.00' })).toBeVisible();
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await expect(page.getByText('Draft', { exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: item })).toBeVisible();
+    await page.getByRole('button', { name: 'Mark as sent' }).click();
+    await expect(page.getByText('Sent', { exact: true })).toBeVisible();
+
+    // the goods arrive dearer than last time, with tax and delivery on top
+    await page.getByRole('link', { name: 'Receive goods' }).click();
+    await page.getByLabel(`Price of ${item}`).fill('41');
+    await expect(page.getByText('+7.9%')).toBeVisible();
+    await expect(page.getByText(/1 thing to check/)).toBeVisible();
+    await page.getByLabel('Sales tax and delivery paid').fill('5');
+    await expect(page.getByText('Payable to ' + supplier)).toBeVisible();
+    await page.getByRole('button', { name: 'Receive goods' }).click();
+    await expect(page.getByText('Received', { exact: true })).toBeVisible();
+    await expect(page.getByText('4 of 4')).toBeVisible();
+
+    // 4 × $41.00 + $5.00 = $169.00 is owed; pay it from the bank
+    await page.getByRole('link', { name: 'Bills' }).click();
+    const row = page.getByRole('row', { name: new RegExp(supplier) });
+    await expect(row).toContainText('$169.00');
+    await row.getByRole('button', { name: 'Pay' }).click();
+    await expect(page.getByLabel('Amount')).toHaveValue('169.00');
+    await page.getByRole('button', { name: 'Record payment' }).click();
+    await expect(page.getByText('No bills here.')).toBeVisible();
+    await page.getByRole('button', { name: 'Paid', exact: true }).click();
+    await expect(page.getByRole('row', { name: new RegExp(supplier) })).toContainText('Paid');
+
+    // the stock is in: 100 kg worth $169.00
+    await page.getByRole('link', { name: 'Inventory' }).click();
+    const stockRow = page.getByRole('row', { name: new RegExp(item) });
+    await expect(stockRow).toContainText('100.0 kg');
+    await expect(stockRow).toContainText('$169.00');
+  } finally {
+    await archive({ item, supplier });
+  }
 });

@@ -1,7 +1,7 @@
 # Phase 4 plan: inventory and purchasing
 
 Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Slice 0
-(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue) and 2 (stock ledger core and the first count) are built; 3 follows (see §10).
+(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count) and 3 (purchasing) are built; 4 follows (see §10).
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -233,7 +233,7 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
    opening stock gets in (count each item, give its unit cost; posting it writes the opening movements and
    `openingStockEntry`; only one first count per location, a second needs a manager and is a regular count), invariants
    1 to 4 as tests. No sales yet.
-3. **Purchasing**: purchase orders (draft, send, print/copy text, cancel), receiving against a PO with partial and
+3. **Purchasing** (built): purchase orders (draft, send, print/copy text, cancel), receiving against a PO with partial and
    over/under quantities, `goodsReceiptEntry`, supplier bills and `supplierPaymentEntry` (a payment can come from the
    bank or from the drawer as a paid-out, linking `cash_movements`). Last price per supplier item updates on
    receipt; a price jump over a threshold is flagged on the receipt screen.
