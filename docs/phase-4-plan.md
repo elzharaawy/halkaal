@@ -1,7 +1,7 @@
 # Phase 4 plan: inventory and purchasing
 
 Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Slice 0
-(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slice 1 (catalogue) is built; 2 and 3 follow (see §10).
+(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue) and 2 (stock ledger core and the first count) are built; 3 follows (see §10).
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -228,7 +228,7 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
    in every business's chart, and add 1220, 5020 and 6300 to the template and to existing charts (like 0022 did for
    drawer cash). Permissions `inventory:*`.
    Demo data: a small stock catalogue for the demo menu.
-2. **Stock ledger core and the first count**: `packages/stock` (`receive`, `issue`, `adjustTo`, property tests),
+2. **Stock ledger core and the first count** (built): `packages/stock` (`receive`, `issue`, `adjustTo`, property tests),
    `stock_levels`, `stock_movements` (insert-only, trigger), `stock_counts` (kind `first`): the **first count** is how
    opening stock gets in (count each item, give its unit cost; posting it writes the opening movements and
    `openingStockEntry`; only one first count per location, a second needs a manager and is a regular count), invariants

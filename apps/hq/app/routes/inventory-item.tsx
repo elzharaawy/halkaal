@@ -1,6 +1,9 @@
 import {
+  costUnitLabel,
   formatQuantity,
   milliToDecimal,
+  unitCostOf,
+  type StockMovements,
   STOCK_CATEGORIES,
   type StockItem,
   type StockItemUnit,
@@ -16,6 +19,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  StatTile,
   StatusPill,
   Table,
   TableBody,
@@ -37,6 +41,7 @@ import {
   type ActionResult,
 } from '../components/bits';
 import { api } from '../lib/api.server';
+import { apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL, UNIT_LABEL, readQuantity } from '../lib/quantity';
@@ -51,7 +56,11 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
   const data = await loadInventoryContext(request, context);
   const item = data.items.find((i) => i.id === params.id);
   if (!item) throw new Response('Stock item not found', { status: 404 });
-  return { ...data, item };
+  const moves = await apiOrThrow<StockMovements>(
+    context,
+    `/locations/${data.locationId}/stock-items/${item.id}/movements?limit=50`,
+  );
+  return { ...data, item, movements: moves.movements };
 }
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
@@ -322,7 +331,9 @@ function UnitsCard({ item, canManage }: { item: StockItem; canManage: boolean })
 }
 
 export default function InventoryItem({ loaderData }: Route.ComponentProps) {
-  const { item, suppliers } = loaderData;
+  const { item, suppliers, levels, movements, locationName } = loaderData;
+  const level = levels.find((l) => l.stockItemId === item.id);
+  const avg = level ? unitCostOf(level.qtyMilli, level.valueMinor, item.baseUnit) : null;
   const canManage = usePermissions().includes('inventory:manage');
   const sellers = suppliers.flatMap((s) =>
     s.items
@@ -344,6 +355,21 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
         }
       />
       <InventoryTabs />
+      <div className="grid gap-2 sm:grid-cols-3">
+        <StatTile
+          label={`On hand at ${locationName}`}
+          value={
+            level
+              ? formatQuantity(level.qtyMilli, item.baseUnit)
+              : `0 ${item.baseUnit === 'each' ? 'each' : item.baseUnit}`
+          }
+        />
+        <StatTile
+          label="Average cost"
+          value={avg === null ? '—' : `${formatMoney(avg)} / ${costUnitLabel(item.baseUnit)}`}
+        />
+        <StatTile label="Value" value={level ? formatMoney(level.valueMinor) : '$0.00'} />
+      </div>
       <div className="grid items-start gap-2 lg:grid-cols-2">
         <EditCard key={item.id} item={item} canManage={canManage} />
         <div className="grid gap-2">
@@ -393,8 +419,82 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
               )}
             </CardContent>
           </Card>
+          <MovementsCard item={item} movements={movements} locationName={locationName} />
         </div>
       </div>
     </>
+  );
+}
+
+const KIND_LABEL: Record<string, string> = {
+  opening: 'Opening stock',
+  receipt: 'Delivery',
+  sale: 'Sale',
+  waste: 'Waste',
+  count_gain: 'Count: more than expected',
+  count_loss: 'Count: less than expected',
+  transfer_in: 'Transfer in',
+  transfer_out: 'Transfer out',
+  return: 'Return to stock',
+  correction: 'Correction',
+};
+
+function MovementsCard({
+  item,
+  movements,
+  locationName,
+}: {
+  item: StockItem;
+  movements: StockMovements['movements'];
+  locationName: string;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Movements at {locationName}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        {movements.length === 0 ? (
+          <p className="text-muted-foreground">Nothing has moved yet.</p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>When</TableHead>
+                <TableHead>What</TableHead>
+                <TableHead className="text-right">Quantity</TableHead>
+                <TableHead className="text-right">Value</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {movements.map((m) => (
+                <TableRow key={m.id}>
+                  <TableCell className="whitespace-nowrap">
+                    {new Date(m.occurredAt).toLocaleDateString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                    })}
+                    {m.byName ? (
+                      <div className="text-xs text-muted-foreground">{m.byName}</div>
+                    ) : null}
+                  </TableCell>
+                  <TableCell>{KIND_LABEL[m.kind] ?? m.kind}</TableCell>
+                  <TableCell
+                    className={`text-right tabular-nums ${m.qtyMilli < 0 ? 'text-danger' : ''}`}
+                  >
+                    {m.qtyMilli > 0 ? '+' : ''}
+                    {formatQuantity(m.qtyMilli, item.baseUnit)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {m.valueMinor > 0 ? '+' : ''}
+                    {formatMoney(m.valueMinor)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
   );
 }

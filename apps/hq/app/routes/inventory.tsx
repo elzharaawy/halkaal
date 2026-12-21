@@ -1,5 +1,7 @@
 import {
+  costUnitLabel,
   formatQuantity,
+  unitCostOf,
   STOCK_BASE_UNITS,
   STOCK_CATEGORIES,
   type StockBaseUnit,
@@ -42,6 +44,7 @@ import {
 } from '../components/bits';
 import { api } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
+import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL, UNIT_LABEL, readQuantity } from '../lib/quantity';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/inventory';
@@ -180,7 +183,9 @@ function AddItem({ businessId }: { businessId: string }) {
 type Filter = 'all' | StockCategory | 'archived';
 
 export default function Inventory({ loaderData }: Route.ComponentProps) {
-  const { businessId, businessName, items, suppliers } = loaderData;
+  const { businessId, businessName, locationName, items, suppliers, levels } = loaderData;
+  const levelOf = new Map(levels.map((l) => [l.stockItemId, l]));
+  const stockValue = levels.reduce((sum, l) => sum + l.valueMinor, 0);
   const canManage = usePermissions().includes('inventory:manage');
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
@@ -204,7 +209,7 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
   return (
     <>
       <PageHeader
-        description={`What ${businessName} buys and counts. Quantities and values per location arrive with the stock ledger.`}
+        description={`What ${businessName} buys and counts. On hand and value are for ${locationName}${stockValue > 0 ? `: ${formatMoney(stockValue)} of stock` : ''}.`}
         actions={canManage ? <AddItem businessId={businessId} /> : undefined}
       />
       <InventoryTabs />
@@ -237,6 +242,9 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
             <TableHead>Stock item</TableHead>
             <TableHead>Category</TableHead>
             <TableHead>Bought as</TableHead>
+            <TableHead className="text-right">On hand</TableHead>
+            <TableHead className="text-right">Average cost</TableHead>
+            <TableHead className="text-right">Value</TableHead>
             <TableHead className="text-right">Reorder level</TableHead>
             <TableHead>Suppliers</TableHead>
             <TableHead>Status</TableHead>
@@ -245,13 +253,13 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
         <TableBody>
           {shown.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={6} className="text-center text-muted-foreground">
+              <TableCell colSpan={9} className="text-center text-muted-foreground">
                 {items.length === 0 ? 'No stock items yet.' : 'Nothing matches.'}
               </TableCell>
             </TableRow>
           ) : null}
           {shown.map((i) => (
-            <ItemRow key={i.id} item={i} supplierName={supplierName} />
+            <ItemRow key={i.id} item={i} supplierName={supplierName} level={levelOf.get(i.id)} />
           ))}
         </TableBody>
       </Table>
@@ -262,9 +270,11 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
 function ItemRow({
   item: i,
   supplierName,
+  level,
 }: {
   item: StockItem;
   supplierName: Map<string, string>;
+  level: { qtyMilli: number; valueMinor: number } | undefined;
 }) {
   const unit = i.units.find((u) => u.isDefault) ?? i.units[0];
   return (
@@ -281,6 +291,36 @@ function ItemRow({
         {i.units.length > 1 ? (
           <span className="text-muted-foreground"> +{i.units.length - 1}</span>
         ) : null}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {level ? (
+          <span
+            className={
+              level.qtyMilli < 0
+                ? 'text-danger'
+                : i.parMilli !== null && level.qtyMilli < i.parMilli
+                  ? 'text-warning'
+                  : undefined
+            }
+          >
+            {formatQuantity(level.qtyMilli, i.baseUnit)}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">0</span>
+        )}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {level && unitCostOf(level.qtyMilli, level.valueMinor, i.baseUnit) !== null ? (
+          <>
+            {formatMoney(unitCostOf(level.qtyMilli, level.valueMinor, i.baseUnit)!)}
+            <span className="text-xs text-muted-foreground"> / {costUnitLabel(i.baseUnit)}</span>
+          </>
+        ) : (
+          '—'
+        )}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {level ? formatMoney(level.valueMinor) : '—'}
       </TableCell>
       <TableCell className="text-right tabular-nums">
         {i.parMilli === null ? '—' : formatQuantity(i.parMilli, i.baseUnit)}

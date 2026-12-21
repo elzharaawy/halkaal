@@ -10,6 +10,26 @@ export type StockBaseUnit = (typeof STOCK_BASE_UNITS)[number];
 export const STOCK_CATEGORIES = ['food', 'beverage', 'packaging'] as const;
 export type StockCategory = (typeof STOCK_CATEGORIES)[number];
 
+/** What moved stock (docs/phase-4-plan.md §6). Quantities and values on a movement are signed. */
+export const STOCK_MOVEMENT_KINDS = [
+  'opening',
+  'receipt',
+  'sale',
+  'waste',
+  'count_gain',
+  'count_loss',
+  'transfer_in',
+  'transfer_out',
+  'return',
+  'correction',
+] as const;
+export type StockMovementKind = (typeof STOCK_MOVEMENT_KINDS)[number];
+
+export const STOCK_COUNT_KINDS = ['first', 'regular'] as const;
+export type StockCountKind = (typeof STOCK_COUNT_KINDS)[number];
+export const STOCK_COUNT_STATUSES = ['open', 'counted', 'posted'] as const;
+export type StockCountStatus = (typeof STOCK_COUNT_STATUSES)[number];
+
 /** Largest quantity a single field may hold (a sanity cap: 1 000 000 base units). */
 export const MAX_QTY_MILLI = 1_000_000_000;
 
@@ -111,4 +131,48 @@ export function purchaseToBaseMilli(countMilli: number, factorMilli: number): nu
   if (v > BigInt(Number.MAX_SAFE_INTEGER) || v < -BigInt(Number.MAX_SAFE_INTEGER))
     throw new RangeError('Quantity is too large');
   return Number(v);
+}
+
+/** The inventory account each stock category posts to, and the cost-of-sales account its sales post to. */
+export const INVENTORY_ACCOUNT: Record<StockCategory, string> = {
+  food: '1200',
+  beverage: '1210',
+  packaging: '1220',
+};
+export const COST_OF_SALES_ACCOUNT: Record<StockCategory, string> = {
+  food: '5000',
+  beverage: '5010',
+  packaging: '5020',
+};
+
+/**
+ * Costs are quoted per kilogram, litre or each: milli base units in one of them (1 kg = 1 000 000 milli-grams).
+ * Per-unit costs are for typing and showing; stock keeps totals in cents.
+ */
+export const costUnitMilli = (base: StockBaseUnit): number => (base === 'each' ? 1_000 : 1_000_000);
+/** What the cost is quoted per, for labels: "kg", "L" or "each". */
+export const costUnitLabel = (base: StockBaseUnit): string =>
+  base === 'g' ? 'kg' : base === 'ml' ? 'L' : 'each';
+
+/** Total value of a quantity at a cost per kg / L / each (cents), half-even: 1.8 kg at $18.40 = $33.12. */
+export function valueAtUnitCost(
+  qtyMilli: number,
+  unitCostMinor: number,
+  base: StockBaseUnit,
+): number {
+  return Number(
+    divRoundHalfEven(BigInt(qtyMilli) * BigInt(unitCostMinor), BigInt(costUnitMilli(base))),
+  );
+}
+
+/** The average cost in cents per kg / L / each of what a level holds, or null when it holds nothing. */
+export function unitCostOf(
+  qtyMilli: number,
+  valueMinor: number,
+  base: StockBaseUnit,
+): number | null {
+  if (qtyMilli <= 0) return null;
+  return Number(
+    divRoundHalfEven(BigInt(valueMinor) * BigInt(costUnitMilli(base)), BigInt(qtyMilli)),
+  );
 }

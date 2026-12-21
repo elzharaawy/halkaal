@@ -88,3 +88,36 @@ describe('properties', () => {
     );
   });
 });
+
+import { costUnitLabel, unitCostOf, valueAtUnitCost } from './quantity';
+
+describe('costs per kg / L / each', () => {
+  it('values a quantity at a unit cost, half-even', () => {
+    expect(valueAtUnitCost(1_800_000, 1_840, 'g')).toBe(3_312); // 1.8 kg at $18.40
+    expect(valueAtUnitCost(2_500_000, 620, 'g')).toBe(1_550);
+    expect(valueAtUnitCost(18_000, 790, 'each')).toBe(14_220);
+    expect(valueAtUnitCost(500, 1_000, 'g')).toBe(0); // half a gram at $10/kg is half a cent: even -> 0
+    expect(valueAtUnitCost(1_500, 1_000, 'g')).toBe(2); // 1.5 cents -> 2
+  });
+  it('finds the cost per kg back from a value', () => {
+    expect(unitCostOf(1_800_000, 3_312, 'g')).toBe(1_840);
+    expect(unitCostOf(0, 0, 'g')).toBeNull();
+    expect(unitCostOf(-5, 0, 'ml')).toBeNull();
+    expect(costUnitLabel('g')).toBe('kg');
+    expect(costUnitLabel('ml')).toBe('L');
+  });
+  it('value then cost returns the cost, to within a cent', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1_000, max: 50_000_000 }),
+        fc.integer({ min: 1, max: 100_000 }),
+        (qty, cost) => {
+          const v = valueAtUnitCost(qty, cost, 'g');
+          const back = unitCostOf(qty, v, 'g');
+          if (v > 0)
+            expect(Math.abs(back! - cost)).toBeLessThanOrEqual(Math.ceil(500_000 / qty) + 1);
+        },
+      ),
+    );
+  });
+});

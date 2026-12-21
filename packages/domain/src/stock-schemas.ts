@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { MAX_QTY_MILLI, STOCK_BASE_UNITS, STOCK_CATEGORIES } from './quantity';
+import {
+  MAX_QTY_MILLI,
+  STOCK_BASE_UNITS,
+  STOCK_CATEGORIES,
+  STOCK_COUNT_KINDS,
+  STOCK_COUNT_STATUSES,
+  STOCK_MOVEMENT_KINDS,
+} from './quantity';
 import { uuidSchema } from './schemas';
 
 /**
@@ -123,3 +130,87 @@ export const suppliersSchema = z.object({
   suppliers: z.array(supplierSchema),
 });
 export type Suppliers = z.infer<typeof suppliersSchema>;
+
+// ─── Stock levels, movements and counts (slice 2) ────────────────────────────
+
+export const stockLevelSchema = z.object({
+  stockItemId: uuidSchema,
+  /** Milli base units; below zero when more went out than came in (a sale is never refused for stock). */
+  qtyMilli: z.number().int(),
+  valueMinor: z.number().int(),
+});
+export type StockLevelRow = z.infer<typeof stockLevelSchema>;
+export const stockLevelsSchema = z.object({
+  locationId: uuidSchema,
+  levels: z.array(stockLevelSchema),
+});
+export type StockLevels = z.infer<typeof stockLevelsSchema>;
+
+export const stockMovementSchema = z.object({
+  id: uuidSchema,
+  kind: z.enum(STOCK_MOVEMENT_KINDS),
+  qtyMilli: z.number().int(),
+  valueMinor: z.number().int(),
+  occurredAt: z.string(),
+  sourceType: z.string(),
+  sourceId: z.string(),
+  note: z.string().nullable(),
+  byName: z.string().nullable(),
+});
+export type StockMovementRow = z.infer<typeof stockMovementSchema>;
+export const stockMovementsSchema = z.object({
+  stockItemId: uuidSchema,
+  locationId: uuidSchema,
+  movements: z.array(stockMovementSchema),
+});
+export type StockMovements = z.infer<typeof stockMovementsSchema>;
+
+export const stockCountLineSchema = z.object({
+  stockItemId: uuidSchema,
+  countedMilli: z.number().int(),
+  /** First count: what the counted quantity cost in total (cents); null until entered. */
+  valueMinor: z.number().int().nullable(),
+  countedByName: z.string().nullable(),
+  countedAt: z.string(),
+});
+export type StockCountLine = z.infer<typeof stockCountLineSchema>;
+
+export const stockCountSummarySchema = z.object({
+  id: uuidSchema,
+  locationId: uuidSchema,
+  kind: z.enum(STOCK_COUNT_KINDS),
+  status: z.enum(STOCK_COUNT_STATUSES),
+  startedByName: z.string().nullable(),
+  startedAt: z.string(),
+  postedByName: z.string().nullable(),
+  postedAt: z.string().nullable(),
+  entryDate: z.string().nullable(),
+  lineCount: z.number().int(),
+  totalValueMinor: z.number().int(),
+});
+export type StockCountSummary = z.infer<typeof stockCountSummarySchema>;
+export const stockCountSchema = stockCountSummarySchema.extend({
+  lines: z.array(stockCountLineSchema),
+});
+export type StockCount = z.infer<typeof stockCountSchema>;
+export const stockCountsSchema = z.object({ counts: z.array(stockCountSummarySchema) });
+
+export const startStockCountSchema = z.object({ kind: z.literal('first') });
+export const stockCountLinesInputSchema = z.object({
+  lines: z
+    .array(
+      z.object({
+        stockItemId: uuidSchema,
+        countedMilli: qtyMilliSchema,
+        /** First count: total cost of what was counted, in cents. */
+        valueMinor: z
+          .number()
+          .int()
+          .min(0)
+          .max(MAX_UNIT_PRICE_MINOR * 1000)
+          .nullish(),
+      }),
+    )
+    .min(1)
+    .max(500),
+});

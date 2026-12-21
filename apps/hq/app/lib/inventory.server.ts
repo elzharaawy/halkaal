@@ -1,4 +1,4 @@
-import type { Location, StockCatalogue, Suppliers } from '@tably/domain';
+import type { Location, StockCatalogue, StockLevels, Suppliers } from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
 import { readLocationId } from './session.server';
 
@@ -14,9 +14,13 @@ export async function loadInventoryContext(request: Request, context: Ctx) {
     `/businesses/${businessId}/stock-items`,
   );
   const suppliers = await apiOrThrow<Suppliers>(context, `/businesses/${businessId}/suppliers`);
+  const levels = await apiOrThrow<StockLevels>(context, `/locations/${location.id}/stock-levels`);
   return {
     businessId,
     businessName: location.businessName,
+    locationId: location.id,
+    locationName: location.name,
+    levels: levels.levels,
     items: catalogue.items,
     suppliers: suppliers.suppliers,
   };

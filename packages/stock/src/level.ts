@@ -1,0 +1,117 @@
+import { divRoundHalfEven } from '@tably/domain';
+import { badRequest } from './errors';
+
+/**
+ * Weighted average cost, as integers (docs/phase-4-plan.md §4). A level is what one location holds of one stock
+ * item: `qtyMilli` thousandths of the base unit and `valueMinor` cents. The average cost is value / quantity, worked
+ * out when needed, never stored as a rounded number. All three rules return the new level and the signed movement
+ * (quantity and value) that produced it, so the movements always add up to the level.
+ */
+export interface StockLevel {
+  readonly qtyMilli: number;
+  readonly valueMinor: number;
+}
+
+/** A signed change to a level. Receipts are positive, issues negative. */
+export interface StockDelta {
+  readonly qtyMilli: number;
+  readonly valueMinor: number;
+}
+
+export interface StockStep {
+  readonly level: StockLevel;
+  readonly movement: StockDelta;
+}
+
+export const EMPTY_LEVEL: StockLevel = { qtyMilli: 0, valueMinor: 0 };
+
+const MAX = BigInt(Number.MAX_SAFE_INTEGER);
+const safe = (v: bigint, what: string): number => {
+  if (v > MAX || v < -MAX) throw badRequest('TOO_LARGE', `${what} is too large`);
+  return Number(v);
+};
+const isInt = (n: number) => Number.isSafeInteger(n);
+
+/** Goods come in: quantity and what they cost in total (tax and fees already spread into it). */
+export function receive(
+  level: StockLevel,
+  input: { qtyMilli: number; valueMinor: number },
+): StockStep {
+  if (!isInt(input.qtyMilli) || input.qtyMilli <= 0)
+    throw badRequest('INVALID_QUANTITY', 'A receipt needs a positive quantity');
+  if (!isInt(input.valueMinor) || input.valueMinor < 0)
+    throw badRequest('INVALID_VALUE', 'A receipt needs a value of zero or more');
+  return {
+    level: {
+      qtyMilli: safe(BigInt(level.qtyMilli) + BigInt(input.qtyMilli), 'Quantity'),
+      valueMinor: safe(BigInt(level.valueMinor) + BigInt(input.valueMinor), 'Value'),
+    },
+    movement: { qtyMilli: input.qtyMilli, valueMinor: input.valueMinor },
+  };
+}
+
+/**
+ * Stock goes out (a sale, waste, a count loss). It takes its share of the value at the average cost, rounded
+ * half-even, and **an issue that empties the stock takes exactly what is left**, so nothing is lost or invented and the
+ * value never goes below zero. Stock may go negative (a sale is never refused for stock, decision 3): the part beyond
+ * what was on hand has no cost, so issuing from a level at or below zero takes no value.
+ *
+ * A receipt into a deficit keeps its whole value in the level (the books agree with it): the cost of the units that
+ * were already sold is not moved to cost of sales here. Posting that is part of deduction on sale (slice 5).
+ */
+export function issue(level: StockLevel, qtyMilli: number): StockStep {
+  if (!isInt(qtyMilli) || qtyMilli <= 0)
+    throw badRequest('INVALID_QUANTITY', 'An issue needs a positive quantity');
+  const newQty = safe(BigInt(level.qtyMilli) - BigInt(qtyMilli), 'Quantity');
+  let taken: number;
+  if (level.qtyMilli <= 0) taken = 0;
+  else if (qtyMilli >= level.qtyMilli) taken = level.valueMinor;
+  else
+    taken = safe(
+      divRoundHalfEven(BigInt(level.valueMinor) * BigInt(qtyMilli), BigInt(level.qtyMilli)),
+      'Value',
+    );
+  return {
+    level: { qtyMilli: newQty, valueMinor: level.valueMinor - taken },
+    movement: { qtyMilli: -qtyMilli, valueMinor: taken === 0 ? 0 : -taken },
+  };
+}
+
+/**
+ * Make the level hold what was counted. Less than expected is an issue at the average cost; more is a gain valued
+ * at the average cost, or at `gainValueMinor` when there is no cost to use (nothing on hand, or stock below zero).
+ */
+export function adjustTo(
+  level: StockLevel,
+  countedMilli: number,
+  options: { gainValueMinor?: number } = {},
+): StockStep {
+  if (!isInt(countedMilli) || countedMilli < 0)
+    throw badRequest('INVALID_QUANTITY', 'A count cannot be negative');
+  const diff = BigInt(countedMilli) - BigInt(level.qtyMilli);
+  if (diff === 0n) return { level, movement: { qtyMilli: 0, valueMinor: 0 } };
+  if (diff < 0n) return issue(level, safe(-diff, 'Quantity'));
+  const gainQty = safe(diff, 'Quantity');
+  let gainValue: number;
+  if (level.qtyMilli > 0 && level.valueMinor > 0)
+    gainValue = safe(
+      divRoundHalfEven(BigInt(level.valueMinor) * diff, BigInt(level.qtyMilli)),
+      'Value',
+    );
+  else gainValue = options.gainValueMinor ?? 0;
+  if (!isInt(gainValue) || gainValue < 0)
+    throw badRequest('INVALID_VALUE', 'A gain needs a value of zero or more');
+  return {
+    level: {
+      qtyMilli: countedMilli,
+      valueMinor: safe(BigInt(level.valueMinor) + BigInt(gainValue), 'Value'),
+    },
+    movement: { qtyMilli: gainQty, valueMinor: gainValue },
+  };
+}
+
+/** The average cost in cents per whole base unit, as a decimal number for display only (never stored). */
+export function averageCostMinor(level: StockLevel): number | null {
+  if (level.qtyMilli <= 0) return null;
+  return (level.valueMinor * 1000) / level.qtyMilli;
+}

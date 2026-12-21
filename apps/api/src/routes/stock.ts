@@ -27,7 +27,15 @@ import { assertBusinessWide, conflict, isForeignKeyViolation, isUniqueViolation 
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 
-const { businesses, locations, stockItems, stockItemUnits, suppliers, supplierItems } = schema;
+const {
+  businesses,
+  locations,
+  stockItems,
+  stockItemUnits,
+  stockMovements,
+  suppliers,
+  supplierItems,
+} = schema;
 
 const errors = {
   400: errorResponseSchema,
@@ -294,9 +302,16 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                 .from(stockItemUnits)
                 .where(eq(stockItemUnits.stockItemId, row.id))
                 .limit(1);
-              if (unit)
+              const [moved] = await tx
+                .select({ id: stockMovements.id })
+                .from(stockMovements)
+                .where(eq(stockMovements.stockItemId, row.id))
+                .limit(1);
+              if (unit || moved)
                 throw conflict(
-                  'Remove the purchase units before changing the base unit',
+                  moved
+                    ? 'Stock has been counted or moved in this unit, so it cannot change'
+                    : 'Remove the purchase units before changing the base unit',
                   'BASE_UNIT_LOCKED',
                 );
             }

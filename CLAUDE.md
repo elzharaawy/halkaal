@@ -130,6 +130,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`tably_location`) set by the `/switch` action.
 - Dialog forms use `useFetcher` + `useDialogState` (closes on success, no setState-in-effect).
 - e2e (`pnpm test:e2e`) starts the real API and HQ; it needs `pnpm db:up && pnpm db:migrate && pnpm db:seed`.
+  `e2e/inventory.spec.ts` makes a location of its own for the opening-stock count (a first count posts once per location, and
+  locations and stock are history, so they stay in the dev database).
   `e2e/relay-offline.spec.ts` also builds the terminal and starts a **real Relay** (node + tsx, own SQLite file in a temp
   folder, port 4110), pairs it with the API, stops it mid-order and starts it again; it revokes the Relay at the end.
 - Role permissions are (re)written by the seed (`seedOrganisation` upserts system roles). After adding a permission,
@@ -256,8 +258,26 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - HQ: `/inventory` (stock items, filters, new item dialog), `/inventory/:id` (details, purchase units, suppliers),
   `/purchasing/suppliers` (list and detail with the items they sell and editable prices). Quantities are typed as text
   ("25 kg", "50 lb") and read with `readQuantity` (`lib/quantity.ts`).
-- Not built yet: stock levels and the first count (slice 2), purchase orders and receiving (3), recipes, deduction on sale,
-  waste, regular counts, reports (4-8).
+- **Stock ledger** (slice 2): `@tably/stock` (pure, `StockError`): `receive`, `issue`, `adjustTo` on a `StockLevel`
+  (`qtyMilli`, `valueMinor`) return the new level and the signed movement. Weighted average cost; an issue that empties the
+  stock takes exactly the value left; stock may go negative (a sale is never refused) and issuing from `<= 0` takes no
+  value; a receipt into a deficit keeps its whole value (the cost of the shortfall moves to cost of sales in slice 5).
+  Tables: `stock_levels` (cache of the movements, PK location + item), `stock_movements` (**insert-only**: no UPDATE/DELETE
+  for `tably_app`, trigger for the owner; unique per location, item, `source_type`, `source_id`), `stock_counts` +
+  `stock_count_lines` (posted ones cannot change; one open and one posted first count per location, partial unique
+  indexes). `apps/api/src/stock/levels.ts`: `lockLevel` + `recordStep` write a movement and its level in the caller's
+  transaction; `reconcileStock(tx, businessId)` checks the two invariants (levels = movements; per inventory account
+  1200 / 1210 / 1220 the stock value = the journal balance) and returns the differences. `openingStockEntry()` in
+  `@tably/ledger` (source `stock_opening`, id = the count).
+- **First count** (`routes/stock-counts.ts`): `POST /locations/:id/stock-counts {kind:'first'}` (`inventory:count`; answers the
+  one in progress; 409 `FIRST_COUNT_DONE` once posted), `PUT /stock-counts/:id/lines` (counted quantity and the **total value**
+  in cents; HQ turns a typed cost per kg / L / each into it with `valueAtUnitCost`), `POST /stock-counts/:id/post`
+  (needs `inventory:manage` too; every active item must be counted, 409 `UNCOUNTED_ITEMS`, and every counted item costed, 409
+  `MISSING_COST`; writes `opening` movements and the entry dated the trading day). Also `GET /locations/:id/stock-levels`,
+  `GET /locations/:id/stock-items/:itemId/movements`, `GET /locations/:id/stock-counts`, `GET /stock-counts/:id`. Once an item
+  has a movement its base unit is locked. HQ: `/inventory` shows on hand, average cost and value for the selected location,
+  `/inventory/:id` its movements, `/inventory/counts` and `/inventory/counts/:id` (type "1.8 kg"; a bare number is kg / L / each).
+- Not built yet: purchase orders and receiving (slice 3), recipes, deduction on sale, waste, regular counts, reports (4-8).
 
 ## Currency, tax and the chart of accounts
 

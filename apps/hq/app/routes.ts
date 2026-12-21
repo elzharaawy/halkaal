@@ -14,6 +14,8 @@ export default [
     route('menu/modifiers', 'routes/menu-modifiers.tsx'),
     route('menu/setup', 'routes/menu-setup.tsx'),
     route('inventory', 'routes/inventory.tsx'),
+    route('inventory/counts', 'routes/counts.tsx'),
+    route('inventory/counts/:id', 'routes/count.tsx'),
     route('inventory/:id', 'routes/inventory-item.tsx'),
     route('purchasing', 'routes/purchasing.tsx'),
     route('purchasing/suppliers', 'routes/purchasing-suppliers.tsx'),

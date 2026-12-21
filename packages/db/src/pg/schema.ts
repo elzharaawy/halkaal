@@ -2,6 +2,9 @@ import {
   ACCOUNT_TYPES,
   STOCK_BASE_UNITS,
   STOCK_CATEGORIES,
+  STOCK_COUNT_KINDS,
+  STOCK_COUNT_STATUSES,
+  STOCK_MOVEMENT_KINDS,
   type RelaySoftware,
 } from '@tably/domain';
 import { sql } from 'drizzle-orm';
@@ -1291,6 +1294,155 @@ export const supplierItems = pgTable(
   ],
 );
 
+const locationFk = (name: string, t: { locationId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.locationId, t.orgId],
+    foreignColumns: [locations.id, locations.orgId],
+  });
+
+/**
+ * What one location holds of one stock item: quantity (milli base units) and value (cents). A cache of the
+ * movements, updated in the same transaction as each one (a test and the reconciliation recompute it).
+ */
+export const stockLevels = pgTable(
+  'stock_levels',
+  {
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull().default(0),
+    valueMinor: minor('value_minor').notNull().default(0),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ name: 'stock_levels_pk', columns: [t.locationId, t.stockItemId] }),
+    businessFk('stock_levels_business_fk', t),
+    locationFk('stock_levels_location_fk', t),
+    foreignKey({
+      name: 'stock_levels_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_levels_value_check', sql`${t.valueMinor} >= 0`),
+  ],
+);
+
+/**
+ * One signed change to a stock level. Insert-only, like payments: a mistake is a reversing movement. The unique
+ * index makes a source (a count, a receipt, a sale) act on an item once, so a retry or a replay does nothing.
+ */
+export const stockMovements = pgTable(
+  'stock_movements',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    kind: text('kind').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    /** When it happened (a sale: the tablet's time); recorded_at is when the cloud wrote it. */
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+    sourceType: text('source_type').notNull(),
+    sourceId: text('source_id').notNull(),
+    note: text('note'),
+    byName: text('by_name'),
+  },
+  (t) => [
+    businessFk('stock_movements_business_fk', t),
+    locationFk('stock_movements_location_fk', t),
+    foreignKey({
+      name: 'stock_movements_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_movements_kind_check', sql`${t.kind} in (${sqlList(STOCK_MOVEMENT_KINDS)})`),
+    uniqueIndex('stock_movements_source_unique').on(
+      t.locationId,
+      t.stockItemId,
+      t.sourceType,
+      t.sourceId,
+    ),
+    index('stock_movements_item_idx').on(t.locationId, t.stockItemId, t.occurredAt),
+  ],
+);
+
+/**
+ * A stock take. The first count (kind 'first') is how opening stock gets in: counted quantities with what they cost,
+ * posted once per location. Regular counts (slice 7) compare against what the system expects.
+ */
+export const stockCounts = pgTable(
+  'stock_counts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('open'),
+    startedByName: text('started_by_name'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    postedByName: text('posted_by_name'),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    /** The trading day the count's entry and movements are dated. */
+    entryDate: date('entry_date', { mode: 'string' }),
+    note: text('note'),
+  },
+  (t) => [
+    unique('stock_counts_id_org_unique').on(t.id, t.orgId),
+    businessFk('stock_counts_business_fk', t),
+    locationFk('stock_counts_location_fk', t),
+    check('stock_counts_kind_check', sql`${t.kind} in (${sqlList(STOCK_COUNT_KINDS)})`),
+    check('stock_counts_status_check', sql`${t.status} in (${sqlList(STOCK_COUNT_STATUSES)})`),
+    check(
+      'stock_counts_posted_complete',
+      sql`${t.status} <> 'posted' or (${t.postedAt} is not null and ${t.entryDate} is not null)`,
+    ),
+    // One first count in progress, and one posted, per location.
+    uniqueIndex('stock_counts_first_open_unique')
+      .on(t.locationId)
+      .where(sql`${t.kind} = 'first' and ${t.status} <> 'posted'`),
+    uniqueIndex('stock_counts_first_posted_unique')
+      .on(t.locationId)
+      .where(sql`${t.kind} = 'first' and ${t.status} = 'posted'`),
+    index('stock_counts_location_idx').on(t.locationId, t.startedAt),
+  ],
+);
+
+export const stockCountLines = pgTable(
+  'stock_count_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    countId: uuid('count_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    countedMilli: bigint('counted_milli', { mode: 'number' }).notNull(),
+    /** First count: what the counted quantity cost in total (cents). */
+    valueMinor: minor('value_minor'),
+    countedAt: timestamp('counted_at', { withTimezone: true }).notNull().defaultNow(),
+    countedByName: text('counted_by_name'),
+  },
+  (t) => [
+    unique('stock_count_lines_unique').on(t.countId, t.stockItemId),
+    foreignKey({
+      name: 'stock_count_lines_count_fk',
+      columns: [t.countId, t.orgId],
+      foreignColumns: [stockCounts.id, stockCounts.orgId],
+    }),
+    foreignKey({
+      name: 'stock_count_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_count_lines_counted_check', sql`${t.countedMilli} >= 0`),
+    check('stock_count_lines_value_check', sql`${t.valueMinor} is null or ${t.valueMinor} >= 0`),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1326,4 +1478,8 @@ export const TENANT_TABLES = [
   'stock_item_units',
   'suppliers',
   'supplier_items',
+  'stock_levels',
+  'stock_movements',
+  'stock_counts',
+  'stock_count_lines',
 ] as const;

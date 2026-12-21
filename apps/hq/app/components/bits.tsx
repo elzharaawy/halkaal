@@ -144,7 +144,10 @@ export function InventoryTabs() {
   return (
     <Tabs
       label="Inventory sections"
-      tabs={[{ to: '/inventory', label: 'Stock items', end: true }]}
+      tabs={[
+        { to: '/inventory', label: 'Stock items', end: true },
+        { to: '/inventory/counts', label: 'Counts' },
+      ]}
     />
   );
 }

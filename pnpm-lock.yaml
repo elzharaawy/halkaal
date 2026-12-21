@@ -227,6 +227,9 @@ importers:
       '@tably/pos-core':
         specifier: workspace:*
         version: link:../../packages/pos-core
+      '@tably/stock':
+        specifier: workspace:*
+        version: link:../../packages/stock
       bullmq:
         specifier: ^6.7.15
         version: 6.7.15(ioredis@6.2.0)(pg@8.23.1)
@@ -270,6 +273,9 @@ importers:
       eslint:
         specifier: ^10.17.0
         version: 10.17.0(jiti@2.7.0)
+      fast-check:
+        specifier: ^5.0.1
+        version: 5.0.1
       tsup:
         specifier: ^9.0.0
         version: 9.0.0(jiti@2.7.0)(postcss@8.5.35)(tsx@4.23.16)(typescript@6.0.3)(yaml@2.9.1)
@@ -755,6 +761,28 @@ importers:
         version: 5.1.2(@types/node@26.6.12)(happy-dom@21.0.4)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
   packages/pos-core:
+    dependencies:
+      '@tably/domain':
+        specifier: workspace:*
+        version: link:../domain
+    devDependencies:
+      '@tably/config':
+        specifier: workspace:*
+        version: link:../config
+      eslint:
+        specifier: ^10.17.0
+        version: 10.17.0(jiti@2.7.0)
+      fast-check:
+        specifier: ^5.0.1
+        version: 5.0.1
+      typescript:
+        specifier: ~6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.12)(happy-dom@21.0.4)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+
+  packages/stock:
     dependencies:
       '@tably/domain':
         specifier: workspace:*
