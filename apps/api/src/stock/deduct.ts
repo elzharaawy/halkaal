@@ -8,9 +8,13 @@ import {
 } from '@tably/domain';
 import { stockSaleEntry, type StockOutAmount } from '@tably/ledger';
 import { explode, issue, ONE_PORTION, type RecipePart } from '@tably/stock';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { Tx } from '../db';
-import type { LedgerService } from '../ledger/ledger-service';
+import {
+  BALANCE_CHECKS_DEFERRED,
+  BALANCE_CHECKS_NOW,
+  type LedgerService,
+} from '../ledger/ledger-service';
 import type { OrderRef } from '../ledger/postings';
 import { lockLevel, recordStep } from './levels';
 import { asRecipe, loadRecipeBook, type RecipeBook } from './recipes';
@@ -129,7 +133,7 @@ export async function deductForSale(
     await tx.transaction(async (sp) => {
       await deduct(sp, ledger, row, order, at, entryDate, base);
       // the balance trigger on the entry is deferred: check it here, inside the savepoint
-      await sp.execute(sql`set constraints all immediate`);
+      await sp.execute(BALANCE_CHECKS_NOW);
     });
   } catch (error) {
     await tx.insert(stockDeductionIssues).values({
@@ -139,7 +143,7 @@ export async function deductForSale(
       message: messageOf(error),
     });
   } finally {
-    await tx.execute(sql`set constraints all deferred`);
+    await tx.execute(BALANCE_CHECKS_DEFERRED);
   }
 }
 

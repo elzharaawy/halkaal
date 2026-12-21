@@ -360,6 +360,11 @@ export const journalEntries = pgTable(
     sourceId: text('source_id'),
     reversesEntryId: uuid('reverses_entry_id'),
     postedAt: timestamp('posted_at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * Sequential per business (JE-000123), gapless. Set at commit by a deferred trigger from journal_counters (null
+     * until then, whatever the insert says), so the counter is locked only for the last instant of the posting.
+     */
+    entryNo: integer('entry_no'),
   },
   (t) => [
     unique('journal_entries_id_org_unique').on(t.id, t.orgId),
@@ -385,6 +390,24 @@ export const journalEntries = pgTable(
         sql`${t.sourceType} IS NOT NULL AND ${t.sourceId} IS NOT NULL AND ${t.reversesEntryId} IS NULL`,
       ),
     index('journal_entries_business_date_idx').on(t.businessId, t.entryDate),
+    unique('journal_entries_business_no_unique').on(t.businessId, t.entryNo),
+  ],
+);
+
+/** The last journal entry number of each business (see journal_entries.entry_no). Written only by the trigger. */
+export const journalCounters = pgTable(
+  'journal_counters',
+  {
+    businessId: uuid('business_id').primaryKey(),
+    orgId: orgId(),
+    lastNo: integer('last_no').notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'journal_counters_business_fk',
+      columns: [t.businessId, t.orgId],
+      foreignColumns: [businesses.id, businesses.orgId],
+    }),
   ],
 );
 
@@ -2117,6 +2140,7 @@ export const TENANT_TABLES = [
   'refund_lines',
   'journal_entries',
   'journal_lines',
+  'journal_counters',
   'relay_streams',
   'sync_quarantine',
   'audit_log',

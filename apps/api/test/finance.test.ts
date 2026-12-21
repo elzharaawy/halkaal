@@ -209,7 +209,8 @@ describe('journal, general ledger and trial balance', () => {
     expect(journal.total).toBe(2);
     const entry = journal.entries.find((e: { sourceId: string }) => e.sourceId === first.id);
     expect(entry).toMatchObject({ sourceType: 'order', totalMinor: first.totalMinor });
-    expect(entry.ref).toBe(journalRef(entry.id));
+    expect(entry.ref).toBe(journalRef(entry.number));
+    expect(entry.ref).toMatch(/^JE-\d{6}$/);
 
     const found = await ok(
       await api(

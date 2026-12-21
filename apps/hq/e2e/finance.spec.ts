@@ -62,7 +62,7 @@ test('finance: chart of accounts, journal, general ledger and trial balance', as
   await expect(page).toHaveURL(/range=year/);
   await expect(page.getByText(/ · \d+ entr(y|ies)$/)).toBeVisible();
   // A freshly seeded database (CI) has posted nothing yet; the dev database has entries from earlier runs.
-  const refs = page.getByRole('link', { name: /^JE-[0-9A-F]{6}$/ });
+  const refs = page.getByRole('link', { name: /^JE-\d{6}$/ });
   if ((await refs.count()) === 0) {
     await expect(page.getByText('No entries on these days.')).toBeVisible();
   } else {

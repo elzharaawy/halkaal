@@ -9,6 +9,7 @@ import {
   journalEntryDetailSchema,
   journalListSchema,
   journalQuerySchema,
+  journalNoOf,
   journalRef,
   journalSourceLabel,
   LEDGER_MAX_ROWS,
@@ -275,6 +276,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
 
   const entryColumns = {
     id: journalEntries.id,
+    entryNo: journalEntries.entryNo,
     entryDate: journalEntries.entryDate,
     description: journalEntries.description,
     sourceType: journalEntries.sourceType,
@@ -287,6 +289,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
   };
   type EntryRow = { [K in keyof typeof entryColumns]: unknown } & {
     id: string;
+    entryNo: number | null;
     entryDate: string;
     description: string;
     sourceType: string | null;
@@ -298,7 +301,8 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
   };
   const toRow = (r: EntryRow) => ({
     id: r.id,
-    ref: journalRef(r.id),
+    number: r.entryNo ?? 0,
+    ref: journalRef(r.entryNo ?? 0),
     entryDate: r.entryDate,
     description: r.description,
     sourceType: r.sourceType,
@@ -330,7 +334,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         if (from > to) throw new AppError(400, 'BAD_RANGE', 'The range ends before it starts');
         await requireBusiness(tx, req.user, businessId);
         await requireLocation(tx, businessId, locationId);
-        const ref = q?.match(/^(?:JE-?)?([0-9a-f]{4,6})$/i)?.[1];
+        const number = q ? journalNoOf(q) : null;
         const where = and2(
           eq(journalEntries.businessId, businessId),
           gte(journalEntries.entryDate, from),
@@ -340,8 +344,8 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             ? sql`exists (select 1 from journal_lines jl where jl.entry_id = ${journalEntries.id} and jl.account_id = ${accountId})`
             : undefined,
           q
-            ? ref
-              ? sql`(${journalEntries.description} ilike ${contains(q)} or replace(${journalEntries.id}::text, '-', '') ilike ${`%${ref.toLowerCase()}`})`
+            ? number !== null
+              ? sql`(${journalEntries.description} ilike ${contains(q)} or ${journalEntries.entryNo} = ${number})`
               : sql`${journalEntries.description} ilike ${contains(q)}`
             : undefined,
         );
@@ -354,11 +358,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           .from(journalEntries)
           .leftJoin(locations, eq(locations.id, journalEntries.locationId))
           .where(where)
-          .orderBy(
-            desc(journalEntries.entryDate),
-            desc(journalEntries.postedAt),
-            desc(journalEntries.id),
-          )
+          .orderBy(desc(journalEntries.entryDate), desc(journalEntries.entryNo))
           .limit(limit)
           .offset(offset);
         return {
@@ -443,20 +443,32 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           .where(eq(journalLines.entryId, row.id))
           .orderBy(asc(journalLines.lineNo));
         const reversedBy = await tx
-          .select({ id: journalEntries.id, entryDate: journalEntries.entryDate })
+          .select({
+            id: journalEntries.id,
+            entryNo: journalEntries.entryNo,
+            entryDate: journalEntries.entryDate,
+          })
           .from(journalEntries)
           .where(eq(journalEntries.reversesEntryId, row.id))
-          .orderBy(asc(journalEntries.postedAt));
+          .orderBy(asc(journalEntries.entryNo));
+        const [reversed] = row.reversesEntryId
+          ? await tx
+              .select({ id: journalEntries.id, entryNo: journalEntries.entryNo })
+              .from(journalEntries)
+              .where(eq(journalEntries.id, row.reversesEntryId))
+          : [];
         const source = await sourceOf(tx, row);
         return {
           businessId: row.businessId,
           entry: toRow(row as EntryRow),
           lines,
           source: source ? { ...source, day: row.entryDate } : null,
-          reverses: row.reversesEntryId
-            ? { id: row.reversesEntryId, ref: journalRef(row.reversesEntryId) }
-            : null,
-          reversedBy: reversedBy.map((r) => ({ ...r, ref: journalRef(r.id) })),
+          reverses: reversed ? { id: reversed.id, ref: journalRef(reversed.entryNo ?? 0) } : null,
+          reversedBy: reversedBy.map((r) => ({
+            id: r.id,
+            entryDate: r.entryDate,
+            ref: journalRef(r.entryNo ?? 0),
+          })),
         };
       }),
   );
@@ -514,6 +526,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         const lines = await tx
           .select({
             entryId: journalEntries.id,
+            entryNo: journalEntries.entryNo,
             entryDate: journalEntries.entryDate,
             description: journalEntries.description,
             memo: journalLines.memo,
@@ -528,8 +541,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           .where(inRange)
           .orderBy(
             desc(journalEntries.entryDate),
-            desc(journalEntries.postedAt),
-            desc(journalEntries.id),
+            desc(journalEntries.entryNo),
             desc(journalLines.lineNo),
           )
           .limit(LEDGER_MAX_ROWS);
@@ -564,9 +576,9 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           closingMinor,
           debitLines,
           creditLines,
-          rows: lines.map((l, i) => ({
+          rows: lines.map(({ entryNo, ...l }, i) => ({
             ...l,
-            ref: journalRef(l.entryId),
+            ref: journalRef(entryNo ?? 0),
             balanceMinor: balances[i]!,
           })),
           omitted: Math.max(0, debitLines + creditLines - lines.length),

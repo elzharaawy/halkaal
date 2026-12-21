@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/pg';
 import { post, type Account, type JournalEntryDraft, type PostedJournalEntry } from '@tably/ledger';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { forbidden } from '../errors';
@@ -78,3 +78,10 @@ export class LedgerService {
     return entry;
   }
 }
+
+/**
+ * Run the deferred journal balance checks now (inside a savepoint), and put them back to deferred. Named rather
+ * than `all`: entry numbering (`journal_entries_number`) must stay at commit, so its counter lock is taken last.
+ */
+export const BALANCE_CHECKS_NOW = sql`set constraints journal_entries_balanced, journal_lines_balanced immediate`;
+export const BALANCE_CHECKS_DEFERRED = sql`set constraints journal_entries_balanced, journal_lines_balanced deferred`;

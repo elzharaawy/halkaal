@@ -1,8 +1,9 @@
 import { schema } from '@tably/db/pg';
 import { HELD_BEHIND, type RelayEventEnvelope } from '@tably/domain';
-import { and, asc, count, eq, sql } from 'drizzle-orm';
+import { and, asc, count, eq } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { AppError } from '../errors';
+import { BALANCE_CHECKS_DEFERRED, BALANCE_CHECKS_NOW } from '../ledger/ledger-service';
 import { applyEvent, ApplyError, type ApplyContext } from './apply';
 
 const { syncQuarantine } = schema;
@@ -33,14 +34,14 @@ async function tryApply(
   try {
     await tx.transaction(async (sp) => {
       await applyEvent(sp, ctx, event);
-      await sp.execute(sql`set constraints all immediate`);
+      await sp.execute(BALANCE_CHECKS_NOW);
     });
     return null;
   } catch (error) {
     return reasonOf(error);
   } finally {
-    // Both deferrable constraints are INITIALLY DEFERRED: put them back for the next event.
-    await tx.execute(sql`set constraints all deferred`);
+    // The balance checks are INITIALLY DEFERRED: put them back for the next event.
+    await tx.execute(BALANCE_CHECKS_DEFERRED);
   }
 }
 

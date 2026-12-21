@@ -382,7 +382,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   archived (Tably posts to them by code); archive needs a zero balance and no category / open order using it. A trigger
   keeps code, type and system accounts; `tably_app` cannot DELETE accounts. API: `/businesses/:id/accounts|journal|
 general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id` (source label from its record).
-  Entry references are `journalRef(id)` (`JE-` + end of the id). Ledger maths: `balancesNewestFirst`, `netTrialBalance`.
+  Entries are numbered per business, gapless (`journal_entries.entry_no`, null until commit: a deferred trigger takes
+  the next number from `journal_counters`, whatever the insert says; a rolled-back entry takes none): `journalRef(no)` =
+  `JE-000123`, search with `journalNoOf`. Code that forces deferred checks inside a savepoint uses
+  `BALANCE_CHECKS_NOW` / `BALANCE_CHECKS_DEFERRED` (the two balance triggers by name, never `all`), so numbering stays
+  at commit. Ledger maths: `balancesNewestFirst`, `netTrialBalance`.
   HQ `/finance/accounts|journal|journal/:id|ledger|trial-balance`, CSV at `/finance/export/:report` (`lib/finance.ts`,
   `.server.ts`, `FinanceBar`).
 - HQ: `/reports` (hub, favourites, unbuilt reports muted), `/reports/sales/items` and `/reports/sales/staff` (shared

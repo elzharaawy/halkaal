@@ -259,7 +259,12 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
      balance after each, worked back from the closing balance by `balancesNewestFirst`) and
      `GET /businesses/:id/trial-balance` (`netTrialBalance`: each balance in one column). A location filter keeps that
      location's entries (each entry has one location, so the filtered books still balance).
-   - Entries have no number: HQ shows `JE-` + the last six characters of the id (`journalRef`; random in a UUIDv7).
+   - Entry numbers (added after the slice): `journal_entries.entry_no`, sequential and gapless per business; existing
+     entries numbered in posting order by migration 0060. A deferred trigger numbers each entry when its transaction
+     commits, from `journal_counters` (one row per business), so the counter is locked only at the very end of a
+     posting and adds no deadlock; numbers follow commit order, an insert cannot choose one, and a rolled-back entry
+     takes none. The immutability trigger allows exactly that one change. HQ shows `journalRef(no)` = `JE-000123`; the
+     journal search finds "JE-000123", "JE-123" or "123".
    - HQ `/finance` (opens the chart), `/finance/accounts`, `/finance/journal`, `/finance/journal/:id` (a read-only view in
      the `Journal entry` design; the manual form is slice 5), `/finance/ledger`, `/finance/trial-balance`, CSV at
      `/finance/export/journal|ledger|trial-balance`. Finance in the sidebar with `finance:view`. The books are the whole

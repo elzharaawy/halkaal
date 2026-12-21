@@ -47,9 +47,15 @@ export const ACCOUNT_SECTIONS: readonly { type: AccountType; label: string }[] =
 export const normalBalance = (type: AccountType): 'debit' | 'credit' =>
   type === 'asset' || type === 'expense' ? 'debit' : 'credit';
 
-/** A short, stable reference for an entry ("JE-3F9A2C"): the end of its id, which is random in a UUIDv7. */
-export function journalRef(entryId: string): string {
-  return `JE-${entryId.replace(/-/g, '').slice(-6).toUpperCase()}`;
+/** An entry's reference: its number in the business's journal, sequential and gapless ("JE-000123"). */
+export function journalRef(entryNo: number): string {
+  return `JE-${String(entryNo).padStart(6, '0')}`;
+}
+
+/** The entry number a search names: "JE-000123", "je-123", "000123" or "123"; null for anything else. */
+export function journalNoOf(text: string): number | null {
+  const m = /^(?:JE-?)?0*(\d{1,9})$/i.exec(text.trim());
+  return m ? Number(m[1]) : null;
 }
 
 /** What posted an entry, as the journal shows it. Unknown sources show their raw type. */
@@ -136,7 +142,7 @@ export const journalQuerySchema = z.object({
   to: day,
   locationId: uuidSchema.optional(),
   accountId: uuidSchema.optional(),
-  /** Words of the description, or an entry reference ("JE-3F9A2C"). */
+  /** Words of the description, or an entry number ("JE-000123", "123"). */
   q: z.string().trim().max(100).optional(),
   offset: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(200).default(JOURNAL_PAGE_SIZE),
@@ -145,6 +151,8 @@ export type JournalQuery = z.infer<typeof journalQuerySchema>;
 
 export const journalEntryRowSchema = z.object({
   id: uuidSchema,
+  /** Sequential per business. */
+  number: z.number().int(),
   ref: z.string(),
   entryDate: day,
   description: z.string(),
