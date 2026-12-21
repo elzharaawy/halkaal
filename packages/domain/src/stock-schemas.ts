@@ -49,6 +49,8 @@ export const stockItemSchema = z.object({
   baseUnit: stockBaseUnitSchema,
   /** Reorder level in milli base units; null = none. */
   parMilli: z.number().int().nullable(),
+  /** Storage area (free text, like "Walk-in fridge"); null = not set. */
+  area: z.string().nullable(),
   isActive: z.boolean(),
   /** A sub-recipe's output (a sauce, a dough): made in house, never bought. */
   isPrepared: z.boolean(),
@@ -63,6 +65,7 @@ export const stockItemInputSchema = z.object({
   category: stockCategorySchema,
   baseUnit: stockBaseUnitSchema,
   parMilli: qtyMilliSchema.nullish(),
+  area: optionalText(40),
   isActive: z.boolean().optional(),
   isPrepared: z.boolean().optional(),
   /** Purchase units to create with the item. */

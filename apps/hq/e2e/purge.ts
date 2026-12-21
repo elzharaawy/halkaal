@@ -1,0 +1,110 @@
+import { existsSync } from 'node:fs';
+import process from 'node:process';
+import pg from 'pg';
+
+/**
+ * Removes what an e2e test created. Stock movements, bills, payments and journal entries are insert-only history
+ * (triggers and missing grants), so this connects as the schema owner and switches triggers off for its own
+ * transaction. It only ever deletes rows tied to the ids and names a test passes in, and it refuses to run against
+ * anything but a local database.
+ */
+function ownerUrl(): string {
+  if (!process.env.DATABASE_OWNER_URL && existsSync('../../.env'))
+    process.loadEnvFile('../../.env');
+  const url = process.env.DATABASE_OWNER_URL;
+  if (!url) throw new Error('DATABASE_OWNER_URL is not set: cannot clean up the e2e data');
+  const host = new URL(url).hostname;
+  if (!['localhost', '127.0.0.1', '::1'].includes(host))
+    throw new Error(`Refusing to purge e2e data on ${host}`);
+  return url;
+}
+
+async function inOwnerTransaction(work: (q: pg.Client['query']) => Promise<void>) {
+  const client = new pg.Client({ connectionString: ownerUrl() });
+  await client.connect();
+  try {
+    await client.query('begin');
+    // Triggers and foreign keys are off for this transaction: the order of the deletes below is on purpose anyway.
+    await client.query('set local session_replication_role = replica');
+    await work(client.query.bind(client));
+    await client.query('commit');
+  } catch (error) {
+    await client.query('rollback').catch(() => undefined);
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
+type Query = pg.Client['query'];
+
+/** Everything at one location (stock, receipts, bills, journal entries, counts, orders ...), then the location. */
+async function deleteLocation(q: Query, locationId: string) {
+  const ids = [locationId];
+  const byLocation = (table: string) => q(`delete from ${table} where location_id = $1`, ids);
+  await q(
+    `delete from journal_lines where entry_id in (select id from journal_entries where location_id = $1)`,
+    ids,
+  );
+  await q(
+    `delete from supplier_payments where bill_id in (select id from supplier_bills where location_id = $1)`,
+    ids,
+  );
+  await q(
+    `delete from goods_receipt_lines where receipt_id in (select id from goods_receipts where location_id = $1)`,
+    ids,
+  );
+  await q(
+    `delete from purchase_order_lines where order_id in (select id from purchase_orders where location_id = $1)`,
+    ids,
+  );
+  await q(
+    `delete from stock_count_lines where count_id in (select id from stock_counts where location_id = $1)`,
+    ids,
+  );
+  await q(
+    `delete from cash_movements where shift_id in (select id from shifts where location_id = $1)`,
+    ids,
+  );
+  // Every other table that points at the location.
+  const { rows } = await q<{ table_name: string }>(
+    `select table_name from information_schema.columns
+     where table_schema = 'public' and column_name = 'location_id' order by table_name`,
+  );
+  for (const r of rows) await byLocation(r.table_name);
+  await q('delete from locations where id = $1', ids);
+}
+
+/** Delete locations the test created, with all their stock, orders and books. */
+export async function purgeLocations(locationIds: string[]) {
+  if (locationIds.length === 0) return;
+  await inOwnerTransaction(async (q) => {
+    for (const id of locationIds) await deleteLocation(q, id);
+  });
+}
+
+/** Delete stock items and suppliers the test created (by exact name), with their units and prices. */
+export async function purgeCatalogue(names: { items?: string[]; suppliers?: string[] }) {
+  const items = names.items ?? [];
+  const suppliers = names.suppliers ?? [];
+  if (items.length === 0 && suppliers.length === 0) return;
+  if (![...items, ...suppliers].every((n) => n.startsWith('E2E ')))
+    throw new Error('Only records named E2E ... can be purged');
+  await inOwnerTransaction(async (q) => {
+    const item = `(select id from stock_items where name = any($1))`;
+    const supplier = `(select id from suppliers where name = any($2))`;
+    const args = [items, suppliers];
+    await q(`delete from purchase_order_lines where stock_item_id in ${item}`, [items]);
+    await q(`delete from goods_receipt_lines where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_count_lines where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_movements where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_levels where stock_item_id in ${item}`, [items]);
+    await q(
+      `delete from supplier_items where stock_item_id in ${item} or supplier_id in ${supplier}`,
+      args,
+    );
+    await q(`delete from stock_item_units where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_items where name = any($1)`, [items]);
+    await q(`delete from suppliers where name = any($1)`, [suppliers]);
+  });
+}

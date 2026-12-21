@@ -84,6 +84,7 @@ export async function loadStockItems(
     category: i.category as StockItem['category'],
     baseUnit: i.baseUnit as StockItem['baseUnit'],
     parMilli: i.parMilli,
+    area: i.area,
     isActive: i.isActive,
     isPrepared: i.isPrepared,
     units: units
@@ -247,6 +248,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                 category: b.category,
                 baseUnit: b.baseUnit,
                 parMilli: b.parMilli ?? null,
+                area: b.area || null,
                 isActive: b.isActive ?? true,
                 isPrepared: b.isPrepared ?? false,
               })
@@ -327,6 +329,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                 }),
                 ...(b.sku !== undefined ? { sku: b.sku || null } : {}),
                 ...(b.parMilli !== undefined ? { parMilli: b.parMilli } : {}),
+                ...(b.area !== undefined ? { area: b.area || null } : {}),
                 updatedAt: new Date(),
               })
               .where(eq(stockItems.id, row.id));

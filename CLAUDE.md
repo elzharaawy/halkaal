@@ -130,8 +130,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`tably_location`) set by the `/switch` action.
 - Dialog forms use `useFetcher` + `useDialogState` (closes on success, no setState-in-effect).
 - e2e (`pnpm test:e2e`) starts the real API and HQ; it needs `pnpm db:up && pnpm db:migrate && pnpm db:seed`.
-  `e2e/inventory.spec.ts` makes a location of its own for the opening-stock count (a first count posts once per location, and
-  locations and stock are history, so they stay in the dev database).
+  `e2e/inventory.spec.ts` makes its own locations, items and suppliers and **removes them again, with their stock, bills and
+  journal entries, even when it fails** (`e2e/purge.ts`: connects as the schema owner, triggers off for its own transaction, only
+  ids / `E2E ` names it is given, local databases only; needs `DATABASE_OWNER_URL`, read from `.env` when unset).
   `e2e/relay-offline.spec.ts` also builds the terminal and starts a **real Relay** (node + tsx, own SQLite file in a temp
   folder, port 4110), pairs it with the API, stops it mid-order and starts it again; it revokes the Relay at the end.
 - Role permissions are (re)written by the seed (`seedOrganisation` upserts system roles). After adding a permission,
@@ -244,7 +245,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   gal, fl oz) are only typed or shown. `@tably/domain` `quantity.ts`: `parseQuantity("2 lb", "g")` (BigInt, half-even),
   `formatQuantity` ("1.8 kg"), `milliToDecimal`, `purchaseToBaseMilli`.
 - **Catalogue** (slice 1, tenant tables, business level): `stock_items` (category food / beverage / packaging decides the
-  inventory and cost-of-sales accounts 1200-1220 / 5000-5020; `base_unit`; `par_milli`; `is_prepared` = made in house),
+  inventory and cost-of-sales accounts 1200-1220 / 5000-5020; `base_unit`; `par_milli`; `area` = storage area as free text, groups the count sheet; `is_prepared` = made in house),
   `stock_item_units` (purchase units: `factor_milli` = milli base units in one; one default per item), `suppliers`
   (`payment_terms_days`, `expense_only` = cleaning supplies, bills only, sells no stock), `supplier_items` (which supplier
   sells which item in which unit at `last_price_minor`). API in `routes/stock.ts`: `GET /businesses/:id/stock-items|suppliers`

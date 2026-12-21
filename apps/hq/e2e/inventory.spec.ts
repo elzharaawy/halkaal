@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { purgeCatalogue, purgeLocations } from './purge';
 
 const OWNER = {
   email: 'owner@harbour.test',
@@ -15,44 +16,9 @@ async function signIn(page: Page) {
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 }
 
-/** Archive what the test made (there is no delete: stock is history), through the API. */
-async function archive(names: { item: string; supplier: string }) {
-  const login = await fetch(`${API}/api/v1/auth/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email: OWNER.email, password: OWNER.password }),
-  });
-  const { accessToken } = (await login.json()) as { accessToken: string };
-  const headers = { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' };
-  const me = (await (await fetch(`${API}/api/v1/locations`, { headers })).json()) as {
-    locations: { businessId: string }[];
-  };
-  const businessId = me.locations[0]!.businessId;
-  const items = (await (
-    await fetch(`${API}/api/v1/businesses/${businessId}/stock-items`, { headers })
-  ).json()) as {
-    items: { id: string; name: string }[];
-  };
-  for (const i of items.items.filter((x) => x.name === names.item))
-    await fetch(`${API}/api/v1/stock-items/${i.id}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ isActive: false }),
-    });
-  const suppliers = (await (
-    await fetch(`${API}/api/v1/businesses/${businessId}/suppliers`, { headers })
-  ).json()) as {
-    suppliers: { id: string; name: string }[];
-  };
-  for (const s of suppliers.suppliers.filter((x) => x.name === names.supplier))
-    await fetch(`${API}/api/v1/suppliers/${s.id}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ isActive: false }),
-    });
-}
-
-test('catalogue: add a stock item, buy it from a new supplier, archive both', async ({ page }) => {
+test('catalogue: add a stock item, buy it from a new supplier (removed afterwards)', async ({
+  page,
+}) => {
   const item = unique('E2E Flour');
   const supplier = unique('E2E Mill');
   try {
@@ -105,7 +71,7 @@ test('catalogue: add a stock item, buy it from a new supplier, archive both', as
     await expect(page.getByRole('link', { name: supplier })).toBeVisible();
     await expect(page.getByRole('cell', { name: '$38.00' })).toBeVisible();
   } finally {
-    await archive({ item, supplier });
+    await purgeCatalogue({ items: [item], suppliers: [supplier] });
   }
 });
 
@@ -137,65 +103,85 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     body: JSON.stringify({ businessId, name, timezone: 'America/New_York' }),
   });
   expect(created.status).toBe(201);
+  const locationId = ((await created.json()) as { id: string }).id;
+  const shelfItem = unique('E2E Pepper');
+  const madeItem = await fetch(`${API}/api/v1/businesses/${businessId}/stock-items`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name: shelfItem, category: 'food', baseUnit: 'g', area: 'E2E Shelf' }),
+  });
+  expect(madeItem.status).toBe(201);
+  try {
+    await signIn(page);
+    await page.getByRole('combobox', { name: 'Location' }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+      page.getByRole('option', { name, exact: true }).click(),
+    ]);
+    await page.getByRole('link', { name: 'Inventory' }).click();
+    await page.getByRole('link', { name: 'Counts' }).click();
+    await expect(page.getByText('No counts yet')).toBeVisible();
+    await page.getByRole('button', { name: 'Start opening stock count' }).click();
+    await expect(page.getByRole('heading', { name: 'Opening stock' })).toBeVisible();
 
-  await signIn(page);
-  await page.getByRole('combobox', { name: 'Location' }).click();
-  await Promise.all([
-    page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
-    page.getByRole('option', { name, exact: true }).click(),
-  ]);
-  await page.getByRole('link', { name: 'Inventory' }).click();
-  await page.getByRole('link', { name: 'Counts' }).click();
-  await expect(page.getByText('No counts yet')).toBeVisible();
-  await page.getByRole('button', { name: 'Start opening stock count' }).click();
-  await expect(page.getByRole('heading', { name: 'Opening stock' })).toBeVisible();
+    // the count sheet is grouped by storage area: the new item has one, the others none
+    await page.getByRole('button', { name: /^E2E Shelf/ }).click();
+    await expect(page.getByRole('row', { name: new RegExp(shelfItem) })).toContainText('E2E Shelf');
+    await expect(page.getByLabel(/^Counted /)).toHaveCount(1);
+    await page.getByRole('button', { name: /^No area/ }).click();
+    expect(await page.getByLabel(/^Counted /).count()).toBeGreaterThan(5);
+    await page.getByRole('button', { name: /^All/ }).click();
 
-  // nothing can be posted until every item is counted
-  const post = page.getByRole('button', { name: 'Post opening stock' });
-  await expect(post).toBeDisabled();
+    // nothing can be posted until every item is counted
+    const post = page.getByRole('button', { name: 'Post opening stock' });
+    await expect(post).toBeDisabled();
 
-  // the first item has 1.8 kg that cost $18.40 a kilogram; everything else is zero
-  const counted = page.getByLabel(/^Counted /);
-  const n = await counted.count();
-  expect(n).toBeGreaterThan(5);
-  const firstLabel = (await counted.first().getAttribute('aria-label'))!.replace('Counted ', '');
-  for (let i = 1; i < n; i++) await counted.nth(i).fill('0');
-  await counted.first().fill('1.8 kg');
-  await expect(page.getByText('Needs cost')).toBeVisible();
-  await expect(post).toBeDisabled();
-  await page
-    .getByLabel(/^Cost per .* of /)
-    .first()
-    .fill('18.40');
-  await expect(page.getByRole('cell', { name: '$33.12' })).toBeVisible();
-  await expect(page.getByText('Opening stock so far')).toBeVisible();
-  await expect(post).toBeEnabled();
+    // the first item has 1.8 kg that cost $18.40 a kilogram; everything else is zero
+    const counted = page.getByLabel(/^Counted /);
+    const n = await counted.count();
+    expect(n).toBeGreaterThan(5);
+    const firstLabel = (await counted.first().getAttribute('aria-label'))!.replace('Counted ', '');
+    for (let i = 1; i < n; i++) await counted.nth(i).fill('0');
+    await counted.first().fill('1.8 kg');
+    await expect(page.getByText('Needs cost')).toBeVisible();
+    await expect(post).toBeDisabled();
+    await page
+      .getByLabel(/^Cost per .* of /)
+      .first()
+      .fill('18.40');
+    await expect(page.getByRole('cell', { name: '$33.12' })).toBeVisible();
+    await expect(page.getByText('Opening stock so far')).toBeVisible();
+    await expect(post).toBeEnabled();
 
-  // a draft survives a reload
-  await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(page.getByText('Draft saved')).toBeVisible();
-  await page.reload();
-  await expect(page.getByLabel(`Counted ${firstLabel}`)).toHaveValue('1.8 kg');
-  await expect(page.getByLabel(/^Cost per .* of /).first()).toHaveValue('18.40');
+    // a draft survives a reload
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await expect(page.getByText('Draft saved')).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel(`Counted ${firstLabel}`)).toHaveValue('1.8 kg');
+    await expect(page.getByLabel(/^Cost per .* of /).first()).toHaveValue('18.40');
 
-  await page.getByRole('button', { name: 'Post opening stock' }).click();
-  await expect(page.getByText('Opening stock posted')).toBeVisible();
-  await expect(page.getByText(/of opening stock is in the books/)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Post opening stock' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Post opening stock' }).click();
+    await expect(page.getByText('Opening stock posted')).toBeVisible();
+    await expect(page.getByText(/of opening stock is in the books/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Post opening stock' })).toHaveCount(0);
 
-  // the stock list shows it, and the item's page has the movement
-  await page.getByRole('link', { name: 'Stock items' }).click();
-  const row = page.getByRole('row', { name: new RegExp(firstLabel) });
-  await expect(row).toContainText('1.8 kg');
-  await expect(row).toContainText('$18.40');
-  await expect(row).toContainText('$33.12');
-  await row.getByRole('link', { name: firstLabel }).click();
-  await expect(page.getByRole('cell', { name: 'Opening stock' })).toBeVisible();
-  await expect(page.getByRole('cell', { name: '+$33.12' })).toBeVisible();
+    // the stock list shows it, and the item's page has the movement
+    await page.getByRole('link', { name: 'Stock items' }).click();
+    const row = page.getByRole('row', { name: new RegExp(firstLabel) });
+    await expect(row).toContainText('1.8 kg');
+    await expect(row).toContainText('$18.40');
+    await expect(row).toContainText('$33.12');
+    await row.getByRole('link', { name: firstLabel }).click();
+    await expect(page.getByRole('cell', { name: 'Opening stock' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: '+$33.12' })).toBeVisible();
 
-  // the same location cannot be opened twice
-  await page.goto('/inventory/counts');
-  await expect(page.getByRole('button', { name: /opening stock count/ })).toHaveCount(0);
+    // the same location cannot be opened twice
+    await page.goto('/inventory/counts');
+    await expect(page.getByRole('button', { name: /opening stock count/ })).toHaveCount(0);
+  } finally {
+    await purgeLocations([locationId]);
+    await purgeCatalogue({ items: [shelfItem] });
+  }
 });
 
 // Orders, receiving and bills at a location of the test's own (stock and the books are history, so they stay).
@@ -206,6 +192,7 @@ test('purchasing: order, receive with a price jump and tax, then pay the bill', 
   const item = unique('E2E Semolina');
   const supplier = unique('E2E Granary');
   const { headers, businessId } = await ownerApi();
+  let locationId: string | null = null;
   const post = async (path: string, body: unknown) => {
     const res = await fetch(`${API}/api/v1${path}`, {
       method: 'POST',
@@ -216,7 +203,7 @@ test('purchasing: order, receive with a price jump and tax, then pay the bill', 
     return (await res.json()) as { id: string; units: { id: string }[] };
   };
   try {
-    await post('/locations', { businessId, name, timezone: 'America/New_York' });
+    locationId = (await post('/locations', { businessId, name, timezone: 'America/New_York' })).id;
     const stock = await post(`/businesses/${businessId}/stock-items`, {
       name: item,
       category: 'food',
@@ -283,6 +270,7 @@ test('purchasing: order, receive with a price jump and tax, then pay the bill', 
     await expect(stockRow).toContainText('100.0 kg');
     await expect(stockRow).toContainText('$169.00');
   } finally {
-    await archive({ item, supplier });
+    if (locationId) await purgeLocations([locationId]);
+    await purgeCatalogue({ items: [item], suppliers: [supplier] });
   }
 });

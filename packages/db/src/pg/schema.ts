@@ -1182,6 +1182,8 @@ export const stockItems = pgTable(
     baseUnit: text('base_unit').notNull(),
     /** Reorder level, milli base units. */
     parMilli: bigint('par_milli', { mode: 'number' }),
+    /** Where it is kept (Walk-in fridge, Dry store, Bar ...): groups the count sheet. */
+    area: text('area'),
     isActive: boolean('is_active').notNull().default(true),
     /** The output of a sub-recipe (a sauce, a dough): made in house. */
     isPrepared: boolean('is_prepared').notNull().default(false),

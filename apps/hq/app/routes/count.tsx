@@ -5,7 +5,6 @@ import {
   STOCK_CATEGORIES,
   unitCostOf,
   valueAtUnitCost,
-  type StockCategory,
   type StockCount,
   type StockItem,
 } from '@tably/domain';
@@ -35,7 +34,7 @@ import {
 import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
-import { CATEGORY_LABEL, COUNT_UNIT, readQuantity } from '../lib/quantity';
+import { COUNT_UNIT, readQuantity } from '../lib/quantity';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/count';
 
@@ -101,7 +100,9 @@ export async function action({
   return { ok: true, message: 'Draft saved' };
 }
 
-type Filter = 'all' | 'todo' | StockCategory;
+/** 'all', 'todo' (not counted), 'none' (no storage area) or the name of an area. */
+type Filter = string;
+const NO_AREA = '\u0000none';
 
 export default function CountPage({ loaderData }: Route.ComponentProps) {
   const { count, items, suppliers, locationName, businessId } = loaderData;
@@ -158,9 +159,22 @@ export default function CountPage({ loaderData }: Route.ComponentProps) {
     value: states.filter((s) => s.item.category === c).reduce((sum, s) => sum + (s.value ?? 0), 0),
   }));
   const readyToPost = complete === active.length && active.length > 0;
+  // Areas in name order, "No area" last; an area is done when all its items are counted.
+  const areas = [...new Set(active.map((i) => i.area).filter((a): a is string => a !== null))]
+    .sort((a, b) => a.localeCompare(b))
+    .map((a) => ({ key: a, label: a, name: a }))
+    .concat(
+      active.some((i) => i.area === null)
+        ? [{ key: NO_AREA, label: 'No area', name: 'No area' }]
+        : [],
+    )
+    .map((a) => {
+      const mine = states.filter((s) => (s.item.area ?? NO_AREA) === a.key);
+      return { ...a, items: mine.length, done: mine.every((s) => s.counted) };
+    });
 
   const shown = states.filter((s) =>
-    filter === 'all' ? true : filter === 'todo' ? !s.counted : s.item.category === filter,
+    filter === 'all' ? true : filter === 'todo' ? !s.counted : (s.item.area ?? NO_AREA) === filter,
   );
   const submit = (kind: 'save' | 'post') =>
     fetcher.submit(
@@ -172,10 +186,10 @@ export default function CountPage({ loaderData }: Route.ComponentProps) {
   const chips: { key: Filter; label: string; n: number }[] = [
     { key: 'all', label: 'All', n: active.length },
     { key: 'todo', label: 'Not counted', n: active.length - counted },
-    ...STOCK_CATEGORIES.map((c) => ({
-      key: c as Filter,
-      label: CATEGORY_LABEL[c],
-      n: active.filter((i) => i.category === c).length,
+    ...areas.map((a) => ({
+      key: a.key,
+      label: a.label,
+      n: a.items,
     })),
   ];
 
@@ -233,6 +247,23 @@ export default function CountPage({ loaderData }: Route.ComponentProps) {
           <span className="font-medium">
             {counted} of {active.length} items counted
           </span>
+          {areas.length > 1 ? (
+            <span className="text-muted-foreground">
+              {areas.some((a) => a.done)
+                ? `${areas
+                    .filter((a) => a.done)
+                    .map((a) => a.name)
+                    .join(', ')} done`
+                : ''}
+              {areas.some((a) => a.done) && areas.some((a) => !a.done) ? ' · ' : ''}
+              {areas.some((a) => !a.done)
+                ? `${areas
+                    .filter((a) => !a.done)
+                    .map((a) => a.name)
+                    .join(', ')} to go`
+                : ''}
+            </span>
+          ) : null}
           {complete < counted ? (
             <span className="text-warning">{counted - complete} still need a cost</span>
           ) : null}
@@ -261,7 +292,7 @@ export default function CountPage({ loaderData }: Route.ComponentProps) {
         <TableHeader>
           <TableRow>
             <TableHead>Stock item</TableHead>
-            <TableHead>Category</TableHead>
+            <TableHead>Area</TableHead>
             <TableHead className="text-right">Counted</TableHead>
             <TableHead className="text-right">Cost per unit</TableHead>
             <TableHead className="text-right">Value</TableHead>
@@ -282,7 +313,7 @@ export default function CountPage({ loaderData }: Route.ComponentProps) {
                       : (item.supplierIds.map((id) => supplierName.get(id)).find(Boolean) ?? '')}
                   </div>
                 </TableCell>
-                <TableCell>{CATEGORY_LABEL[item.category]}</TableCell>
+                <TableCell>{item.area ?? '—'}</TableCell>
                 <TableCell className="text-right">
                   <input
                     aria-label={`Counted ${item.name}`}

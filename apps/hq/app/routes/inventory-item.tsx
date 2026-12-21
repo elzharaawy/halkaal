@@ -87,6 +87,7 @@ export async function action({
           sku: text(form, 'sku') || null,
           category: text(form, 'category'),
           parMilli: par ?? null,
+          area: text(form, 'area') || null,
           isActive: form.get('isActive') === 'on',
           isPrepared: form.get('isPrepared') === 'on',
         },
@@ -161,6 +162,13 @@ function EditCard({ item, canManage }: { item: StockItem; canManage: boolean }) 
                 defaultValue={
                   item.parMilli === null ? '' : formatQuantity(item.parMilli, item.baseUnit)
                 }
+              />
+              <TextField
+                id="area"
+                name="area"
+                label="Storage area"
+                hint="Like Walk-in fridge; groups the count sheet"
+                defaultValue={item.area ?? ''}
               />
             </div>
             <label className="flex items-center gap-1 text-sm">

@@ -71,6 +71,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
     category: text(form, 'category'),
     baseUnit,
     parMilli: par ?? null,
+    area: text(form, 'area') || null,
     isPrepared: form.get('isPrepared') === 'on',
   };
   const unitName = text(form, 'unitName');
@@ -145,6 +146,12 @@ function AddItem({ businessId }: { businessId: string }) {
               inputMode="decimal"
             />
             <TextField id="item-sku" name="sku" label="Code" hint="Optional" />
+            <TextField
+              id="item-area"
+              name="area"
+              label="Storage area"
+              hint="Optional, like Walk-in fridge"
+            />
           </div>
           <fieldset className="grid gap-1 rounded-md border p-1.5">
             <legend className="px-0.5 text-sm font-medium">First purchase unit (optional)</legend>
