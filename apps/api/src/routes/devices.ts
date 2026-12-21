@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { and2, assertLocationAccess, locationScope } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db } from '../db';
+import { assertVenue } from '../head-office';
 import { AppError, notFound } from '../errors';
 
 const { devices, devicePairingCodes, locations } = schema;
@@ -91,6 +92,7 @@ export const deviceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
         const [loc] = await tx.select().from(locations).where(eq(locations.id, body.locationId));
         if (!loc) throw notFound('Location not found');
         assertLocationAccess(c, loc);
+        await assertVenue(tx, loc.id);
 
         // Housekeeping: drop codes that are used or long expired.
         await tx

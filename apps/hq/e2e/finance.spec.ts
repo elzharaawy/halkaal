@@ -130,3 +130,29 @@ test('finance: manual journal, reversal and the second approver', async ({ page 
   await page.getByRole('button', { name: 'Withdraw' }).click();
   await expect(page.getByText('Withdrawn', { exact: true })).toBeVisible();
 });
+
+// Phase 5 slice 6: the profit and loss (consolidated, compared, by location) and the balance sheet. Reads only.
+test('finance: profit and loss and balance sheet', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/finance/journal');
+  await page.getByRole('link', { name: 'Profit & loss' }).click();
+  await expect(page.getByRole('heading', { name: 'Profit & loss' })).toBeVisible();
+  const table = page.getByRole('table');
+  await expect(table.getByRole('cell', { name: 'Revenue', exact: true })).toBeVisible();
+  await expect(table.getByRole('cell', { name: 'Gross profit' })).toBeVisible();
+  await expect(table.getByRole('cell', { name: 'Net profit' })).toBeVisible();
+  await expect(table.getByRole('columnheader', { name: 'Change' })).toBeVisible();
+  await expect(table.getByRole('columnheader', { name: '% of sales' })).toBeVisible();
+  await expect(page.getByText('accrual basis')).toBeVisible();
+
+  await page.getByLabel('Columns').selectOption('location');
+  await expect(table.getByRole('columnheader', { name: 'Total' })).toBeVisible();
+  await expect(table.getByRole('columnheader', { name: 'Change' })).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'Balance sheet' }).click();
+  await expect(page.getByRole('heading', { name: 'Balance sheet' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Total liabilities & equity' })).toBeVisible();
+  await expect(page.getByText(/^Assets equal liabilities plus equity/)).toBeVisible();
+  await page.getByRole('button', { name: 'Show' }).click();
+  await expect(page.getByText('Assets equal liabilities plus equity on both dates.')).toBeVisible();
+});

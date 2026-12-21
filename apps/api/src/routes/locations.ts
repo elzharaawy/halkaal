@@ -8,10 +8,17 @@ import {
   updateLocationSchema,
   uuidSchema,
 } from '@tably/domain';
-import { asc, eq } from 'drizzle-orm';
+import { asc, desc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { and2, assertBusinessWide, assertLocationAccess, locationScope } from '../authz';
+import {
+  and2,
+  assertBusinessWide,
+  assertLocationAccess,
+  conflict,
+  isUniqueViolation,
+  locationScope,
+} from '../authz';
 import { withTenant, type Db } from '../db';
 import { forbidden, notFound } from '../errors';
 
@@ -21,6 +28,7 @@ const errors = {
   401: errorResponseSchema,
   403: errorResponseSchema,
   404: errorResponseSchema,
+  409: errorResponseSchema,
 };
 const bearer = [{ bearerAuth: [] }];
 
@@ -34,6 +42,7 @@ const locationColumns = {
   postcode: locations.postcode,
   timezone: locations.timezone,
   dayRolloverHour: locations.dayRolloverHour,
+  kind: locations.kind,
 };
 
 function validTimezone(tz: string): boolean {
@@ -68,6 +77,7 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
             countryCode: businesses.countryCode,
             legalName: businesses.legalName,
             taxNumber: businesses.taxNumber,
+            fiscalYearStartMonth: businesses.fiscalYearStartMonth,
           })
           .from(businesses)
           .orderBy(asc(businesses.name)),
@@ -103,6 +113,7 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
             countryCode: businesses.countryCode,
             legalName: businesses.legalName,
             taxNumber: businesses.taxNumber,
+            fiscalYearStartMonth: businesses.fiscalYearStartMonth,
           })
           .from(businesses)
           .where(eq(businesses.id, req.params.id));
@@ -130,7 +141,8 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
           .from(locations)
           .innerJoin(businesses, eq(businesses.id, locations.businessId))
           .where(and2(locationScope(req.user)))
-          .orderBy(asc(businesses.name), asc(locations.name)),
+          // Venues first: screens fall back to the first location, which should not be a head office.
+          .orderBy(asc(businesses.name), desc(locations.kind), asc(locations.name)),
       );
       return { locations: rows };
     },
@@ -175,8 +187,14 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
             postcode: body.postcode ?? null,
             timezone: body.timezone,
             dayRolloverHour: body.dayRolloverHour,
+            kind: body.kind,
           })
-          .returning({ id: locations.id });
+          .returning({ id: locations.id })
+          .catch((error: unknown) => {
+            if (isUniqueViolation(error))
+              throw conflict('This business already has a head office', 'HEAD_OFFICE_EXISTS');
+            throw error;
+          });
         const [loc] = await tx
           .select(locationColumns)
           .from(locations)

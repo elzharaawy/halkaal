@@ -46,6 +46,8 @@ export default [
     route('finance/manual/:id', 'routes/finance-manual.tsx'),
     route('finance/ledger', 'routes/finance-ledger.tsx'),
     route('finance/trial-balance', 'routes/finance-trial-balance.tsx'),
+    route('finance/profit-loss', 'routes/finance-profit-loss.tsx'),
+    route('finance/balance-sheet', 'routes/finance-balance-sheet.tsx'),
     route('finance/export/:report', 'routes/finance-export.ts'),
     route('reports/inventory', 'routes/reports-inventory.tsx'),
     route('reports/inventory/export', 'routes/reports-inventory-export.ts'),

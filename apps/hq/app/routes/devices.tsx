@@ -48,16 +48,14 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     readLocationId(request),
     apiOrThrow<{ events: QuarantinedEvent[] }>(context, '/sync-quarantine'),
   ]);
+  // A head office has no tablets, screens or Relay.
+  const venues = locs.locations.filter((l) => l.kind === 'venue');
   const currentLocationId =
-    locs.locations.length === 1
-      ? locs.locations[0]!.id
-      : locs.locations.some((l) => l.id === saved)
-        ? saved
-        : null;
+    venues.length === 1 ? venues[0]!.id : venues.some((l) => l.id === saved) ? saved : null;
   return {
     // Rendered on the server and the client alike, so "12s ago" does not differ at hydration.
     now: Date.now(),
-    locations: locs.locations,
+    locations: venues,
     currentLocationId,
     devices: devices.devices.filter(
       (d) => !currentLocationId || d.locationId === currentLocationId,

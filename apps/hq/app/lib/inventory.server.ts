@@ -22,7 +22,7 @@ export async function loadInventoryContext(request: Request, context: Ctx) {
     locationName: location.name,
     /** The business's other locations (where stock can be sent). */
     otherLocations: locations
-      .filter((l) => l.businessId === businessId && l.id !== location.id)
+      .filter((l) => l.businessId === businessId && l.id !== location.id && l.kind === 'venue')
       .map((l) => ({ id: l.id, name: l.name })),
     levels: levels.levels,
     items: catalogue.items,

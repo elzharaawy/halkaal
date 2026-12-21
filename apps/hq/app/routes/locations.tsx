@@ -14,6 +14,7 @@ import {
   Sheet,
   SheetContent,
   SheetTrigger,
+  StatusPill,
   Table,
   TableBody,
   TableCell,
@@ -33,6 +34,7 @@ import {
   useDialogState,
   type ActionResult,
 } from '../components/bits';
+import { selectClass } from '../components/po-form';
 import { api, apiOrThrow } from '../lib/api.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/locations';
@@ -67,7 +69,11 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
     intent === 'create'
       ? await api(context, '/locations', {
           method: 'POST',
-          body: { ...body, businessId: text(form, 'businessId') },
+          body: {
+            ...body,
+            businessId: text(form, 'businessId'),
+            kind: text(form, 'kind') === 'head_office' ? 'head_office' : 'venue',
+          },
         })
       : intent === 'update'
         ? await api(context, `/locations/${text(form, 'id')}`, { method: 'PATCH', body })
@@ -189,6 +195,16 @@ function AddForm({ businesses, fetcherKey }: { businesses: Business[]; fetcherKe
         </Select>
       </Field>
       <TextField id="new-name" name="name" label="Name" required />
+      <Field
+        label="Kind"
+        htmlFor="new-kind"
+        hint="A head office carries overheads only: no tables, tills, devices or stock. One per business; it cannot be changed later."
+      >
+        <select id="new-kind" name="kind" defaultValue="venue" className={selectClass}>
+          <option value="venue">Venue</option>
+          <option value="head_office">Head office</option>
+        </select>
+      </Field>
       <TextField id="new-address" name="addressLine1" label="Address" />
       <div className="grid grid-cols-2 gap-2">
         <TextField id="new-city" name="city" label="City" />
@@ -254,7 +270,14 @@ export default function Locations({ loaderData }: Route.ComponentProps) {
         <TableBody>
           {locations.map((l) => (
             <TableRow key={l.id}>
-              <TableCell className="font-medium">{l.name}</TableCell>
+              <TableCell className="font-medium">
+                {l.name}
+                {l.kind === 'head_office' ? (
+                  <StatusPill tone="info" className="ml-1">
+                    Head office
+                  </StatusPill>
+                ) : null}
+              </TableCell>
               <TableCell>{l.businessName}</TableCell>
               <TableCell className="text-muted-foreground">
                 {[l.addressLine1, l.city, l.postcode].filter(Boolean).join(', ') || '–'}

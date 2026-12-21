@@ -47,6 +47,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertLocationAccess, conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import { assertVenue } from '../head-office';
 import { AppError, forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
 import { assertNotRelayOwned } from '../relay/owned';
@@ -383,6 +384,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     async (req, reply) => {
       const result = await withTenant(db, req.user.org, async (tx) => {
         const { location } = await placeOf(tx, req, req.params.locationId);
+        await assertVenue(tx, location.id);
         const lines = await resolveLines(tx, location.businessId, req.body);
         // Numbers count up per location: the location row is the lock.
         await tx

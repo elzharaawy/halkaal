@@ -7,12 +7,14 @@ import { PageHeader } from './bits';
 import { selectClass } from './po-form';
 import { QuerySelect, useQueryLink } from './sales-report-bar';
 
-/** Finance tabs (designs `general-ledger`, `trial-balance`; P&L and balance sheet join in slice 6). */
+/** Finance tabs (designs `general-ledger`, `trial-balance`, `Finance – Profit & loss`, `Finance – Balance sheet`). */
 export const FINANCE_TABS = [
   { label: 'Chart of accounts', to: '/finance/accounts' },
   { label: 'Journal', to: '/finance/journal' },
   { label: 'General ledger', to: '/finance/ledger' },
   { label: 'Trial balance', to: '/finance/trial-balance' },
+  { label: 'Profit & loss', to: '/finance/profit-loss' },
+  { label: 'Balance sheet', to: '/finance/balance-sheet' },
 ] as const;
 export type FinanceTab = (typeof FINANCE_TABS)[number]['label'];
 

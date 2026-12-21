@@ -5,6 +5,8 @@ import {
   type JournalList,
   type Location,
   type TrialBalanceReport,
+  type BalanceSheetReport,
+  type ProfitLoss,
 } from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
 import { financeDays, financeRangeOf } from './finance';
@@ -92,4 +94,38 @@ export async function loadTrialBalance(request: Request, context: Ctx) {
     `/businesses/${f.businessId}/trial-balance?${api.toString()}`,
   );
   return { ...f, report };
+}
+
+/** The profit and loss (`/finance/profit-loss`): range, location, compare (previous / year / none), by location. */
+export async function loadProfitLoss(request: Request, context: Ctx) {
+  const f = await financeQuery(request, context);
+  const compare =
+    (['previous', 'year', 'none'] as const).find((c) => c === f.query.get('compare')) ?? 'previous';
+  const by = f.query.get('by') === 'location' ? 'location' : 'period';
+  const api = new URLSearchParams({ from: f.from, to: f.to, compare, by });
+  if (by === 'period' && f.locationId !== 'all') api.set('locationId', f.locationId);
+  const report = await apiOrThrow<ProfitLoss>(
+    context,
+    `/businesses/${f.businessId}/profit-loss?${api.toString()}`,
+  );
+  return { ...f, report, compare, by };
+}
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The balance sheet (`/finance/balance-sheet`): as of a day (default today), compared with another (optional). */
+export async function loadBalanceSheet(request: Request, context: Ctx) {
+  const f = await financeQuery(request, context);
+  const rawAsOf = f.query.get('asOf');
+  const asOf = rawAsOf && ISO_DAY.test(rawAsOf) ? rawAsOf : f.today;
+  const rawCompare = f.query.get('compareTo');
+  const compareTo =
+    rawCompare && ISO_DAY.test(rawCompare) && rawCompare !== asOf ? rawCompare : null;
+  const api = new URLSearchParams({ asOf });
+  if (compareTo) api.set('compareTo', compareTo);
+  const report = await apiOrThrow<BalanceSheetReport>(
+    context,
+    `/businesses/${f.businessId}/balance-sheet?${api.toString()}`,
+  );
+  return { ...f, report, asOf, compareTo };
 }

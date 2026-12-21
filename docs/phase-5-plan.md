@@ -298,8 +298,28 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
      Reject with a reason / Approve and post, Withdraw, Edit draft), "New journal" and the requests not posted yet on
      `/finance/journal`, Reverse (date and reason) on `/finance/journal/:id` for manual entries. The period rule shows "No
      closed periods yet" until slice 8.
-6. **Statements**: P&L (design; consolidated, by location, comparisons, % of sales, export) and balance sheet as of
+6. **Statements** (built): P&L (design; consolidated, by location, comparisons, % of sales, export) and balance sheet as of
    any date. Invariants 4 and 5 as property tests on generated ledgers.
+   As built:
+   - `@tably/ledger` `statements.ts` (pure): `profitAndLoss`, `balanceSheet`, `fiscalYearStart`, over each account's debit
+     and credit totals per column. The layout comes from the account codes (4 revenue, 5 cost of sales, 6-7 operating
+     expenses, 8-9 other); accounts sharing a `report_group` become one line. Invariants 4 and 5 are property tests.
+   - There is no year-end closing entry, so **3100 Retained earnings was not added**: the balance sheet computes two equity
+     lines, "Retained earnings" (results before the current fiscal year) and "Current year result".
+   - Migration 0063: `businesses.fiscal_year_start_month` (1-12, default 1; on the **business**, the accounting entity, not
+     the organisation as §6 says) and `locations.kind` (`venue` / `head_office`, one head office per business, fixed once
+     made).
+   - Head office: `assertVenue` (`apps/api/src/head-office.ts`, 409 `HEAD_OFFICE`) refuses tables, orders, drawers, device
+     and Relay pairing, stock counts and purchase orders; waste and transfers are refused because it never has a first
+     count. Supplier bills and manual entries work. Venues are listed first, and the pairing, transfer and Relay
+     rollout lists leave it out.
+   - API `routes/statements.ts` (`finance:view`, business-wide): `GET /businesses/:id/profit-loss?from&to&locationId&
+compare=previous|year|none&by=period|location` and `GET /businesses/:id/balance-sheet?asOf&compareTo` (always
+     consolidated). By location has a column per location, "Whole business" when entries have no location, and a total.
+     `previous` for a span from the first of a month moves back whole months (Dec 1-21 with Nov 1-21), so costs posted
+     on the first are in both; other spans use the same number of days before.
+   - HQ `/finance/profit-loss` and `/finance/balance-sheet` (tabs, CSV at `/finance/export/profit-loss|balance-sheet`; lines
+     link to the general ledger), fiscal year in Settings, Kind when adding a location.
 7. **Bank and clearing**: cash deposits (from closed shifts' cash; 1020 to 1100), card payouts typed in by hand with
    their fees (1010 to 1100 + 6400, through `SettlementSource`), the open items on each clearing account, a simple bank match screen (mark entries as cleared against
    a statement balance; no feed). Sales tax report by rate and period plus "Record payment"; tips payout from the drawer

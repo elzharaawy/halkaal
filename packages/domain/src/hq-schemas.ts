@@ -13,6 +13,8 @@ export const businessSchema = z.object({
   legalName: z.string().nullable(),
   /** Sales tax registration number (EIN / seller's permit), shown on receipts. */
   taxNumber: z.string().nullable(),
+  /** Month (1-12) the fiscal year starts in. */
+  fiscalYearStartMonth: z.number().int(),
 });
 export type Business = z.infer<typeof businessSchema>;
 
@@ -21,8 +23,12 @@ export const updateBusinessSchema = z
     name: z.string().trim().min(1).max(120),
     legalName: z.string().trim().max(160).nullable(),
     taxNumber: z.string().trim().max(40).nullable(),
+    fiscalYearStartMonth: z.number().int().min(1).max(12),
   })
   .partial();
+
+export const LOCATION_KINDS = ['venue', 'head_office'] as const;
+export type LocationKind = (typeof LOCATION_KINDS)[number];
 
 const timezoneSchema = z.string().min(1).max(64);
 const rolloverHourSchema = z.number().int().min(0).max(12);
@@ -37,6 +43,8 @@ export const locationSchema = z.object({
   postcode: z.string().nullable(),
   timezone: z.string(),
   dayRolloverHour: z.number().int(),
+  /** `venue` sells; a `head_office` only carries overheads (no POS, stock or Relay). */
+  kind: z.enum(LOCATION_KINDS),
 });
 export type Location = z.infer<typeof locationSchema>;
 
@@ -48,10 +56,14 @@ export const createLocationSchema = z.object({
   postcode: z.string().trim().max(20).nullish(),
   timezone: timezoneSchema.default('Europe/London'),
   dayRolloverHour: rolloverHourSchema.default(4),
+  /** Fixed once made; one head office per business. */
+  kind: z.enum(LOCATION_KINDS).default('venue'),
 });
 export type CreateLocation = z.infer<typeof createLocationSchema>;
 
-export const updateLocationSchema = createLocationSchema.omit({ businessId: true }).partial();
+export const updateLocationSchema = createLocationSchema
+  .omit({ businessId: true, kind: true })
+  .partial();
 export type UpdateLocation = z.infer<typeof updateLocationSchema>;
 
 export const staffMemberSchema = z.object({

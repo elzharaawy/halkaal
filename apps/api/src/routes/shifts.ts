@@ -25,6 +25,7 @@ import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import { assertVenue } from '../head-office';
 import { forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postOverShort } from '../ledger/postings';
@@ -299,6 +300,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
         const shift = await withTenant(db, req.user.org, async (tx) => {
           const loc = await requireLocation(tx, req, req.params.locationId);
           await assertNotRelayOwned(tx, loc.id);
+          await assertVenue(tx, loc.id);
           const [row] = await tx
             .insert(shifts)
             .values({

@@ -87,11 +87,14 @@ export const businesses = pgTable(
       .array()
       .notNull()
       .default(sql`'{Starters,Mains,Desserts}'::text[]`),
+    /** Month (1-12) the fiscal year starts in: the balance sheet's current-year result counts from it. */
+    fiscalYearStartMonth: integer('fiscal_year_start_month').notNull().default(1),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique('businesses_id_org_unique').on(t.id, t.orgId),
+    check('businesses_fiscal_year_start_month', sql`${t.fiscalYearStartMonth} BETWEEN 1 AND 12`),
     index('businesses_org_idx').on(t.orgId),
   ],
 );
@@ -111,6 +114,11 @@ export const locations = pgTable(
     dayRolloverHour: integer('day_rollover_hour').notNull().default(4),
     /** A pilot location gets new Relay releases first (plan §10, `relay_rollouts`). */
     relayPilot: boolean('relay_pilot').notNull().default(false),
+    /**
+     * `venue` (sells) or `head_office` (overheads only: no tables, orders, drawer, devices, Relay or stock; one per
+     * business). Fixed when the location is made.
+     */
+    kind: text('kind').$type<'venue' | 'head_office'>().notNull().default('venue'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -123,6 +131,10 @@ export const locations = pgTable(
     }),
     index('locations_org_idx').on(t.orgId),
     index('locations_business_idx').on(t.businessId),
+    check('locations_kind', sql`${t.kind} IN ('venue', 'head_office')`),
+    uniqueIndex('locations_one_head_office')
+      .on(t.businessId)
+      .where(sql`${t.kind} = 'head_office'`),
   ],
 );
 

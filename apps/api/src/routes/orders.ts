@@ -32,6 +32,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import { assertVenue } from '../head-office';
 import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
@@ -326,6 +327,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       try {
         const row = await withTenant(db, req.user.org, async (tx) => {
           const loc = await requireLocation(tx, req, req.params.locationId);
+          await assertVenue(tx, loc.id);
           const [t] = await tx
             .insert(diningTables)
             .values({
@@ -465,6 +467,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         const order = await withTenant(db, req.user.org, async (tx) => {
           const loc = await requireLocation(tx, req, b.locationId);
           await assertNotRelayOwned(tx, loc.id);
+          await assertVenue(tx, loc.id);
           if (b.tableId) {
             const [table] = await tx
               .select()

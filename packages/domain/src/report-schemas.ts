@@ -87,7 +87,7 @@ export const REPORTS = [
     name: 'Profit & loss',
     sub: 'Consolidated or by location',
     path: '/finance/profit-loss',
-    built: false,
+    built: true,
   },
   {
     key: 'balance-sheet',
@@ -95,7 +95,7 @@ export const REPORTS = [
     name: 'Balance sheet',
     sub: 'As of any date',
     path: '/finance/balance-sheet',
-    built: false,
+    built: true,
   },
   {
     key: 'sales-tax',

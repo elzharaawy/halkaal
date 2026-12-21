@@ -15,6 +15,7 @@ import {
 } from '@tably/ui';
 import { Link, useFetcher } from 'react-router';
 import {
+  Field,
   FormError,
   PageHeader,
   SettingsTabs,
@@ -22,10 +23,15 @@ import {
   fail,
   type ActionResult,
 } from '../components/bits';
+import { selectClass } from '../components/po-form';
 import { api, apiOrThrow } from '../lib/api.server';
 import { readLocationId } from '../lib/session.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/settings';
+
+const MONTH_NAMES = Array.from({ length: 12 }, (_, i) =>
+  new Date(Date.UTC(2026, i, 1)).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }),
+);
 
 export const meta: Route.MetaFunction = () => [{ title: 'Settings · Tably HQ' }];
 
@@ -56,6 +62,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
       name: text(form, 'name'),
       legalName: text(form, 'legalName') || null,
       taxNumber: text(form, 'taxNumber') || null,
+      fiscalYearStartMonth: Number(text(form, 'fiscalYearStartMonth') || 1),
     },
   });
   return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
@@ -190,6 +197,24 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                 hint="Shown on receipts, for example your EIN or seller's permit number."
                 defaultValue={business.taxNumber ?? ''}
               />
+              <Field
+                label="Fiscal year starts in"
+                htmlFor="biz-fiscal"
+                hint="The balance sheet's current-year result counts from the first day of this month."
+              >
+                <select
+                  id="biz-fiscal"
+                  name="fiscalYearStartMonth"
+                  defaultValue={business.fiscalYearStartMonth}
+                  className={selectClass}
+                >
+                  {MONTH_NAMES.map((m, i) => (
+                    <option key={m} value={i + 1}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </Field>
               <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
               {saved ? (
                 <p role="status" className="text-body text-success">

@@ -74,6 +74,7 @@ import {
 } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db, type Tx } from '../db';
+import { assertVenue } from '../head-office';
 import { type RelayCertificateIssuer } from '../relay/certificates';
 import { takeoverOf } from '../relay/takeover';
 import { bundleFile, releasesIn } from '../relay/updates';
@@ -445,6 +446,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
             .where(eq(locations.id, req.params.locationId));
           if (!loc) throw notFound('Location not found');
           assertLocationAccess(c, loc);
+          await assertVenue(tx, loc.id);
           const [request] = await tx
             .select()
             .from(relayPairingRequests)
@@ -778,6 +780,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
             pilot: locations.relayPilot,
           })
           .from(locations)
+          .where(eq(locations.kind, 'venue'))
           .orderBy(asc(locations.name))
       ).filter((l) => canAccessLocation(c, l));
       const relays = await tx

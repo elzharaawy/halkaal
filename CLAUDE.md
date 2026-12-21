@@ -397,6 +397,14 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   request; never a system account, `SYSTEM_ACCOUNT`); optional automatic reversal on a later day. Reverse only manual
   entries (`POST /journal-entries/:id/reverse`, a request with the same rule; once). HQ `/finance/journal/new`
   (`?draft=`), `/finance/manual/:id`, Reverse on `/finance/journal/:id`. Location is per entry, not per line.
+- **Statements** (slice 6, `routes/statements.ts`, maths in `@tably/ledger` `statements.ts`): `GET
+/businesses/:id/profit-loss?from&to&locationId&compare&by` and `/balance-sheet?asOf&compareTo` (`finance:view`). Layout by
+  account code (4 / 5 / 6-7 / 8-9), `report_group` merges accounts into one line. No year-end entry: earlier years'
+  "Retained earnings" and "Current year result" are computed from `businesses.fiscal_year_start_month`. HQ
+  `/finance/profit-loss|balance-sheet` (`StatementTable`, `lib/statements.ts`).
+- **Head office**: `locations.kind` `venue` / `head_office` (one per business, fixed once made) carries overheads only. A route
+  that starts tables, orders, drawers, devices or stock at a location calls `assertVenue` (`head-office.ts`, 409
+  `HEAD_OFFICE`).
 - HQ: `/reports` (hub, favourites, unbuilt reports muted), `/reports/sales/items` and `/reports/sales/staff` (shared
   `SalesReportBar`), `/reports/sales` (range chips from the location's trading day,
   custom dates, location select, compare, CSV at `/reports/sales/export`; helpers in `lib/sales-report.ts` and
@@ -568,5 +576,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Finance and reports beyond slice 5 of `docs/phase-5-plan.md`, storefront ordering.
+Finance and reports beyond slice 6 of `docs/phase-5-plan.md`, storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

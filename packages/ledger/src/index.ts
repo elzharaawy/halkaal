@@ -8,3 +8,4 @@ export * from './cash';
 export * from './stock';
 export * from './purchasing';
 export * from './manual';
+export * from './statements';

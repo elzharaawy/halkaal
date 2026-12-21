@@ -36,9 +36,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     apiOrThrow<{ devices: Device[] }>(context, '/devices'),
     readLocationId(request),
   ]);
-  const currentLocationId = locs.locations.some((l) => l.id === saved)
-    ? saved
-    : (locs.locations[0]?.id ?? null);
+  // A head office has no tablets, screens or Relay.
+  const venues = locs.locations.filter((l) => l.kind === 'venue');
+  const currentLocationId = venues.some((l) => l.id === saved) ? saved : (venues[0]?.id ?? null);
   // Locations that already have a Relay (pairing another one replaces it), and what that would leave behind.
   const withRelay = devices.devices
     .filter((d) => d.kind === 'relay' && !d.revokedAt)
@@ -48,7 +48,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const res = await api<{ relay: RelayLeftBehind | null }>(context, `/locations/${id}/relay`);
     if (res.ok && res.data.relay) current[id] = res.data.relay;
   }
-  return { locations: locs.locations, currentLocationId, withRelay, current };
+  return { locations: venues, currentLocationId, withRelay, current };
 }
 
 export type PairRelayResult =

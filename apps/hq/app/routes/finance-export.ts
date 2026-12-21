@@ -1,6 +1,18 @@
 import { csvOf } from '../lib/sales-report';
 import { journalRows, ledgerRows, trialBalanceRows } from '../lib/finance';
-import { loadJournal, loadLedger, loadTrialBalance } from '../lib/finance.server';
+import {
+  loadBalanceSheet,
+  loadJournal,
+  loadLedger,
+  loadProfitLoss,
+  loadTrialBalance,
+} from '../lib/finance.server';
+import {
+  balanceSheetLines,
+  profitLossExtras,
+  profitLossLines,
+  statementCsv,
+} from '../lib/statements';
 import type { Route } from './+types/finance-export';
 
 const csv = (rows: string[][], name: string) =>
@@ -11,7 +23,10 @@ const csv = (rows: string[][], name: string) =>
     },
   });
 
-/** The finance pages as CSV, with the page's own query (`/finance/export/journal|ledger|trial-balance`). */
+/**
+ * The finance pages as CSV, with the page's own query
+ * (`/finance/export/journal|ledger|trial-balance|profit-loss|balance-sheet`).
+ */
 export async function loader({ request, params, context }: Route.LoaderArgs) {
   switch (params.report) {
     case 'journal': {
@@ -38,6 +53,27 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     case 'trial-balance': {
       const { report } = await loadTrialBalance(request, context);
       return csv(trialBalanceRows(report), `trial-balance-${report.asOf}`);
+    }
+    case 'profit-loss': {
+      const { report } = await loadProfitLoss(request, context);
+      return csv(
+        statementCsv(
+          profitLossLines(report),
+          report.columns.map((c) => c.label),
+          profitLossExtras(report),
+        ),
+        `profit-and-loss-${report.from}-to-${report.to}${report.by === 'location' ? '-by-location' : ''}`,
+      );
+    }
+    case 'balance-sheet': {
+      const { report } = await loadBalanceSheet(request, context);
+      return csv(
+        statementCsv(
+          balanceSheetLines(report),
+          report.columns.map((c) => c.label),
+        ),
+        `balance-sheet-${report.asOf}`,
+      );
     }
     default:
       throw new Response('Not found', { status: 404 });
