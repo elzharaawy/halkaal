@@ -34,6 +34,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
+import { reconcileStock } from '../src/stock/levels';
 import { createRelayCa } from '../src/relay/certificates';
 import {
   bearer,
@@ -1940,6 +1941,126 @@ describe('failure drills (slice 7)', () => {
       });
     expect((await signIn(STAFF_PIN)).statusCode).toBe(401);
     expect((await signIn('8642')).statusCode).toBe(200);
+  });
+});
+
+describe('stock deduction from Relay sales (phase 4 slice 5)', () => {
+  /** Beef on the books (10 kg for $100 at the first count) and a burger that uses 150 g of it. */
+  async function stockSetup() {
+    const beef = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/stock-items`, {
+        name: 'Beef',
+        category: 'food',
+        baseUnit: 'g',
+      }),
+      201,
+    );
+    const count = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/stock-counts`, { kind: 'first' }),
+      201,
+    );
+    await ok(
+      cloud('PUT', `/stock-counts/${count.id}/lines`, {
+        lines: [{ stockItemId: beef.id, countedMilli: 10_000_000, valueMinor: 10_000 }],
+      }),
+    );
+    await ok(cloud('POST', `/stock-counts/${count.id}/post`));
+    await recipe(beef.id, 150_000, '2026-01-01T00:00:00Z');
+    return beef.id;
+  }
+  const recipe = (beef: string, qtyMilli: number, validFrom: string) =>
+    ok(
+      cloud('POST', `/businesses/${biz}/recipes`, {
+        target: { kind: 'menu_item', id: burger },
+        yieldMilli: 1_000,
+        validFrom,
+        lines: [{ stockItemId: beef, qtyMilli }],
+      }),
+      201,
+    );
+  const sales = async (beef: string) =>
+    (
+      await owners.db
+        .select()
+        .from(schema.stockMovements)
+        .where(eq(schema.stockMovements.stockItemId, beef))
+        .orderBy(asc(schema.stockMovements.occurredAt))
+    )
+      .filter((mv) => mv.kind === 'sale')
+      .map((mv) => [mv.sourceId, mv.qtyMilli, mv.valueMinor, mv.occurredAt.toISOString()]);
+  const reconcile = () => owners.db.transaction((tx) => reconcileStock(tx, biz));
+
+  it('deducts an offline day once, with the recipe in force at each sale, through a lost answer and a dropped line', async () => {
+    const beef = await stockSetup();
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 4);
+    net.down = true;
+    const pos = await staffOn(r);
+    const first = await trade(pos); // two burgers each
+    const second = await trade(pos);
+    const m = money(r);
+    const t0 = Date.now();
+    const at = (minutesAgo: number) => new Date(t0 - minutesAgo * 60_000).toISOString();
+    const shift = await m.openShift(at(60));
+    await m.pay(first, at(30), shift.id);
+    // during the outage HQ makes the burger bigger, from 20 minutes ago: the first sale keeps 150 g
+    await recipe(beef, 200_000, at(20));
+    await m.pay(second, at(10), shift.id);
+
+    // back online: one answer lost (the cloud applied that batch), then a send that dies on the way
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    net.failBeforeSend = 1;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // each sale deducted once, at the tablet's time, with its own recipe; cost at $10/kg
+    expect(await sales(beef)).toEqual([
+      [first, -300_000, -300, at(30)],
+      [second, -400_000, -400, at(10)],
+    ]);
+    const costs = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.sourceType, 'stock_sale'));
+    expect(costs.map((e) => e.sourceId).sort()).toEqual([first, second].sort());
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('deducts the sales of a replaced Relay and of its replacement, each once', async () => {
+    const beef = await stockSetup();
+    const netA: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const a = await pairedRelay(netA, 50);
+    const first = await trade(await staffOn(a));
+    const mA = money(a);
+    const shift = await mA.openShift(new Date().toISOString());
+    await mA.pay(first, new Date().toISOString(), shift.id);
+
+    // the old box goes offline before it synced the sale, and a new one takes its place
+    netA.down = true;
+    const netB: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const b = await unpairedRelay(netB);
+    await ok(
+      cloud('POST', `/locations/${loc}/relays`, { code: b.code, name: 'New PC', replace: true }),
+      201,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    netA.down = false;
+    await a.sync.tick(); // its queue goes up (all from before the replacement), then it forgets the pairing
+    expect((await b.r.pairing.tick()).status).toBe('paired');
+    await vi.waitFor(() => expect(b.r.sync.upload).not.toBeNull());
+    expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok' });
+
+    const second = await trade(await staffOn(b.r));
+    await money(b.r).pay(second, new Date().toISOString(), shift.id);
+    expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    expect((await sales(beef)).map(([id, qty]) => [id, qty])).toEqual([
+      [first, -300_000],
+      [second, -300_000],
+    ]);
+    expect(await reconcile()).toEqual([]);
   });
 });
 

@@ -1763,6 +1763,49 @@ export const recipeLines = pgTable(
   ],
 );
 
+/**
+ * A sale whose stock could not be taken out in full: a line without a recipe, an archived ingredient, or a deduction
+ * that failed (the sale itself still posted). Insert-only: HQ lists them under Needs attention.
+ */
+export const stockDeductionIssues = pgTable(
+  'stock_deduction_issues',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    /** no_recipe, item_archived or failed. */
+    kind: text('kind').notNull(),
+    menuItemId: uuid('menu_item_id'),
+    stockItemId: uuid('stock_item_id'),
+    /** What it is about, as it was named at the time: the menu item or the stock item. */
+    name: text('name').notNull(),
+    quantity: integer('quantity').notNull().default(0),
+    /** Sales before tax of the line (no_recipe), for the "sold without a recipe" list. */
+    netMinor: minor('net_minor').notNull().default(0),
+    message: text('message'),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_deduction_issues_business_fk', t),
+    locationFk('stock_deduction_issues_location_fk', t),
+    foreignKey({
+      name: 'stock_deduction_issues_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    check(
+      'stock_deduction_issues_kind_check',
+      sql`${t.kind} in ('no_recipe', 'item_archived', 'failed')`,
+    ),
+    index('stock_deduction_issues_location_idx').on(t.locationId, t.occurredAt),
+    index('stock_deduction_issues_order_idx').on(t.orderId),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1810,4 +1853,5 @@ export const TENANT_TABLES = [
   'supplier_payments',
   'recipes',
   'recipe_lines',
+  'stock_deduction_issues',
 ] as const;

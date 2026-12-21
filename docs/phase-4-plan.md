@@ -1,7 +1,7 @@
 # Phase 4 plan: inventory and purchasing
 
 Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Slice 0
-(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count), 3 (purchasing) and 4 (recipes) are built; 5 follows (see §10).
+(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count), 3 (purchasing), 4 (recipes) and 5 (deduction on sale) are built; 6 follows (see §10).
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -244,10 +244,13 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
    clash); waste is on top of the quantity (125 g at 3% takes 128.75 g); a prepared item with a recipe is expanded into
    its ingredients when sold (production batches are not in this phase, §13); costs are the location's average cost, else
    the last supplier price, and items with neither are listed as missing.
-5. **Automatic deduction on sale**: `deductForSale` in the cloud payment route and in `relay/apply.ts` (§8), the
+5. **Automatic deduction on sale** (built): `deductForSale` in the cloud payment route and in `relay/apply.ts` (§8), the
    savepoint, `stockSaleEntry`, `stock_deduction_issues` and its HQ list. Tests in `relay-sync.test.ts`: duplicate
    delivery, a dropped line mid-sync, replacement of a Relay, an offline day (sales deduct with the **offline**
    times and the recipe of that day), a recipe changed during an outage.
+   Decided while building: deduction starts at a location once its first count is posted (before go-live there is no
+   stock to take from); the sale's time is when it was paid (`occurredAt` of the payment that closed it); an archived
+   ingredient is left out and recorded, the rest deducts; a delivery into negative stock settles the shortfall's cost.
 6. **Waste, transfers and returns**: waste log with reasons, `wasteEntry`, transfer between two locations of the
    same business (two linked movements; both locations are in one business and one chart, so no journal entry),
    return to stock after a refund, supplier credit.

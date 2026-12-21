@@ -36,6 +36,7 @@ import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postRefund, postSale } from '../ledger/postings';
+import { deductForSale } from '../stock/deduct';
 import { assertNotRelayOwned } from '../relay/owned';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
@@ -846,7 +847,10 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             .update(orders)
             .set({ status: 'paid', closedAt: new Date() })
             .where(eq(orders.id, row.id));
-          await postSale(tx, ledger, row, (await loadOrders(tx, [row]))[0]!, row.tradingDay);
+          const paid = (await loadOrders(tx, [row]))[0]!;
+          await postSale(tx, ledger, row, paid, row.tradingDay);
+          // the ingredients leave stock with the sale (a stock problem never stops the sale)
+          await deductForSale(tx, ledger, row, paid, new Date(), row.tradingDay);
         }
       });
       const payment = order.payments.find((p) => p.id === paymentId)!;

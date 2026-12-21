@@ -1,7 +1,15 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { StockError } from './errors';
-import { EMPTY_LEVEL, adjustTo, averageCostMinor, issue, receive, type StockLevel } from './level';
+import {
+  EMPTY_LEVEL,
+  adjustTo,
+  averageCostMinor,
+  issue,
+  receive,
+  settleShortfall,
+  type StockLevel,
+} from './level';
 
 describe('receive', () => {
   it('adds quantity and total value', () => {
@@ -179,6 +187,48 @@ describe('properties over long random sequences', () => {
             taken += piece;
           }
           expect(level).toEqual({ qtyMilli: 0, valueMinor: 0 });
+        },
+      ),
+    );
+  });
+});
+
+describe('settleShortfall', () => {
+  it('moves the cost of what was sold before it arrived', () => {
+    // 2 kg sold with nothing on hand, then 10 kg arrive for $20: 2 kg of it ($4) was already sold
+    const before = issue(EMPTY_LEVEL, 2_000_000).level;
+    expect(before).toEqual({ qtyMilli: -2_000_000, valueMinor: 0 });
+    const got = receive(before, { qtyMilli: 10_000_000, valueMinor: 2_000 });
+    const s = settleShortfall(before, got.level, got.movement)!;
+    expect(s.movement).toEqual({ qtyMilli: 0, valueMinor: -400 });
+    expect(s.level).toEqual({ qtyMilli: 8_000_000, valueMinor: 1_600 });
+  });
+
+  it('takes the whole receipt when it does not cover the deficit, and nothing without one', () => {
+    const before = { qtyMilli: -5_000, valueMinor: 0 };
+    const got = receive(before, { qtyMilli: 3_000, valueMinor: 99 });
+    expect(settleShortfall(before, got.level, got.movement)?.level).toEqual({
+      qtyMilli: -2_000,
+      valueMinor: 0,
+    });
+    const fine = receive(EMPTY_LEVEL, { qtyMilli: 3_000, valueMinor: 99 });
+    expect(settleShortfall(EMPTY_LEVEL, fine.level, fine.movement)).toBeNull();
+  });
+
+  it('never leaves value below zero or invents any', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 10_000_000 }),
+        fc.integer({ min: 1, max: 10_000_000 }),
+        fc.integer({ min: 0, max: 1_000_000 }),
+        (deficit, qty, value) => {
+          const before = { qtyMilli: -deficit, valueMinor: 0 };
+          const got = receive(before, { qtyMilli: qty, valueMinor: value });
+          const s = settleShortfall(before, got.level, got.movement);
+          const end = s?.level ?? got.level;
+          expect(end.valueMinor).toBeGreaterThanOrEqual(0);
+          expect(end.valueMinor - (s?.movement.valueMinor ?? 0)).toBe(value);
+          if (end.qtyMilli <= 0) expect(end.valueMinor).toBe(0);
         },
       ),
     );

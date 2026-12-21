@@ -178,6 +178,12 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     // the same location cannot be opened twice
     await page.goto('/inventory/counts');
     await expect(page.getByRole('button', { name: /opening stock count/ })).toHaveCount(0);
+
+    // inventory is live: nothing sold yet, so nothing needs attention
+    await page.getByRole('link', { name: 'Needs attention' }).click();
+    await expect(page.getByText('Every item sold has a recipe.')).toBeVisible();
+    await expect(page.getByText('Nothing failed.')).toBeVisible();
+    await expect(page.getByText('Nothing is below zero.')).toBeVisible();
   } finally {
     await purgeLocations([locationId]);
     await purgeCatalogue({ items: [shelfItem] });

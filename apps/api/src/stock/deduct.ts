@@ -1,0 +1,206 @@
+import { schema } from '@tably/db/pg';
+import {
+  COST_OF_SALES_ACCOUNT,
+  INVENTORY_ACCOUNT,
+  type CurrencyCode,
+  type Order,
+  type StockCategory,
+} from '@tably/domain';
+import { stockSaleEntry, type StockOutAmount } from '@tably/ledger';
+import { explode, issue, ONE_PORTION, type RecipePart } from '@tably/stock';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import type { Tx } from '../db';
+import type { LedgerService } from '../ledger/ledger-service';
+import type { OrderRef } from '../ledger/postings';
+import { lockLevel, recordStep } from './levels';
+import { asRecipe, loadRecipeBook } from './recipes';
+
+const { stockCounts, stockDeductionIssues, stockItems, stockMovements } = schema;
+
+type IssueRow = typeof stockDeductionIssues.$inferInsert;
+
+/** Inventory starts at a location with its first count (docs/phase-4-plan.md decision 10): before it, no deduction. */
+async function inventoryLive(tx: Tx, locationId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: stockCounts.id })
+    .from(stockCounts)
+    .where(
+      and(
+        eq(stockCounts.locationId, locationId),
+        eq(stockCounts.kind, 'first'),
+        eq(stockCounts.status, 'posted'),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}
+
+/** Has this order deducted (or tried to) already? A replayed sale must do nothing. */
+async function alreadyDone(tx: Tx, orderId: string): Promise<boolean> {
+  const [moved] = await tx
+    .select({ id: stockMovements.id })
+    .from(stockMovements)
+    .where(and(eq(stockMovements.sourceType, 'sale'), eq(stockMovements.sourceId, orderId)))
+    .limit(1);
+  if (moved) return true;
+  const [noted] = await tx
+    .select({ id: stockDeductionIssues.id })
+    .from(stockDeductionIssues)
+    .where(eq(stockDeductionIssues.orderId, orderId))
+    .limit(1);
+  return Boolean(noted);
+}
+
+const messageOf = (error: unknown): string => {
+  let e = error as { message?: string; cause?: unknown } | undefined;
+  while (e?.cause && typeof e.cause === 'object') e = e.cause as typeof e;
+  return (e?.message ?? String(error)).slice(0, 500);
+};
+
+/**
+ * Take what a paid order used out of stock (docs/phase-4-plan.md §8), in the sale's transaction: every non-void line's
+ * menu item recipe and its modifier options' recipes, **in force at `at`** (when the sale happened), expanded through
+ * prepared items; one `sale` movement per stock item and one `stockSaleEntry` for the order, dated `entryDate`.
+ *
+ * It runs in a savepoint: if anything in it fails, the savepoint is rolled back, a `failed` issue is recorded and the
+ * sale stands. A stock problem never stops a sale or puts a Relay event in quarantine. Lines without a recipe and
+ * archived ingredients are recorded as issues too. A replayed sale finds its movements (or issues) and does nothing.
+ */
+export async function deductForSale(
+  tx: Tx,
+  ledger: LedgerService,
+  row: OrderRef,
+  order: Order,
+  at: Date,
+  entryDate: string,
+): Promise<void> {
+  if (!(await inventoryLive(tx, row.locationId))) return;
+  if (await alreadyDone(tx, row.id)) return;
+  const base = {
+    orgId: row.orgId,
+    businessId: row.businessId,
+    locationId: row.locationId,
+    orderId: row.id,
+    orderNumber: row.orderNumber,
+    occurredAt: at,
+  };
+  try {
+    await tx.transaction(async (sp) => {
+      await deduct(sp, ledger, row, order, at, entryDate, base);
+      // the balance trigger on the entry is deferred: check it here, inside the savepoint
+      await sp.execute(sql`set constraints all immediate`);
+    });
+  } catch (error) {
+    await tx.insert(stockDeductionIssues).values({
+      ...base,
+      kind: 'failed',
+      name: `Order #${row.orderNumber}`,
+      message: messageOf(error),
+    });
+  } finally {
+    await tx.execute(sql`set constraints all deferred`);
+  }
+}
+
+async function deduct(
+  tx: Tx,
+  ledger: LedgerService,
+  row: OrderRef,
+  order: Order,
+  at: Date,
+  entryDate: string,
+  base: Omit<IssueRow, 'kind' | 'name'>,
+) {
+  const book = await loadRecipeBook(tx, row.businessId);
+  const parts: RecipePart[] = [];
+  const issues: IssueRow[] = [];
+  for (const line of order.lines) {
+    if (line.status === 'void' || line.quantity <= 0 || !line.menuItemId) continue;
+    const quantityMilli = line.quantity * ONE_PORTION;
+    const recipe = book.at('menu_item', line.menuItemId, at);
+    if (recipe) parts.push({ recipe: asRecipe(recipe), quantityMilli });
+    else
+      issues.push({
+        ...base,
+        kind: 'no_recipe',
+        menuItemId: line.menuItemId,
+        name: line.name,
+        quantity: line.quantity,
+        netMinor: line.netMinor,
+      });
+    for (const m of line.modifiers) {
+      const extra = book.at('modifier_option', m.optionId, at);
+      if (extra) parts.push({ recipe: asRecipe(extra), quantityMilli });
+    }
+  }
+
+  const usage = explode(parts, book.subRecipesAt(at)).sort((a, b) =>
+    a.stockItemId < b.stockItemId ? -1 : 1,
+  );
+  const items = usage.length
+    ? await tx
+        .select()
+        .from(stockItems)
+        .where(
+          and(
+            eq(stockItems.businessId, row.businessId),
+            inArray(
+              stockItems.id,
+              usage.map((u) => u.stockItemId),
+            ),
+          ),
+        )
+    : [];
+  const itemOf = new Map(items.map((i) => [i.id, i]));
+
+  const amounts: StockOutAmount[] = [];
+  const account = await ledger.accountsByCode(tx, row.businessId);
+  for (const u of usage) {
+    const item = itemOf.get(u.stockItemId);
+    if (!item || !item.isActive) {
+      issues.push({
+        ...base,
+        kind: 'item_archived',
+        stockItemId: u.stockItemId,
+        name: item?.name ?? 'Unknown stock item',
+        message: `Recipe uses “${item?.name ?? 'an unknown item'}”, which was archived`,
+      });
+      continue;
+    }
+    const key = {
+      orgId: row.orgId,
+      businessId: row.businessId,
+      locationId: row.locationId,
+      stockItemId: item.id,
+    };
+    // in id order, so two sales never wait on each other's levels in opposite orders
+    const step = issue(await lockLevel(tx, key), u.qtyMilli);
+    await recordStep(tx, key, step, {
+      kind: 'sale',
+      occurredAt: at,
+      sourceType: 'sale',
+      sourceId: row.id,
+      note: `Order #${row.orderNumber}`,
+    });
+    const category = item.category as StockCategory;
+    amounts.push({
+      expenseAccountId: account(COST_OF_SALES_ACCOUNT[category]),
+      inventoryAccountId: account(INVENTORY_ACCOUNT[category]),
+      valueMinor: -step.movement.valueMinor,
+    });
+  }
+
+  const entry = stockSaleEntry({
+    orgId: row.orgId,
+    businessId: row.businessId,
+    locationId: row.locationId,
+    entryDate,
+    currency: row.currency as CurrencyCode,
+    sourceType: 'stock_sale',
+    sourceId: row.id,
+    label: `#${row.orderNumber} ${row.tradingDay}`,
+    amounts,
+  });
+  if (entry) await ledger.postInTx(tx, entry);
+  if (issues.length) await tx.insert(stockDeductionIssues).values(issues);
+}

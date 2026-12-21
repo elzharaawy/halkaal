@@ -17,6 +17,7 @@ export default [
     route('inventory', 'routes/inventory.tsx'),
     route('inventory/counts', 'routes/counts.tsx'),
     route('inventory/counts/:id', 'routes/count.tsx'),
+    route('inventory/attention', 'routes/inventory-attention.tsx'),
     route('inventory/:id', 'routes/inventory-item.tsx'),
     route('purchasing', 'routes/purchasing.tsx'),
     route('purchasing/new', 'routes/purchasing-new.tsx'),

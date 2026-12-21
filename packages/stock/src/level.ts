@@ -115,3 +115,33 @@ export function averageCostMinor(level: StockLevel): number | null {
   if (level.qtyMilli <= 0) return null;
   return (level.valueMinor * 1000) / level.qtyMilli;
 }
+
+/**
+ * A receipt into a deficit (more was sold than was there, so those sales took no value): the part of the receipt
+ * that covers the units already sold is their cost, and moves out to cost of sales. Called with the level before the
+ * receipt, the level after it and what was received; returns the step that takes that value out (quantity stays,
+ * it left with the sales), or null when there was no deficit or nothing to move.
+ */
+export function settleShortfall(
+  before: StockLevel,
+  after: StockLevel,
+  received: { qtyMilli: number; valueMinor: number },
+): StockStep | null {
+  if (before.qtyMilli >= 0 || received.qtyMilli <= 0 || received.valueMinor <= 0) return null;
+  const covered = Math.min(-before.qtyMilli, received.qtyMilli);
+  const value =
+    covered === received.qtyMilli
+      ? received.valueMinor
+      : safe(
+          divRoundHalfEven(
+            BigInt(received.valueMinor) * BigInt(covered),
+            BigInt(received.qtyMilli),
+          ),
+          'Value',
+        );
+  if (value === 0) return null;
+  return {
+    level: { qtyMilli: after.qtyMilli, valueMinor: after.valueMinor - value },
+    movement: { qtyMilli: 0, valueMinor: -value },
+  };
+}

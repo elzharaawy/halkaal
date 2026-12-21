@@ -2,6 +2,7 @@ import { schema } from '@tably/db/pg';
 import {
   errorResponseSchema,
   expenseBillInputSchema,
+  COST_OF_SALES_ACCOUNT,
   INVENTORY_ACCOUNT,
   isPriceJump,
   lineTotalMinor,
@@ -30,8 +31,14 @@ import {
   type StockCategory,
   type SupplierBill,
 } from '@tably/domain';
-import { goodsReceiptEntry, supplierBillEntry, supplierPaymentEntry } from '@tably/ledger';
-import { receive, StockError } from '@tably/stock';
+import {
+  goodsReceiptEntry,
+  stockSaleEntry,
+  supplierBillEntry,
+  supplierPaymentEntry,
+  type StockOutAmount,
+} from '@tably/ledger';
+import { receive, settleShortfall, StockError } from '@tably/stock';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -668,6 +675,9 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           });
         }
         const perCategory = new Map<StockCategory, number>();
+        // stock sold before it was there took no value: this delivery pays for it (cost of sales)
+        const shortfall: StockOutAmount[] = [];
+        const account = await ledger.accountsByCode(tx, row.businessId);
         try {
           for (const [stockItemId, v] of perItem) {
             const key = {
@@ -688,6 +698,22 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             });
             const cat = itemOf.get(stockItemId)!.category as StockCategory;
             perCategory.set(cat, (perCategory.get(cat) ?? 0) + step.movement.valueMinor);
+            const settle = settleShortfall(level, step.level, step.movement);
+            if (settle) {
+              await recordStep(tx, key, settle, {
+                kind: 'sale',
+                occurredAt: now,
+                sourceType: 'sale_shortfall',
+                sourceId: receipt!.id,
+                note: `Sold before ${po(row.number)} arrived`,
+                byName: who,
+              });
+              shortfall.push({
+                expenseAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
+                inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
+                valueMinor: -settle.movement.valueMinor,
+              });
+            }
           }
         } catch (err) {
           if (err instanceof StockError) throw new AppError(err.statusCode, err.code, err.message);
@@ -695,7 +721,6 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         }
 
         // Books: inventory up, accounts payable up, and a bill that falls due after the supplier's terms.
-        const account = await ledger.accountsByCode(tx, row.businessId);
         const draft = goodsReceiptEntry({
           orgId: row.orgId,
           businessId: row.businessId,
@@ -728,6 +753,19 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             createdByName: who,
           });
         }
+
+        const settled = stockSaleEntry({
+          orgId: row.orgId,
+          businessId: row.businessId,
+          locationId: row.locationId,
+          entryDate,
+          currency: place.currency,
+          sourceType: 'stock_shortfall',
+          sourceId: receipt!.id,
+          label: po(row.number),
+          amounts: shortfall,
+        });
+        if (settled) await ledger.postInTx(tx, settled);
 
         // What this supplier charges now becomes the price to compare with next time.
         for (const l of lineRows) {

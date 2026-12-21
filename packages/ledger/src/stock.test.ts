@@ -2,7 +2,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { LedgerError } from './errors';
 import { post } from './post';
-import { openingStockEntry } from './stock';
+import { openingStockEntry, stockSaleEntry, wasteEntry } from './stock';
 import type { Account } from './types';
 
 const ORG = '01900000-0000-7000-8000-000000000001';
@@ -21,6 +21,9 @@ const chart = [
   acc('bev', '1210', 'asset'),
   acc('pack', '1220', 'asset'),
   acc('equity', '3000', 'equity'),
+  acc('cos-food', '5000', 'expense'),
+  acc('cos-bev', '5010', 'expense'),
+  acc('waste', '5100', 'expense'),
 ];
 const base = {
   orgId: ORG,
@@ -166,5 +169,70 @@ describe('purchasing entries', () => {
         paidFromAccountId: 'bank',
       }),
     ).toThrow();
+  });
+});
+
+describe('stockSaleEntry() and wasteEntry()', () => {
+  const out = { orgId: ORG, businessId: BIZ, entryDate: '2026-12-21', currency: 'USD' as const };
+  it('debits cost of sales per category and credits inventory, adding up per account', () => {
+    const draft = stockSaleEntry({
+      ...out,
+      sourceType: 'stock_sale',
+      sourceId: 'order-1',
+      label: '#12 2026-12-21',
+      amounts: [
+        { expenseAccountId: 'cos-food', inventoryAccountId: 'food', valueMinor: 120 },
+        { expenseAccountId: 'cos-food', inventoryAccountId: 'food', valueMinor: 24 },
+        { expenseAccountId: 'cos-bev', inventoryAccountId: 'bev', valueMinor: 90 },
+        { expenseAccountId: 'cos-bev', inventoryAccountId: 'bev', valueMinor: 0 },
+      ],
+    })!;
+    expect(draft.sourceType).toBe('stock_sale');
+    expect(draft.lines).toEqual([
+      { accountId: 'cos-food', debitMinor: 144 },
+      { accountId: 'cos-bev', debitMinor: 90 },
+      { accountId: 'food', creditMinor: 144 },
+      { accountId: 'bev', creditMinor: 90 },
+    ]);
+    expect(() => post(draft, chart)).not.toThrow();
+  });
+
+  it('posts nothing for nothing and refuses negatives', () => {
+    expect(
+      stockSaleEntry({
+        ...out,
+        sourceType: 'stock_shortfall',
+        sourceId: 'r',
+        label: 'x',
+        amounts: [],
+      }),
+    ).toBeNull();
+    expect(() =>
+      wasteEntry({
+        ...out,
+        wasteId: 'w',
+        label: 'x',
+        amounts: [{ expenseAccountId: 'waste', inventoryAccountId: 'food', valueMinor: -1 }],
+      }),
+    ).toThrow(LedgerError);
+  });
+
+  it('waste always balances', () => {
+    fc.assert(
+      fc.property(fc.array(fc.integer({ min: 0, max: 1_000_000 }), { maxLength: 6 }), (values) => {
+        const draft = wasteEntry({
+          ...out,
+          wasteId: 'w-1',
+          label: 'Mozzarella',
+          amounts: values.map((v, i) => ({
+            expenseAccountId: 'waste',
+            inventoryAccountId: i % 2 ? 'food' : 'bev',
+            valueMinor: v,
+          })),
+        });
+        if (values.every((v) => v === 0)) expect(draft).toBeNull();
+        else expect(() => post(draft!, chart)).not.toThrow();
+      }),
+    );
   });
 });

@@ -311,7 +311,18 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   ingredients 409 `ITEM_ARCHIVED`, plain stock items as a target 400 `NOT_PREPARED`). Removing a modifier option that has a
   recipe archives it instead. `StockError` is answered like `AppError`. HQ: `/recipes/:kind/:id` (design `recipe`), cost and
   margin on the menu item cards, a Recipe button on prepared stock items.
-- Not built yet: deduction on sale, waste, regular counts, reports (5-8).
+- **Deduction on sale** (slice 5, `apps/api/src/stock/deduct.ts`): `deductForSale` runs right after `postSale`, in the payment route
+  and in `relay/apply.ts` (`payment.captured` that pays the bill), **in a savepoint**: every non-void line's menu item recipe
+  and its options' recipes **in force at the sale's time** (`occurredAt`, the tablet's time for Relay sales), exploded; one
+  `sale` movement per stock item (source `sale`, id = order) and one `stockSaleEntry` (Dr 5000 / 5010 / 5020, Cr 1200 / 1210 /
+  1220, source `stock_sale`) dated the sale's trading day. **Only once the location's first count is posted** (inventory goes
+  live then). A failure rolls back the savepoint and records a `failed` issue: the sale always stands, a Relay event is never
+  quarantined for stock. `stock_deduction_issues` (insert-only): `no_recipe`, `item_archived` (the rest still deducts),
+  `failed`. A replayed sale finds its movements or issues and does nothing. Refunds do not restock. A delivery into negative
+  stock moves the cost of what was sold before it arrived to cost of sales (`settleShortfall`: a `sale` movement of value
+  only, source `sale_shortfall`, entry `stock_shortfall`, id = the receipt). `GET /locations/:id/stock-attention?days=7`;
+  HQ `/inventory/attention` (design `needs-attention`). Drills: `relay-sync.test.ts` > "stock deduction from Relay sales".
+- Not built yet: waste, regular counts, reports (6-8).
 
 ## Currency, tax and the chart of accounts
 
@@ -479,5 +490,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Deduction on sale (`docs/phase-4-plan.md` slice 5), waste, regular counts and inventory reports (6-8), storefront ordering.
+Waste, regular counts and inventory reports (`docs/phase-4-plan.md` slices 6-8), storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

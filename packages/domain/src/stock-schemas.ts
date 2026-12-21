@@ -217,3 +217,47 @@ export const stockCountLinesInputSchema = z.object({
     .min(1)
     .max(500),
 });
+
+// ─── Needs attention (slice 5): sales that could not deduct, negative stock ──
+
+export const STOCK_ISSUE_KINDS = ['no_recipe', 'item_archived', 'failed'] as const;
+export type StockIssueKind = (typeof STOCK_ISSUE_KINDS)[number];
+
+export const stockAttentionSchema = z.object({
+  locationId: uuidSchema,
+  /** The window the sales lists cover (YYYY-MM-DD, inclusive), by when the sale happened. */
+  since: z.string(),
+  /** Menu items sold without a recipe in the window: their ingredients were not taken out of stock. */
+  noRecipe: z.array(
+    z.object({
+      menuItemId: uuidSchema,
+      name: z.string(),
+      quantity: z.number().int(),
+      netMinor: z.number().int(),
+      /** A recipe exists now (later sales deduct; the ones listed did not). */
+      hasRecipeNow: z.boolean(),
+    }),
+  ),
+  /** Sales whose stock could not be taken out (the sale itself posted). */
+  failed: z.array(
+    z.object({
+      id: uuidSchema,
+      orderId: uuidSchema,
+      orderNumber: z.number().int(),
+      occurredAt: z.string(),
+      kind: z.enum(STOCK_ISSUE_KINDS),
+      name: z.string(),
+      stockItemId: uuidSchema.nullable(),
+      message: z.string().nullable(),
+    }),
+  ),
+  /** Stock items below zero at the location: a delivery or a count is missing. */
+  negative: z.array(
+    z.object({
+      stockItemId: uuidSchema,
+      qtyMilli: z.number().int(),
+      supplierName: z.string().nullable(),
+    }),
+  ),
+});
+export type StockAttention = z.infer<typeof stockAttentionSchema>;

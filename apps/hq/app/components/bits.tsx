@@ -139,7 +139,7 @@ export function usePermissions(): string[] {
   return layout?.me.membership.permissions ?? [];
 }
 
-/** Sub-navigation of the inventory screens (more tabs arrive with counts, waste and the attention list). */
+/** Sub-navigation of the inventory screens (design: Stock items, Counts, Waste, Needs attention). */
 export function InventoryTabs() {
   return (
     <Tabs
@@ -147,6 +147,7 @@ export function InventoryTabs() {
       tabs={[
         { to: '/inventory', label: 'Stock items', end: true },
         { to: '/inventory/counts', label: 'Counts' },
+        { to: '/inventory/attention', label: 'Needs attention' },
       ]}
     />
   );

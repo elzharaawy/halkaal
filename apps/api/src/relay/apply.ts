@@ -10,6 +10,7 @@ import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postOverShort, postRefund, postSale } from '../ledger/postings';
+import { deductForSale } from '../stock/deduct';
 import { loadOrders } from '../routes/orders';
 import {
   relayEventSchema,
@@ -342,6 +343,8 @@ async function applyMoney(
         `The order is marked paid, but ${formatMinor(order.balanceMinor)} is still owed`,
       );
     await postSale(tx, ctx.ledger, row, order, day);
+    // stock deducts with the recipes in force when the sale happened (the tablet's time), never the sync time
+    await deductForSale(tx, ctx.ledger, row, order, new Date(e.occurredAt), day);
     return;
   }
   const lineIds = new Set(e.order.lines.map((l) => l.id));

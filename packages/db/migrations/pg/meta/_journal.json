@@ -316,6 +316,20 @@
       "when": 1797841558190,
       "tag": "0044_recipes_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797843647177,
+      "tag": "0045_stock_deduction",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797843650310,
+      "tag": "0046_stock_deduction_rls",
+      "breakpoints": true
     }
   ]
 }

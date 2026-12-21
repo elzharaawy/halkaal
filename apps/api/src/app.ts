@@ -31,6 +31,7 @@ import { stockRoutes } from './routes/stock';
 import { purchasingRoutes } from './routes/purchasing';
 import { stockCountRoutes } from './routes/stock-counts';
 import { recipeRoutes } from './routes/recipes';
+import { stockAttentionRoutes } from './routes/stock-attention';
 import { kitchenRoutes } from './routes/kitchen';
 import { shiftRoutes } from './routes/shifts';
 import { caIssuer } from './relay/certificates';
@@ -133,6 +134,7 @@ export async function buildApp(config: Config) {
       await api.register(stockCountRoutes, { db, ledger });
       await api.register(purchasingRoutes, { db, ledger });
       await api.register(recipeRoutes, { db });
+      await api.register(stockAttentionRoutes, { db });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });
