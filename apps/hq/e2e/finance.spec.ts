@@ -60,15 +60,21 @@ test('finance: chart of accounts, journal, general ledger and trial balance', as
   await page.getByRole('link', { name: 'Journal', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Journal' })).toBeVisible();
   await expect(page).toHaveURL(/range=year/);
-  const first = page.getByRole('link', { name: /^JE-[0-9A-F]{6}$/ }).first();
-  const ref = (await first.textContent())!;
-  await page.getByLabel('Search entries').fill(ref);
-  await page.getByLabel('Search entries').press('Enter');
-  await expect(page.getByText(/1 entry matching/)).toBeVisible();
-  await page.getByRole('link', { name: ref }).click();
-  await expect(page.getByRole('heading', { name: ref })).toBeVisible();
-  await expect(page.getByText(/Balanced: debits equal credits/)).toBeVisible();
-  await page.getByRole('link', { name: 'Journal', exact: true }).click();
+  await expect(page.getByText(/ · \d+ entr(y|ies)$/)).toBeVisible();
+  // A freshly seeded database (CI) has posted nothing yet; the dev database has entries from earlier runs.
+  const refs = page.getByRole('link', { name: /^JE-[0-9A-F]{6}$/ });
+  if ((await refs.count()) === 0) {
+    await expect(page.getByText('No entries on these days.')).toBeVisible();
+  } else {
+    const ref = (await refs.first().textContent())!;
+    await page.getByLabel('Search entries').fill(ref);
+    await page.getByLabel('Search entries').press('Enter');
+    await expect(page.getByText(/1 entry matching/)).toBeVisible();
+    await page.getByRole('link', { name: ref }).click();
+    await expect(page.getByRole('heading', { name: ref })).toBeVisible();
+    await expect(page.getByText(/Balanced: debits equal credits/)).toBeVisible();
+    await page.getByRole('link', { name: 'Journal', exact: true }).click();
+  }
 
   // The trial balance: every posted entry balances.
   await page.getByRole('link', { name: 'Trial balance' }).click();
