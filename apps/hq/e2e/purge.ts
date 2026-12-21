@@ -94,6 +94,15 @@ export async function purgeCatalogue(names: { items?: string[]; suppliers?: stri
     const item = `(select id from stock_items where name = any($1))`;
     const supplier = `(select id from suppliers where name = any($2))`;
     const args = [items, suppliers];
+    // recipes that use the items or make them (recipes are insert-only versions)
+    const { rows: recipeRows } = await q<{ id: string }>(
+      `select recipe_id as id from recipe_lines where stock_item_id in ${item}
+       union select id from recipes where stock_item_id in ${item}`,
+      [items],
+    );
+    const recipeIds = recipeRows.map((r) => r.id);
+    await q(`delete from recipe_lines where recipe_id = any($1)`, [recipeIds]);
+    await q(`delete from recipes where id = any($1)`, [recipeIds]);
     await q(`delete from purchase_order_lines where stock_item_id in ${item}`, [items]);
     await q(`delete from goods_receipt_lines where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_count_lines where stock_item_id in ${item}`, [items]);

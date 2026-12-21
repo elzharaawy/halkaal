@@ -607,6 +607,7 @@ export const modifierOptions = pgTable(
   },
   (t) => [
     unique('modifier_options_group_name_unique').on(t.groupId, t.name),
+    unique('modifier_options_id_org_unique').on(t.id, t.orgId),
     foreignKey({
       name: 'modifier_options_group_fk',
       columns: [t.groupId, t.orgId],
@@ -1679,6 +1680,89 @@ export const supplierPayments = pgTable(
   ],
 );
 
+/**
+ * What one portion of a menu item or modifier option uses, or what a batch of a prepared item is made of. Versioned:
+ * a change is a new row from `valid_from`, so a sale always uses the recipe of its time. Insert-only, with its lines.
+ */
+export const recipes = pgTable(
+  'recipes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    menuItemId: uuid('menu_item_id'),
+    modifierOptionId: uuid('modifier_option_id'),
+    /** A prepared stock item (a sub-recipe): the lines make `yield_milli` of its base unit. */
+    stockItemId: uuid('stock_item_id'),
+    validFrom: timestamp('valid_from', { withTimezone: true }).notNull().defaultNow(),
+    /** Portions (milli: 1 000 = one) for a menu item or option; base units (milli) for a prepared item. */
+    yieldMilli: bigint('yield_milli', { mode: 'number' }).notNull(),
+    note: text('note'),
+    createdByName: text('created_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('recipes_id_org_unique').on(t.id, t.orgId),
+    businessFk('recipes_business_fk', t),
+    foreignKey({
+      name: 'recipes_menu_item_fk',
+      columns: [t.menuItemId, t.orgId],
+      foreignColumns: [menuItems.id, menuItems.orgId],
+    }),
+    foreignKey({
+      name: 'recipes_modifier_option_fk',
+      columns: [t.modifierOptionId, t.orgId],
+      foreignColumns: [modifierOptions.id, modifierOptions.orgId],
+    }),
+    foreignKey({
+      name: 'recipes_stock_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check(
+      'recipes_one_target',
+      sql`num_nonnulls(${t.menuItemId}, ${t.modifierOptionId}, ${t.stockItemId}) = 1`,
+    ),
+    check('recipes_yield_check', sql`${t.yieldMilli} > 0`),
+    index('recipes_menu_item_idx').on(t.menuItemId, t.validFrom),
+    index('recipes_modifier_option_idx').on(t.modifierOptionId, t.validFrom),
+    index('recipes_stock_item_idx').on(t.stockItemId, t.validFrom),
+    index('recipes_business_idx').on(t.businessId),
+  ],
+);
+
+export const recipeLines = pgTable(
+  'recipe_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    recipeId: uuid('recipe_id').notNull(),
+    position: integer('position').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    /** Milli base units of the stock item, before waste. */
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    /** Lost in trimming or cooking, on top of the quantity: parts per million (50 000 = 5%). */
+    wastePpm: integer('waste_ppm').notNull().default(0),
+  },
+  (t) => [
+    unique('recipe_lines_item_unique').on(t.recipeId, t.stockItemId),
+    foreignKey({
+      name: 'recipe_lines_recipe_fk',
+      columns: [t.recipeId, t.orgId],
+      foreignColumns: [recipes.id, recipes.orgId],
+    }),
+    foreignKey({
+      name: 'recipe_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('recipe_lines_qty_check', sql`${t.qtyMilli} > 0`),
+    check('recipe_lines_waste_check', sql`${t.wastePpm} between 0 and 900000`),
+    index('recipe_lines_recipe_idx').on(t.recipeId, t.position),
+    index('recipe_lines_item_idx').on(t.stockItemId),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1724,4 +1808,6 @@ export const TENANT_TABLES = [
   'goods_receipt_lines',
   'supplier_bills',
   'supplier_payments',
+  'recipes',
+  'recipe_lines',
 ] as const;

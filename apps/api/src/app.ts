@@ -17,6 +17,7 @@ import { AppError } from './errors';
 import { HealthChecker } from './health';
 import { LedgerService } from './ledger/ledger-service';
 import { PosError } from '@tably/pos-core';
+import { StockError } from '@tably/stock';
 import authPlugin from './plugins/auth';
 import { startQueues, type Queues } from './queues';
 import { authRoutes } from './routes/auth';
@@ -29,6 +30,7 @@ import { menuRoutes } from './routes/menu';
 import { stockRoutes } from './routes/stock';
 import { purchasingRoutes } from './routes/purchasing';
 import { stockCountRoutes } from './routes/stock-counts';
+import { recipeRoutes } from './routes/recipes';
 import { kitchenRoutes } from './routes/kitchen';
 import { shiftRoutes } from './routes/shifts';
 import { caIssuer } from './relay/certificates';
@@ -72,8 +74,8 @@ export async function buildApp(config: Config) {
         },
       });
     }
-    // AppError from the API, PosError from the shared business rules (@tably/pos-core).
-    if (error instanceof AppError || error instanceof PosError) {
+    // AppError from the API, PosError / StockError from the shared rules (@tably/pos-core, @tably/stock).
+    if (error instanceof AppError || error instanceof PosError || error instanceof StockError) {
       return reply.code(error.statusCode).send({
         error: {
           code: error.code,
@@ -130,6 +132,7 @@ export async function buildApp(config: Config) {
       await api.register(stockRoutes, { db });
       await api.register(stockCountRoutes, { db, ledger });
       await api.register(purchasingRoutes, { db, ledger });
+      await api.register(recipeRoutes, { db });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });

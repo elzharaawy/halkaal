@@ -298,7 +298,20 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   advisory lock, not `FOR UPDATE`. HQ: `/purchasing` (orders, filters, stat tiles), `/purchasing/new`, `/purchasing/:id` (print, copy
   text, send, cancel, close), `/purchasing/:id/edit`, `/purchasing/:id/receive` (steppers, price warning), `/purchasing/bills` (pay,
   bill for supplies). Ledger: `goodsReceiptEntry`, `supplierBillEntry`, `supplierPaymentEntry`.
-- Not built yet: recipes, deduction on sale, waste, regular counts, reports (4-8).
+- **Recipes** (slice 4, `routes/recipes.ts`, tenant tables at business level, **insert-only versions**): `recipes` (exactly one of
+  `menu_item_id` / `modifier_option_id` / `stock_item_id` = a prepared item's sub-recipe; `valid_from` timestamp, default now;
+  `yield_milli`: portions in milli for menu items and options, base units for a prepared item) + `recipe_lines` (stock item,
+  `qty_milli`, `waste_ppm` on top: 125 g at 3% takes 128.75 g). A change is a new version; a sale uses the version in force
+  at its time. `@tably/stock` `explode(parts, lookup)` expands prepared items through their yields with exact fractions and
+  rounds each stock item once (`RECIPE_CYCLE`, `RECIPE_TOO_DEEP` past `MAX_RECIPE_DEPTH` 5), `recipeCost` prices it and
+  reports items without a cost (`missing`), never guessing. `apps/api/src/stock/recipes.ts`: `loadRecipeBook` (every version
+  of a business in memory: `at(kind, id, time)`, `subRecipesAt(time)`), `loadCosts` (average cost at the location, else the
+  last supplier price). API: `GET /businesses/:id/recipes/:kind/:id?locationId=` (versions, cost, modifier options, unit costs),
+  `GET /businesses/:id/recipe-costs?locationId=`, `POST /businesses/:id/recipes` (`inventory:manage` business-wide; archived
+  ingredients 409 `ITEM_ARCHIVED`, plain stock items as a target 400 `NOT_PREPARED`). Removing a modifier option that has a
+  recipe archives it instead. `StockError` is answered like `AppError`. HQ: `/recipes/:kind/:id` (design `recipe`), cost and
+  margin on the menu item cards, a Recipe button on prepared stock items.
+- Not built yet: deduction on sale, waste, regular counts, reports (5-8).
 
 ## Currency, tax and the chart of accounts
 
@@ -466,5 +479,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Recipes and deduction on sale (`docs/phase-4-plan.md` slices 4-5), waste, regular counts and inventory reports (6-8), storefront ordering.
+Deduction on sale (`docs/phase-4-plan.md` slice 5), waste, regular counts and inventory reports (6-8), storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

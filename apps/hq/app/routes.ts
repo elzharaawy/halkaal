@@ -13,6 +13,7 @@ export default [
     route('menu', 'routes/menu.tsx'),
     route('menu/modifiers', 'routes/menu-modifiers.tsx'),
     route('menu/setup', 'routes/menu-setup.tsx'),
+    route('recipes/:kind/:id', 'routes/recipe.tsx'),
     route('inventory', 'routes/inventory.tsx'),
     route('inventory/counts', 'routes/counts.tsx'),
     route('inventory/counts/:id', 'routes/count.tsx'),

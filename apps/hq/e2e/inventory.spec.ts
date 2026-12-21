@@ -90,8 +90,8 @@ async function ownerApi() {
   return { headers, businessId: locations[0]!.businessId };
 }
 
-// A first count can be posted once per location, so this test makes a location of its own. Locations (and their
-// opening stock) are history and stay in the dev database, like the ones the smoke test adds.
+// A first count can be posted once per location, so this test makes a location of its own; it is removed again
+// afterwards with its opening stock and journal entry (e2e/purge.ts).
 test('opening stock: count every item with its cost, post it, see it on the stock list', async ({
   page,
 }) => {
@@ -184,7 +184,7 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
   }
 });
 
-// Orders, receiving and bills at a location of the test's own (stock and the books are history, so they stay).
+// Orders, receiving and bills at a location of the test's own, removed again afterwards with its stock and books.
 test('purchasing: order, receive with a price jump and tax, then pay the bill', async ({
   page,
 }) => {
@@ -272,5 +272,66 @@ test('purchasing: order, receive with a price jump and tax, then pay the bill', 
   } finally {
     if (locationId) await purgeLocations([locationId]);
     await purgeCatalogue({ items: [item], suppliers: [supplier] });
+  }
+});
+
+test('recipes: a prepared item made from flour, costed at the supplier price', async ({ page }) => {
+  const flour = unique('E2E Tipo 00');
+  const dough = unique('E2E Dough ball');
+  const supplier = unique('E2E Molino');
+  const { headers, businessId } = await ownerApi();
+  const post = async (path: string, body: unknown) => {
+    const res = await fetch(`${API}/api/v1${path}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    expect(res.status, path).toBe(201);
+    return (await res.json()) as { id: string; units: { id: string }[] };
+  };
+  try {
+    const raw = await post(`/businesses/${businessId}/stock-items`, {
+      name: flour,
+      category: 'food',
+      baseUnit: 'g',
+      units: [{ name: 'Bag 25 kg', factorMilli: 25_000_000, isDefault: true }],
+    });
+    await post(`/businesses/${businessId}/stock-items`, {
+      name: dough,
+      category: 'food',
+      baseUnit: 'each',
+      isPrepared: true,
+    });
+    const seller = await post(`/businesses/${businessId}/suppliers`, { name: supplier });
+    // $25.00 for 25 kg: $1.00 a kilogram
+    await post(`/suppliers/${seller.id}/items`, {
+      stockItemId: raw.id,
+      unitId: raw.units[0]!.id,
+      priceMinor: 2500,
+    });
+
+    await signIn(page);
+    await page.goto('/inventory');
+    await page.getByRole('link', { name: dough }).click();
+    await page.getByRole('link', { name: 'Recipe' }).click();
+    await expect(page.getByText('No recipe yet')).toBeVisible();
+
+    // a batch of 20 balls uses 4 kg of flour with 5% lost
+    await page.getByRole('button', { name: 'Add ingredient' }).click();
+    await page.getByLabel('Stock item').selectOption({ label: flour });
+    await page.getByLabel(`Quantity of ${flour}`).fill('4 kg');
+    await page.getByLabel(`Waste for ${flour}`).fill('5');
+    await page.getByLabel('One batch makes (each)').fill('20');
+    await expect(page.getByRole('cell', { name: '$4.20' })).toBeVisible();
+    await expect(page.getByText('$0.21')).toBeVisible(); // per ball
+
+    await page.getByRole('button', { name: 'Save new version' }).click();
+    await expect(page.getByText(/Valid from .* for every location/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save new version' })).toBeDisabled();
+    await page.getByRole('button', { name: 'History' }).click();
+    await expect(page.getByText('Current', { exact: true })).toBeVisible();
+    await expect(page.getByText(/1 ingredient/)).toBeVisible();
+  } finally {
+    await purgeCatalogue({ items: [flour, dough], suppliers: [supplier] });
   }
 });

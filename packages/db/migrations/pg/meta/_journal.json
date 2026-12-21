@@ -302,6 +302,20 @@
       "when": 1797840655378,
       "tag": "0042_stock_item_area",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797841555239,
+      "tag": "0043_recipes",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797841558190,
+      "tag": "0044_recipes_rls",
+      "breakpoints": true
     }
   ]
 }

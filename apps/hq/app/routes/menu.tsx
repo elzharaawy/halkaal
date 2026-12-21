@@ -1,4 +1,4 @@
-import type { MenuItem } from '@tably/domain';
+import { foodCostPpm, FOOD_COST_TARGET_PPM, type MenuItem } from '@tably/domain';
 import {
   Button,
   Card,
@@ -25,8 +25,9 @@ import {
   type ActionResult,
 } from '../components/bits';
 import { api } from '../lib/api.server';
-import { loadMenuContext } from '../lib/menu.server';
+import { loadMenuContext, loadRecipeCosts } from '../lib/menu.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
+import { recipePath, shareText } from '../lib/recipes';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/menu';
 
@@ -35,7 +36,9 @@ export const meta: Route.MetaFunction = () => [{ title: 'Menu · Tably HQ' }];
 export const handle: PageHandle = { section: 'Menus', title: 'Menu builder' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  return loadMenuContext(request, context);
+  const data = await loadMenuContext(request, context);
+  const costs = await loadRecipeCosts(context, data.businessId, data.locationId);
+  return { ...data, costs };
 }
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
@@ -218,7 +221,12 @@ function EditPanel({
           <X />
         </Button>
       </CardHeader>
-      <CardContent>
+      <CardContent className="grid gap-2">
+        {item ? (
+          <Button asChild variant="outline">
+            <Link to={recipePath('menu_item', item.id)}>Recipe and cost</Link>
+          </Button>
+        ) : null}
         <ItemForm
           key={item?.id ?? `new-${categoryId}`}
           menu={menu}
@@ -232,8 +240,31 @@ function EditPanel({
   );
 }
 
+/** Cost per portion and margin on an item card (design: menu list with recipe costs). */
+function ItemCost({
+  cost,
+  priceMinor,
+}: {
+  cost: { costMinor: number; complete: boolean } | undefined;
+  priceMinor: number;
+}) {
+  if (!cost) return <span className="text-caption text-muted-foreground">No recipe</span>;
+  const share = foodCostPpm(cost.costMinor, priceMinor);
+  const high = share !== null && share > FOOD_COST_TARGET_PPM;
+  return (
+    <span
+      className={`text-caption tabular-nums ${high ? 'text-warning' : 'text-muted-foreground'}`}
+    >
+      Cost {formatMoney(cost.costMinor)}
+      {cost.complete ? '' : '+'} · margin {formatMoney(priceMinor - cost.costMinor)}
+      {share === null ? '' : ` · ${shareText(share)}`}
+    </span>
+  );
+}
+
 export default function MenuItems({ loaderData }: Route.ComponentProps) {
-  const { menu, businessId, businessName } = loaderData;
+  const { menu, businessId, businessName, costs } = loaderData;
+  const costOf = new Map(costs.map((c) => [c.menuItemId, c]));
   const canAdd = menu.categories.length > 0 && menu.taxCategories.length > 0;
   const [categoryId, setCategoryId] = useState(menu.categories[0]?.id ?? null);
   const [editing, setEditing] = useState<string | 'new' | null>(null);
@@ -327,6 +358,7 @@ export default function MenuItems({ loaderData }: Route.ComponentProps) {
                       <StatusPill>Archived</StatusPill>
                     )}
                   </span>
+                  <ItemCost cost={costOf.get(i.id)} priceMinor={i.basePriceMinor} />
                   {i.modifierGroupIds.length > 0 ? (
                     <span className="text-caption text-muted-foreground">
                       {i.modifierGroupIds.length} modifier group

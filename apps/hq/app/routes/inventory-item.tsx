@@ -355,11 +355,18 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
           item.parMilli === null ? '' : ` · reorder at ${milliToDecimal(item.parMilli)}`
         }`}
         actions={
-          <Button asChild variant="outline">
-            <Link to="/inventory">
-              <ArrowLeft aria-hidden /> All stock items
-            </Link>
-          </Button>
+          <>
+            <Button asChild variant="outline">
+              <Link to="/inventory">
+                <ArrowLeft aria-hidden /> All stock items
+              </Link>
+            </Button>
+            {item.isPrepared ? (
+              <Button asChild>
+                <Link to={`/recipes/stock_item/${item.id}`}>Recipe</Link>
+              </Button>
+            ) : null}
+          </>
         }
       />
       <InventoryTabs />

@@ -21,7 +21,7 @@ import {
   type BusinessMenu,
   type PosMenu,
 } from '@tably/domain';
-import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -42,6 +42,7 @@ const {
   modifierGroups,
   modifierOptions,
   itemModifierGroups,
+  recipes,
 } = schema;
 
 const errors = {
@@ -753,12 +754,24 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
     const keep = options.flatMap((o) => (o.id ? [o.id] : []));
     if (keep.some((id) => !known.has(id)))
       throw new AppError(400, 'INVALID_REFERENCE', 'Unknown option in this group');
-    if (keep.length > 0) {
-      await tx
-        .delete(modifierOptions)
-        .where(and(eq(modifierOptions.groupId, groupId), notInArray(modifierOptions.id, keep)));
-    } else {
-      await tx.delete(modifierOptions).where(eq(modifierOptions.groupId, groupId));
+    const removed = [...known].filter((id) => !keep.includes(id));
+    if (removed.length > 0) {
+      // An option with a recipe stays on record (past sales deduct with it): it is archived instead.
+      const withRecipe = await tx
+        .selectDistinct({ id: recipes.modifierOptionId })
+        .from(recipes)
+        .where(inArray(recipes.modifierOptionId, removed));
+      const archive = withRecipe.flatMap((r) => (r.id ? [r.id] : []));
+      if (archive.length > 0)
+        await tx
+          .update(modifierOptions)
+          .set({ isActive: false })
+          .where(inArray(modifierOptions.id, archive));
+      const drop = removed.filter((id) => !archive.includes(id));
+      if (drop.length > 0)
+        await tx
+          .delete(modifierOptions)
+          .where(and(eq(modifierOptions.groupId, groupId), inArray(modifierOptions.id, drop)));
     }
     for (const [index, o] of options.entries()) {
       if (o.id) {

@@ -1,7 +1,7 @@
 # Phase 4 plan: inventory and purchasing
 
 Status: **approved** (2026-12-21), with the answers to the seven questions in §12 written into the plan. Slice 0
-(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count) and 3 (purchasing) are built; 4 follows (see §10).
+(designs, `docs/design/04 inventory/`, reviewed and approved) is done; slices 1 (catalogue), 2 (stock ledger core and the first count), 3 (purchasing) and 4 (recipes) are built; 5 follows (see §10).
 
 Same shape as `docs/relay-plan.md`: one main decision, the rules in a pure package, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -237,9 +237,13 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
    over/under quantities, `goodsReceiptEntry`, supplier bills and `supplierPaymentEntry` (a payment can come from the
    bank or from the drawer as a paid-out, linking `cash_movements`). Last price per supplier item updates on
    receipt; a price jump over a threshold is flagged on the receipt screen.
-4. **Recipes**: `recipes`/`recipe_lines` with `valid_from`, sub-recipes (cycle check, depth limit), yields and
+4. **Recipes** (built): `recipes`/`recipe_lines` with `valid_from`, sub-recipes (cycle check, depth limit), yields and
    waste, modifier recipes, `explode()` and `portionCost()`, HQ recipe editor on the menu item, cost per portion and
    margin on the menu list.
+   Decided while building: `valid_from` is a timestamp (a version starts when it is saved, so two edits on one day never
+   clash); waste is on top of the quantity (125 g at 3% takes 128.75 g); a prepared item with a recipe is expanded into
+   its ingredients when sold (production batches are not in this phase, §13); costs are the location's average cost, else
+   the last supplier price, and items with neither are listed as missing.
 5. **Automatic deduction on sale**: `deductForSale` in the cloud payment route and in `relay/apply.ts` (§8), the
    savepoint, `stockSaleEntry`, `stock_deduction_issues` and its HQ list. Tests in `relay-sync.test.ts`: duplicate
    delivery, a dropped line mid-sync, replacement of a Relay, an offline day (sales deduct with the **offline**
