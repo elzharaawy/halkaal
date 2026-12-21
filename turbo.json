@@ -6,7 +6,10 @@
     "DATABASE_OWNER_URL",
     "TEST_DATABASE_URL",
     "TEST_DATABASE_OWNER_URL",
-    "REDIS_URL"
+    "REDIS_URL",
+    "JWT_SECRET",
+    "SEED_OWNER_PASSWORD",
+    "SEED_DEVICE_TOKEN"
   ],
   "tasks": {
     "build": {
