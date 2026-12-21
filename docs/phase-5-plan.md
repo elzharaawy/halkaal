@@ -1,7 +1,7 @@
 # Phase 5 plan: finance and reports
 
-Status: **draft for review** (2026-12-21). No code yet. Open questions are in §12; the slices in §10 assume the
-proposed answers.
+Status: **approved** (2026-12-21), with the answers to the ten questions in §12 written into the plan. Slice 0
+(designs, `docs/design/05 finance/`) is done; slices 1 and 2 follow.
 
 Same shape as `docs/phase-4-plan.md`: one main decision, the rules in pure packages, the ledger rules, then slices
 that are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
@@ -68,9 +68,12 @@ covers, kitchen times, voids)                          trial balance, sales tax,
   Percentages are computed from cents at display time and never stored.
 - Statement columns are periods (month, quarter, year, custom range). Comparisons are period against previous period
   and against the same period last year.
-- P&L **by location** uses `journal_entries.location_id`. Entries without a location (business-wide manual entries such
-  as rent or insurance; every phase 1-4 posting already has one) appear in an "Unallocated" column; allocating them by a rule is an open question
-  (§12).
+- P&L **by location** uses `journal_entries.location_id`. Costs not tied to a venue (rent of the office, insurance,
+  the accountant) are posted to the business's **Head office** location (answer 6): a location of kind `head_office`,
+  made the first time it is needed, that has no tablets, drawer, menu or stock. So every entry has a location and the
+  columns of a P&L by location always add up to the consolidated one. (Every phase 1-4 posting already has a location.)
+- The **fiscal year starts on 1 January** unless the organisation changes it (answer 5:
+  `organisations.fiscal_year_start_month`, 1-12, default 1). Year-to-date columns and the year-end close use it.
 - Negative amounts in statements are shown in parentheses and danger colour, as in the P&L design.
 
 ## 5. Rules in pure packages
@@ -97,15 +100,27 @@ covers, kitchen times, voids)                          trial balance, sales tax,
 | `accounting_periods`    | business | `period_start`, `period_end`, `status` open / locked, `locked_by_name`, `locked_at`. Trigger: no posting on or before the lock date. |
 | `manual_entry_requests` | business | A manual entry waiting for approval: draft lines (JSON), who asked, who approved; posting makes the entry.                           |
 | `bank_deposits`         | location | Cash to the bank: amount, slip number, from which shifts; posts Dr 1100 / Cr 1020.                                                   |
-| `card_settlements`      | business | Processor payout: gross, fees, net, period covered; posts Dr 1100 + Dr 6400 fees / Cr 1010.                                          |
+| `card_settlements`      | business | Processor payout: gross, fees, net, period covered, `source` (`manual` now); posts Dr 1100 + Dr 6400 fees / Cr 1010.                 |
 | `tax_payments`          | business | Sales tax paid for a period: Dr 2100 / Cr 1100.                                                                                      |
-| `tip_payouts`           | location | Tips paid to staff (cash from the drawer or with payroll): Dr 2200 / Cr 1000 or 2400.                                                |
+| `tip_payouts`           | location | Tips paid to staff, from the drawer (Dr 2200 / Cr 1000, a paid-out on the shift) or with payroll later (Dr 2200 / Cr 2400).          |
 | `daily_sales_rollups`   | location | Per trading day: net, tax, tips, refunds, covers, orders, by hour / category / item / staff (JSON columns).                          |
 | `report_schedules`      | business | Which report, filters, cadence, recipients (members only), last sent.                                                                |
 | `report_favourites`     | user     | Starred reports on the hub (per membership).                                                                                         |
 
 New accounts, in `US_HOSPITALITY_CHART` and added to existing charts by a migration (like 0022 and 0037): **6400 Card
 processing fees**, **2400 Wages payable** (tips paid with payroll) and **3100 Retained earnings** (year-end close).
+
+Other changes: `locations.kind` (`venue` default, `head_office`; one head office per business, partial unique index;
+POS, stock and Relay routes refuse a head office), `organisations.fiscal_year_start_month`, and the
+`journal_entries.late_of` link of §8.
+
+Interfaces so a later slice can swap the implementation without touching callers (answers 2 and 4):
+
+- `SettlementSource` (`apps/api/src/finance/settlements.ts`): turns input into settlement rows. Slice 7 ships
+  `manualSettlements` (typed in HQ); a processor's file import is a second implementation with its own parser.
+- `Mailer` (`apps/api/src/mail.ts`): `send({ to, subject, text, html?, attachments? })`. `ResendMailer` (API key in
+  `RESEND_API_KEY`, sender in `MAIL_FROM`) in production, `LogMailer` in development and tests (writes to the log and
+  keeps the last messages for assertions). Nothing else calls Resend.
 
 All insert-only except `accounting_periods` (status moves forward only, trigger), `report_schedules` and
 `report_favourites`. Accounts gain `report_group` and `is_system` (system accounts cannot take manual lines).
@@ -127,9 +142,10 @@ All insert-only except `accounting_periods` (status moves forward only, trigger)
 The Relay can deliver a sale days after it happened. Today it posts on its own trading day. With locks:
 
 - A late event whose day is **open** posts as now.
-- A late event whose day is **locked** posts on the **first open day** with the original day in the description and a
-  link to the event; it never reopens the period. It is listed on a "Posted after close" report so the bookkeeper can
-  see it (proposed; §12 question 3).
+- A late event whose day is **locked** posts on the **first open day** (answer 3): the entry's `entry_date` is that day,
+  `late_of` holds the original trading day, the description says so, and the entry links to the sale (its source
+  stays the order). It never reopens the period. The **month-end report** of the period it belongs to lists it under
+  "Posted after close", and so does the open month's report it landed in.
 - Stock deductions follow their sale (phase 4), so they move with it.
 - Rollups for the original day are rebuilt (operations reports stay true to when it happened; finance follows the
   ledger).
@@ -140,7 +156,9 @@ Existing images (`docs/design/02 HQ (continue)`): `Reports – Hub`, `Reports �
 accounts`, `Finance – Journal entry`, `Finance – Profit & loss`, `Finance – Balance sheet`. Missing, drawn in slice 0
 like phase 4 did (`docs/design/05 finance/`): general ledger, trial balance, period close, bank (deposits and card
 settlements), sales tax report and payment, tips payout, operations reports (covers, kitchen times, voids), schedule
-dialog. US wording: the hub's "VAT return" becomes **Sales tax report**, "£" becomes "$".
+dialog, accountant export (QuickBooks Online and CSV). The existing sales summary and hub images show GBP and
+discounts (Tably has neither), so slice 0 redraws them in dollars with tax and tips. US wording: the hub's "VAT
+return" becomes **Sales tax report**, "£" becomes "$".
 
 Navigation: **Reports** (hub at `/reports`, the inventory reports from phase 4 move under it) and **Finance**
 (`/finance/accounts`, `/finance/journal`, `/finance/pnl`, `/finance/balance-sheet`, `/finance/bank`,
@@ -148,7 +166,7 @@ Navigation: **Reports** (hub at `/reports`, the inventory reports from phase 4 m
 
 ## 10. Slices (each its own commit, all checks green)
 
-0. **Designs and decisions**: this document approved with the answers in §12; missing boards in
+0. **Designs and decisions** (done): this document approved with the answers in §12; missing boards in
    `docs/design/05 finance/`, recorded in `docs/design-map.md`.
 1. **Sales summary and the reports hub**: `/reports` (hub, favourites), `/reports/sales` (design `Reports – Sales
 summary`: net, tax, tips, refunds, by hour, by category, by payment type), `salesSummary` in pos-core shared with
@@ -161,58 +179,71 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
 4. **Chart of accounts and the journal**: `/finance/accounts` (add, rename, archive; `report_group`; system accounts
    locked), `/finance/journal` (search entries, entry detail with its source link), general ledger per account with
    a running balance, trial balance.
-5. **Manual entries and reversal**: `manualEntry` builder, approval above a limit (`finance:approve`), reverse from
+5. **Manual entries and reversal**: `manualEntry` builder, a second approver over **$500** (`finance:approve`, not the
+   person who typed it), reverse from
    the entry screen (`reverse()`), audit of who did what.
 6. **Statements**: P&L (design; consolidated, by location, comparisons, % of sales, export) and balance sheet as of
    any date. Invariants 4 and 5 as property tests on generated ledgers.
-7. **Bank and clearing**: cash deposits (from closed shifts' cash; 1020 to 1100), card settlements with fees (1010 to
-   1100 + 6400), the open items on each clearing account, a simple bank match screen (mark entries as cleared against
-   a statement balance; no feed). Sales tax report by rate and period plus "Record payment"; tips payout.
+7. **Bank and clearing**: cash deposits (from closed shifts' cash; 1020 to 1100), card payouts typed in by hand with
+   their fees (1010 to 1100 + 6400, through `SettlementSource`), the open items on each clearing account, a simple bank match screen (mark entries as cleared against
+   a statement balance; no feed). Sales tax report by rate and period plus "Record payment"; tips payout from the drawer
+   (payroll later). The Head office location and `fiscal_year_start_month` come with this slice or slice 6, whichever
+   is first.
 8. **Period close and exports**: `accounting_periods`, lock trigger (invariant 6), the late-event rule of §8,
-   "Posted after close" list, accountant export (journal CSV; QuickBooks / Xero format per §12), scheduled e-mails of
-   any report (`report_schedules`, a BullMQ repeatable job, members only as recipients).
+   "Posted after close" on the month-end report, accountant export (**QuickBooks Online** journal import file first, plus
+   a plain journal CSV for any other software; Xero later), scheduled e-mails of any report (`report_schedules`, a
+   BullMQ repeatable job, members only as recipients, sent through `Mailer` / Resend; CSV attached and a link to HQ).
 
 Slices 1 to 3 are useful to an owner on their own; 4 to 8 are the bookkeeper's. 7 and 8 can swap.
 
-## 11. Decisions (proposed)
+## 11. Decisions
 
 1. **Money reports read only the ledger** (§2). Operational reports read operations and must agree with it.
 2. **Accrual basis**: sales on the day of sale, purchases on receipt (already so), expenses when billed. Cash basis is
    not offered in this phase.
-3. **Reports by trading day and location**; consolidated = the sum of the business's locations plus unallocated.
+3. **Reports by trading day and location**; consolidated = the sum of the business's locations, Head office included.
 4. **Periods are months and lock forward only.** Unlocking needs `finance:close` org-wide and is audited; a late
    event never reopens a locked period (§8).
 5. **Manual entries cannot touch system accounts** (inventory 1200-1220, tips 2200, card clearing 1010, cash in
    transit 1020): their balances belong to the flows that feed them, so reconciliation stays meaningful.
 6. **Rollups are a cache**, like `stock_levels`: always rebuildable from the source tables, never the source of truth.
-7. **Permissions**: `reports:view` (sales and operations), `finance:view` (statements, journal), `finance:manage`
-   (accounts, manual entries, bank, tax, tips), `finance:approve` (manual entries over the limit), `finance:close`
-   (lock and unlock). Owners have all; managers get `reports:view`.
+7. **Permissions** (answer 9): `reports:view` (sales and operations reports) follows the membership's scope: a
+   location manager sees only their own locations, and a business-wide one sees each location and the whole business.
+   `finance:view` (statements, journal, ledger), `finance:manage` (accounts, manual entries, bank, tax, tips),
+   `finance:approve` (the second approval of manual entries over $500) and `finance:close` (lock and unlock) need
+   **business-wide** scope, like `menu:manage`: only finance roles see the whole business's books. Owners have all;
+   managers get `reports:view`; a new system role **Bookkeeper** gets the four finance permissions and `reports:view`.
 8. **Scheduled reports go to members only** (no free-form addresses), so a schedule cannot send a business's figures
-   outside the organisation.
+   outside the organisation. Each recipient gets only what their own permissions allow.
+9. **Tips are a liability until paid** (answer 7): 2200 Tips payable holds them; they leave through a drawer paid-out or,
+   later, payroll. No tip pooling or distribution rules in this phase.
+10. **Several tax rates** (answer 8): rates stay per item, through its tax category, as built in phase 1. The sales tax
+    report lists every rate used in the period (net, tax), so several jurisdictions are several rates.
+11. **Manual entries over $500 need a second approver** (answer 10): `MANUAL_ENTRY_APPROVAL_MINOR = 50_000`, the larger
+    of total debits and credits; the approver has `finance:approve` and is not the person who typed it.
+12. **Exports** (answer 1): QuickBooks Online's journal entry import first, a plain journal CSV for any other software;
+    Xero later. No live sync.
 
-## 12. Open questions
+## 12. Questions and the answers (2026-12-21)
 
-1. **Accounting software**: should the export target QuickBooks Online, Xero, both, or a generic CSV journal only? A
-   live sync (API) is out of scope either way; which format does your bookkeeper use?
-2. **Card processor**: is there one processor whose settlement report we should import (file format), or is a typed
-   settlement (gross, fees, net) enough for now?
-3. **Late events into a locked month**: post on the first open day (proposed), or hold them for a bookkeeper to
-   release?
-4. **Fiscal year**: calendar year for everyone, or a start month per business?
-5. **Unallocated costs in P&L by location**: leave them unallocated (proposed), or split by a rule (sales share,
-   fixed percentages)?
-6. **Tips**: are tips paid out in cash from the drawer, with payroll, or both? Is tip pooling needed in this phase?
-7. **Sales tax**: one rate per business today. Do any venues need several jurisdictions (city / county / state) on
-   one report, or is one rate per location enough?
-8. **Report access for location managers**: may a location-scoped manager see the P&L of their own location, or only
-   sales and operations reports?
-9. **Scheduled e-mails**: which sending service may we use (this needs an outside provider and a sender domain), and
-   is PDF needed or are CSV and a link to HQ enough?
-10. **Manual entry approval limit**: a fixed amount (proposed $1,000) or a per-business setting?
+1. **Accounting software?** QuickBooks Online first, plus a plain CSV for any other software. Xero later.
+2. **Card processor?** Payouts are typed in by hand for now, designed so a processor file import can be added later
+   (`SettlementSource`, §6).
+3. **Late events into a locked month?** Post on the next open day, linked to the original sale, and list it on the
+   month-end report (§8).
+4. **Scheduled e-mails?** Resend, behind an interface so it can be swapped (`Mailer`, §6). CSV attached and a link to
+   HQ; no PDF in this phase.
+5. **Fiscal year?** 1 January by default, changeable per organisation (§4).
+6. **Costs not tied to a location?** A "Head office" location of the business (§4).
+7. **Tips?** Held as a liability and paid out through the drawer, or payroll later; no tip pooling yet (decision 9).
+8. **Several tax rates?** Yes, set per item as already built (decision 10).
+9. **Report access?** Location managers see only their own locations' reports; only finance roles see the whole
+   business (decision 7).
+10. **Manual entry approval?** Entries over $500 need a second approver (decision 11).
 
 ## 13. Not in this phase
 
-Payroll and wage costs from rota/timesheets (HR is its own phase), bank feeds and automatic bank matching, two-way
+Payroll and wage costs from rota/timesheets (HR is its own phase), tip pooling, Xero export, PDF reports, a card
+processor file import, bank feeds and automatic bank matching, two-way
 accounting-system sync, budgets and forecasts, multi-currency, groups that consolidate several organisations, fixed
 asset registers (depreciation is a manual entry), customer accounts / house credit (CRM).
