@@ -322,7 +322,15 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   stock moves the cost of what was sold before it arrived to cost of sales (`settleShortfall`: a `sale` movement of value
   only, source `sale_shortfall`, entry `stock_shortfall`, id = the receipt). `GET /locations/:id/stock-attention?days=7`;
   HQ `/inventory/attention` (design `needs-attention`). Drills: `relay-sync.test.ts` > "stock deduction from Relay sales".
-- Not built yet: waste, regular counts, reports (6-8).
+- **Waste and transfers** (slice 6, `routes/stock-waste.ts`, both **insert-only** tenant tables, both need the location's first count,
+  409 `INVENTORY_NOT_LIVE`; `inventory:receive`, location scope): `stock_waste` (reason spoiled / dropped / overproduced /
+  staff_meal / other, `WASTE_REASONS`): a `waste` movement at the average cost (source `stock_waste`) and `wasteEntry` (Dr 5100,
+  Cr 1200 / 1210 / 1220) dated the trading day; waste may take stock below zero (it then costs nothing). `stock_transfers` between two
+  locations of one business: `transfer_out` + `transfer_in` with the same value (source `stock_transfer`), no journal entry (one chart);
+  more than the sender holds is 409 `NOT_ENOUGH_STOCK`; a receiver below zero settles the shortfall like a delivery. API:
+  `GET|POST /locations/:id/stock-waste`, `GET|POST /locations/:id/stock-transfers`. HQ: `/inventory/waste` (design `waste`: list,
+  Log waste dialog with item search, average cost and the posting), Transfer button on `/inventory/:id`.
+- Not built yet: return to stock after a refund and supplier credit notes (deferred to slice 7), regular counts, reports (7-8).
 
 ## Currency, tax and the chart of accounts
 
@@ -490,5 +498,5 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 ## Not built yet (phase 1+)
 
-Waste, regular counts and inventory reports (`docs/phase-4-plan.md` slices 6-8), storefront ordering.
+Regular counts, returns to stock, supplier credit and inventory reports (`docs/phase-4-plan.md` slices 7-8), storefront ordering.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

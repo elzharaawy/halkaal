@@ -66,6 +66,7 @@ async function deleteLocation(q: Query, locationId: string) {
     `delete from cash_movements where shift_id in (select id from shifts where location_id = $1)`,
     ids,
   );
+  await q(`delete from stock_transfers where from_location_id = $1 or to_location_id = $1`, ids);
   // Every other table that points at the location.
   const { rows } = await q<{ table_name: string }>(
     `select table_name from information_schema.columns
@@ -106,6 +107,8 @@ export async function purgeCatalogue(names: { items?: string[]; suppliers?: stri
     await q(`delete from purchase_order_lines where stock_item_id in ${item}`, [items]);
     await q(`delete from goods_receipt_lines where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_count_lines where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_waste where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_transfers where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_movements where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_levels where stock_item_id in ${item}`, [items]);
     await q(

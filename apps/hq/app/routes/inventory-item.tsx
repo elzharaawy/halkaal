@@ -11,6 +11,11 @@ import {
 import {
   Button,
   Card,
+  Modal,
+  ModalClose,
+  ModalContent,
+  ModalFooter,
+  ModalTrigger,
   CardContent,
   CardHeader,
   CardTitle,
@@ -28,7 +33,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { ArrowLeft, Star, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRightLeft, Star, Trash2 } from 'lucide-react';
 import { Link, useFetcher } from 'react-router';
 import {
   Field,
@@ -37,6 +42,7 @@ import {
   PageHeader,
   TextField,
   fail,
+  useDialogState,
   usePermissions,
   type ActionResult,
 } from '../components/bits';
@@ -44,7 +50,7 @@ import { api } from '../lib/api.server';
 import { apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
-import { CATEGORY_LABEL, UNIT_LABEL, readQuantity } from '../lib/quantity';
+import { CATEGORY_LABEL, COUNT_UNIT, UNIT_LABEL, readQuantity } from '../lib/quantity';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/inventory-item';
 
@@ -111,6 +117,23 @@ export async function action({
         body: { isDefault: true },
       }),
     );
+  if (kind === 'transfer') {
+    const qty = readQuantity(text(form, 'quantity'), baseUnit, COUNT_UNIT[baseUnit]);
+    if (!qty) return fail(`Say how much to send, like 2 ${COUNT_UNIT[baseUnit]}`);
+    const toLocationId = text(form, 'toLocationId');
+    if (!toLocationId) return fail('Choose where to send it');
+    return done(
+      await api(context, `/locations/${text(form, 'fromLocationId')}/stock-transfers`, {
+        method: 'POST',
+        body: {
+          stockItemId: params.id,
+          toLocationId,
+          qtyMilli: qty,
+          note: text(form, 'note') || null,
+        },
+      }),
+    );
+  }
   if (kind === 'deleteUnit')
     return done(
       await api(context, `/stock-item-units/${text(form, 'unitId')}`, { method: 'DELETE' }),
@@ -338,8 +361,82 @@ function UnitsCard({ item, canManage }: { item: StockItem; canManage: boolean })
   );
 }
 
+/** Send some of this item to another location of the business, at the average cost. */
+function TransferStock({
+  item,
+  fromLocationId,
+  fromName,
+  places,
+}: {
+  item: StockItem;
+  fromLocationId: string;
+  fromName: string;
+  places: { id: string; name: string }[];
+}) {
+  const fetcher = useFetcher<typeof action>();
+  const [open, setOpen] = useDialogState(fetcher.data);
+  const unit = COUNT_UNIT[item.baseUnit] === 'l' ? 'L' : COUNT_UNIT[item.baseUnit];
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button variant="outline">
+          <ArrowRightLeft aria-hidden /> Transfer
+        </Button>
+      </ModalTrigger>
+      <ModalContent
+        title={`Send ${item.name}`}
+        description={`From ${fromName} to another location. It leaves at the average cost and arrives with that value; no journal entry (one business, one set of books).`}
+      >
+        <fetcher.Form method="post" className="grid gap-2">
+          <input type="hidden" name="kind" value="transfer" />
+          <input type="hidden" name="baseUnit" value={item.baseUnit} />
+          <input type="hidden" name="fromLocationId" value={fromLocationId} />
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="To" htmlFor="transfer-to">
+              <Select name="toLocationId" defaultValue={places[0]?.id}>
+                <SelectTrigger id="transfer-to">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {places.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <TextField
+              id="transfer-qty"
+              name="quantity"
+              label="Quantity"
+              hint={`A bare number is ${unit}`}
+              inputMode="decimal"
+              required
+            />
+          </div>
+          <TextField id="transfer-note" name="note" label="Note (optional)" maxLength={200} />
+          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+          <ModalFooter>
+            <ModalClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </ModalClose>
+            <Button type="submit" disabled={fetcher.state !== 'idle'}>
+              {fetcher.state !== 'idle' ? 'Sending…' : 'Send stock'}
+            </Button>
+          </ModalFooter>
+        </fetcher.Form>
+      </ModalContent>
+    </Modal>
+  );
+}
+
 export default function InventoryItem({ loaderData }: Route.ComponentProps) {
-  const { item, suppliers, levels, movements, locationName } = loaderData;
+  const { item, suppliers, levels, movements, locationName, locationId, otherLocations } =
+    loaderData;
+  const canReceive = usePermissions().includes('inventory:receive');
   const level = levels.find((l) => l.stockItemId === item.id);
   const avg = level ? unitCostOf(level.qtyMilli, level.valueMinor, item.baseUnit) : null;
   const canManage = usePermissions().includes('inventory:manage');
@@ -361,6 +458,14 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
                 <ArrowLeft aria-hidden /> All stock items
               </Link>
             </Button>
+            {canReceive && item.isActive && otherLocations.length > 0 ? (
+              <TransferStock
+                item={item}
+                fromLocationId={locationId}
+                fromName={locationName}
+                places={otherLocations}
+              />
+            ) : null}
             {item.isPrepared ? (
               <Button asChild>
                 <Link to={`/recipes/stock_item/${item.id}`}>Recipe</Link>

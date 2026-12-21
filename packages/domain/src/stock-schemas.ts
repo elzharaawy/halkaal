@@ -261,3 +261,72 @@ export const stockAttentionSchema = z.object({
   ),
 });
 export type StockAttention = z.infer<typeof stockAttentionSchema>;
+
+// ─── Waste and transfers (slice 6) ───────────────────────────────────────────
+
+export const WASTE_REASONS = ['spoiled', 'dropped', 'overproduced', 'staff_meal', 'other'] as const;
+export type WasteReason = (typeof WASTE_REASONS)[number];
+export const WASTE_REASON_LABEL: Record<WasteReason, string> = {
+  spoiled: 'Spoiled',
+  dropped: 'Dropped',
+  overproduced: 'Overproduced',
+  staff_meal: 'Staff meal',
+  other: 'Other',
+};
+
+/** Log waste: how much of one stock item (milli base units) went in the bin, and why. It costs the average cost. */
+export const logWasteInputSchema = z.object({
+  stockItemId: uuidSchema,
+  qtyMilli: z.number().int().positive(),
+  reason: z.enum(WASTE_REASONS),
+  note: z.string().trim().max(200).nullish(),
+});
+export type LogWasteInput = z.infer<typeof logWasteInputSchema>;
+
+export const stockWasteSchema = z.object({
+  id: uuidSchema,
+  locationId: uuidSchema,
+  stockItemId: uuidSchema,
+  stockItemName: z.string(),
+  baseUnit: z.enum(STOCK_BASE_UNITS),
+  qtyMilli: z.number().int(),
+  /** What it cost, at the average cost when it was logged (0 when there was no stock to take it from). */
+  valueMinor: z.number().int(),
+  reason: z.enum(WASTE_REASONS),
+  note: z.string().nullable(),
+  loggedByName: z.string(),
+  occurredAt: z.string(),
+});
+export type StockWaste = z.infer<typeof stockWasteSchema>;
+
+export const stockWasteListSchema = z.object({
+  waste: z.array(stockWasteSchema),
+  /** Sum of the cost of the listed waste. */
+  totalMinor: z.number().int(),
+});
+export type StockWasteList = z.infer<typeof stockWasteListSchema>;
+
+/** Move stock to another location of the same business: it leaves at the average cost and arrives with that value. */
+export const transferStockInputSchema = z.object({
+  stockItemId: uuidSchema,
+  toLocationId: uuidSchema,
+  qtyMilli: z.number().int().positive(),
+  note: z.string().trim().max(200).nullish(),
+});
+export type TransferStockInput = z.infer<typeof transferStockInputSchema>;
+
+export const stockTransferSchema = z.object({
+  id: uuidSchema,
+  stockItemId: uuidSchema,
+  stockItemName: z.string(),
+  fromLocationId: uuidSchema,
+  fromLocationName: z.string(),
+  toLocationId: uuidSchema,
+  toLocationName: z.string(),
+  qtyMilli: z.number().int(),
+  valueMinor: z.number().int(),
+  note: z.string().nullable(),
+  byName: z.string(),
+  occurredAt: z.string(),
+});
+export type StockTransfer = z.infer<typeof stockTransferSchema>;

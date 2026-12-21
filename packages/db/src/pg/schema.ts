@@ -6,6 +6,7 @@ import {
   STOCK_COUNT_KINDS,
   STOCK_COUNT_STATUSES,
   STOCK_MOVEMENT_KINDS,
+  WASTE_REASONS,
   type RelaySoftware,
 } from '@tably/domain';
 import { sql } from 'drizzle-orm';
@@ -1806,6 +1807,87 @@ export const stockDeductionIssues = pgTable(
   ],
 );
 
+/**
+ * Waste logged at a location (slice 6): stock that went in the bin, at the average cost when it was logged. Posts a
+ * `waste` movement (source `stock_waste`, id = this row) and `wasteEntry` (Dr 5100, Cr inventory). Insert-only.
+ */
+export const stockWaste = pgTable(
+  'stock_waste',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    reason: text('reason').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    note: text('note'),
+    loggedByName: text('logged_by_name').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_waste_business_fk', t),
+    locationFk('stock_waste_location_fk', t),
+    foreignKey({
+      name: 'stock_waste_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_waste_reason_check', sql`${t.reason} in (${sqlList(WASTE_REASONS)})`),
+    check('stock_waste_qty_positive', sql`${t.qtyMilli} > 0`),
+    check('stock_waste_value_check', sql`${t.valueMinor} >= 0`),
+    index('stock_waste_location_idx').on(t.locationId, t.occurredAt),
+  ],
+);
+
+/**
+ * Stock moved between two locations of one business (slice 6): a `transfer_out` movement at the sender and a
+ * `transfer_in` at the receiver (source `stock_transfer`, id = this row), same value. Both locations share the
+ * business's chart, so no journal entry. Insert-only.
+ */
+export const stockTransfers = pgTable(
+  'stock_transfers',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    fromLocationId: uuid('from_location_id').notNull(),
+    toLocationId: uuid('to_location_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    note: text('note'),
+    byName: text('by_name').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_transfers_business_fk', t),
+    foreignKey({
+      name: 'stock_transfers_from_fk',
+      columns: [t.fromLocationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'stock_transfers_to_fk',
+      columns: [t.toLocationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'stock_transfers_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_transfers_two_places', sql`${t.fromLocationId} <> ${t.toLocationId}`),
+    check('stock_transfers_qty_positive', sql`${t.qtyMilli} > 0`),
+    check('stock_transfers_value_check', sql`${t.valueMinor} >= 0`),
+    index('stock_transfers_from_idx').on(t.fromLocationId, t.occurredAt),
+    index('stock_transfers_to_idx').on(t.toLocationId, t.occurredAt),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -1854,4 +1936,6 @@ export const TENANT_TABLES = [
   'recipes',
   'recipe_lines',
   'stock_deduction_issues',
+  'stock_waste',
+  'stock_transfers',
 ] as const;

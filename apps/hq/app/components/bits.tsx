@@ -147,6 +147,7 @@ export function InventoryTabs() {
       tabs={[
         { to: '/inventory', label: 'Stock items', end: true },
         { to: '/inventory/counts', label: 'Counts' },
+        { to: '/inventory/waste', label: 'Waste' },
         { to: '/inventory/attention', label: 'Needs attention' },
       ]}
     />

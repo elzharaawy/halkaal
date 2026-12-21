@@ -184,6 +184,27 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(page.getByText('Every item sold has a recipe.')).toBeVisible();
     await expect(page.getByText('Nothing failed.')).toBeVisible();
     await expect(page.getByText('Nothing is below zero.')).toBeVisible();
+
+    // waste: half a kilo of the counted item spoiled costs 0.5 / 1.8 of $33.12 = $9.20
+    await page.getByRole('link', { name: 'Waste' }).click();
+    await expect(page.getByText('No waste logged in the last 30 days.')).toBeVisible();
+    await page.getByRole('button', { name: 'Log waste' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Log waste' });
+    await dialog.getByRole('combobox').fill(firstLabel);
+    await dialog.getByRole('option', { name: firstLabel, exact: true }).click();
+    await dialog.getByLabel('Quantity').fill('0.5');
+    await expect(dialog.getByText('$9.20 at average cost')).toBeVisible();
+    await dialog.getByText('Spoiled', { exact: true }).click();
+    await dialog.getByLabel('Note (optional)').fill('Left out overnight');
+    await expect(dialog.getByText(/Posts: Waste and spoilage \+\$9\.20/)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Log waste' }).click();
+    await expect(dialog).toBeHidden();
+    const wasted = page.getByRole('row', { name: new RegExp(firstLabel) });
+    await expect(wasted).toContainText('500 g');
+    await expect(wasted).toContainText('$9.20');
+    await expect(wasted).toContainText('Spoiled');
+    await expect(wasted).toContainText('Left out overnight');
+    await expect(page.getByText(/\$9\.20 at average cost\./)).toBeVisible();
   } finally {
     await purgeLocations([locationId]);
     await purgeCatalogue({ items: [shelfItem] });

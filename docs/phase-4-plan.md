@@ -254,6 +254,13 @@ Each screen is entered in `docs/design-map.md` with its image and status like th
 6. **Waste, transfers and returns**: waste log with reasons, `wasteEntry`, transfer between two locations of the
    same business (two linked movements; both locations are in one business and one chart, so no journal entry),
    return to stock after a refund, supplier credit.
+   **Built** (waste and transfers). Decided while building: both need the location's first count (409 `INVENTORY_NOT_LIVE`);
+   logging waste and sending stock need `inventory:receive` at the location (and access to the receiving one); waste may take
+   stock below zero (a count will put it right; below zero it costs nothing); a transfer may not send more than the sender holds
+   (`NOT_ENOUGH_STOCK`), leaves at the average cost and arrives with that value, and settles a receiver's shortfall like a
+   delivery (`stock_shortfall` entry, id = the transfer). The transfer form is a button on the stock item's page.
+   **Moved to slice 7**: return to stock after a refund (a gain at a chosen value, the same shape as a count gain) and supplier
+   credit notes (they reduce what a bill owes, and bills are insert-only, so they need a credit table of their own).
 7. **Regular stock counts**: count sessions (the first count already exists from slice 2) with a **blind count** (expected quantities hidden until submitted, like the
    cash drawer), variance, a tolerance above which a manager must approve (like `CASH_TOLERANCE_MINOR`),
    `countAdjustmentEntry`, recount, count history; re-run of deductions for a corrected recipe (§8).

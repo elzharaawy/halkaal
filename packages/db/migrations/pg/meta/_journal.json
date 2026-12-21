@@ -330,6 +330,20 @@
       "when": 1797843650310,
       "tag": "0046_stock_deduction_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797844547452,
+      "tag": "0047_stock_waste",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797844560700,
+      "tag": "0048_stock_waste_rls",
+      "breakpoints": true
     }
   ]
 }
