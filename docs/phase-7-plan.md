@@ -276,7 +276,9 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
    from its server only, so the browser never talks to the API; its CSP (per-page nonce, no inline script without it,
    `frame-ancestors 'none'`) is sent by production builds, as the dev server injects unsigned scripts. A storefront whose
    organisation's plan has no storefront, or is read-only, answers the same 404 as an unknown one; HQ can still set it up
-   and unpublish it. HQ edits one opening period per day (the API takes several) and the `storefront-settings` board's
+   and unpublish it. HQ takes several opening periods a day, also past midnight (2026-12-23: a period belongs to the day it opens, its
+   closing minute goes up to 2880, at most 24 hours; overlaps are checked across days and the week's end; pickup slots and
+   the guest page's "Open now until 02:00" read yesterday's late period too). The `storefront-settings` board's
    location tabs are not built (HQ has no location tabs yet): the Storefront page is linked from the locations list.
    Tests check every key of the public answers against the allow-list, that no ids, staff, e-mails, account codes or
    station names of either test organisation appear, that one organisation's storefront never shows the other's menu,

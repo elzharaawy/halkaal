@@ -1,12 +1,4 @@
-import {
-  minuteLabel,
-  parseMinute,
-  PICKUP_LEAD_CHOICES,
-  STOREFRONT_WEEKDAYS,
-  WEEKDAY_NAMES,
-  type OpeningPeriod,
-  type StorefrontSettings,
-} from '@tably/domain';
+import { PICKUP_LEAD_CHOICES, WEEKDAY_NAMES, type StorefrontSettings } from '@tably/domain';
 import {
   Button,
   Card,
@@ -20,7 +12,8 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { ArrowLeft, ExternalLink, Info } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Info, Plus, X } from 'lucide-react';
+import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import {
   Field,
@@ -35,6 +28,7 @@ import { selectClass } from '../components/po-form';
 import { apiOrThrow } from '../lib/api.server';
 import { send, text } from '../lib/bank.server';
 import { storefrontUrl } from '../lib/env.server';
+import { endsNextDay, hoursRows, newRow, readHours, type HoursRow } from '../lib/storefront-hours';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/location-storefront';
 
@@ -54,28 +48,6 @@ export async function loader({ params, context }: Route.LoaderArgs) {
     `/locations/${params.locationId}/storefront`,
   );
   return { settings, storefrontUrl };
-}
-
-/** Reads the hours table: one period a day ("Closed" when both times are blank) and the closed days. */
-function readHours(form: FormData): { weekly: OpeningPeriod[]; closedDays: string[] } | string {
-  const weekly: OpeningPeriod[] = [];
-  for (const weekday of STOREFRONT_WEEKDAYS) {
-    const opens = text(form, `opens-${weekday}`);
-    const closes = text(form, `closes-${weekday}`);
-    if (!opens && !closes) continue;
-    const o = parseMinute(opens);
-    const c = parseMinute(closes);
-    if (o === null || c === null || c <= o)
-      return `Check ${WEEKDAY_NAMES[weekday]}: type times like 11:30 and 22:00, closing after opening`;
-    weekly.push({ weekday, opensMinute: o, closesMinute: c });
-  }
-  const closedDays = form
-    .getAll('closedDay')
-    .map((d) => String(d).trim())
-    .filter(Boolean);
-  const added = text(form, 'addClosedDay');
-  if (added && !closedDays.includes(added)) closedDays.push(added);
-  return { weekly, closedDays: closedDays.sort() };
 }
 
 export async function action({
@@ -237,7 +209,17 @@ function PageCard({
 
 function HoursCard({ s, canEdit }: { s: StorefrontSettings; canEdit: boolean }) {
   const fetcher = useFetcher<typeof action>();
-  const byDay = new Map(s.hours.weekly.map((p) => [p.weekday, p]));
+  const [rows, setRows] = useState(() => hoursRows(s.hours.weekly));
+  const update = (key: string, change: Partial<HoursRow>) =>
+    setRows((all) => all.map((r) => (r.key === key ? { ...r, ...change } : r)));
+  const addAfter = (row: HoursRow) =>
+    setRows((all) => {
+      const i = all.findLastIndex((r) => r.weekday === row.weekday);
+      return [...all.slice(0, i + 1), newRow(row.weekday), ...all.slice(i + 1)];
+    });
+  const remove = (key: string) => setRows((all) => all.filter((r) => r.key !== key));
+  const inputClass =
+    'h-4 w-10 rounded-md border border-border bg-surface px-1 text-body tabular-nums';
   return (
     <Card className="overflow-hidden">
       <CardHeader className="border-b">
@@ -252,30 +234,73 @@ function HoursCard({ s, canEdit }: { s: StorefrontSettings; canEdit: boolean }) 
                 <TableHead>Day</TableHead>
                 <TableHead>Opens</TableHead>
                 <TableHead>Closes</TableHead>
+                <TableHead>
+                  <span className="sr-only">Actions</span>
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {STOREFRONT_WEEKDAYS.map((d) => {
-                const p = byDay.get(d);
+              {rows.map((r, i) => {
+                const day = WEEKDAY_NAMES[r.weekday]!;
+                const nth = rows.slice(0, i).filter((x) => x.weekday === r.weekday).length + 1;
+                const first = nth === 1;
+                const last = rows[i + 1]?.weekday !== r.weekday;
+                const label = first ? day : `${day} ${nth}`;
                 return (
-                  <TableRow key={d}>
-                    <TableCell>{WEEKDAY_NAMES[d]}</TableCell>
+                  <TableRow key={r.key} className={first ? undefined : 'border-t-0'}>
+                    <TableCell>{first ? day : null}</TableCell>
                     <TableCell>
+                      <input type="hidden" name="periodWeekday" value={r.weekday} />
                       <input
-                        aria-label={`${WEEKDAY_NAMES[d]} opens`}
-                        name={`opens-${d}`}
+                        aria-label={`${label} opens`}
+                        name="periodOpens"
                         placeholder="Closed"
-                        defaultValue={p ? minuteLabel(p.opensMinute) : ''}
-                        className="h-4 w-10 rounded-md border border-border bg-surface px-1 text-body tabular-nums"
+                        value={r.opens}
+                        onChange={(e) => update(r.key, { opens: e.target.value })}
+                        className={inputClass}
                       />
                     </TableCell>
                     <TableCell>
-                      <input
-                        aria-label={`${WEEKDAY_NAMES[d]} closes`}
-                        name={`closes-${d}`}
-                        defaultValue={p ? minuteLabel(p.closesMinute) : ''}
-                        className="h-4 w-10 rounded-md border border-border bg-surface px-1 text-body tabular-nums"
-                      />
+                      <span className="flex items-center gap-1">
+                        <input
+                          aria-label={`${label} closes`}
+                          name="periodCloses"
+                          value={r.closes}
+                          onChange={(e) => update(r.key, { closes: e.target.value })}
+                          className={inputClass}
+                        />
+                        {endsNextDay(r) ? (
+                          <span className="text-caption text-muted-foreground">next day</span>
+                        ) : null}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {canEdit && s.storefront ? (
+                        <span className="inline-flex gap-0.5">
+                          {first ? null : (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Remove ${label} hours`}
+                              onClick={() => remove(r.key)}
+                            >
+                              <X aria-hidden />
+                            </Button>
+                          )}
+                          {last ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Add hours on ${day}`}
+                              onClick={() => addAfter(r)}
+                            >
+                              <Plus aria-hidden /> Add hours
+                            </Button>
+                          ) : null}
+                        </span>
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 );
@@ -284,7 +309,9 @@ function HoursCard({ s, canEdit }: { s: StorefrontSettings; canEdit: boolean }) 
           </Table>
           <CardContent className="grid gap-1.5 pt-2">
             <p className="text-body-sm text-muted-foreground">
-              Leave both times blank for a day you are closed. Times are local to this location.
+              Leave both times blank for a day you are closed. A closing time before the opening
+              time is after midnight (18:00 – 02:00); those hours belong to the day you open. Times
+              are local to this location.
             </p>
             {s.hours.closedDays.length > 0 ? (
               <ul className="flex flex-wrap gap-1" aria-label="Closed days">

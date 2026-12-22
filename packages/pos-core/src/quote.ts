@@ -3,6 +3,7 @@ import {
   MAX_BASKET_LINES,
   MAX_LINE_QUANTITY,
   MAX_PICKUP_SLOTS,
+  MINUTES_PER_DAY,
   PICKUP_DAYS,
   PICKUP_SLOT_MINUTES,
   type CartLine,
@@ -81,35 +82,38 @@ const weekdayOf = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay();
 
 /**
  * The pickup slots a guest may choose: 15-minute starts inside the opening periods of today and the next day (local
- * time), not on a closed day, at least the lead time from now, and not full. Oldest first, at most
- * `MAX_PICKUP_SLOTS`.
+ * time), at least the lead time from now, and not full. Oldest first, at most `MAX_PICKUP_SLOTS`. A period belongs to
+ * the day it opens and may run past midnight (`closesMinute` up to 2880), so yesterday's late period can still give
+ * slots early today; a closed day drops the periods that open on it.
  */
 export function pickupSlots(rules: PickupRules, now: Date): PickupSlot[] {
   const earliest = now.getTime() + rules.leadMinutes * MINUTE;
   const today = localTime(now, rules.timezone).date;
-  const slots: PickupSlot[] = [];
-  for (let n = 0; n < PICKUP_DAYS; n++) {
-    const date = addDays(today, n);
-    if (rules.closedDays.includes(date)) continue;
-    const periods = rules.weekly
-      .filter((p) => p.weekday === weekdayOf(date))
-      .toSorted((a, b) => a.opensMinute - b.opensMinute);
-    const seen = new Set<number>();
-    for (const p of periods) {
+  const days = new Set(Array.from({ length: PICKUP_DAYS }, (_, n) => addDays(today, n)));
+  const found = new Map<string, PickupSlot>();
+  for (let n = -1; n < PICKUP_DAYS; n++) {
+    const opensOn = addDays(today, n);
+    if (rules.closedDays.includes(opensOn)) continue;
+    for (const p of rules.weekly) {
+      if (p.weekday !== weekdayOf(opensOn)) continue;
       const first = Math.ceil(p.opensMinute / PICKUP_SLOT_MINUTES) * PICKUP_SLOT_MINUTES;
-      for (let minute = first; minute < p.closesMinute; minute += PICKUP_SLOT_MINUTES) {
-        if (seen.has(minute)) continue;
-        seen.add(minute);
+      for (let m = first; m < p.closesMinute; m += PICKUP_SLOT_MINUTES) {
+        const next = m >= MINUTES_PER_DAY;
+        const date = next ? addDays(opensOn, 1) : opensOn;
+        const minute = next ? m - MINUTES_PER_DAY : m;
+        if (!days.has(date)) continue;
         const at = zonedInstant(date, minute, rules.timezone);
         if (at.getTime() < earliest) continue;
         const startsAt = at.toISOString();
+        if (found.has(startsAt)) continue;
         if ((rules.taken?.get(startsAt) ?? 0) >= rules.slotCapacity) continue;
-        slots.push({ startsAt, date, minute });
-        if (slots.length >= MAX_PICKUP_SLOTS) return slots;
+        found.set(startsAt, { startsAt, date, minute });
       }
     }
   }
-  return slots;
+  return [...found.values()]
+    .sort((x, y) => (x.startsAt < y.startsAt ? -1 : x.startsAt > y.startsAt ? 1 : 0))
+    .slice(0, MAX_PICKUP_SLOTS);
 }
 
 /**

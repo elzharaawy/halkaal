@@ -45,14 +45,32 @@ export const PICKUP_LEAD_CHOICES = [10, 15, 20, 30, 45, 60] as const;
  */
 export const STOREFRONT_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const;
 
-/** One opening period: minutes after local midnight, closing the same day. */
+export const MINUTES_PER_DAY = 1_440;
+const MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY;
+
+/**
+ * One opening period: minutes after local midnight on its `weekday`. A period that ends after midnight closes past
+ * 1440 (Friday 18:00 to 02:00 is 1080 to 1560); it belongs to the day it opens and lasts at most 24 hours.
+ */
 export const openingPeriodSchema = z
   .object({
     weekday: z.number().int().min(0).max(6),
-    opensMinute: z.number().int().min(0).max(1439),
-    closesMinute: z.number().int().min(1).max(1440),
+    opensMinute: z
+      .number()
+      .int()
+      .min(0)
+      .max(MINUTES_PER_DAY - 1),
+    closesMinute: z
+      .number()
+      .int()
+      .min(1)
+      .max(2 * MINUTES_PER_DAY),
   })
-  .refine((p) => p.closesMinute > p.opensMinute, 'Closing must be after opening');
+  .refine((p) => p.closesMinute > p.opensMinute, 'Closing must be after opening')
+  .refine(
+    (p) => p.closesMinute - p.opensMinute <= MINUTES_PER_DAY,
+    'An opening period lasts at most 24 hours',
+  );
 export type OpeningPeriod = z.infer<typeof openingPeriodSchema>;
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -167,9 +185,11 @@ export const PUBLIC_MENU_ITEM_KEYS = [
   'priceMinor',
 ] as const;
 
-/** "11:30" from minutes after midnight. */
-export const minuteLabel = (m: number) =>
-  `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+/** "11:30" from minutes after midnight; past midnight it is the next day's clock ("02:00" for 1560), 1440 is "24:00". */
+export const minuteLabel = (m: number) => {
+  const clock = m > MINUTES_PER_DAY ? m - MINUTES_PER_DAY : m;
+  return `${String(Math.floor(clock / 60)).padStart(2, '0')}:${String(clock % 60).padStart(2, '0')}`;
+};
 
 /** "11:30" -> 690; null for anything else. */
 export function parseMinute(text: string): number | null {
@@ -179,4 +199,46 @@ export function parseMinute(text: string): number | null {
   const min = Number(m[2]);
   if (h > 24 || min > 59 || (h === 24 && min > 0)) return null;
   return h * 60 + min;
+}
+
+/**
+ * A period from typed times. A closing time at or before the opening time is after midnight ("18:00" to "02:00"
+ * closes at 1560); "24:00" is midnight. Null when either time does not read.
+ */
+export function parsePeriod(
+  opens: string,
+  closes: string,
+): { opensMinute: number; closesMinute: number } | null {
+  const o = parseMinute(opens);
+  const c = parseMinute(closes);
+  if (o === null || c === null || o >= MINUTES_PER_DAY) return null;
+  return { opensMinute: o, closesMinute: c > o ? c : c + MINUTES_PER_DAY };
+}
+
+/** "18:00 – 02:00" (after midnight: "next day" is implied by the earlier closing time). */
+export const periodLabel = (p: { opensMinute: number; closesMinute: number }) =>
+  `${minuteLabel(p.opensMinute)} – ${minuteLabel(p.closesMinute)}`;
+
+/**
+ * The first two periods that overlap anywhere in the week (one running past midnight into the next day's, Saturday
+ * night into Sunday included), or null. Periods that only touch (one closes as the next opens) are fine.
+ */
+export function overlappingPeriods(
+  weekly: readonly OpeningPeriod[],
+): [OpeningPeriod, OpeningPeriod] | null {
+  const spans = weekly
+    .map((p) => ({ p, from: p.weekday * MINUTES_PER_DAY + p.opensMinute }))
+    .map((s) => ({ ...s, to: s.from + s.p.closesMinute - s.p.opensMinute }))
+    .sort((a, b) => a.from - b.from);
+  for (let i = 0; i < spans.length; i++) {
+    const a = spans[i]!;
+    for (let j = i + 1; j < spans.length; j++) {
+      const b = spans[j]!;
+      if (b.from < a.to) return [a.p, b.p];
+    }
+    // The week wraps: a late Saturday period running into Sunday morning.
+    for (const b of spans)
+      if (b !== a && a.to > MINUTES_PER_WEEK && b.from < a.to - MINUTES_PER_WEEK) return [a.p, b.p];
+  }
+  return null;
 }

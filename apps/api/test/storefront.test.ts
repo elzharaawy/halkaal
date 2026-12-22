@@ -180,6 +180,50 @@ describe('storefront settings (HQ)', () => {
     });
     expect(overlap.json().error.code).toBe('HOURS_OVERLAP');
 
+    // Lunch and dinner on Monday, Friday until 02:00 on Saturday morning: kept as typed.
+    const split = await api('PUT', `/locations/${loc}/storefront/hours`, ownerA, {
+      weekly: [
+        { weekday: 1, opensMinute: 1020, closesMinute: 1320 },
+        { weekday: 1, opensMinute: 690, closesMinute: 900 },
+        { weekday: 5, opensMinute: 1080, closesMinute: 1560 },
+        { weekday: 6, opensMinute: 120, closesMinute: 600 },
+      ],
+      closedDays: [],
+    });
+    expect(split.statusCode).toBe(200);
+    expect(split.json().hours.weekly).toEqual([
+      { weekday: 1, opensMinute: 690, closesMinute: 900 },
+      { weekday: 1, opensMinute: 1020, closesMinute: 1320 },
+      { weekday: 5, opensMinute: 1080, closesMinute: 1560 },
+      { weekday: 6, opensMinute: 120, closesMinute: 600 },
+    ]);
+    // Friday night running into Saturday's opening, and Saturday night into Sunday's.
+    for (const weekly of [
+      [
+        { weekday: 5, opensMinute: 1080, closesMinute: 1560 },
+        { weekday: 6, opensMinute: 60, closesMinute: 600 },
+      ],
+      [
+        { weekday: 6, opensMinute: 1200, closesMinute: 1620 },
+        { weekday: 0, opensMinute: 120, closesMinute: 600 },
+      ],
+    ]) {
+      const late = await api('PUT', `/locations/${loc}/storefront/hours`, ownerA, {
+        weekly,
+        closedDays: [],
+      });
+      expect(late.statusCode).toBe(409);
+      expect(late.json().error.code).toBe('HOURS_OVERLAP');
+    }
+    expect(
+      (
+        await api('PUT', `/locations/${loc}/storefront/hours`, ownerA, {
+          weekly: [{ weekday: 2, opensMinute: 600, closesMinute: 2100 }],
+          closedDays: [],
+        })
+      ).statusCode,
+    ).toBe(400);
+
     const published = await publish(ownerA, loc, 'alpha-camden', 'Alpha Bistro');
     expect(published.storefront.published).toBe(true);
     expect(published.hours.weekly).toHaveLength(7);

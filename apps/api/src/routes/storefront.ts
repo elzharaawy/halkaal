@@ -7,6 +7,9 @@ import {
   storefrontSettingsSchema,
   uuidSchema,
   type StorefrontSettings,
+  overlappingPeriods,
+  periodLabel,
+  WEEKDAY_NAMES,
 } from '@tably/domain';
 import { asc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -177,14 +180,12 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
         const [sf] = await tx.select().from(storefronts).where(eq(storefronts.locationId, loc.id));
         if (!sf) throw conflict('Set up the storefront first', 'NO_STOREFRONT');
         const { weekly, closedDays } = req.body;
-        for (const d of [0, 1, 2, 3, 4, 5, 6]) {
-          const day = weekly
-            .filter((p) => p.weekday === d)
-            .sort((a, b) => a.opensMinute - b.opensMinute);
-          for (let i = 1; i < day.length; i++)
-            if (day[i]!.opensMinute < day[i - 1]!.closesMinute)
-              throw conflict('Two opening periods on one day overlap', 'HOURS_OVERLAP');
-        }
+        const clash = overlappingPeriods(weekly);
+        if (clash)
+          throw conflict(
+            `Opening hours overlap: ${WEEKDAY_NAMES[clash[0].weekday]} ${periodLabel(clash[0])} and ${WEEKDAY_NAMES[clash[1].weekday]} ${periodLabel(clash[1])}`,
+            'HOURS_OVERLAP',
+          );
         await tx.delete(storefrontHours).where(eq(storefrontHours.storefrontId, sf.id));
         const rows = [
           ...weekly.map((p) => ({ ...p, closedOn: null })),

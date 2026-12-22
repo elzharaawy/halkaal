@@ -32,7 +32,7 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
 
-  // Open all day, every day, so the page reads "Open today" whenever the test runs.
+  // Two periods a day that meet at noon, every day, so the page reads "Open today" whenever the test runs.
   for (const day of [
     'Monday',
     'Tuesday',
@@ -43,10 +43,31 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
     'Sunday',
   ]) {
     await page.getByLabel(`${day} opens`).fill('00:00');
-    await page.getByLabel(`${day} closes`).fill('24:00');
+    await page.getByLabel(`${day} closes`).fill('12:00');
+    if ((await page.getByLabel(`${day} 2 opens`).count()) === 0)
+      await page.getByRole('button', { name: `Add hours on ${day}` }).click();
+    await page.getByLabel(`${day} 2 opens`).fill('12:00');
+    await page.getByLabel(`${day} 2 closes`).fill('24:00');
   }
+  // A late period past midnight is marked "next day"; this one overlaps Saturday afternoon, so it is refused.
+  await page.getByRole('button', { name: 'Add hours on Saturday' }).click();
+  await page.getByLabel('Saturday 3 opens').fill('20:00');
+  await page.getByLabel('Saturday 3 closes').fill('03:00');
+  await expect(
+    page.getByRole('row').filter({ has: page.getByLabel('Saturday 3 closes') }),
+  ).toContainText('next day');
   await page.getByRole('button', { name: 'Save hours' }).click();
-  await expect(page.getByLabel('Sunday closes')).toHaveValue('24:00');
+  await expect(
+    page.getByText('Saturday 12:00 – 24:00 overlaps Saturday 20:00 – 03:00'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Remove Saturday 3 hours' }).click();
+  await expect(page.getByLabel('Saturday 3 opens')).toHaveCount(0);
+  const savedHours = page.waitForResponse((r) => r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Save hours' }).click();
+  await savedHours;
+  await page.reload();
+  await expect(page.getByLabel('Sunday 2 closes')).toHaveValue('24:00');
+  await expect(page.getByLabel('Monday opens')).toHaveValue('00:00');
 
   const publish = page.getByRole('button', { name: 'Publish' });
   if (await publish.isVisible()) await publish.click();
@@ -66,7 +87,7 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   expect(h['referrer-policy']).toBe('strict-origin-when-cross-origin');
   expect(h['cache-control']).toBe('public, max-age=60');
   await expect(page.getByRole('heading', { level: 1, name: "Nonna's Kitchen" })).toBeVisible();
-  await expect(page.getByTestId('today')).toHaveText('Open today 00:00 – 24:00');
+  await expect(page.getByTestId('today')).toHaveText('Open today 00:00 – 12:00, 12:00 – 24:00');
   await expect(page.getByText('Fresh pasta, made every morning')).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Menu categories' })).toBeVisible();
   await expect(page.getByTestId('menu-item').first()).toBeVisible();

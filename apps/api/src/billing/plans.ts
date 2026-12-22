@@ -151,7 +151,8 @@ export async function placeholderPlans(db: Db | Tx): Promise<string[]> {
   const rows = await db
     .select({ key: plans.key })
     .from(plans)
-    .where(eq(plans.priceIsPlaceholder, true));
+    .where(eq(plans.priceIsPlaceholder, true))
+    .orderBy(asc(plans.sortOrder));
   return rows.map((r) => r.key);
 }
 

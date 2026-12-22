@@ -220,6 +220,42 @@ describe('pickup slots', () => {
     expect(pickupSlots(rules({ taken }), NOON)[0]!.startsAt).toBe('2026-12-22T17:45:00.000Z');
   });
 
+  it('gives slots in several periods a day and after midnight, from a period that opened the day before', () => {
+    // Tuesday lunch 11:30-14:00 and late 22:00-02:00 (into Wednesday); Monday 20:00-01:00 (into Tuesday).
+    const weekly = [
+      { weekday: 2, opensMinute: 690, closesMinute: 840 },
+      { weekday: 2, opensMinute: 1320, closesMinute: 1560 },
+      { weekday: 1, opensMinute: 1200, closesMinute: 1500 },
+    ];
+    // 00:10 on Tuesday local: Monday's period still runs until 01:00.
+    const lateMonday = new Date('2026-12-22T05:10:00Z');
+    const slots = pickupSlots(rules({ weekly, leadMinutes: 0 }), lateMonday);
+    const local = slots.map((s) => `${s.date} ${s.minute}`);
+    expect(local.slice(0, 4)).toEqual([
+      '2026-12-22 15',
+      '2026-12-22 30',
+      '2026-12-22 45',
+      '2026-12-22 690',
+    ]);
+    // Lunch, then Tuesday night past midnight into Wednesday, nothing between.
+    expect(local).toContain('2026-12-22 825');
+    expect(local).not.toContain('2026-12-22 840');
+    expect(local).toContain('2026-12-22 1320');
+    expect(local).toContain('2026-12-23 0');
+    expect(local).toContain('2026-12-23 105');
+    expect(local).not.toContain('2026-12-23 120');
+    expect(slots.map((s) => s.startsAt)).toEqual(slots.map((s) => s.startsAt).toSorted());
+    expect(slots.find((s) => s.date === '2026-12-23' && s.minute === 0)!.startsAt).toBe(
+      '2026-12-23T05:00:00.000Z',
+    );
+    // A closed Monday drops its late period, early Tuesday too; Tuesday's own periods stay.
+    const closedMonday = pickupSlots(
+      rules({ weekly, leadMinutes: 0, closedDays: ['2026-12-21'] }),
+      lateMonday,
+    );
+    expect(closedMonday[0]).toMatchObject({ date: '2026-12-22', minute: 690 });
+  });
+
   it('turns local times into instants across a daylight saving change', () => {
     expect(zonedInstant('2026-03-08', 12 * 60, 'America/New_York').toISOString()).toBe(
       '2026-03-08T16:00:00.000Z',

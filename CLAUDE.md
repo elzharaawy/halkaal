@@ -518,7 +518,8 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   invoices on `/settings/plan`. Stripe keys to create: `apps/api/README.md` > Payment processor.
 - Slice 3 (`routes/storefront.ts`, `routes/public.ts`, `@tably/domain` `storefront.ts`): `storefronts` (one per venue; `slug`
   unique across Tably, `SLUG_PATTERN`, `RESERVED_SLUGS`; never deleted, unpublished instead) and `storefront_hours` (weekly
-  periods and dated closed days, replaced as a whole), `menu_items.online` (default true). `storefront:manage` (owners,
+  periods and dated closed days, replaced as a whole; several a day, a period belongs to the day it opens and may close
+  past midnight, `closesMinute` up to 2880; `overlappingPeriods`, `parsePeriod`, `periodLabel` in `@tably/domain`), `menu_items.online` (default true). `storefront:manage` (owners,
   managers) **business-wide**: `GET|PUT /locations/:id/storefront`, `PUT .../storefront/hours`, `POST .../storefront/publish`
   (needs the plan's `storefront` and hours, 409 `NO_HOURS`; a taken address is 409 `SLUG_TAKEN`). **Public API**
   (`/api/v1/public/*`, its own plugin: no JWT, rate limit 120/min per client, `nosniff`, `no-store` unless marked): the tenant

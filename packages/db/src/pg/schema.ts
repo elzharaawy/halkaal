@@ -3279,7 +3279,8 @@ export const storefrontHours = pgTable(
     check(
       'storefront_hours_shape',
       sql`(${t.closedOn} is null and ${t.weekday} between 0 and 6 and ${t.opensMinute} between 0 and 1439
-        and ${t.closesMinute} between 1 and 1440 and ${t.closesMinute} > ${t.opensMinute})
+        and ${t.closesMinute} between 1 and 2880 and ${t.closesMinute} > ${t.opensMinute}
+        and ${t.closesMinute} - ${t.opensMinute} <= 1440)
         or (${t.closedOn} is not null and ${t.weekday} is null and ${t.opensMinute} is null and ${t.closesMinute} is null)`,
     ),
   ],

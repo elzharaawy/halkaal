@@ -411,7 +411,7 @@ examples; the real ones are settings Tably fills in before billing goes live.
 | `plan-billing`        | Plan, trial, locations used, next charge, invoices, what the plan includes | HQ `/settings/plan`              | built (slices 1-2; "Price not set" until Tably sets prices)          |
 | `change-plan`         | Change plan dialog, continue to the processor's page                       | HQ `/settings/plan`              | built (slice 2; prices show "Price not set")                         |
 | `billing-read-only`   | HQ read-only after the grace period; Pay the bill and Export data stay     | HQ (every page's banner)         | built (slice 2, `BillingBanner`; Export data opens `/finance/close`) |
-| `storefront-settings` | A location's storefront settings and opening hours                         | HQ `/locations/:id/storefront`   | built (slice 3; one period a day, no location tabs, see plan)        |
+| `storefront-settings` | A location's storefront settings and opening hours                         | HQ `/locations/:id/storefront`   | built (slice 3; several periods a day, no location tabs, see plan)   |
 | `payments-account`    | The business's processor account and how the money moves                   | HQ `/settings/payments`          | planned, slice 5                                                     |
 | `store-menu`          | The guest's location page with basket                                      | Storefront `/:slug`              | built (slices 3-4; Checkout disabled until slice 6)                  |
 | `store-checkout`      | Checkout with the processor's card fields                                  | Storefront `/:location/checkout` | planned, slice 6                                                     |

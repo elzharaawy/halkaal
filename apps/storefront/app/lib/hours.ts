@@ -1,4 +1,4 @@
-import { minuteLabel, type PublicStorefront } from '@tably/domain';
+import { MINUTES_PER_DAY, minuteLabel, periodLabel, type PublicStorefront } from '@tably/domain';
 
 /** The local weekday, date (YYYY-MM-DD) and minute of `now` in the storefront's time zone. */
 export function localNow(timezone: string, now = new Date()) {
@@ -21,19 +21,33 @@ export function localNow(timezone: string, now = new Date()) {
   };
 }
 
-/** "Open today 11:30 – 22:00", "Closed today" or "Closed now · opens 17:00". */
+/**
+ * "Open today 11:30 – 15:00, 17:00 – 02:00", "Open now until 01:00" (a period that opened yesterday and runs past
+ * midnight), "Closed now · today ...", or "Closed today". A period belongs to the day it opens.
+ */
 export function todayLabel(
   store: Pick<PublicStorefront, 'timezone' | 'weekly' | 'closedDays'>,
   now = new Date(),
 ) {
   const { weekday, date, minute } = localNow(store.timezone, now);
-  if (store.closedDays.includes(date)) return 'Closed today';
-  const today = store.weekly
-    .filter((p) => p.weekday === weekday)
-    .sort((a, b) => a.opensMinute - b.opensMinute);
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  const yesterday = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+  const lateFromYesterday = store.closedDays.includes(yesterday)
+    ? undefined
+    : store.weekly.find(
+        (p) => p.weekday === (weekday + 6) % 7 && p.closesMinute - MINUTES_PER_DAY > minute,
+      );
+  const today = store.closedDays.includes(date)
+    ? []
+    : store.weekly
+        .filter((p) => p.weekday === weekday)
+        .sort((a, b) => a.opensMinute - b.opensMinute);
+  if (lateFromYesterday) {
+    const until = `Open now until ${minuteLabel(lateFromYesterday.closesMinute)}`;
+    return today.length === 0 ? until : `${until} · today ${today.map(periodLabel).join(', ')}`;
+  }
   if (today.length === 0) return 'Closed today';
-  const spans = today.map((p) => `${minuteLabel(p.opensMinute)} – ${minuteLabel(p.closesMinute)}`);
-  const next = today.find((p) => p.closesMinute > minute);
-  if (!next) return `Closed now · today ${spans.join(', ')}`;
-  return `Open today ${spans.join(', ')}`;
+  const spans = today.map(periodLabel).join(', ');
+  if (!today.some((p) => p.closesMinute > minute)) return `Closed now · today ${spans}`;
+  return `Open today ${spans}`;
 }

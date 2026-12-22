@@ -30,4 +30,27 @@ describe('storefront hours', () => {
     expect(todayLabel(store, new Date('2026-12-29T15:00:00Z'))).toBe('Closed today');
     expect(todayLabel(store, new Date('2026-12-23T15:00:00Z'))).toBe('Closed today');
   });
+
+  it('shows periods past midnight, today and still running from yesterday', () => {
+    const late = {
+      timezone: 'America/New_York',
+      weekly: [
+        { weekday: 5, opensMinute: 18 * 60, closesMinute: 26 * 60 },
+        { weekday: 6, opensMinute: 11 * 60, closesMinute: 15 * 60 },
+      ],
+      closedDays: [],
+    };
+    // Friday 2026-12-25 20:00 local.
+    expect(todayLabel(late, new Date('2026-12-26T01:00:00Z'))).toBe('Open today 18:00 – 02:00');
+    // Saturday 00:30 local: Friday's period still runs.
+    expect(todayLabel(late, new Date('2026-12-26T05:30:00Z'))).toBe(
+      'Open now until 02:00 · today 11:00 – 15:00',
+    );
+    // Saturday 03:00: it has ended.
+    expect(todayLabel(late, new Date('2026-12-26T08:00:00Z'))).toBe('Open today 11:00 – 15:00');
+    // A closed Friday has no late period on Saturday morning.
+    expect(
+      todayLabel({ ...late, closedDays: ['2026-12-25'] }, new Date('2026-12-26T05:30:00Z')),
+    ).toBe('Open today 11:00 – 15:00');
+  });
 });
