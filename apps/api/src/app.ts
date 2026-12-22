@@ -83,6 +83,8 @@ export interface AppServices {
 
 export async function buildApp(config: Config) {
   const app = Fastify({
+    // A union confuses Fastify's overloads (http vs http2); each member is a valid `trustProxy` value.
+    trustProxy: config.TRUST_PROXY as boolean,
     logger:
       config.LOG_LEVEL === 'silent'
         ? false

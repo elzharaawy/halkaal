@@ -6,3 +6,4 @@ export * from './drawer';
 export * from './rules';
 export * from './events';
 export * from './sales';
+export * from './quote';

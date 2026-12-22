@@ -74,6 +74,27 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   await expect(page.locator('body')).not.toContainText('owner@harbour.test');
   expect(csp).toEqual([]);
 
+  // Slice 4: the basket. An item into it through its dialog, priced by the server with tax; it stays after a reload.
+  await page.getByTestId('menu-item').first().getByRole('button').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'One more' }).click();
+  await dialog.getByRole('button', { name: /^Add to order/ }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('basket-line')).toHaveCount(1);
+  await expect(page.getByTestId('basket-line')).toContainText('2 ×');
+  await expect(page.getByTestId('tax')).toHaveText(/^\$\d+\.\d{2}$/);
+  await expect(page.getByTestId('total')).toHaveText(/^\$\d+\.\d{2}$/);
+  await expect(page.getByRole('combobox')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Checkout' })).toBeDisabled();
+  await page.reload();
+  await expect(page.getByTestId('basket-line')).toHaveCount(1);
+  await page.getByRole('button', { name: /^One fewer/ }).click();
+  await page.getByRole('button', { name: /^One fewer/ }).click();
+  await expect(page.getByTestId('basket-line')).toHaveCount(0);
+  await expect(page.getByText('Choose something from the menu.')).toBeVisible();
+  expect(csp).toEqual([]);
+
   // Unpublished again: the guest page is gone, like an unknown address.
   await page.goto('/locations');
   await page

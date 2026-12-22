@@ -4,10 +4,15 @@ import {
   errorResponseSchema,
   publicMenuSchema,
   publicStorefrontSchema,
+  quoteRequestSchema,
+  quoteSchema,
+  RELAY_OFFLINE_AFTER_MS,
   SLUG_PATTERN,
+  type PosMenu,
   type PublicMenu,
   type PublicStorefront,
 } from '@tably/domain';
+import { quoteOnlineOrder, type PickupRules } from '@tably/pos-core';
 import { and, asc, eq, gte, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { FastifyReply } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -17,7 +22,7 @@ import { withTenant, type Db, type Tx } from '../db';
 import { AppError } from '../errors';
 import { loadPosMenu } from './menu';
 
-const { storefronts, storefrontHours, locations, businesses, menuItems } = schema;
+const { storefronts, storefrontHours, locations, businesses, menuItems, devices } = schema;
 
 /** The resolved tenant of a published storefront. */
 export interface PublicTenant {
@@ -113,6 +118,7 @@ async function publicStorefront(tx: Tx, t: PublicTenant): Promise<PublicStorefro
     currency: row.currency,
     pickupLeadMinutes: row.sf.pickupLeadMinutes,
     tipsEnabled: row.sf.tipsEnabled,
+    orderingOpen: await orderingOpen(tx, t),
     weekly: weekly.map((h) => ({
       weekday: h.weekday!,
       opensMinute: h.opensMinute!,
@@ -122,8 +128,8 @@ async function publicStorefront(tx: Tx, t: PublicTenant): Promise<PublicStorefro
   };
 }
 
-/** The location's POS menu (overrides applied, 86'd items gone) minus items not shown online; public fields only. */
-export async function publicMenu(tx: Tx, t: PublicTenant): Promise<PublicMenu> {
+/** The location's POS menu (overrides applied, 86'd and archived items gone) minus items not shown online. */
+async function onlineMenu(tx: Tx, t: PublicTenant): Promise<PosMenu> {
   const menu = await loadPosMenu(tx, t.locationId);
   const hidden = new Set(
     (
@@ -134,31 +140,75 @@ export async function publicMenu(tx: Tx, t: PublicTenant): Promise<PublicMenu> {
     ).map((r) => r.id),
   );
   return {
+    ...menu,
     categories: menu.categories
-      .map((c) => ({
-        id: c.id,
-        name: c.name,
-        items: c.items
-          .filter((i) => !hidden.has(i.id))
-          .map((i) => ({
-            id: i.id,
-            name: i.name,
-            description: i.description,
-            priceMinor: i.priceMinor,
-            modifierGroups: i.modifierGroups.map((g) => ({
-              id: g.id,
-              name: g.name,
-              minSelect: g.minSelect,
-              maxSelect: g.maxSelect,
-              options: g.options.map((o) => ({
-                id: o.id,
-                name: o.name,
-                priceDeltaMinor: o.priceDeltaMinor,
-              })),
-            })),
-          })),
-      }))
+      .map((c) => ({ ...c, items: c.items.filter((i) => !hidden.has(i.id)) }))
       .filter((c) => c.items.length > 0),
+  };
+}
+
+/** What the storefront sells online; public fields only. */
+export async function publicMenu(tx: Tx, t: PublicTenant): Promise<PublicMenu> {
+  const menu = await onlineMenu(tx, t);
+  return {
+    categories: menu.categories.map((c) => ({
+      id: c.id,
+      name: c.name,
+      items: c.items.map((i) => ({
+        id: i.id,
+        name: i.name,
+        description: i.description,
+        priceMinor: i.priceMinor,
+        modifierGroups: i.modifierGroups.map((g) => ({
+          id: g.id,
+          name: g.name,
+          minSelect: g.minSelect,
+          maxSelect: g.maxSelect,
+          options: g.options.map((o) => ({
+            id: o.id,
+            name: o.name,
+            priceDeltaMinor: o.priceDeltaMinor,
+          })),
+        })),
+      })),
+    })),
+  };
+}
+
+/**
+ * Whether the location takes online orders now. A Relay location only while its Relay is seen (§9): the kitchen
+ * must get the order. A cloud location always.
+ */
+async function orderingOpen(tx: Tx, t: PublicTenant, now = Date.now()): Promise<boolean> {
+  const [relay] = await tx
+    .select({ lastSeenAt: devices.lastSeenAt })
+    .from(devices)
+    .where(
+      and(
+        eq(devices.locationId, t.locationId),
+        eq(devices.kind, 'relay'),
+        isNull(devices.revokedAt),
+      ),
+    )
+    .limit(1);
+  return (
+    !relay || (!!relay.lastSeenAt && now - relay.lastSeenAt.getTime() <= RELAY_OFFLINE_AFTER_MS)
+  );
+}
+
+/** Pickup rules of a storefront. Orders already in each slot join with online orders (slice 6). */
+async function pickupRules(tx: Tx, t: PublicTenant, store: PublicStorefront): Promise<PickupRules> {
+  const [sf] = await tx
+    .select({ capacity: storefronts.slotCapacity })
+    .from(storefronts)
+    .where(eq(storefronts.id, t.storefrontId));
+  return {
+    weekly: store.weekly,
+    closedDays: store.closedDays,
+    timezone: store.timezone,
+    leadMinutes: store.pickupLeadMinutes,
+    slotCapacity: sf?.capacity ?? 1,
+    taken: new Map(),
   };
 }
 
@@ -197,6 +247,52 @@ export const publicRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
       cached(reply);
       return out;
     },
+  );
+
+  app.post(
+    '/public/storefronts/:slug/quotes',
+    {
+      // Per guest and storefront; a quote prices the whole basket, so it is limited harder than reads.
+      config: {
+        rateLimit: {
+          max: 30,
+          timeWindow: '1 minute',
+          keyGenerator: (req: { ip: string; params: unknown }) =>
+            `${req.ip}|${String((req.params as { slug?: string }).slug ?? '').toLowerCase()}`,
+        },
+      },
+      bodyLimit: 32 * 1024,
+      schema: {
+        tags: ['public'],
+        summary:
+          'Price a basket from the menu (prices, tax per line, totals) and list the pickup slots',
+        params: slugParam,
+        body: quoteRequestSchema,
+        response: {
+          200: quoteSchema,
+          400: errorResponseSchema,
+          409: errorResponseSchema,
+          ...errors,
+        },
+      },
+    },
+    async (req) =>
+      resolveStorefront(db, req.params.slug, async (tx, t) => {
+        if (!(await orderingOpen(tx, t)))
+          throw new AppError(
+            409,
+            'LOCATION_OFFLINE',
+            'Online ordering is paused at this restaurant right now',
+          );
+        const store = await publicStorefront(tx, t);
+        return quoteOnlineOrder({
+          menu: await onlineMenu(tx, t),
+          lines: req.body.lines,
+          pickup: await pickupRules(tx, t, store),
+          pickupAt: req.body.pickupAt ?? null,
+          now: new Date(),
+        });
+      }),
   );
 
   app.get(

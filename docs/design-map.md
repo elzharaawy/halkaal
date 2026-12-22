@@ -413,7 +413,7 @@ examples; the real ones are settings Tably fills in before billing goes live.
 | `billing-read-only`   | HQ read-only after the grace period; Pay the bill and Export data stay     | HQ (every page's banner)         | built (slice 2, `BillingBanner`; Export data opens `/finance/close`) |
 | `storefront-settings` | A location's storefront settings and opening hours                         | HQ `/locations/:id/storefront`   | built (slice 3; one period a day, no location tabs, see plan)        |
 | `payments-account`    | The business's processor account and how the money moves                   | HQ `/settings/payments`          | planned, slice 5                                                     |
-| `store-menu`          | The guest's location page with basket                                      | Storefront `/:slug`              | menu built (slice 3); basket slice 4                                 |
+| `store-menu`          | The guest's location page with basket                                      | Storefront `/:slug`              | built (slices 3-4; Checkout disabled until slice 6)                  |
 | `store-checkout`      | Checkout with the processor's card fields                                  | Storefront `/:location/checkout` | planned, slice 6                                                     |
 | `store-status`        | The guest's order status (phone)                                           | Storefront `/orders/:token`      | planned, slice 6                                                     |
 | `online-orders`       | Online orders today                                                        | HQ `/online-orders`              | planned, slice 6                                                     |

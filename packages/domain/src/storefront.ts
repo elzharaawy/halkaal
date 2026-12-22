@@ -110,6 +110,8 @@ export const publicStorefrontSchema = z
     currency: z.string(),
     pickupLeadMinutes: z.number().int(),
     tipsEnabled: z.boolean(),
+    /** False while a Relay location's Relay is out of reach (§9): quotes are refused then. */
+    orderingOpen: z.boolean(),
     weekly: z.array(
       z.strictObject({
         weekday: z.number().int(),

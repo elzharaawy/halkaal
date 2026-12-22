@@ -1,5 +1,5 @@
 import { schema } from '@tably/db/pg';
-import { PUBLIC_MENU_ITEM_KEYS } from '@tably/domain';
+import { computeTax, PUBLIC_MENU_ITEM_KEYS } from '@tably/domain';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
@@ -309,6 +309,7 @@ describe('public storefront API', () => {
         'description',
         'locationName',
         'name',
+        'orderingOpen',
         'phone',
         'pickupLeadMinutes',
         'slug',
@@ -479,5 +480,147 @@ describe('public storefront API', () => {
     } finally {
       await limited.app.close();
     }
+  });
+});
+
+describe('quotes (slice 4)', () => {
+  const quote = (slug: string, payload: unknown) =>
+    api('POST', `/public/storefronts/${slug}/quotes`, null, payload);
+  async function demo() {
+    await seedDemoMenu(owners.db, ORG_A.ids.org, ORG_A.ids.business);
+    await publish(ownerA, ORG_A.ids.location, 'alpha-camden', 'Alpha Bistro');
+    const menu = (await pub('alpha-camden/menu')).json();
+    const items = menu.categories.flatMap(
+      (c: {
+        items: { id: string; name: string; priceMinor: number; modifierGroups: unknown[] }[];
+      }) => c.items,
+    );
+    return { items };
+  }
+
+  it('prices the basket from the menu with tax per line, and lists pickup slots; never cached', async () => {
+    const { items } = await demo();
+    const plain = items.find((i: { modifierGroups: unknown[] }) => i.modifierGroups.length === 0);
+    const res = await quote('alpha-camden', {
+      lines: [
+        { menuItemId: plain.id, quantity: 3, note: 'extra napkins' },
+        { menuItemId: items[0].id, quantity: 1, modifierOptionIds: [] },
+      ],
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    const q = res.json();
+    expect(Object.keys(q).sort()).toEqual(
+      [
+        'lines',
+        'pickupAt',
+        'pickupMoved',
+        'problems',
+        'slots',
+        'subtotalMinor',
+        'taxMinor',
+        'totalMinor',
+      ].sort(),
+    );
+    const line = q.lines.find((l: { index: number }) => l.index === 0);
+    expect(line).toMatchObject({
+      menuItemId: plain.id,
+      name: plain.name,
+      quantity: 3,
+      unitPriceMinor: plain.priceMinor,
+      note: 'extra napkins',
+      netMinor: plain.priceMinor * 3,
+      taxMinor: computeTax(plain.priceMinor * 3, 88_750).taxMinor,
+    });
+    for (const l of q.lines) expect(l.netMinor + l.taxMinor).toBe(l.grossMinor);
+    const sum = (k: 'netMinor' | 'taxMinor') =>
+      q.lines.reduce((s: number, l: Record<string, number>) => s + l[k]!, 0);
+    expect(q.subtotalMinor).toBe(sum('netMinor'));
+    expect(q.taxMinor).toBe(sum('taxMinor'));
+    expect(q.totalMinor).toBe(q.subtotalMinor + q.taxMinor);
+    // Open 11:30-22:00 every day: tomorrow at least has slots, the first one is chosen.
+    expect(q.slots.length).toBeGreaterThan(0);
+    expect(q.pickupAt).toBe(q.slots[0].startsAt);
+    for (const k of FORBIDDEN_KEYS) expect(keysOf(q).has(k), k).toBe(false);
+  });
+
+  it('never takes a price from the browser and refuses oversized baskets', async () => {
+    const { items } = await demo();
+    const line = { menuItemId: items[0].id, quantity: 1 };
+    const sneaky = await quote('alpha-camden', { lines: [{ ...line, priceMinor: 1 }] });
+    expect(sneaky.statusCode).toBe(400);
+    expect((await quote('alpha-camden', { lines: [], pickupAt: null })).statusCode).toBe(400);
+    expect((await quote('alpha-camden', { lines: Array(51).fill(line) })).statusCode).toBe(400);
+    expect((await quote('alpha-camden', { lines: [{ ...line, quantity: 51 }] })).statusCode).toBe(
+      400,
+    );
+    const huge = await quote('alpha-camden', { lines: [{ ...line, note: 'x'.repeat(40_000) }] });
+    expect([400, 413]).toContain(huge.statusCode);
+  });
+
+  it("lists items hidden online and another business's items as unavailable, without naming them", async () => {
+    const { items } = await demo();
+    const bravoItem = await bravoMenu();
+    const [hidden] = items;
+    await api('PATCH', `/menu-items/${hidden.id}`, ownerA, { online: false });
+    const res = await quote('alpha-camden', {
+      lines: [
+        { menuItemId: hidden.id, quantity: 1 },
+        { menuItemId: bravoItem, quantity: 1 },
+        { menuItemId: items[1].id, quantity: 1 },
+      ],
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const q = res.json();
+    expect(q.problems).toEqual([
+      {
+        index: 0,
+        menuItemId: hidden.id,
+        code: 'ITEM_UNAVAILABLE',
+        message: 'This item is not available right now',
+      },
+      {
+        index: 1,
+        menuItemId: bravoItem,
+        code: 'ITEM_UNAVAILABLE',
+        message: 'This item is not available right now',
+      },
+    ]);
+    expect(q.lines.map((l: { index: number }) => l.index)).toEqual([2]);
+    expect(res.body).not.toContain('Bravo');
+    expect(res.body).not.toContain(hidden.name);
+  });
+
+  it('is refused while a Relay location is out of reach, and for unknown storefronts', async () => {
+    const { items } = await demo();
+    const body = { lines: [{ menuItemId: items[0].id, quantity: 1 }] };
+    const [relay] = await owners.db
+      .insert(schema.devices)
+      .values({
+        orgId: ORG_A.ids.org,
+        businessId: ORG_A.ids.business,
+        locationId: ORG_A.ids.location,
+        name: 'Back office Relay',
+        kind: 'relay',
+        tokenHash: 'relay-token-hash-storefront-test',
+        lastSeenAt: new Date(Date.now() - 10 * 60_000),
+      })
+      .returning();
+    const off = await quote('alpha-camden', body);
+    expect(off.statusCode).toBe(409);
+    expect(off.json().error.code).toBe('LOCATION_OFFLINE');
+    expect(off.body).not.toContain('Back office Relay');
+    expect((await pub('alpha-camden')).json().orderingOpen).toBe(false);
+
+    await owners.db
+      .update(schema.devices)
+      .set({ lastSeenAt: new Date() })
+      .where(eq(schema.devices.id, relay!.id));
+    expect((await quote('alpha-camden', body)).statusCode).toBe(200);
+    expect((await pub('alpha-camden')).json().orderingOpen).toBe(true);
+
+    const unknown = await quote('nowhere-at-all', body);
+    expect(unknown.statusCode).toBe(404);
+    expect(unknown.json().error.code).toBe('NOT_FOUND');
   });
 });

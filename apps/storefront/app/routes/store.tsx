@@ -1,8 +1,13 @@
-import { formatMinor, type PublicMenu } from '@tably/domain';
-import { Card, CardContent, CardHeader, CardTitle } from '@tably/ui';
+import { formatMinor, type PublicMenu, type Quote } from '@tably/domain';
+import { Modal } from '@tably/ui';
+import { useState } from 'react';
 import { data } from 'react-router';
-import { loadStorefront } from '../lib/api.server';
+import { ItemDialog } from '../components/item-dialog';
+import { OrderCard } from '../components/order-card';
+import { addLine, type BasketLine } from '../lib/basket';
+import { loadStorefront, publicApi } from '../lib/api.server';
 import { todayLabel } from '../lib/hours';
+import { useBasket } from '../lib/use-basket';
 import type { Route } from './+types/store';
 
 export async function loader({ params }: Route.LoaderArgs) {
@@ -14,6 +19,33 @@ export async function loader({ params }: Route.LoaderArgs) {
     { ...found, today: todayLabel(found.store) },
     // The menu and hours are public and may be held briefly by shared caches; nothing guest-specific is on the page.
     { headers: { 'Cache-Control': 'public, max-age=60' } },
+  );
+}
+
+/**
+ * Prices the basket: the browser posts it here and this server asks the API (the browser never talks to the API).
+ * Never cached. The guest's address is passed on so the API's rate limit counts guests (when it trusts this server).
+ */
+export async function action({ request, params }: Route.ActionArgs) {
+  const body: unknown = await request.json().catch(() => null);
+  const forwarded = request.headers.get('x-forwarded-for');
+  const res = await publicApi<Quote>(`/storefronts/${encodeURIComponent(params.slug)}/quotes`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: forwarded ? { 'x-forwarded-for': forwarded } : {},
+  });
+  const headers = { 'Cache-Control': 'no-store' };
+  if (res.data) return data({ quote: res.data }, { headers });
+  return data(
+    {
+      error:
+        res.status === 409 || res.status === 400
+          ? (res.error ?? 'Your order could not be priced')
+          : res.status === 429
+            ? 'Too many changes at once: wait a moment'
+            : 'Your order could not be priced right now',
+    },
+    { status: res.status === 404 ? 404 : 200, headers },
   );
 }
 
@@ -43,6 +75,7 @@ const anchor = (id: string) => `c-${id}`;
 /** The location page (design `store-menu`): menu by category, today's hours. Text is rendered as text, never HTML. */
 export default function Store({ loaderData }: Route.ComponentProps) {
   const { store, menu, today } = loaderData;
+  const [lines, update] = useBasket(store.slug);
   return (
     <div className="min-h-dvh bg-background text-foreground">
       <header className="border-b border-border bg-surface">
@@ -86,26 +119,30 @@ export default function Store({ loaderData }: Route.ComponentProps) {
               The menu is being updated. Please check back soon.
             </p>
           ) : (
-            menu.categories.map((c) => <Category key={c.id} category={c} />)
+            menu.categories.map((c) => (
+              <Category
+                key={c.id}
+                category={c}
+                onAdd={(line) => update((now) => addLine(now, line))}
+              />
+            ))
           )}
         </main>
         <aside>
-          <Card className="sticky top-3">
-            <CardHeader>
-              <CardTitle>Your order</CardTitle>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-1 text-body-sm text-muted-foreground">
-              <p>Online ordering opens soon.</p>
-              <p>Prices are before tax; tax is added at checkout.</p>
-            </CardContent>
-          </Card>
+          <OrderCard store={store} menu={menu} lines={lines} update={update} />
         </aside>
       </div>
     </div>
   );
 }
 
-function Category({ category }: { category: PublicMenu['categories'][number] }) {
+function Category({
+  category,
+  onAdd,
+}: {
+  category: PublicMenu['categories'][number];
+  onAdd: (line: BasketLine) => void;
+}) {
   return (
     <section
       id={anchor(category.id)}
@@ -117,22 +154,46 @@ function Category({ category }: { category: PublicMenu['categories'][number] }) 
       </h2>
       <ul className="grid gap-1.5">
         {category.items.map((item) => (
-          <li
-            key={item.id}
-            data-testid="menu-item"
-            className="flex flex-col gap-0.5 rounded-lg border border-border bg-surface p-2"
-          >
-            <span className="font-medium">{item.name}</span>
-            {item.description ? (
-              <p className="text-body-sm text-muted-foreground">{item.description}</p>
-            ) : null}
-            <span className="mt-0.5 font-semibold tabular-nums">
-              {formatMinor(item.priceMinor)}
-            </span>
-          </li>
+          <MenuItem key={item.id} item={item} onAdd={onAdd} />
         ))}
       </ul>
     </section>
+  );
+}
+
+function MenuItem({
+  item,
+  onAdd,
+}: {
+  item: PublicMenu['categories'][number]['items'][number];
+  onAdd: (line: BasketLine) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li data-testid="menu-item">
+      <Modal open={open} onOpenChange={setOpen}>
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="flex w-full flex-col gap-0.5 rounded-lg border border-border bg-surface p-2 text-left hover:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+        >
+          <span className="font-medium">{item.name}</span>
+          {item.description ? (
+            <span className="text-body-sm text-muted-foreground">{item.description}</span>
+          ) : null}
+          <span className="mt-0.5 font-semibold tabular-nums">{formatMinor(item.priceMinor)}</span>
+        </button>
+        {open ? (
+          <ItemDialog
+            item={item}
+            onAdd={(line) => {
+              onAdd(line);
+              setOpen(false);
+            }}
+          />
+        ) : null}
+      </Modal>
+    </li>
   );
 }
 

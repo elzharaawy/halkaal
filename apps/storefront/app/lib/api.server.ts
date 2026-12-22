@@ -6,13 +6,15 @@ const API_URL = process.env.API_URL ?? 'http://127.0.0.1:4000';
 export async function publicApi<T>(
   path: string,
   init?: RequestInit,
-): Promise<{ status: number; data: T | null }> {
+): Promise<{ status: number; data: T | null; error?: string }> {
   const res = await fetch(`${API_URL}/api/v1/public${path}`, {
     ...init,
     headers: { 'content-type': 'application/json', ...init?.headers },
   });
-  const data = (await res.json().catch(() => null)) as T | null;
-  return { status: res.status, data: res.ok ? data : null };
+  const body = (await res.json().catch(() => null)) as unknown;
+  if (res.ok) return { status: res.status, data: body as T };
+  const error = (body as { error?: { message?: unknown } } | null)?.error?.message;
+  return { status: res.status, data: null, error: typeof error === 'string' ? error : undefined };
 }
 
 export async function loadStorefront(slug: string) {

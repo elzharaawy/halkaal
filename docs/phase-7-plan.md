@@ -284,6 +284,17 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
    publishes and unpublishes the demo storefront and checks the page's CSP has no violations.
 4. **Basket and quotes**: `quoteOnlineOrder` in pos-core (property tests: totals = sum of lines, tax per line), pickup
    slots and capacity, the item dialog and basket in the storefront, `POST .../quotes`. Still no orders.
+   **Built (2026-12-22).** As planned. A quote does not refuse a basket with a line that no longer fits (an item 86'd or
+   hidden, options changed): it prices the rest and lists those lines as `problems`, so the guest can fix the basket;
+   checkout (slice 6) will require none. Pickup is today or tomorrow (local), at most 48 slots; capacity counts nothing
+   yet, as there are no online orders until slice 6 (the rule is in `pickupSlots` and tested). The storefront prices the
+   basket through its own server, so the API sees the storefront's address: `TRUST_PROXY` must name the storefront's
+   servers and the load balancer in production for the per-guest rate limit (30 quotes a minute per guest and
+   storefront) to count guests. The public storefront carries `orderingOpen` (false while a Relay location's Relay is out
+   of reach). Tests: property tests of the totals and tax per line, slots across DST, closed days and full slots; the
+   API refuses prices from the browser and oversized baskets, never names another business's item, and answers 409
+   `LOCATION_OFFLINE`; the browser test adds an item through its dialog, sees tax and total from the server, keeps the
+   basket across a reload and empties it.
 5. **Payments account**: connect the processor account from HQ (`payments:online`), `payment_accounts`, its status from
    webhooks, accounts 1030 (and 6400 for existing charts) by migration; HQ shows whether online payments can be taken.
 6. **Checkout and online orders on cloud locations**: `online_orders`, `online_payments`, checkout, the payment webhook,

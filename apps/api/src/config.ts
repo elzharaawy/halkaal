@@ -21,6 +21,23 @@ const envSchema = z.object({
     ),
   QUEUES_ENABLED: bool.default(true),
   RATE_LIMIT_ENABLED: bool.default(true),
+  /**
+   * Proxies whose `X-Forwarded-For` is believed (Fastify `trustProxy`): `true`, a number of hops, or addresses / CIDRs
+   * separated by commas. In production name the load balancer and the storefront's servers, so public rate limits count
+   * each guest, not the storefront. Unset: no proxy is trusted.
+   */
+  TRUST_PROXY: z
+    .string()
+    .optional()
+    .transform((v) => {
+      if (!v || v === 'false') return false;
+      if (v === 'true') return true;
+      if (/^\d+$/.test(v)) return Number(v);
+      return v
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }),
   /** Relays serve tablets at `<a-b-c-d>.r<device id>.<RELAY_DOMAIN>` (plan §12). */
   RELAY_DOMAIN: z.string().default('venue.tably.test'),
   /** The CA that signs Relay certificates (PEM; a literal `\n` may stand for line breaks). Unset: no certificates. */

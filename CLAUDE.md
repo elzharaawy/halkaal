@@ -530,6 +530,16 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   (`API_URL`); its server entry sets a per-page nonce CSP (`lib/security.ts`, production builds only), HSTS, no framing.
   HQ `/locations/:id/storefront` (Storefront link on the locations list; `STOREFRONT_URL` for links), "Shown on the
   storefront" on menu items. Pages live at `<storefront site>/<slug>` for now (a per-business subdomain later, §14.17).
+- Slice 4 (`@tably/pos-core` `quote.ts`, `@tably/domain` `storefront-quote.ts`): `quoteOnlineOrder` prices a basket from the
+  online menu (`priceLine`, tax per line with `computeTax`, totals = sum of lines; fast-check properties), lists lines whose
+  item is gone or whose options no longer fit as `problems` (never naming another business's item), and `pickupSlots`:
+  15-minute starts inside the hours of today and tomorrow (local, `zonedInstant` across DST), after the lead time, not on a
+  closed day, under `slot_capacity` (orders per slot join in slice 6). `POST /public/storefronts/:slug/quotes` (strict
+  body: no prices from the browser; at most `MAX_BASKET_LINES` 50 lines and 50 of each, 32 KB; 30/min per guest and
+  storefront; `no-store`); a Relay location whose Relay is unseen for 2 min answers 409 `LOCATION_OFFLINE` and its public
+  storefront has `orderingOpen: false`. `TRUST_PROXY` (Fastify `trustProxy`) lets public rate limits count guests behind
+  the storefront and a load balancer. Storefront: item dialog, basket in `localStorage` per storefront (`lib/basket.ts`,
+  `useBasket`), "Your order" priced through the page's action (server to API). Checkout stays disabled until slice 6.
 
 ## Currency, tax and the chart of accounts
 
@@ -697,5 +707,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Phase 7 (`docs/phase-7-plan.md`): slices 1-3 are built; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Phase 7 (`docs/phase-7-plan.md`): slices 1-4 are built; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").
