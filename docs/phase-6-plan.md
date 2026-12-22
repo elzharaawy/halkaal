@@ -1,0 +1,223 @@
+# Phase 6 plan: staff and payroll
+
+Status: **approved** (2026-12-22), with the answers to the twelve questions in §13 written into the plan.
+
+Same shape as `docs/phase-5-plan.md`: one main decision, the rules in pure packages, the ledger rules, then slices that
+are each one commit with all checks green. Terms and conventions come from `CLAUDE.md` (integer money, UUIDv7,
+`withTenant` + RLS, posted entries are immutable, US dollars only, every money flow posts a balanced entry, locked
+months refuse what a person dates in them).
+
+## 1. Goal
+
+A manager plans the week, staff clock in and out on the tablet, and at the end of the pay period the hours, tips and
+pay rates go to payroll without anyone retyping them; when payroll has run, the books show what it cost.
+
+- **Staff records**: who works where, their job roles and pay rates, employment type, start and end dates.
+- **Rotas**: weekly schedule per location, by job role, with labour cost against forecast sales; publish to staff.
+- **Clock in / out** on the terminal with the PIN that already signs staff in, breaks included, offline through the
+  Relay like orders.
+- **Timesheets**: shifts worked against the rota, edits with a reason and a manager's approval, locked per pay period.
+- **Leave**: requests, approval, balances (paid time off and sick leave), shown on the rota.
+- **Pay runs**: per pay period, the hours (regular and overtime), gross pay and tips per person, sent to a payroll
+  provider; the provider's results come back and post to the books.
+- **Labour reports**: labour cost and hours against sales, by day, location and job role.
+
+## 2. The main decision: Tably counts the time, a payroll provider pays the people
+
+US payroll is law in fifty-one versions (federal plus every state, and some cities): withholding tables, state income
+tax, unemployment insurance rates, local taxes, paid sick leave accrual rules, wage garnishments, new-hire reporting,
+quarterly and annual filings (941, 940, W-2, state returns). Getting any of it wrong costs the owner penalties, and
+the rules change every year. A restaurant POS that tries to own this becomes a payroll company.
+
+So the line is drawn here:
+
+| Tably calculates and owns                                                                                     | The payroll provider calculates and owns                                                   |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Rotas, clock events, breaks, timesheets and their approvals                                                   | Federal, state and local income tax withholding                                            |
+| Hours per day and week, split into regular and overtime by the **location's overtime rule** (§4)              | Social Security, Medicare, FUTA, SUTA and any local payroll taxes, employee and employer   |
+| Gross pay **estimate** = hours × rate (+ overtime premium), for the rota's labour cost and the pay run check  | Final gross-to-net: deductions, benefits, garnishments, retirement plans                   |
+| Tips earned per person (already in phase 5: `earnedTips`), cash tips declared, tips paid out from the drawer  | Tip credit against minimum wage, tip reporting (Form 8027 for large food establishments)   |
+| Warnings: overtime coming, missed breaks, a shift under the minimum rest, a rate under the location's minimum | Meal and rest break premiums where a state requires them (e.g. California), sick leave law |
+| Leave requests, approvals and **balances as the owner configures them**                                       | Statutory sick leave accrual where the law sets it, if the owner chooses the provider's    |
+| The pay run file (hours, rates, tips per person) and the journal entry from the provider's results            | Paying people (direct deposit, cheques), filing returns, W-2s, new-hire reports            |
+| Sensitive data kept out: Tably never stores SSNs, bank accounts or tax forms (W-4, I-9)                       | Storing SSNs, bank details, W-4 and I-9, and staff self-onboarding                         |
+
+Tably's overtime and gross numbers are **estimates for planning and checking**; the provider's numbers are the ones
+paid and the ones posted. A pay run shows both and flags a difference larger than a cent per person.
+
+The integration is two files at first, through an interface so a provider's API can replace them later (like
+`SettlementSource` in phase 5): `PayrollExport` (Tably → provider: hours and earnings per person per pay period, in the
+provider's import format) and `PayrollResults` (provider → Tably: the payroll journal or register, per run).
+
+## 3. Words
+
+| Word                | Meaning                                                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| **Job role**        | What someone does on a shift (server, bartender, line cook, host), with a default pay rate. Not a permission role.      |
+| **Rota**            | The planned week: shifts per person, location and job role. Published when staff may see it.                            |
+| **Shift (planned)** | One block on the rota. Not the cash drawer `shifts` table: in code it is `rota_shifts`.                                 |
+| **Time entry**      | One clock in to clock out, with its breaks, for one job role at one location.                                           |
+| **Timesheet**       | A person's time entries for one pay period, approved by a manager, then locked.                                         |
+| **Pay period**      | Weekly, every two weeks, twice a month or monthly, per business.                                                        |
+| **Pay run**         | One pay period sent to the provider and the results that came back.                                                     |
+| **Overtime rule**   | How hours split into regular, overtime (1.5×) and double time (2×) at a location: federal weekly 40 h, or a state rule. |
+
+## 4. Time, money and rules
+
+- Time entries are stored as UTC instants (`clocked_in_at`, `clocked_out_at`) with the location's time zone; a shift
+  belongs to the **trading day** it started in (`tradingDay()`, as sales do), and to the **workweek** the business sets
+  (a fixed start day, required for FLSA overtime).
+- Durations are integer **seconds**; hours are shown with two decimals and paid hours are rounded only where the
+  owner chooses a rounding rule (none, or to the nearest 5 / 6 / 15 minutes, applied evenly as the FLSA allows).
+- Pay rates are integer cents per hour (`rate_minor`), salaried staff a yearly amount in cents. Gross estimates use
+  `multiply` (half-even) per time entry and add up, so totals equal their parts to the cent.
+- Overtime rules are data, not code paths: `weekly40` (federal), `daily8_weekly40` (e.g. Alaska, Nevada with
+  conditions), `california` (over 8 h a day and 40 h a week at 1.5×, over 12 h a day at 2×, seventh consecutive day
+  rules). Tably ships a small set and says plainly which states it has **not** modelled; a location without a rule
+  gets federal weekly overtime and a warning.
+- Minimum wage per location (cents per hour, with the tipped minimum) is typed by the owner, with the date it takes
+  effect; Tably warns, it does not decide what is lawful.
+
+## 5. Rules in pure packages
+
+A new pure package `@tably/labour` (like `@tably/stock`), property-tested with fast-check:
+
+- `workedSeconds(entry)`: clock in to out less unpaid breaks; refuses overlaps and negative spans.
+- `splitOvertime(entries, rule, workweekStart)`: regular, overtime and double-time seconds per entry, so a week's
+  parts always add up to the time worked (property test), and moving an entry between days changes only what the
+  rule says it should.
+- `grossEstimate(split, rates)`: cents per entry and total.
+- `rotaCost(shifts, rates, rule)`: planned labour cost of a week, with the same overtime split.
+- `leaveBalance(policy, events, asOf)`: accrued, taken and left, in seconds.
+- `checks(entries, policy)`: warnings (missed break, short rest between shifts, overtime coming, under minimum wage).
+
+`@tably/ledger` adds `payrollEntry(results)` (§7). The Relay uses `@tably/labour` too, so clock-ins work offline with
+the same rules.
+
+## 6. Data model (Postgres; every table a tenant table unless noted)
+
+| Table                | Level    | What                                                                                                                                                     |
+| -------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job_roles`          | business | Name, default rate, tipped or not, colour for the rota. Archived, never deleted.                                                                         |
+| `staff_profiles`     | org      | One per membership that works shifts: employment type (hourly / salaried), start and end date, payroll id at the provider. **No SSN, bank or tax data.** |
+| `staff_rates`        | business | Rate per person and job role, `valid_from` (insert-only versions, like recipes).                                                                         |
+| `labour_settings`    | location | Overtime rule, minimum wage and tipped minimum with effective dates, break policy, rounding rule.                                                        |
+| `rota_shifts`        | location | Planned shifts: person (or open), job role, start, end, unpaid break minutes; `published_at`.                                                            |
+| `time_entries`       | location | Clock in / out, job role, source (terminal, Relay, HQ edit), device; one open entry per person (partial unique index).                                   |
+| `time_breaks`        | location | Break start / end per entry, paid or unpaid.                                                                                                             |
+| `time_entry_changes` | location | **Insert-only**: every edit of a time entry with before, after, reason, who and the approving manager.                                                   |
+| `leave_policies`     | business | Type (PTO, sick, unpaid), accrual (per hours worked or per period), cap, carry-over.                                                                     |
+| `leave_requests`     | org      | Person, type, from / to, hours, status draft / pending / approved / rejected / cancelled (forward only).                                                 |
+| `pay_periods`        | business | Start, end, pay date, status open / approved / exported / posted; approved locks its timesheets (trigger).                                               |
+| `pay_runs`           | business | One per period (re-runs are new rows): the export sent, the results file received, totals, who and when.                                                 |
+| `pay_run_lines`      | business | **Insert-only**: per person: Tably's hours and gross estimate, the provider's gross, taxes, net, employer cost.                                          |
+
+New accounts in `US_HOSPITALITY_CHART` and, by migration, existing charts: **7000 Wages and salaries**, **7010
+Employer payroll taxes**, **7020 Benefits**, **2400 Wages payable** (named in phase 5), **2410 Payroll taxes payable**,
+**2420 Benefit deductions payable**. 2400 and 2410 join the system accounts (manual lines refused) once payroll posts
+to them.
+
+## 7. The books
+
+- **Accrual at period end** (optional, for a pay date in the next month): Dr 7000 / Cr 2400 for the gross estimate of
+  work done, reversed automatically on the pay date (the phase 5 auto-reversal), so the P&L shows the month's labour.
+- **Pay run posted** from the provider's results, dated the pay date: Dr 7000 gross wages, Dr 7010 employer taxes,
+  Dr 7020 employer benefits, Dr **2200 Tips payable** for tips paid through payroll (closing what phase 5 holds), Cr
+  1100 bank for what the provider debited (net pay plus taxes it remits), Cr 2410 / 2420 for anything the business
+  still owes and pays itself. Source `pay_run`, one entry per run, by location when the provider's file carries one,
+  otherwise to the head office location (phase 5 §4).
+- Cash tips paid from the drawer keep the phase 5 tip payout entry; the pay run only reports them to the provider.
+- A posted pay run is never edited: a correction is a new run (off-cycle) or a reversal plus a new run.
+- Invariants: every approved time entry belongs to exactly one pay period; a pay run's lines add up to its entry; tips
+  owed per person (phase 5) minus tips sent to payroll equals 2200 at the location.
+
+## 8. Offline and the Relay
+
+Clock in / out must work when the internet is down, like orders. On a Relay location the terminal sends
+`time.clocked_in`, `time.clocked_out`, `time.break_*` to the Relay, which applies `@tably/labour` rules against its
+snapshot (staff, job roles, rates are added to `GET /relay/snapshot`) and queues the events; the cloud applies them in
+seq order like money events, at the tablet's time (`eventTime()`). The terminal's own offline queue (phase 2 slice 8)
+gets clock events too, so a tablet cut off from the Relay still records them. Rotas and timesheet edits stay in the
+cloud (HQ only). One writer: while a location has a Relay, the cloud refuses clock events for it (`assertNotRelayOwned`).
+
+## 9. HQ, terminal and designs
+
+No image exists for any of this (the HQ sidebar shows "HR" as not built). Slice 0 draws boards in
+`docs/design/06 staff/` like phases 4 and 5: staff list and profile, job roles and rates, rota week (drag to plan,
+labour % against forecast sales), terminal clock-in screen and "my shifts", timesheet approval, leave calendar and
+request, pay run (hours, tips, warnings, export, results, posting), labour report. Navigation: **HR** in the sidebar
+(`/staff`, `/rota`, `/timesheets`, `/leave`, `/payroll`), labour reports under Reports.
+
+Permissions (new): `staff:schedule` (rotas), `time:approve` (timesheets and leave at a location), `payroll:run` (pay
+runs, business-wide, like finance). Managers get the first two at their location; owners and a new **Payroll admin**
+role get all three. Staff see only their own shifts, time and leave.
+
+## 10. Slices (each its own commit, all checks green)
+
+0. **Designs and decisions**: the answers to §13 written in; boards in `docs/design/06 staff/`, entries in
+   `docs/design-map.md`.
+1. **Job roles, rates and staff profiles**: tables, `staff_rates` versions, HQ staff profile with job roles and rates,
+   labour settings per location (overtime rule, minimum wage, breaks, rounding). Seed demo roles and rates.
+2. **Clock in / out (cloud)**: `time_entries`, `time_breaks`, terminal clock screen after PIN sign-in, choose a job
+   role, one open entry per person, breaks; HQ "who is on now". `@tably/labour` `workedSeconds`, `checks`.
+3. **Clock in / out offline**: Relay events and snapshot, terminal offline queue, apply in the cloud, quarantine and
+   drills like phase 2.
+4. **Timesheets**: per pay period, edits with reason and approval (`time_entry_changes`), manager approval, overtime
+   split (`splitOvertime`) and gross estimate shown, `pay_periods` with the lock trigger.
+5. **Rotas**: plan the week, copy last week, open shifts, publish; labour cost and % of forecast sales (last year's same
+   week or the last four weeks' average); staff see their shifts on the terminal; rota vs actual on the timesheet.
+6. **Leave**: policies, requests, approval, balances, shown on the rota; time off feeds the pay run as hours by type.
+7. **Pay runs and the books**: `PayrollExport` (first provider, §13), `PayrollResults` import with a mapping step,
+   comparison with Tably's estimates, `payrollEntry` posting, accrual with auto-reversal, the new accounts, tips sent
+   to payroll closing 2200.
+8. **Labour reports**: labour cost and hours by day, location and job role against net sales (from the ledger), rota
+   vs actual, overtime, on the reports hub and in scheduled e-mails.
+
+Slices 1 to 4 are useful on their own (hours for the owner's existing payroll); 5 and 6 can swap.
+
+## 11. Decisions proposed
+
+1. **Tably never computes taxes or net pay** and never stores SSNs, bank accounts, W-4s or I-9s (§2).
+2. **The provider's numbers are the posted ones**; Tably's gross is an estimate and a check.
+3. **Overtime rules are data**, a small shipped set; unmodelled states fall back to federal weekly overtime with a
+   warning shown on the timesheet and the pay run.
+4. **Clock events are insert-only facts**; corrections are changes with a reason and a manager, kept forever.
+5. **A shift belongs to the trading day it started**, so labour and sales reports line up.
+6. **Pay periods lock their timesheets when approved**, and a pay run posts on its pay date, which must be in an open
+   month (phase 5 locks apply).
+
+## 12. Not in this phase
+
+Tax calculation and filings, direct deposit, benefits administration, staff self-onboarding and document storage,
+tip pooling (still open from phase 5), scheduling by AI, availability matching across locations, geofenced clock-in,
+biometric clock-in, union rules, contractors (1099), multi-state employees working in two states in one week.
+
+## 13. Questions and the answers (2026-12-22)
+
+1. **Payroll provider?** **Gusto first, by file**, behind `PayrollExport` / `PayrollResults` so others can be added.
+   Gusto's help centre does not publish the hours file's columns: it offers a CSV template to download from the
+   payroll screen of a Gusto account, and its Smart Import matches columns itself
+   ([Run payroll with CSV upload](https://support.gusto.com/article/999914471000000/Run-payroll-with-CSV-upload),
+   [Smart Import](https://support.gusto.com/article/999914471000000/run-payroll-with-smart-import)). So slice 7 starts
+   by getting that template from a real Gusto account (the owner's or a demo company), and the export matches it
+   column for column, with a test against the saved template.
+2. **File or API?** Files first; an API later behind the same interface.
+3. **Overtime rules?** **The federal rule first**: over 40 hours in the location's work week at 1.5×. The rule is a
+   **per-location setting** (`labour_settings.overtime_rule`, a closed list in `@tably/domain` with `weekly40` the only
+   value at first), and `splitOvertime` takes daily thresholds as data, so daily overtime (California's 8 / 12 hours,
+   seventh day) is a new rule value, not a redesign. Each location records its **US state**; HQ shows a warning on the
+   location's labour settings, the staff pages and later the timesheets when the state has overtime rules Tably has not
+   built (`STATES_WITH_OWN_OVERTIME`: Alaska, California, Colorado and Nevada have daily overtime), and when no state is set.
+4. **Statutory sick leave?** The provider keeps it where it offers it; Tably shows imported balances and keeps its own
+   only for policies the owner defines.
+5. **Where may staff clock in?** Only on the location's own terminals; no phone clock-in this phase.
+6. **Must clock-in match the rota?** No: warn on early, late and unscheduled; managers may require approval for
+   unscheduled shifts per location.
+7. **Breaks?** Clocked, with an optional automatic unpaid break per location shown as automatic; missed meal breaks
+   flagged, any premium left to the provider.
+8. **Rounding?** None by default; nearest 5 / 6 / 15 minutes only as an explicit choice, rounding both ways.
+9. **Salaried staff?** Recorded (yearly rate, exempt, no clock-in) so labour cost is complete; paid by the provider.
+10. **Tips?** Card tips go through payroll by default (closing 2200 in the pay run); cash tips paid from the drawer stay as
+    in phase 5 and are reported for tax.
+11. **Labour % forecast?** The same week last year, else the average of the last four weeks, from the sales rollups.
+12. **Who sees pay rates?** `payroll:run` and owners only; rota planners see labour cost totals.
