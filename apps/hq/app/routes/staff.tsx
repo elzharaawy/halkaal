@@ -406,7 +406,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
         }
       />
       {onNow ? <OnNowCard onNow={onNow} /> : null}
-      <Table>
+      <Table aria-label="Staff">
         <TableHeader>
           <TableRow>
             <TableHead>Name</TableHead>

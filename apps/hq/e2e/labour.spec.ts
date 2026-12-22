@@ -18,7 +18,10 @@ test('staff: job roles, pay rates and labour rules', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
   try {
     await page.goto('/staff');
-    const marco = page.getByRole('row').filter({ hasText: 'Marco Rossi' });
+    const marco = page
+      .getByRole('table', { name: 'Staff' })
+      .getByRole('row')
+      .filter({ hasText: 'Marco Rossi' });
     await expect(marco).toContainText('Server $12.50 / h');
     await page.getByRole('link', { name: 'Job roles' }).click();
     await expect(page.getByRole('heading', { name: 'Job roles' })).toBeVisible();
