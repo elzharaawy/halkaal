@@ -24,7 +24,7 @@ keep it so); `src/billing/processors.ts` picks it.
 | The Customer portal turned on in test mode (allow updating the payment method, cancelling and the invoice history)                                                                                                                                                                                                                                                                | Settings > Billing > Customer portal | none                                                                                                         |
 | Publishable key `pk_test_...` (not used yet: the storefront's card fields, phase 7 slice 5)                                                                                                                                                                                                                                                                                       | Developers > API keys                | `STRIPE_PUBLISHABLE_KEY`                                                                                     |
 
-Then set `PAYMENT_PROCESSOR=stripe` and restart the API. `HQ_URL` must be the HQ address the owner's browser uses:
+Then set `PAYMENT_PROCESSOR=stripe` and restart the API (step by step, with what to expect: `docs/stripe-test-checklist.md`). `HQ_URL` must be the HQ address the owner's browser uses:
 Stripe sends them back to `<HQ_URL>/settings/plan`.
 
 Plan **prices** are separate from Stripe's prices and still placeholders ($999.99, "Price not set"). Linking a price id
