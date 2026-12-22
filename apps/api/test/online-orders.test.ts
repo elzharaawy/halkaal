@@ -398,7 +398,7 @@ describe('staff decide, the till takes payment', () => {
       (await api('POST', `/online-orders/${row!.id}/reject`, ownerB, { reason: 'x' })).statusCode,
     ).toBe(404);
 
-    // A Relay location takes no online orders until slice 7.
+    // A Relay location whose Relay is out of reach takes no orders; the Relay accepts the others (slice 7), not HQ.
     await owners.db.insert(schema.devices).values({
       orgId: ORG_A.ids.org,
       businessId: ORG_A.ids.business,
@@ -406,7 +406,7 @@ describe('staff decide, the till takes payment', () => {
       name: 'Back office Relay',
       kind: 'relay',
       tokenHash: 'relay-token-hash-online-test',
-      lastSeenAt: new Date(),
+      lastSeenAt: new Date(Date.now() - 5 * 60_000),
     });
     const relay = await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0122' }));
     expect(relay.statusCode).toBe(409);

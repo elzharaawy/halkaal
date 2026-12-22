@@ -13,7 +13,7 @@ import {
 } from '@tably/domain';
 import { findMenuItem, priceLine, ticketsToSend, type PickupRules } from '@tably/pos-core';
 import { createHmac } from 'node:crypto';
-import { and, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { sha256 } from '../auth/crypto';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError } from '../errors';
@@ -198,8 +198,11 @@ const lineView = (l: OnlineOrderLineSnapshot) => ({
   grossMinor: l.grossMinor,
 });
 
+/** The POS order of an online order: made in the cloud (`order_id`) or claimed by a Relay (`relay_order_id`). */
+export const posOrderIdOf = (r: OnlineRow) => r.orderId ?? r.relayOrderId;
+
 async function posOrdersOf(tx: Tx, rows: OnlineRow[]) {
-  const ids = rows.map((r) => r.orderId).filter((id): id is string => id !== null);
+  const ids = rows.map(posOrderIdOf).filter((id): id is string => id !== null);
   const found = ids.length
     ? await tx
         .select({ id: orders.id, number: orders.orderNumber, status: orders.status })
@@ -213,11 +216,12 @@ async function posOrdersOf(tx: Tx, rows: OnlineRow[]) {
 export async function staffViews(tx: Tx, rows: OnlineRow[]): Promise<OnlineOrder[]> {
   const pos = await posOrdersOf(tx, rows);
   return rows.map((r) => {
-    const o = r.orderId ? pos.get(r.orderId) : undefined;
+    const posId = posOrderIdOf(r);
+    const o = posId ? pos.get(posId) : undefined;
     return {
       id: r.id,
       status: r.status as OnlineOrder['status'],
-      orderId: r.orderId,
+      orderId: posId,
       number: o?.number ?? null,
       paid: o?.status === 'paid',
       guestName: r.guestName,
@@ -244,7 +248,8 @@ export async function staffViews(tx: Tx, rows: OnlineRow[]): Promise<OnlineOrder
 /** The guest's view, built field by field (and checked by `publicOnlineOrderSchema`). */
 export async function publicView(tx: Tx, r: OnlineRow): Promise<PublicOnlineOrder> {
   const pos = await posOrdersOf(tx, [r]);
-  const o = r.orderId ? pos.get(r.orderId) : undefined;
+  const posId = posOrderIdOf(r);
+  const o = posId ? pos.get(posId) : undefined;
   const [store] = await tx
     .select({
       slug: storefronts.slug,
@@ -369,6 +374,42 @@ export async function makePosOrder(
       .where(inArray(orderLines.id, lineIds));
   }
   return order!.id;
+}
+
+/** Online orders of the last 24 hours and any still waiting, newest first, with the pause switch (staff, Relay). */
+export async function onlineList(tx: Tx, locationId: string, now = new Date()) {
+  await expireDue(tx, now, locationId);
+  const since = new Date(now.getTime() - 24 * 60 * 60_000);
+  const rows = await tx
+    .select()
+    .from(onlineOrders)
+    .where(
+      and(
+        eq(onlineOrders.locationId, locationId),
+        or(eq(onlineOrders.status, 'pending'), gte(onlineOrders.createdAt, since)),
+      ),
+    )
+    .orderBy(desc(onlineOrders.createdAt))
+    .limit(200);
+  const [sf] = await tx
+    .select({ pausedUntil: storefronts.pausedUntil, published: storefronts.published })
+    .from(storefronts)
+    .where(eq(storefronts.locationId, locationId));
+  return {
+    orders: await staffViews(tx, rows),
+    pausedUntil: sf?.pausedUntil && sf.pausedUntil > now ? sf.pausedUntil.toISOString() : null,
+    storefront: !!sf?.published,
+  };
+}
+
+/** The pause switch: 15 / 30 / 60 minutes, 0 takes orders again. False when the location has no storefront. */
+export async function setPause(tx: Tx, locationId: string, minutes: number): Promise<boolean> {
+  const [sf] = await tx
+    .update(storefronts)
+    .set({ pausedUntil: minutes === 0 ? null : new Date(Date.now() + minutes * 60_000) })
+    .where(eq(storefronts.locationId, locationId))
+    .returning({ id: storefronts.id });
+  return !!sf;
 }
 
 /** Pickup rules with the slots online orders already fill. */

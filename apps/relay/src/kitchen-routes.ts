@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { RelayError, type DeviceContext, type RelayAuth } from './auth';
 import type { RelayDb } from './db';
 import { localAvailability } from './pos-routes';
+import { onlineOf } from './online-routes';
 import { kitchenTicketOf } from './tickets';
 import type { Store } from './store';
 
@@ -55,8 +56,12 @@ export function registerKitchenRoutes(
     return d;
   };
 
-  const ticketDto = (t: TicketRow, order: OrderState | undefined): KitchenTicket =>
-    kitchenTicketOf(stateOf(t), order, tableName);
+  const ticketDto = (
+    t: TicketRow,
+    order: OrderState | undefined,
+    online?: { guestName: string; pickupAt: string },
+  ): KitchenTicket =>
+    kitchenTicketOf(stateOf(t), order, tableName, online, auth.venue().snapshot.location.timezone);
 
   async function items(db: RelayDb): Promise<KitchenItem[]> {
     const { snapshot } = auth.venue();
@@ -87,6 +92,10 @@ export function registerKitchenRoutes(
         db,
         [...open, ...done].map((t) => t.orderId),
       );
+      const online = await onlineOf(
+        db,
+        open.map((t) => t.orderId),
+      );
       // Tickets of cancelled orders leave the board; paid orders still need cooking.
       const live = (t: TicketRow) => orders.get(t.orderId)?.status !== 'void';
       const today = done.filter((t) => live(t) && orders.get(t.orderId)?.tradingDay === day);
@@ -99,7 +108,9 @@ export function registerKitchenRoutes(
         },
         courseNames: snapshot.menu.courseNames,
         stations: snapshot.menu.stations,
-        tickets: open.filter(live).map((t) => ticketDto(t, orders.get(t.orderId))),
+        tickets: open
+          .filter(live)
+          .map((t) => ticketDto(t, orders.get(t.orderId), online.get(t.orderId))),
         doneToday: today.length,
         averageTicketSeconds: seconds.length
           ? Math.round(seconds.reduce((s, x) => s + x, 0) / seconds.length)

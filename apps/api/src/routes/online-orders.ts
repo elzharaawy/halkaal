@@ -10,7 +10,7 @@ import {
   rejectOnlineOrderSchema,
   uuidSchema,
 } from '@tably/domain';
-import { and, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -20,14 +20,13 @@ import { canAccessLocation, conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import { assertVenue } from '../head-office';
-import { expireDue, makePosOrder, staffViews } from '../online/online-orders';
+import { makePosOrder, onlineList, setPause, staffViews } from '../online/online-orders';
 import type { LedgerService } from '../ledger/ledger-service';
 import { assertNotRelayOwned } from '../relay/owned';
 import { wasteOrder } from '../stock/waste';
 import { loadOrders } from './orders';
 
-const { onlineOrders, storefronts, locations, memberships, users, orders, orderLines, payments } =
-  schema;
+const { onlineOrders, locations, memberships, users, orders, orderLines, payments } = schema;
 
 const bearer = [{ bearerAuth: [] }];
 const errors = {
@@ -76,31 +75,7 @@ export const onlineOrderRoutes: FastifyPluginAsyncZod<{
     return row?.name ?? 'Staff';
   }
 
-  const listOf = async (tx: Tx, locationId: string) => {
-    const now = new Date();
-    await expireDue(tx, now, locationId);
-    const since = new Date(now.getTime() - 24 * 60 * 60_000);
-    const rows = await tx
-      .select()
-      .from(onlineOrders)
-      .where(
-        and(
-          eq(onlineOrders.locationId, locationId),
-          or(eq(onlineOrders.status, 'pending'), gte(onlineOrders.createdAt, since)),
-        ),
-      )
-      .orderBy(desc(onlineOrders.createdAt))
-      .limit(200);
-    const [sf] = await tx
-      .select({ pausedUntil: storefronts.pausedUntil, published: storefronts.published })
-      .from(storefronts)
-      .where(eq(storefronts.locationId, locationId));
-    return {
-      orders: await staffViews(tx, rows),
-      pausedUntil: sf?.pausedUntil && sf.pausedUntil > now ? sf.pausedUntil.toISOString() : null,
-      storefront: !!sf?.published,
-    };
-  };
+  const listOf = (tx: Tx, locationId: string) => onlineList(tx, locationId);
 
   app.get(
     '/locations/:locationId/online-orders',
@@ -315,15 +290,8 @@ export const onlineOrderRoutes: FastifyPluginAsyncZod<{
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
         const loc = await requireLocation(tx, req, req.params.locationId);
-        const [sf] = await tx
-          .update(storefronts)
-          .set({
-            pausedUntil:
-              req.body.minutes === 0 ? null : new Date(Date.now() + req.body.minutes * 60_000),
-          })
-          .where(eq(storefronts.locationId, loc.id))
-          .returning({ id: storefronts.id });
-        if (!sf) throw conflict('This location has no storefront', 'NO_STOREFRONT');
+        if (!(await setPause(tx, loc.id, req.body.minutes)))
+          throw conflict('This location has no storefront', 'NO_STOREFRONT');
         return listOf(tx, loc.id);
       }),
   );

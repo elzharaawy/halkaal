@@ -114,7 +114,13 @@ export const orderEventSchema = z.object({
   approvedByName: z.string().nullable().optional(),
   order: orderStateSchema,
   tickets: z.array(ticketStateSchema).optional(),
+  /** `order.cancelled` of an online order nobody collected (phase 7 slice 7): the cloud closes it and logs the waste. */
+  notCollected: z
+    .object({ onlineOrderId: uuidSchema, reason: z.string().min(1).max(200) })
+    .optional(),
 });
+
+export type OrderEventPayload = z.infer<typeof orderEventSchema>;
 
 export const ticketEventSchema = z.object({
   ...base,

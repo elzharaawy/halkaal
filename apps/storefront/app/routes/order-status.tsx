@@ -53,7 +53,9 @@ export default function OrderStatus({ loaderData }: Route.ComponentProps) {
     pending: 'Waiting for the restaurant to confirm your order.',
     accepted: order.paid
       ? `Order #${order.number} is paid. Enjoy!`
-      : `Order #${order.number} is in the kitchen.`,
+      : order.number
+        ? `Order #${order.number} is in the kitchen.`
+        : 'Your order is in the kitchen.',
     rejected: 'The restaurant could not take your order.',
     expired: 'The restaurant did not confirm your order in time, so it was cancelled.',
     not_collected: `Order #${order.number} was not collected, so the restaurant closed it.`,

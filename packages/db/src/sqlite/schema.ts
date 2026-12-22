@@ -300,3 +300,31 @@ export const printJobs = sqliteTable(
     index('print_jobs_printer_idx').on(t.printerId),
   ],
 );
+
+/**
+ * Online orders this Relay accepted (phase 7 slice 7, pay at pickup). Accepting first writes the row as `claiming` with
+ * the id the POS order will have, then claims the order in the cloud with that id, then makes the order: a lost answer
+ * or a restart resends the same claim (`order_id`), so one online order is only ever one POS order here. `data` is the
+ * cloud's answer (the online order and its lines as priced at checkout). A claim the cloud refuses (expired, decided)
+ * is deleted: nothing was made.
+ */
+export const liveOnlineOrders = sqliteTable(
+  'live_online_orders',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull(),
+    status: text('status', { enum: ['claiming', 'accepted', 'not_collected'] }).notNull(),
+    claimedByMembershipId: text('claimed_by_membership_id').notNull(),
+    claimedByName: text('claimed_by_name').notNull(),
+    claimedByDeviceId: text('claimed_by_device_id').notNull(),
+    guestName: text('guest_name'),
+    pickupAt: integer('pickup_at', { mode: 'timestamp_ms' }),
+    data: text('data', { mode: 'json' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('live_online_orders_order_idx').on(t.orderId),
+    index('live_online_orders_status_idx').on(t.status),
+  ],
+);

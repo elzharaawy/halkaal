@@ -349,6 +349,7 @@ describe('public storefront API', () => {
     expect(Object.keys(store.json()).sort()).toEqual(
       [
         'closedDays',
+        'closedReason',
         'currency',
         'description',
         'locationName',
@@ -635,7 +636,7 @@ describe('quotes (slice 4)', () => {
     expect(res.body).not.toContain(hidden.name);
   });
 
-  it('is refused at a Relay location (until slice 7), and for unknown storefronts', async () => {
+  it('is refused at a Relay location whose Relay is out of reach, and for unknown storefronts', async () => {
     const { items } = await demo();
     const body = { lines: [{ menuItemId: items[0].id, quantity: 1 }] };
     const [relay] = await owners.db
@@ -653,16 +654,28 @@ describe('quotes (slice 4)', () => {
     const off = await quote('alpha-camden', body);
     expect(off.statusCode).toBe(409);
     expect(off.json().error.code).toBe('LOCATION_OFFLINE');
+    expect(off.json().error.message).toMatch(/system is offline/);
     expect(off.body).not.toContain('Back office Relay');
-    expect((await pub('alpha-camden')).json().orderingOpen).toBe(false);
+    expect((await pub('alpha-camden')).json()).toMatchObject({
+      orderingOpen: false,
+      closedReason: 'offline',
+    });
 
-    // Online now: still closed, as a Relay location's orders must reach its Relay (slice 7); revoked, it is open.
+    // Seen in the last 2 minutes: open (slice 7: the Relay takes the orders); unseen for longer: closed again.
     await owners.db
       .update(schema.devices)
-      .set({ lastSeenAt: new Date() })
+      .set({ lastSeenAt: new Date(Date.now() - 60_000) })
+      .where(eq(schema.devices.id, relay!.id));
+    expect((await quote('alpha-camden', body)).statusCode).toBe(200);
+    expect((await pub('alpha-camden')).json()).toMatchObject({
+      orderingOpen: true,
+      closedReason: null,
+    });
+    await owners.db
+      .update(schema.devices)
+      .set({ lastSeenAt: new Date(Date.now() - 3 * 60_000) })
       .where(eq(schema.devices.id, relay!.id));
     expect((await quote('alpha-camden', body)).statusCode).toBe(409);
-    expect((await pub('alpha-camden')).json().orderingOpen).toBe(false);
     await owners.db
       .update(schema.devices)
       .set({ revokedAt: new Date() })

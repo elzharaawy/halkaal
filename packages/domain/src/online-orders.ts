@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { orderLineModifierSchema } from './order-schemas';
 import { approvalSchema } from './payments';
 import { uuidSchema } from './schemas';
 import { cartLineSchema, MAX_BASKET_LINES } from './storefront-quote';
@@ -159,8 +160,11 @@ export type NotCollected = z.infer<typeof notCollectedSchema>;
 
 export const notCollectedResultSchema = z.object({
   onlineOrder: onlineOrderSchema,
-  /** The food that was made, logged as waste at the average cost (none before inventory went live). */
-  waste: z.object({ items: z.number().int(), valueMinor: z.number().int() }),
+  /**
+   * The food that was made, logged as waste at the average cost (none before inventory went live). Null at a Relay
+   * location: the cloud logs it when the Relay's change arrives.
+   */
+  waste: z.object({ items: z.number().int(), valueMinor: z.number().int() }).nullable(),
 });
 export type NotCollectedResult = z.infer<typeof notCollectedResultSchema>;
 
@@ -179,3 +183,44 @@ export function onlineStatusLabel(o: Pick<OnlineOrder, 'status' | 'paid'>): stri
     not_collected: 'Not collected',
   }[o.status];
 }
+
+// ─── Relay locations (slice 7) ───────────────────────────────────────────────
+
+/**
+ * At a Relay location the Relay makes the POS order (one writer per location), but the cloud decides: staff accept on
+ * the terminal, the Relay claims the order in the cloud with the id its POS order will have (signed
+ * `POST /relay/online-orders/:id/accept`), and only then makes it. The same id sent again is the same claim, so a lost
+ * answer or a restart never makes two; an order already decided or expired is refused.
+ */
+export const relayOnlineActorSchema = z.object({
+  membershipId: uuidSchema,
+  name: z.string().min(1).max(200),
+});
+export const relayOnlineAcceptSchema = z.object({
+  /** The id the Relay's POS order will have. */
+  orderId: uuidSchema,
+  by: relayOnlineActorSchema,
+});
+export const relayOnlineRejectSchema = rejectOnlineOrderSchema.extend({
+  by: relayOnlineActorSchema,
+});
+
+/** A line as priced at checkout, with what the Relay's POS order needs (tax rate, station, revenue account). */
+export const relayOnlineLineSchema = z.object({
+  menuItemId: uuidSchema,
+  name: z.string(),
+  quantity: z.number().int().positive(),
+  unitPriceMinor: z.number().int(),
+  taxRatePpm: z.number().int(),
+  revenueAccountId: uuidSchema.nullable(),
+  stationId: uuidSchema.nullable(),
+  note: z.string().nullable(),
+  modifiers: z.array(orderLineModifierSchema),
+});
+export type RelayOnlineLine = z.infer<typeof relayOnlineLineSchema>;
+
+export const relayOnlineAcceptedSchema = z.object({
+  onlineOrder: onlineOrderSchema,
+  lines: z.array(relayOnlineLineSchema),
+});
+export type RelayOnlineAccepted = z.infer<typeof relayOnlineAcceptedSchema>;

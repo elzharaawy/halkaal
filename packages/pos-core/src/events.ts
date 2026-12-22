@@ -84,6 +84,8 @@ export interface OrderEvent extends Base<OrderEventType> {
   order: OrderState;
   /** Tickets made by `order.sent`. */
   tickets?: KitchenTicketState[];
+  /** `order.cancelled` of an accepted online order nobody collected: the cloud closes it and logs the food as waste. */
+  notCollected?: { onlineOrderId: string; reason: string };
 }
 
 export interface TicketEvent extends Base<'ticket.bumped' | 'ticket.recalled'> {

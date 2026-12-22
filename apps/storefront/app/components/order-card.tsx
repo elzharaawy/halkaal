@@ -96,7 +96,9 @@ export function OrderCard({
       <CardContent className="grid gap-1.5 text-body">
         {!store.orderingOpen ? (
           <p role="status" className="rounded-md bg-warning-soft px-1.5 py-1">
-            Online ordering is paused at this restaurant right now.
+            {store.closedReason === 'offline'
+              ? `The restaurant can't receive online orders right now: its system is offline. Try again later${store.phone ? `, or call ${store.phone}` : ''}.`
+              : 'Online ordering is paused at this restaurant right now.'}
           </p>
         ) : null}
         {lines.length === 0 ? (

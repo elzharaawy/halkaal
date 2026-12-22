@@ -57,6 +57,13 @@
       "when": 1797930333414,
       "tag": "0007_time_entries",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797979593667,
+      "tag": "0008_online_orders",
+      "breakpoints": true
     }
   ]
 }

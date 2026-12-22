@@ -14,12 +14,16 @@ import { wasteEntry } from '@tably/ledger';
 import { issue } from '@tably/stock';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Tx } from '../db';
-import type { LedgerService } from '../ledger/ledger-service';
+import {
+  BALANCE_CHECKS_DEFERRED,
+  BALANCE_CHECKS_NOW,
+  type LedgerService,
+} from '../ledger/ledger-service';
 import { inventoryLiveSince, orderUsage } from './deduct';
 import { lockLevel, recordStep } from './levels';
 import { loadRecipeBook } from './recipes';
 
-const { stockItems, stockWaste, locations, businesses } = schema;
+const { stockItems, stockWaste, locations, businesses, stockDeductionIssues } = schema;
 
 export interface WastedOrder {
   /** Stock items taken out. */
@@ -122,4 +126,40 @@ export async function wasteOrder(
     out.valueMinor += valueMinor;
   }
   return out;
+}
+
+/**
+ * `wasteOrder` for a change that must stand whatever happens to stock (a Relay's event, which is never quarantined for
+ * stock): in a savepoint; a failure rolls the waste back and is recorded as a `failed` stock issue for the order, which
+ * HQ shows on the attention list.
+ */
+export async function wasteOrderSafely(
+  tx: Tx,
+  ledger: LedgerService,
+  order: Order,
+  opts: { reason: WasteReason; note: string; byName: string; at: Date },
+  scope: { orgId: string; businessId: string },
+): Promise<WastedOrder | null> {
+  try {
+    return await tx.transaction(async (sp) => {
+      const done = await wasteOrder(sp, ledger, order, opts);
+      await sp.execute(BALANCE_CHECKS_NOW);
+      return done;
+    });
+  } catch (error) {
+    await tx.insert(stockDeductionIssues).values({
+      orgId: scope.orgId,
+      businessId: scope.businessId,
+      locationId: order.locationId,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      occurredAt: opts.at,
+      kind: 'failed',
+      name: `Order #${order.orderNumber} (not collected)`,
+      message: String((error as Error)?.message ?? error).slice(0, 500),
+    });
+    return null;
+  } finally {
+    await tx.execute(BALANCE_CHECKS_DEFERRED);
+  }
 }

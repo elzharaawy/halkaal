@@ -353,8 +353,7 @@ accepted it in time) → paid at the till like any order. The steps below are th
    takeaway order with the checkout's lines and prices, its note naming the guest and pickup time, sent to the kitchen),
    reject with a reason the guest sees, or let it expire after 10 minutes (BullMQ `online-order-expiry` every minute through
    `online_order_expiry_targets(now)`, and on every read). Pause: `storefronts.paused_until` (15 / 30 / 60 minutes), 409
-   `ORDERING_PAUSED`. A Relay location takes no online orders until slice 7 (its storefront shows ordering closed; this
-   replaces slice 4's "while its Relay is online"). HQ `/online-orders` (design `online-orders` with pay-at-pickup tiles);
+   `ORDERING_PAUSED`. A Relay location took no online orders until slice 7 (built: below). HQ `/online-orders` (design `online-orders` with pay-at-pickup tiles);
    the storefront's checkout is inside "Your order" (no separate checkout page, as there are no card fields) and the status
    page is `/:slug/orders/:token` (no-store, no referrer, noindex, updates itself every 10 s). **Not built:** e-mail to
    the guest.
@@ -370,6 +369,26 @@ accepted it in time) → paid at the till like any order. The steps below are th
 7. **Relay locations**: `GET /relay/online-orders`, the Relay's pull, live order and printing, acknowledgement, the
    pre-paid tender so the cloud does not post twice, "paused while offline" on the storefront; drills in
    `relay-sync.test.ts` (cut the line after payment, before the pull; replay; Relay replaced).
+   **Built (2026-12-23), pay at pickup.** With no online payment there is no pre-paid tender: the cloud decides, the
+   Relay makes the order. The terminal on a Relay calls the same routes as in the cloud; the Relay passes the list,
+   reject and pause through to signed `GET /relay/online-orders`, `POST /relay/online-orders/:id/reject` and
+   `POST /relay/online-pause`. **Accept** first writes a `claiming` row in SQLite `live_online_orders` with the id the
+   POS order will have, then claims it in the cloud (`POST /relay/online-orders/:id/accept {orderId}`, which sets
+   `online_orders.relay_order_id`; the same claim again answers the same, so a lost answer is harmless), then makes the
+   takeaway order with the checkout's lines and prices, sends it to the kitchen (tickets with the guest's first name and
+   pickup time, printed like any) and emits `order.opened` / `order.sent`. A lost answer gives the tablet 503
+   `CLOUD_UNREACHABLE`, and a retry or the Relay's next cloud check (`recover()`, also after a restart) finishes the
+   claim with the same id: one online order is one POS order. When the order event syncs, the cloud fills
+   `online_orders.order_id` (a trigger allows only that). An order past its 10 minutes is refused (409
+   `ONLINE_ORDER_EXPIRED`, checked against the cloud's clock and the expiry job), so the guest's "expired" page is never
+   followed by an order; a refused claim is deleted on the Relay. **Not collected** works on the Relay, offline too: the
+   order is voided and `order.cancelled` carries `notCollected`; the cloud closes the online order and logs the waste
+   (in a savepoint: a stock failure records a `failed` deduction issue, never quarantines the event). The sale posts at
+   the till as for any Relay order. **Offline:** the storefront takes orders only while the Relay was seen in the last 2
+   minutes; otherwise `orderingOpen: false`, `closedReason: 'offline'` and checkout 409 `LOCATION_OFFLINE` with a message
+   naming the restaurant's phone. Drills in `relay-sync.test.ts` > "online orders at a Relay location": a lost claim
+   answer and two tablets at once (one order, synced once, linked, paid once), a restart mid-accept, an order that expired
+   while the line was down, the storefront closing, not collected offline with waste and no sale.
 8. **Refunds, payouts and reconciliation** (online-payment parts **postponed**, §0: refunds through the processor,
    payouts, 1030 and the processor-vs-books check; online orders paid at the till are refunded at the till; online sales
    in the sales reports by channel can still be built): refunds from HQ and the terminal's closed bills through the processor,

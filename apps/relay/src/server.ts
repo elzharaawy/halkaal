@@ -18,6 +18,7 @@ import { registerConsoleRoutes } from './console-routes';
 import { registerClockRoutes } from './clock-routes';
 import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
+import { registerOnlineRoutes, type OnlineLink } from './online-routes';
 import { registerPosRoutes } from './pos-routes';
 import { registerPrinterRoutes } from './printer-routes';
 import { PrintService } from './printing';
@@ -149,6 +150,10 @@ export async function buildRelay(
     onPaired: () => void usePairing(),
   });
 
+  let onlineLink: OnlineLink | null = null;
+  // Set below with the routes; the sync check uses it only once the Relay runs.
+  let online: ReturnType<typeof registerOnlineRoutes> | null = null;
+
   /**
    * Once paired, each cloud check is a signed pull of the HQ data (down-sync): it proves the credential,
    * lets HQ show the Relay online and brings menu, staff and tablet changes. Revoked in HQ: pair again.
@@ -157,6 +162,10 @@ export async function buildRelay(
     const current = await loadPairing(db);
     if (!current) return;
     const signedBy = { keys, credential: current.credential };
+    // Online orders (phase 7 slice 7): signed calls to the cloud, which decides.
+    onlineLink = {
+      call: (method, path, body) => cloud.request(method, path, { body, signedBy }),
+    };
     // Up-sync: the outbox goes to the cloud in seq order (plan §6).
     sync.upload = (batch) =>
       cloud.request<RelayEventAck>('POST', '/relay/events', {
@@ -175,6 +184,12 @@ export async function buildRelay(
       try {
         if (await hq.pull(cloud, signedBy))
           app.log.info({ version: hq.version }, 'HQ data updated');
+        // Accepted online orders whose cloud answer was lost (or the Relay restarted): finish them, once.
+        const recovered = await (online?.recover() ?? Promise.resolve(0)).catch((err: unknown) => {
+          app.log.warn({ err }, 'could not finish accepted online orders');
+          return 0;
+        });
+        if (recovered) app.log.info({ recovered }, 'finished accepted online orders');
         if (config.https) await certificate(signedBy);
       } catch (err) {
         if (err instanceof CloudError && err.code === 'RELAY_UNAUTHORIZED') {
@@ -183,6 +198,7 @@ export async function buildRelay(
           app.log.warn({ sent }, 'this Relay was revoked in HQ: showing a new pairing code');
           sync.probe = null;
           sync.upload = null;
+          onlineLink = null;
           updates.cloud = null;
           await clearPairing(db);
           await hq.clear();
@@ -237,6 +253,7 @@ export async function buildRelay(
   // Printing to network printers on the LAN (kitchen tickets, receipts, test pages); works offline.
   const printing = new PrintService(store, app.log, opts.printing);
   registerPosRoutes(app, { auth, store, printing });
+  online = registerOnlineRoutes(app, { auth, store, printing, link: () => onlineLink });
   registerKitchenRoutes(app, { auth, store });
   registerDrawerRoutes(app, { auth, store });
   registerClockRoutes(app, { auth, store });

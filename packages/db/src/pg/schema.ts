@@ -3378,6 +3378,11 @@ export const onlineOrders = pgTable(
     currency: text('currency').notNull().default('USD'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     orderId: uuid('order_id'),
+    /**
+     * At a Relay location (slice 7) the Relay makes the POS order: the id it will have, claimed when staff accept there.
+     * `order_id` is filled with it once the Relay's order reaches the cloud.
+     */
+    relayOrderId: uuid('relay_order_id'),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
     decidedByMembershipId: uuid('decided_by_membership_id'),
     decidedByName: text('decided_by_name'),
@@ -3394,6 +3399,7 @@ export const onlineOrders = pgTable(
     uniqueIndex('online_orders_idempotency_unique').on(t.storefrontId, t.idempotencyKey),
     uniqueIndex('online_orders_token_unique').on(t.statusTokenHash),
     uniqueIndex('online_orders_order_unique').on(t.orderId),
+    uniqueIndex('online_orders_relay_order_unique').on(t.relayOrderId),
     index('online_orders_location_idx').on(t.locationId, t.createdAt),
     index('online_orders_phone_idx').on(t.locationId, t.guestPhone),
     index('online_orders_pending_idx')
@@ -3422,7 +3428,8 @@ export const onlineOrders = pgTable(
     ),
     check(
       'online_orders_shape',
-      sql`(${t.status} in ('accepted', 'not_collected')) = (${t.orderId} is not null)
+      sql`(${t.status} in ('accepted', 'not_collected')) = (${t.orderId} is not null or ${t.relayOrderId} is not null)
+        and (${t.orderId} is null or ${t.relayOrderId} is null or ${t.orderId} = ${t.relayOrderId})
         and (${t.status} = 'rejected') = (${t.rejectReason} is not null)
         and (${t.status} = 'pending') = (${t.decidedAt} is null)
         and (${t.status} = 'not_collected') = (${t.closedAt} is not null)

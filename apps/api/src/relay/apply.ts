@@ -12,9 +12,11 @@ import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postDrawerClose, postRefund, postSale } from '../ledger/postings';
 import { deductForSale } from '../stock/deduct';
+import { wasteOrderSafely } from '../stock/waste';
 import { loadOrders } from '../routes/orders';
 import {
   relayEventSchema,
+  type OrderEventPayload,
   type OrderStatePayload,
   type PaymentRecordPayload,
   type RelayEventPayload,
@@ -41,6 +43,7 @@ const {
   timeBreaks,
   locations,
   businesses,
+  onlineOrders,
 } = schema;
 
 /** The Relay a batch came from: every event must be about its own location. */
@@ -237,6 +240,17 @@ async function applyOrderState(
       inArray(
         orderLines.id,
         gone.map((l) => l.id),
+      ),
+    );
+  // An online order the Relay claimed for this order (slice 7): link it now that the order is in the cloud.
+  await tx
+    .update(onlineOrders)
+    .set({ orderId: s.id })
+    .where(
+      and(
+        eq(onlineOrders.relayOrderId, s.id),
+        eq(onlineOrders.locationId, relay.locationId),
+        isNull(onlineOrders.orderId),
       ),
     );
 }
@@ -615,6 +629,57 @@ interface Person {
 }
 
 /** Apply one event inside the batch transaction. Throws ApplyError (or a database error) when it cannot. */
+/**
+ * An accepted online order nobody collected, closed on the Relay (slice 7): the online order becomes `not_collected`
+ * and the food made for it (the lines sent to the kitchen) is logged as waste by the waste rules, as on a cloud
+ * location. Stock never stops the event: a failure is a stock issue for HQ. Applied once (the stream's seq), and the
+ * status moves once.
+ */
+async function closeNotCollected(tx: Tx, ctx: ApplyContext, e: OrderEventPayload) {
+  const nc = e.notCollected!;
+  const [online] = await tx
+    .select()
+    .from(onlineOrders)
+    .where(
+      and(
+        eq(onlineOrders.id, nc.onlineOrderId),
+        eq(onlineOrders.locationId, ctx.locationId),
+        eq(onlineOrders.relayOrderId, e.order.id),
+      ),
+    )
+    .for('update');
+  if (!online || online.status !== 'accepted') return;
+  const at = new Date(e.occurredAt);
+  await tx
+    .update(onlineOrders)
+    .set({
+      status: 'not_collected',
+      closedAt: at,
+      closedByName: e.by.name ?? 'Staff',
+      closedApprovedByName: e.approvedByName ?? null,
+      closedReason: nc.reason,
+    })
+    .where(eq(onlineOrders.id, online.id));
+  const { order } = await loadOrder(tx, e.order.id);
+  // The lines that went to the kitchen were made; they are voided now, so take them by when they were sent.
+  const made = {
+    ...order,
+    lines: order.lines.filter((l) => l.sentAt).map((l) => ({ ...l, status: 'sent' as const })),
+  };
+  await wasteOrderSafely(
+    tx,
+    ctx.ledger,
+    made,
+    {
+      reason: 'not_collected',
+      note: `Online order #${order.orderNumber} not collected: ${nc.reason}`,
+      byName: e.by.name ?? 'Staff',
+      at,
+    },
+    { orgId: ctx.orgId, businessId: ctx.businessId },
+  );
+}
+
 export async function applyEvent(
   tx: Tx,
   relay: ApplyContext,
@@ -688,6 +753,8 @@ export async function applyEvent(
     default:
       if (e.orderId !== e.order.id)
         throw new ApplyError('INVALID_EVENT', 'The event names another order than it carries');
-      return applyOrderState(tx, relay, e.order, e.tickets);
+      await applyOrderState(tx, relay, e.order, e.tickets);
+      if (e.type === 'order.cancelled' && e.notCollected) await closeNotCollected(tx, relay, e);
+      return;
   }
 }

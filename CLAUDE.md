@@ -561,7 +561,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   order with the checkout's lines, sent to the kitchen), `/reject` (reason), `POST /locations/:id/online-pause`
   (`storefronts.paused_until`, 409 `ORDERING_PAUSED`). Expiry after `ONLINE_ORDER_ACCEPT_MINUTES` (10): BullMQ
   `online-order-expiry` + on every read. **The till takes payment**: nothing posts until the POS order is paid. A Relay
-  location takes no online orders until slice 7 (`closedReason`). HQ `/online-orders`; storefront checkout in "Your
+  location: see slice 7 below. HQ `/online-orders`; storefront checkout in "Your
   order", status page `/:slug/orders/:token` (no-store, `Referrer-Policy: no-referrer`).
   **Terminal and KDS** (after slice 6): the terminal polls the list every 5 s while signed in (`online-feed.ts`: a chime
   made with Web Audio for each new order and every 30 s while one waits, `OnlineAlert` under the top bar on every screen,
@@ -572,6 +572,15 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   and the food made is logged as waste by the waste rules (`stock/waste.ts` `wasteOrder`: today's recipes of the sent
   lines, one `stock_waste` row per item, reason `not_collected` (not offered in HQ's Log waste: `LOGGED_WASTE_REASONS`),
   `wasteEntry`; nothing before the first count). KDS tickets carry `online` (guest's first name, `pickupLabel`).
+
+- Slice 7, **online orders at a Relay location** (`apps/relay/src/online-routes.ts`, cloud `routes/relay-online.ts`): the
+  cloud decides, the Relay makes the order. Accept writes a `claiming` row (SQLite `live_online_orders`) with the POS order
+  id first, claims it in the cloud (`online_orders.relay_order_id`; the same claim again answers the same), then makes the
+  order and emits its events; a lost answer is 503 `CLOUD_UNREACHABLE` and a retry or `recover()` (each cloud check, after a
+  restart too) finishes it with the same id. The cloud fills `order_id` when the order event syncs (`posOrderIdOf` reads
+  either). Expired is 409 `ONLINE_ORDER_EXPIRED`. Not collected on the Relay: `order.cancelled` with `notCollected`, the
+  cloud logs the waste (`wasteOrderSafely`). The storefront closes (`closedReason: 'offline'`, 409 `LOCATION_OFFLINE`) once
+  the Relay is unseen for 2 min. Drills: `relay-sync.test.ts` > "online orders at a Relay location".
 
 ## Currency, tax and the chart of accounts
 
@@ -739,5 +748,5 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 
 ## Not built yet (phase 1+)
 
-Phase 7 (`docs/phase-7-plan.md`): slices 1-4 and 6 (pay at pickup) are built, 5 is postponed; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Phase 7 (`docs/phase-7-plan.md`): slices 1-4, 6 and 7 (pay at pickup) are built, 5 is postponed; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

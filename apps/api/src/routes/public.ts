@@ -15,6 +15,7 @@ import {
   type PosMenu,
   type PublicMenu,
   type PublicStorefront,
+  RELAY_OFFLINE_AFTER_MS,
 } from '@tably/domain';
 import { quoteOnlineOrder, type PickupRules } from '@tably/pos-core';
 import { and, asc, eq, gte, isNotNull, isNull, sql } from 'drizzle-orm';
@@ -137,7 +138,10 @@ async function publicStorefront(tx: Tx, t: PublicTenant): Promise<PublicStorefro
     currency: row.currency,
     pickupLeadMinutes: row.sf.pickupLeadMinutes,
     tipsEnabled: row.sf.tipsEnabled,
-    orderingOpen: (await closedReason(tx, t)) === null,
+    ...(await (async () => {
+      const reason = await closedReason(tx, t);
+      return { orderingOpen: reason === null, closedReason: reason };
+    })()),
     weekly: weekly.map((h) => ({
       weekday: h.weekday!,
       opensMinute: h.opensMinute!,
@@ -203,9 +207,11 @@ async function closedReason(
   tx: Tx,
   t: PublicTenant,
   now = new Date(),
-): Promise<null | 'relay' | 'paused'> {
+): Promise<null | 'offline' | 'paused'> {
+  // A Relay location takes orders only while its Relay is in reach (plan §9): the Relay makes the POS order, and an
+  // order nobody can see would only expire. Unseen for 2 minutes (or never seen yet): closed.
   const [relay] = await tx
-    .select({ id: devices.id })
+    .select({ id: devices.id, lastSeenAt: devices.lastSeenAt })
     .from(devices)
     .where(
       and(
@@ -215,7 +221,11 @@ async function closedReason(
       ),
     )
     .limit(1);
-  if (relay) return 'relay';
+  if (
+    relay &&
+    (!relay.lastSeenAt || now.getTime() - relay.lastSeenAt.getTime() > RELAY_OFFLINE_AFTER_MS)
+  )
+    return 'offline';
   const [sf] = await tx
     .select({ pausedUntil: storefronts.pausedUntil })
     .from(storefronts)
@@ -224,9 +234,13 @@ async function closedReason(
   return null;
 }
 
-function assertOpen(reason: null | 'relay' | 'paused') {
-  if (reason === 'relay')
-    throw new AppError(409, 'LOCATION_OFFLINE', 'This restaurant does not take online orders yet');
+function assertOpen(reason: null | 'offline' | 'paused') {
+  if (reason === 'offline')
+    throw new AppError(
+      409,
+      'LOCATION_OFFLINE',
+      "The restaurant can't receive online orders right now: its system is offline. Try again later, or call them",
+    );
   if (reason === 'paused')
     throw new AppError(
       409,

@@ -329,7 +329,13 @@ export function OnlineOrdersScreen({
           onConfirm={async (reason, approval) => {
             const { waste } = await api.notCollected(closing.id, reason, approval);
             setNotice(
-              `Closed ${closing.guestName}'s order as not collected${waste.items ? `; waste logged: ${formatMoney(waste.valueMinor)}` : ''}`,
+              `Closed ${closing.guestName}'s order as not collected${
+                waste === null
+                  ? '; the food is logged as waste when the Relay syncs'
+                  : waste.items
+                    ? `; waste logged: ${formatMoney(waste.valueMinor)}`
+                    : ''
+              }`,
             );
             setClosing(null);
             void feed.reload();

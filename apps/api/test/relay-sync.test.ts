@@ -16,7 +16,7 @@ import { loadState, orderOf } from '@tably/relay/src/pos-routes';
 import { publicPem, makeRelease } from '@tably/relay/src/release';
 import { buildRelay } from '@tably/relay/src/server';
 import { readUpdateState, writeUpdateState } from '@tably/relay/src/updates';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { createPublicKey, generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto';
 import {
   existsSync,
@@ -34,6 +34,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
+import { expireEveryOrg } from '../src/online/online-orders';
 import { reconcileStock } from '../src/stock/levels';
 import { createRelayCa } from '../src/relay/certificates';
 import {
@@ -135,6 +136,8 @@ interface Net {
   /** Cut the line before the next n event batches leave the Relay. */
   failBeforeSend: number;
   batches: number;
+  /** Lose the answer of any request to a path like this (the cloud did handle it). */
+  loseAnswerFor?: RegExp;
 }
 
 /**
@@ -186,6 +189,7 @@ function internet(net: Net): typeof fetch {
       net.batches += 1;
       if (net.batches === net.loseAnswerOf) throw new TypeError('fetch failed: socket hang up');
     }
+    if (net.loseAnswerFor?.test(url.pathname)) throw new TypeError('fetch failed: socket hang up');
     return new Response(res.rawPayload, {
       status: res.statusCode,
       headers: { 'content-type': String(res.headers['content-type'] ?? 'application/json') },
@@ -2698,5 +2702,311 @@ describe('automatic Relay updates', () => {
       url: '/api/v1/relay/updates/9.0.2/bundle',
     });
     expect(bundle.statusCode).toBe(401);
+  });
+});
+
+describe('online orders at a Relay location (phase 7 slice 7)', () => {
+  const SLUG = 'alpha-relay';
+  let guestN = 0;
+  const guest = (method: 'GET' | 'POST', url: string, payload?: unknown) =>
+    ctx.app.inject({
+      method,
+      url: `/api/v1${url}`,
+      payload: payload as never,
+      remoteAddress: `198.51.100.${(guestN++ % 250) + 1}`,
+    });
+  const newNet = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+
+  async function storefront() {
+    await ok(
+      cloud('PUT', `/locations/${loc}/storefront`, {
+        slug: SLUG,
+        displayName: 'Alpha Relay',
+        contactPhone: '(212) 555-0100',
+      }),
+    );
+    await ok(
+      cloud('PUT', `/locations/${loc}/storefront/hours`, {
+        weekly: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          opensMinute: 0,
+          closesMinute: 1440,
+        })),
+        closedDays: [],
+      }),
+    );
+    await ok(cloud('POST', `/locations/${loc}/storefront/publish`, { published: true }));
+  }
+
+  /** A guest's order of two burgers; its online order id and status token. */
+  async function placeOrder(digits: string) {
+    const q = await guest('POST', `/public/storefronts/${SLUG}/quotes`, {
+      lines: [{ menuItemId: burger, quantity: 2 }],
+    });
+    expect(q.statusCode, q.body).toBe(200);
+    const res = await guest('POST', `/public/storefronts/${SLUG}/orders`, {
+      idempotencyKey: newId(),
+      lines: [{ menuItemId: burger, quantity: 2 }],
+      pickupAt: q.json().pickupAt,
+      name: 'Lucia',
+      phone: `(212) 555-${digits}`,
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    const [row] = await owners.db
+      .select()
+      .from(schema.onlineOrders)
+      .where(eq(schema.onlineOrders.guestPhone, `+1212555${digits}`));
+    return { id: row!.id, token: res.json().token as string };
+  }
+  const onlineRow = async (id: string) =>
+    (await owners.db.select().from(schema.onlineOrders).where(eq(schema.onlineOrders.id, id)))[0]!;
+  const cloudOrders = () =>
+    owners.db.select().from(schema.orders).where(eq(schema.orders.locationId, loc));
+  const liveOrders = (r: Relay) => r.db.select().from(sqlite.liveOrders);
+
+  it('arrives exactly once after a lost answer, and two tablets accepting at once make one order', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id, token } = await placeOrder('0140');
+    const pos = await staffOn(r);
+    const list = await ok<{ orders: { id: string; status: string }[] }>(
+      pos('GET', `/locations/${loc}/online-orders`),
+    );
+    expect(list.orders.find((o) => o.id === id)?.status).toBe('pending');
+
+    // The cloud takes the claim, but its answer is lost on the way back: nothing is made yet.
+    net.loseAnswerFor = new RegExp(`/relay/online-orders/${id}/accept$`);
+    const lost = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(lost.statusCode).toBe(503);
+    expect(lost.json().error.code).toBe('CLOUD_UNREACHABLE');
+    net.loseAnswerFor = undefined;
+    const claimed = await onlineRow(id);
+    expect(claimed.status).toBe('accepted');
+    expect(claimed.relayOrderId).not.toBeNull();
+    expect(claimed.orderId).toBeNull();
+    expect(await liveOrders(r)).toHaveLength(0);
+
+    // Two tablets try again at once: the same claim, one order, with the claimed id.
+    const [a, b] = await Promise.all([
+      pos('POST', `/online-orders/${id}/accept`, {}),
+      pos('POST', `/online-orders/${id}/accept`, {}),
+    ]);
+    expect(a.statusCode, a.body).toBe(200);
+    expect(b.statusCode, b.body).toBe(200);
+    expect(a.json().order.id).toBe(claimed.relayOrderId);
+    expect(b.json().order.id).toBe(claimed.relayOrderId);
+    const live = await liveOrders(r);
+    expect(live).toHaveLength(1);
+    const order = a.json().order;
+    expect(order.type).toBe('takeaway');
+    expect(order.lines.every((l: { status: string }) => l.status === 'sent')).toBe(true);
+    // the price is the one the guest was quoted at checkout
+    expect(order.totalMinor).toBe(claimed.totalMinor);
+    expect(await r.db.select().from(sqlite.liveTickets)).toHaveLength(1);
+
+    // It reaches the cloud once; the online order is linked to it; the guest sees its number.
+    await r.sync.tick();
+    await r.sync.tick();
+    const inCloud = await cloudOrders();
+    expect(inCloud.map((o) => o.id)).toEqual([claimed.relayOrderId]);
+    expect((await onlineRow(id)).orderId).toBe(claimed.relayOrderId);
+    const tickets = await owners.db
+      .select()
+      .from(schema.kitchenTickets)
+      .where(eq(schema.kitchenTickets.orderId, claimed.relayOrderId!));
+    expect(tickets).toHaveLength(1);
+    const page = (await guest('GET', `/public/online-orders/${token}`)).json();
+    expect(page).toMatchObject({ status: 'accepted', number: order.orderNumber, paid: false });
+
+    // Paid at the till on the Relay: the cloud posts the sale once, as for any order.
+    const paid = await pos('POST', `/orders/${order.id}/payments`, {
+      method: 'card',
+      amountMinor: order.totalMinor,
+      reference: 'R1',
+    });
+    expect(paid.statusCode, paid.body).toBe(201);
+    await r.sync.tick();
+    const sales = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(
+        and(
+          eq(schema.journalEntries.sourceType, 'order'),
+          eq(schema.journalEntries.sourceId, order.id),
+        ),
+      );
+    expect(sales).toHaveLength(1);
+    expect((await guest('GET', `/public/online-orders/${token}`)).json().paid).toBe(true);
+  });
+
+  it('arrives exactly once after a Relay restart in the middle of accepting', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0141');
+    const pos = await staffOn(r);
+    net.loseAnswerFor = new RegExp(`/relay/online-orders/${id}/accept$`);
+    expect((await pos('POST', `/online-orders/${id}/accept`, {})).statusCode).toBe(503);
+    net.loseAnswerFor = undefined;
+    const claimed = await onlineRow(id);
+
+    // The venue PC restarts before the order was made: on its first check with the cloud it finishes the claim.
+    const dir = relayDirs.get(r)!;
+    relays.splice(relays.indexOf(r), 1);
+    await r.app.close();
+    const again = await startRelay(dir, net);
+    expect(await liveOrders(again)).toHaveLength(0);
+    await again.sync.tick();
+    const live = await liveOrders(again);
+    expect(live.map((o) => o.id)).toEqual([claimed.relayOrderId]);
+    await again.sync.tick();
+    expect(await liveOrders(again)).toHaveLength(1);
+    // A tablet accepting it now gets that order.
+    const pos2 = await staffOn(again);
+    const accepted = await ok<{ order: { id: string } }>(
+      pos2('POST', `/online-orders/${id}/accept`, {}),
+    );
+    expect(accepted.order.id).toBe(claimed.relayOrderId);
+    expect((await cloudOrders()).map((o) => o.id)).toEqual([claimed.relayOrderId]);
+    expect((await onlineRow(id)).orderId).toBe(claimed.relayOrderId);
+  });
+
+  it('never accepts an order the guest was told has expired', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id, token } = await placeOrder('0142');
+    const pos = await staffOn(r);
+
+    // Staff tap Accept while the internet is down: nothing is made, the cloud never heard of it.
+    net.down = true;
+    const off = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(off.statusCode).toBe(503);
+    expect(off.json().error.code).toBe('CLOUD_UNREACHABLE');
+    net.down = false;
+    expect((await onlineRow(id)).status).toBe('pending');
+
+    // Ten minutes pass: the cloud expires it, and the guest's page says so.
+    await expireEveryOrg(owners.db, new Date(Date.now() + 11 * 60_000));
+    expect((await guest('GET', `/public/online-orders/${token}`)).json().status).toBe('expired');
+
+    // The claim left on the Relay is refused when it retries; a tablet accepting now is refused too.
+    await r.sync.tick();
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toHaveLength(0);
+    const late = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(late.statusCode).toBe(409);
+    expect(late.json().error.code).toBe('ONLINE_ORDER_EXPIRED');
+    expect(await liveOrders(r)).toHaveLength(0);
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toHaveLength(0);
+    const row = await onlineRow(id);
+    expect(row).toMatchObject({ status: 'expired', relayOrderId: null, orderId: null });
+    expect(await cloudOrders()).toHaveLength(0);
+  });
+
+  it('stops taking orders when the Relay has been out of reach too long, and says so', async () => {
+    const net = newNet();
+    await pairedRelay(net);
+    await storefront();
+    expect((await guest('GET', `/public/storefronts/${SLUG}`)).json()).toMatchObject({
+      orderingOpen: true,
+      closedReason: null,
+    });
+    // Unseen for more than 2 minutes (here: its last call made older).
+    await owners.db
+      .update(schema.devices)
+      .set({ lastSeenAt: new Date(Date.now() - 3 * 60_000) })
+      .where(and(eq(schema.devices.locationId, loc), eq(schema.devices.kind, 'relay')));
+    expect((await guest('GET', `/public/storefronts/${SLUG}`)).json()).toMatchObject({
+      orderingOpen: false,
+      closedReason: 'offline',
+    });
+    const q = await guest('POST', `/public/storefronts/${SLUG}/quotes`, {
+      lines: [{ menuItemId: burger, quantity: 1 }],
+    });
+    expect(q.statusCode).toBe(409);
+    expect(q.json().error).toMatchObject({ code: 'LOCATION_OFFLINE' });
+    expect(q.json().error.message).toMatch(/can't receive online orders right now/);
+  });
+
+  it('closes an order nobody collected on the Relay; the cloud logs the waste once and posts no sale', async () => {
+    // Inventory is live: a recipe for the burger (one patty) and a posted first count of 10 patties for $20.
+    const patty = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/stock-items`, {
+        name: 'Patty',
+        category: 'food',
+        baseUnit: 'each',
+      }),
+      201,
+    );
+    await ok(
+      cloud('POST', `/businesses/${biz}/recipes`, {
+        target: { kind: 'menu_item', id: burger },
+        yieldMilli: 1_000,
+        validFrom: '2026-01-01T00:00:00Z',
+        lines: [{ stockItemId: patty.id, qtyMilli: 1_000 }],
+      }),
+      201,
+    );
+    const count = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/stock-counts`, { kind: 'first' }),
+      201,
+    );
+    await ok(
+      cloud('PUT', `/stock-counts/${count.id}/lines`, {
+        lines: [{ stockItemId: patty.id, countedMilli: 10_000, valueMinor: 2_000 }],
+      }),
+    );
+    await ok(cloud('POST', `/stock-counts/${count.id}/post`));
+
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id, token } = await placeOrder('0143');
+    const pos = await staffOn(r);
+    const { order } = await ok<{ order: { id: string } }>(
+      pos('POST', `/online-orders/${id}/accept`, {}),
+    );
+    // Staff need a manager's PIN to void food already made.
+    const noPin = await pos('POST', `/online-orders/${id}/not-collected`, { reason: 'No show' });
+    expect(noPin.statusCode).toBe(403);
+    // Offline too: it is a change of the Relay's own order.
+    net.down = true;
+    const closed = await ok<{ onlineOrder: { status: string }; waste: unknown }>(
+      pos('POST', `/online-orders/${id}/not-collected`, {
+        reason: 'No show',
+        approval: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+      }),
+    );
+    expect(closed.onlineOrder.status).toBe('not_collected');
+    expect(closed.waste).toBeNull();
+    const [live] = await liveOrders(r);
+    expect((live!.data as OrderState).status).toBe('void');
+    net.down = false;
+
+    await r.sync.tick();
+    await r.sync.tick();
+    const row = await onlineRow(id);
+    expect(row).toMatchObject({ status: 'not_collected', closedReason: 'No show' });
+    expect(row.closedApprovedByName).toBeTruthy();
+    const [cloudOrder] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(cloudOrder!.status).toBe('void');
+    const waste = await owners.db
+      .select()
+      .from(schema.stockWaste)
+      .where(eq(schema.stockWaste.locationId, loc));
+    expect(waste).toHaveLength(1);
+    expect(waste[0]).toMatchObject({ reason: 'not_collected', qtyMilli: 2_000, valueMinor: 400 });
+    const sales = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.sourceType, 'order'));
+    expect(sales).toHaveLength(0);
+    expect((await guest('GET', `/public/online-orders/${token}`)).json().status).toBe(
+      'not_collected',
+    );
   });
 });

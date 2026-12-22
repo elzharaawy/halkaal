@@ -1,11 +1,14 @@
-import type { KitchenTicket } from '@tably/domain';
-import type { KitchenTicketState, OrderState } from '@tably/pos-core';
+import { minuteLabel, type KitchenTicket } from '@tably/domain';
+import { localTime, type KitchenTicketState, type OrderState } from '@tably/pos-core';
 
 /** A ticket as the kitchen sees it (display and printed ticket): its lines by course, then time. */
 export function kitchenTicketOf(
   t: KitchenTicketState,
   order: OrderState | undefined,
   tableName: (id: string | null) => string | null,
+  /** An online order (pay at pickup): the guest's first name and the pickup time, shown at the location's time. */
+  online?: { guestName: string; pickupAt: string } | null,
+  timezone?: string,
 ): KitchenTicket {
   const lines = (order?.lines ?? [])
     .filter((l) => l.ticketId === t.id)
@@ -24,7 +27,13 @@ export function kitchenTicketOf(
     status: t.status,
     sentAt: t.sentAt,
     doneAt: t.doneAt,
-    online: null,
+    online:
+      online && timezone
+        ? {
+            ...online,
+            pickupLabel: minuteLabel(localTime(new Date(online.pickupAt), timezone).minute),
+          }
+        : null,
     lines: lines.map((l) => ({
       id: l.id,
       name: l.name,

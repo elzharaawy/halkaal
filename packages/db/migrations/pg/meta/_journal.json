@@ -687,6 +687,20 @@
       "when": 1797977194490,
       "tag": "0097_online_orders_not_collected_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1797979311852,
+      "tag": "0098_online_orders_relay",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1797979317641,
+      "tag": "0099_online_orders_relay_rules",
+      "breakpoints": true
     }
   ]
 }
