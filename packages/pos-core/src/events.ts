@@ -194,6 +194,35 @@ export interface CashMovedEvent extends Base<'cash.moved'> {
   movement: CashMovementRecord;
 }
 
+/** A break within a time entry (phase 6 slice 3). */
+export interface TimeBreakState {
+  id: string;
+  startedAt: string;
+  endedAt: string | null;
+  paid: boolean;
+}
+
+/**
+ * A time entry as it is after the change (the cloud's `time_entries` row with its `time_breaks`). A clock-in
+ * opens one, breaks start and end inside it, a clock-out closes it; a closed entry never changes again.
+ */
+export interface TimeEntryState {
+  id: string;
+  locationId: string;
+  membershipId: string;
+  jobRoleId: string | null;
+  tradingDay: string;
+  clockedInAt: string;
+  clockedOutAt: string | null;
+  breaks: TimeBreakState[];
+}
+
+export interface TimeEvent extends Base<
+  'time.clocked_in' | 'time.break_started' | 'time.break_ended' | 'time.clocked_out'
+> {
+  entry: TimeEntryState;
+}
+
 export type RelayEvent =
   | OrderEvent
   | TicketEvent
@@ -203,7 +232,8 @@ export type RelayEvent =
   | PaymentCapturedEvent
   | RefundIssuedEvent
   | ShiftEvent
-  | CashMovedEvent;
+  | CashMovedEvent
+  | TimeEvent;
 
 export type RelayEventType = RelayEvent['type'];
 
@@ -222,6 +252,8 @@ export interface TakeoverOrder {
 export interface RelayTakeover {
   shift: { state: ShiftState; movements: CashMovementRecord[] } | null;
   orders: TakeoverOrder[];
+  /** People still clocked in at the location, so they clock out on the Relay (phase 6 slice 3). */
+  timeEntries?: TimeEntryState[];
 }
 
 /** The aggregate an event belongs to (its order, ticket, item, device or membership). */
@@ -241,6 +273,11 @@ export function aggregateOf(event: RelayEvent): string {
     case 'shift.closed':
     case 'cash.moved':
       return event.shift.id;
+    case 'time.clocked_in':
+    case 'time.break_started':
+    case 'time.break_ended':
+    case 'time.clocked_out':
+      return event.entry.id;
     default:
       return event.orderId;
   }

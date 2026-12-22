@@ -8,12 +8,23 @@ import {
   type RelayLine,
   type RelayTakeover,
   type ShiftState,
+  type TimeEntryState,
 } from '@tably/pos-core';
-import { and, asc, eq, gte, inArray, or } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, or } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { lineRecord } from '../routes/orders';
 
-const { shifts, cashMovements, orders, orderLines, kitchenTickets, payments, refundLines } = schema;
+const {
+  shifts,
+  cashMovements,
+  orders,
+  orderLines,
+  kitchenTickets,
+  payments,
+  refundLines,
+  timeEntries,
+  timeBreaks,
+} = schema;
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
@@ -31,7 +42,11 @@ export async function takeoverOf(tx: Tx, locationId: string): Promise<RelayTakeo
   const stillOpen = and(eq(orders.locationId, locationId), eq(orders.status, 'open'));
   if (!open) {
     const rows = await tx.select().from(orders).where(stillOpen).orderBy(asc(orders.openedAt));
-    return { shift: null, orders: await statesOf(tx, rows) };
+    return {
+      shift: null,
+      orders: await statesOf(tx, rows),
+      timeEntries: await openTimeEntries(tx, locationId),
+    };
   }
   const movements = await tx
     .select()
@@ -59,7 +74,45 @@ export async function takeoverOf(tx: Tx, locationId: string): Promise<RelayTakeo
   return {
     shift: { state: shiftState(open), movements: movements.map(movement) },
     orders: await statesOf(tx, rows),
+    timeEntries: await openTimeEntries(tx, locationId),
   };
+}
+
+/** People still clocked in at the location (phase 6 slice 3): they take breaks and clock out on the Relay. */
+export async function openTimeEntries(tx: Tx, locationId: string): Promise<TimeEntryState[]> {
+  const rows = await tx
+    .select()
+    .from(timeEntries)
+    .where(and(eq(timeEntries.locationId, locationId), isNull(timeEntries.clockedOutAt)))
+    .orderBy(asc(timeEntries.clockedInAt), asc(timeEntries.id));
+  if (rows.length === 0) return [];
+  const bs = await tx
+    .select()
+    .from(timeBreaks)
+    .where(
+      inArray(
+        timeBreaks.entryId,
+        rows.map((r) => r.id),
+      ),
+    )
+    .orderBy(asc(timeBreaks.startedAt), asc(timeBreaks.id));
+  return rows.map((e) => ({
+    id: e.id,
+    locationId: e.locationId,
+    membershipId: e.membershipId,
+    jobRoleId: e.jobRoleId,
+    tradingDay: e.tradingDay,
+    clockedInAt: e.clockedInAt.toISOString(),
+    clockedOutAt: null,
+    breaks: bs
+      .filter((b) => b.entryId === e.id)
+      .map((b) => ({
+        id: b.id,
+        startedAt: b.startedAt.toISOString(),
+        endedAt: iso(b.endedAt),
+        paid: b.paid,
+      })),
+  }));
 }
 
 /** Orders as the Relay keeps them (pos-core `OrderState`), with tickets, payments and refund lines. */

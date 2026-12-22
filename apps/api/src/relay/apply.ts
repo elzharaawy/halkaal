@@ -4,9 +4,10 @@ import {
   AUDIT_REMOVED_STAFF,
   formatMinor,
   tradingDay,
+  uuidSchema,
   type RelayEventEnvelope,
 } from '@tably/domain';
-import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postDrawerClose, postRefund, postSale } from '../ledger/postings';
@@ -19,6 +20,7 @@ import {
   type RelayEventPayload,
   type ShiftStatePayload,
   type TicketStatePayload,
+  type TimeEntryStatePayload,
 } from './event-schemas';
 
 const {
@@ -35,6 +37,8 @@ const {
   shifts,
   cashMovements,
   auditLog,
+  timeEntries,
+  timeBreaks,
 } = schema;
 
 /** The Relay a batch came from: every event must be about its own location. */
@@ -507,6 +511,79 @@ async function flagStaff(
   }
 }
 
+/**
+ * Write a time entry as the event says it now is (phase 6 slice 3): the entry and its breaks are inserted the
+ * first time, a break or the entry gets its end once. An end already recorded is never changed (the tables only
+ * allow it once), so a replayed event changes nothing. The entry's trading day is the location's day when the
+ * person clocked in, whenever it synced.
+ */
+async function applyTimeEntry(
+  tx: Tx,
+  ctx: ApplyContext,
+  s: TimeEntryStatePayload,
+  deviceId: string,
+) {
+  sameLocation(ctx, s);
+  const [row] = await tx.select().from(timeEntries).where(eq(timeEntries.id, s.id));
+  if (row && (row.membershipId !== s.membershipId || row.locationId !== s.locationId))
+    throw new ApplyError('INVALID_EVENT', 'The time entry belongs to someone else');
+  if (!row) {
+    // One open entry per person: clocked in somewhere else (in the cloud, or at another Relay's location).
+    const [other] = await tx
+      .select({ id: timeEntries.id })
+      .from(timeEntries)
+      .where(
+        and(
+          eq(timeEntries.membershipId, s.membershipId),
+          isNull(timeEntries.clockedOutAt),
+          ne(timeEntries.id, s.id),
+        ),
+      );
+    if (other)
+      throw new ApplyError(
+        'ALREADY_CLOCKED_IN',
+        'This person is still clocked in elsewhere: clock that entry out in HQ, then replay',
+      );
+    await tx.insert(timeEntries).values({
+      id: s.id,
+      orgId: ctx.orgId,
+      businessId: ctx.businessId,
+      locationId: ctx.locationId,
+      membershipId: s.membershipId,
+      jobRoleId: s.jobRoleId,
+      tradingDay: dayOf(ctx, s.clockedInAt),
+      clockedInAt: new Date(s.clockedInAt),
+      clockedOutAt: null,
+      source: 'relay',
+      // The tablet it was done on (an id the cloud knows as a device once paired).
+      deviceId: uuidSchema.safeParse(deviceId).success ? deviceId : null,
+    });
+  }
+  const known = await tx.select().from(timeBreaks).where(eq(timeBreaks.entryId, s.id));
+  for (const b of s.breaks) {
+    const have = known.find((k) => k.id === b.id);
+    if (!have)
+      await tx.insert(timeBreaks).values({
+        id: b.id,
+        orgId: ctx.orgId,
+        entryId: s.id,
+        startedAt: new Date(b.startedAt),
+        endedAt: at(b.endedAt),
+        paid: b.paid,
+      });
+    else if (b.endedAt && !have.endedAt)
+      await tx
+        .update(timeBreaks)
+        .set({ endedAt: new Date(b.endedAt) })
+        .where(eq(timeBreaks.id, b.id));
+  }
+  if (s.clockedOutAt && !row?.clockedOutAt)
+    await tx
+      .update(timeEntries)
+      .set({ clockedOutAt: new Date(s.clockedOutAt) })
+      .where(and(eq(timeEntries.id, s.id), isNull(timeEntries.clockedOutAt)));
+}
+
 interface Person {
   membershipId: string;
   name: string | null;
@@ -534,6 +611,11 @@ export async function applyEvent(
     case 'ticket.bumped':
     case 'ticket.recalled':
       return applyTicket(tx, relay, e.ticket);
+    case 'time.clocked_in':
+    case 'time.break_started':
+    case 'time.break_ended':
+    case 'time.clocked_out':
+      return applyTimeEntry(tx, relay, e.entry, e.by.deviceId);
     case 'item.availability_set': {
       const [item] = await tx
         .select({ id: menuItems.id })

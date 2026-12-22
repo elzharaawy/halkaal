@@ -438,6 +438,10 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   `/staff/job-roles`, `/staff/:membershipId/pay`, `/locations/:id/labour`.
 - Slice 2 (`routes/clock.ts`, maths in `@tably/labour`): `time_entries` / `time_breaks` (only ever clocked out / ended, one
   open per person / entry). Terminal `/terminal/clock*` for a PIN sign-in on a terminal; HQ `GET /locations/:id/on-now`.
+- Slice 3: on a Relay location the clock runs on the Relay (`clock-routes.ts`, SQLite `live_time_entries`), events
+  `time.clocked_in|break_started|break_ended|clocked_out` carry the whole entry and `relay/apply.ts` writes them (`source
+'relay'`, at the time they happened). The snapshot carries each person's `jobRoles` and the `breakPolicy`; the takeover
+  carries open `timeEntries`. The terminal queues clock changes offline (`local-clock.ts`, outbox key `clock:<membership>`).
 
 ## Currency, tax and the chart of accounts
 
@@ -605,5 +609,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Storefront ordering, phase 6 beyond slice 2 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Storefront ordering, phase 6 beyond slice 3 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

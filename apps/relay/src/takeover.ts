@@ -1,13 +1,16 @@
 import { schema } from '@tably/db/sqlite';
 import { type RelayTakeover } from '@tably/pos-core';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { RelayDb } from './db';
 
-const { liveShifts, liveCashMovements, liveOrders, liveTickets, livePayments } = schema;
+const { liveShifts, liveCashMovements, liveOrders, liveTickets, livePayments, liveTimeEntries } =
+  schema;
 
 export interface TakeoverResult {
   shiftId: string | null;
   orders: number;
+  /** Open time entries taken over (people still clocked in; phase 6 slice 3). */
+  timeEntries: number;
   skipped: string[];
 }
 
@@ -18,7 +21,7 @@ export interface TakeoverResult {
  * transaction, so it is all taken or not at all (the next first pull tries again).
  */
 export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverResult> {
-  const result: TakeoverResult = { shiftId: null, orders: 0, skipped: [] };
+  const result: TakeoverResult = { shiftId: null, orders: 0, timeEntries: 0, skipped: [] };
   if (t.shift) {
     const s = t.shift.state;
     const [mine] = await db
@@ -110,6 +113,34 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
           createdAt: new Date(p.record.createdAt),
         })
         .onConflictDoNothing();
+  }
+  // People still clocked in: they take breaks and clock out here (one open entry each, the Relay's own first).
+  for (const e of t.timeEntries ?? []) {
+    const [held] = await db
+      .select({ id: liveTimeEntries.id })
+      .from(liveTimeEntries)
+      .where(eq(liveTimeEntries.id, e.id));
+    if (held) continue;
+    const [other] = await db
+      .select({ id: liveTimeEntries.id })
+      .from(liveTimeEntries)
+      .where(
+        and(eq(liveTimeEntries.membershipId, e.membershipId), eq(liveTimeEntries.status, 'open')),
+      );
+    if (other) {
+      result.skipped.push(`time entry ${e.id}`);
+      continue;
+    }
+    await db.insert(liveTimeEntries).values({
+      id: e.id,
+      membershipId: e.membershipId,
+      status: e.clockedOutAt ? 'closed' : 'open',
+      tradingDay: e.tradingDay,
+      data: e,
+      clockedInAt: new Date(e.clockedInAt),
+      updatedAt: new Date(),
+    });
+    result.timeEntries += 1;
   }
   return result;
 }

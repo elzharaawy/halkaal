@@ -239,6 +239,27 @@ export const cashMovedEventSchema = z.object({
   }),
 });
 
+/** A time entry as the Relay holds it (pos-core `TimeEntryState`; phase 6 slice 3). */
+export const timeEntryStateSchema = z.object({
+  id: uuidSchema,
+  locationId: uuidSchema,
+  membershipId: uuidSchema,
+  jobRoleId: uuidSchema.nullable(),
+  tradingDay: z.iso.date(),
+  clockedInAt: iso,
+  clockedOutAt: iso.nullable(),
+  breaks: z.array(
+    z.object({ id: uuidSchema, startedAt: iso, endedAt: iso.nullable(), paid: z.boolean() }),
+  ),
+});
+export type TimeEntryStatePayload = z.infer<typeof timeEntryStateSchema>;
+
+export const timeEventSchema = z.object({
+  ...base,
+  type: z.enum(['time.clocked_in', 'time.break_started', 'time.break_ended', 'time.clocked_out']),
+  entry: timeEntryStateSchema,
+});
+
 export const relayEventSchema = z.discriminatedUnion('type', [
   orderEventSchema,
   ticketEventSchema,
@@ -249,5 +270,6 @@ export const relayEventSchema = z.discriminatedUnion('type', [
   refundIssuedEventSchema,
   shiftEventSchema,
   cashMovedEventSchema,
+  timeEventSchema,
 ]);
 export type RelayEventPayload = z.infer<typeof relayEventSchema>;

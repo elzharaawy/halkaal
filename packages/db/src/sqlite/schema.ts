@@ -218,6 +218,29 @@ export const livePayments = sqliteTable(
 );
 
 /**
+ * Time entries clocked on this location's tablets (phase 6 slice 3). `data` is the pos-core `TimeEntryState`
+ * with its breaks; one open entry per person. A closed entry never changes again.
+ */
+export const liveTimeEntries = sqliteTable(
+  'live_time_entries',
+  {
+    id: text('id').primaryKey(),
+    membershipId: text('membership_id').notNull(),
+    status: text('status', { enum: ['open', 'closed'] }).notNull(),
+    tradingDay: text('trading_day').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    clockedInAt: integer('clocked_in_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('live_time_entries_one_open')
+      .on(t.membershipId)
+      .where(sql`status = 'open'`),
+    index('live_time_entries_day_idx').on(t.membershipId, t.tradingDay),
+  ],
+);
+
+/**
  * Terminal commands already applied (`x-command-id`): a tablet that lost the answer sends the same command
  * again and gets the first result back instead of the change applying twice. `status` / `response` are
  * filled in once the answer is sent; a row without them was applied but its answer never left.

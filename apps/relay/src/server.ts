@@ -15,6 +15,7 @@ import { consoleOnly, RelayAuth, RelayError, requireDevice } from './auth';
 import { HqData } from './hq-data';
 import { pruneCommands, registerCommands } from './commands';
 import { registerConsoleRoutes } from './console-routes';
+import { registerClockRoutes } from './clock-routes';
 import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { registerPosRoutes } from './pos-routes';
@@ -129,7 +130,7 @@ export async function buildRelay(
       locationId: identity.locationId,
     };
     const taken = await store.write(tenant, (w) => takeOver(w.db, takeover), { command: false });
-    if (taken.shiftId || taken.orders || taken.skipped.length)
+    if (taken.shiftId || taken.orders || taken.timeEntries || taken.skipped.length)
       app.log.info(taken, 'took over live data from the cloud');
   };
 
@@ -238,6 +239,7 @@ export async function buildRelay(
   registerPosRoutes(app, { auth, store, printing });
   registerKitchenRoutes(app, { auth, store });
   registerDrawerRoutes(app, { auth, store });
+  registerClockRoutes(app, { auth, store });
   registerConsoleRoutes(app, { auth, store, printing });
   registerPrinterRoutes(app, { auth, store, printing });
   registerTabletRoutes(app, {

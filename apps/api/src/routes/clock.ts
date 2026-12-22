@@ -59,12 +59,41 @@ const forLabour = (e: EntryRow, bs: BreakRow[]) => ({
 });
 
 /** The location's automatic break, if it has one. */
-async function policyOf(tx: Tx, locationId: string): Promise<BreakPolicy> {
+export async function policyOf(tx: Tx, locationId: string): Promise<BreakPolicy> {
   const [s] = await tx
     .select({ m: labourSettings.autoBreakMinutes, after: labourSettings.autoBreakAfterMinutes })
     .from(labourSettings)
     .where(eq(labourSettings.locationId, locationId));
   return { autoBreakMinutes: s?.m ?? null, autoBreakAfterMinutes: s?.after ?? null };
+}
+
+/** The person's job roles today (names only: the terminal never sees pay). */
+export async function rolesOf(tx: Tx, businessId: string, membershipId: string, today: string) {
+  const versions = (
+    await tx
+      .select()
+      .from(staffRates)
+      .where(and(eq(staffRates.membershipId, membershipId), eq(staffRates.businessId, businessId)))
+  ).map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+  const current = ratesOn(versions, today);
+  if (current.length === 0) return [];
+  const [profile] = await tx
+    .select({ def: staffProfiles.defaultJobRoleId })
+    .from(staffProfiles)
+    .where(eq(staffProfiles.membershipId, membershipId));
+  const rows = await tx
+    .select({ id: jobRoles.id, name: jobRoles.name, active: jobRoles.isActive })
+    .from(jobRoles)
+    .where(
+      inArray(
+        jobRoles.id,
+        current.map((c) => c.jobRoleId),
+      ),
+    );
+  return rows
+    .filter((r) => r.active)
+    .map((r) => ({ id: r.id, name: r.name, isDefault: r.id === profile?.def }))
+    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name));
 }
 
 /** Entries with their breaks and job role names, in the shape the terminal and HQ show. */
@@ -129,37 +158,6 @@ export const clockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
     if (!loc) throw notFound('Location not found');
     return { ...loc, today: tradingDay(new Date(), loc.timezone, loc.dayRolloverHour) };
-  }
-
-  /** The person's job roles today (names only: the terminal never sees pay). */
-  async function rolesOf(tx: Tx, businessId: string, membershipId: string, today: string) {
-    const versions = (
-      await tx
-        .select()
-        .from(staffRates)
-        .where(
-          and(eq(staffRates.membershipId, membershipId), eq(staffRates.businessId, businessId)),
-        )
-    ).map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
-    const current = ratesOn(versions, today);
-    if (current.length === 0) return [];
-    const [profile] = await tx
-      .select({ def: staffProfiles.defaultJobRoleId })
-      .from(staffProfiles)
-      .where(eq(staffProfiles.membershipId, membershipId));
-    const rows = await tx
-      .select({ id: jobRoles.id, name: jobRoles.name, active: jobRoles.isActive })
-      .from(jobRoles)
-      .where(
-        inArray(
-          jobRoles.id,
-          current.map((c) => c.jobRoleId),
-        ),
-      );
-    return rows
-      .filter((r) => r.active)
-      .map((r) => ({ id: r.id, name: r.name, isDefault: r.id === profile?.def }))
-      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name));
   }
 
   async function stateOf(tx: Tx, membershipId: string, locationId: string): Promise<ClockState> {

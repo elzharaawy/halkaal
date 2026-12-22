@@ -1,8 +1,9 @@
-import { newId, type Floor, type Order, type PosMenu } from '@tably/domain';
+import { newId, type ClockState, type Floor, type Order, type PosMenu } from '@tably/domain';
 import { PosError } from '@tably/pos-core';
 import { useSyncExternalStore } from 'react';
 import { api, ApiError, relayLink, request, session } from './api';
 import { localDb, type OutboxItem } from './local-db';
+import { applyClock, clockAt, ClockRefused, type ClockStep, type LocalClock } from './local-clock';
 import * as local from './local-order';
 
 /**
@@ -484,7 +485,7 @@ async function run() {
   await refreshQueue();
   // The Relay's copy is the truth again for orders with nothing left waiting.
   for (const id of touched) {
-    if (state.orderIds.includes(id)) continue;
+    if (state.orderIds.includes(id) || isClockKey(id)) continue;
     try {
       await cacheOrder(await api.order(id));
     } catch (e) {
@@ -521,14 +522,89 @@ export function startReplay(): () => void {
 }
 
 /**
- * The clock on this tablet (phase 6 slice 2). The tablet makes the entry's id, so a clock-in queued while offline keeps
- * it (slice 3). `me` is whose clock it is.
+ * The clock on this tablet (phase 6 slices 2 and 3). On a Relay that cannot be reached, a clock-in, break or clock-out
+ * is applied here (`local-clock.ts`) and queued like an order change, under the key `clock:<membership>`, with the
+ * tablet's time; the Relay records it at that time when it arrives. The tablet makes the entry's id, so a clock-in
+ * queued offline keeps it. `me` is whose clock it is.
  */
+const clockKey = (membershipId: string) => `clock:${membershipId}`;
+export const isClockKey = (key: string) => key.startsWith('clock:');
+
+async function keepClock(membershipId: string, state: ClockState, asOf: string) {
+  await remember(clockKey(membershipId), { state, asOf } satisfies LocalClock);
+  return state;
+}
+
+async function clockChange(
+  me: { membershipId: string },
+  step: ClockStep,
+  label: string,
+  path: string,
+  body: unknown,
+): Promise<ClockState> {
+  await ready();
+  const key = clockKey(me.membershipId);
+  const commandId = newId();
+  const waiting = state.orderIds.includes(key);
+  if (!onRelay() || (!waiting && !unreachable())) {
+    try {
+      const answer = await request<ClockState>(path, { method: 'POST', body, commandId });
+      return await keepClock(me.membershipId, answer, new Date().toISOString());
+    } catch (e) {
+      if (!isNetwork(e) || !onRelay()) throw e;
+    }
+  }
+  const saved = await recall<LocalClock>(key);
+  if (!saved) throw noCopy();
+  const at = new Date().toISOString();
+  let next: LocalClock;
+  try {
+    next = applyClock(saved, step, at);
+  } catch (e) {
+    if (e instanceof ClockRefused) throw new ApiError(e.status, e.code, e.message);
+    throw e;
+  }
+  await remember(key, next);
+  await enqueueChange(commandId, {
+    method: 'POST',
+    path,
+    body,
+    label,
+    orderId: key,
+    token: session.get(),
+    by: actor,
+    at,
+  });
+  return next.state;
+}
+
 export const clockOps = {
-  state: (_me: { membershipId: string }) => api.clock(),
-  clockIn: (_me: { membershipId: string }, jobRoleId: string | null) =>
-    api.clockIn({ jobRoleId, id: newId() }, newId()),
-  clockOut: (_me: { membershipId: string }) => api.clockOut(newId()),
-  breakStart: (_me: { membershipId: string }) => api.breakStart(newId()),
-  breakEnd: (_me: { membershipId: string }) => api.breakEnd(newId()),
+  state: async (me: { membershipId: string }): Promise<ClockState> => {
+    await ready();
+    const key = clockKey(me.membershipId);
+    // Changes still waiting are newer than the Relay's answer: show this tablet's copy.
+    if (!state.orderIds.includes(key)) {
+      try {
+        return await keepClock(me.membershipId, await api.clock(), new Date().toISOString());
+      } catch (e) {
+        if (!isNetwork(e) || !onRelay()) throw e;
+      }
+    }
+    const saved = await recall<LocalClock>(key);
+    if (!saved) throw noCopy();
+    return clockAt(saved, new Date().toISOString()).state;
+  },
+  clockIn: (me: { membershipId: string }, jobRoleId: string | null) => {
+    const id = newId();
+    return clockChange(me, { kind: 'in', jobRoleId, id }, 'Clock in', '/terminal/clock-in', {
+      jobRoleId,
+      id,
+    });
+  },
+  clockOut: (me: { membershipId: string }) =>
+    clockChange(me, { kind: 'out' }, 'Clock out', '/terminal/clock-out', {}),
+  breakStart: (me: { membershipId: string }) =>
+    clockChange(me, { kind: 'break-start' }, 'Start break', '/terminal/break-start', {}),
+  breakEnd: (me: { membershipId: string }) =>
+    clockChange(me, { kind: 'break-end' }, 'End break', '/terminal/break-end', {}),
 };

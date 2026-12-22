@@ -239,8 +239,22 @@ export const relaySnapshotSchema = z.object({
       permissions: z.array(z.string()),
       /** argon2id hash of the PIN: checked on the Relay when the internet is down. */
       pinHash: z.string(),
+      /**
+       * Job roles the person may clock in as today (names only, never pay; phase 6 slice 3). Missing in a copy kept
+       * from before slice 3: read as none.
+       */
+      jobRoles: z
+        .array(z.object({ id: uuidSchema, name: z.string(), isDefault: z.boolean() }))
+        .optional(),
     }),
   ),
+  /** The location's automatic unpaid break for time worked (labour settings; missing before phase 6 slice 3). */
+  breakPolicy: z
+    .object({
+      autoBreakMinutes: z.number().int().nullable(),
+      autoBreakAfterMinutes: z.number().int().nullable(),
+    })
+    .optional(),
   /** Tablets and kitchen screens of this location that are not revoked (token hashes only). */
   devices: z.array(
     z.object({
@@ -294,6 +308,8 @@ export type RelayOrderCounters = z.infer<typeof relayOrderCountersSchema>;
 const record = z.record(z.string(), z.unknown());
 export const relayTakeoverSchema = z.object({
   shift: z.object({ state: record, movements: z.array(record) }).nullable(),
+  /** Time entries still open at the location (pos-core `TimeEntryState`; phase 6 slice 3). */
+  timeEntries: z.array(record).optional(),
   orders: z.array(
     z.object({
       order: record,

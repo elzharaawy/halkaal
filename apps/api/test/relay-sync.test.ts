@@ -17,7 +17,7 @@ import { publicPem, makeRelease } from '@tably/relay/src/release';
 import { buildRelay } from '@tably/relay/src/server';
 import { readUpdateState, writeUpdateState } from '@tably/relay/src/updates';
 import { asc, eq } from 'drizzle-orm';
-import { createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -1980,6 +1980,227 @@ describe('failure drills (slice 7)', () => {
       });
     expect((await signIn(STAFF_PIN)).statusCode).toBe(401);
     expect((await signIn('8642')).statusCode).toBe(200);
+  });
+});
+
+describe('clock in and out on the Relay (phase 6 slice 3)', () => {
+  const sam = ORG_A.ids.staffMembership!;
+
+  /** A job role with a rate for Sam, so the HQ copy lists it. */
+  async function giveRole(name: string) {
+    const role = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/job-roles`, { name, defaultRateMinor: 1_250 }),
+      201,
+    );
+    await ok(
+      cloud('POST', `/businesses/${biz}/staff/${sam}/rates`, {
+        jobRoleId: role.id,
+        rateMinor: 1_250,
+        validFrom: '2026-01-01',
+      }),
+      201,
+    );
+    return role.id;
+  }
+
+  /** A clock change sent by a tablet that queued it while the Relay was out of reach, made `ago` ms before now. */
+  const queued = (r: Relay, token: string, url: string, ago: number, payload: unknown = {}) => {
+    const sent = new Date();
+    return r.app.inject({
+      method: 'POST',
+      url: `/api/v1${url}`,
+      headers: {
+        ...bearer(token),
+        'x-device-token': ORG_A.deviceToken,
+        'x-command-id': randomUUID(),
+        'x-occurred-at': new Date(sent.getTime() - ago).toISOString(),
+        'x-tablet-time': sent.toISOString(),
+      },
+      payload: payload as never,
+    });
+  };
+
+  const staffToken = async (r: Relay) =>
+    (
+      await ok<{ accessToken: string }>(
+        r.app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/pin-login',
+          headers: { 'x-device-token': ORG_A.deviceToken },
+          payload: { membershipId: sam, pin: STAFF_PIN },
+        }),
+      )
+    ).accessToken;
+
+  const cloudEntries = async () => {
+    const entries = await owners.db
+      .select()
+      .from(schema.timeEntries)
+      .orderBy(asc(schema.timeEntries.clockedInAt));
+    const breaks = await owners.db
+      .select()
+      .from(schema.timeBreaks)
+      .orderBy(asc(schema.timeBreaks.startedAt));
+    return { entries, breaks };
+  };
+  const near = (d: Date | null | undefined, ms: number) =>
+    expect(Math.abs((d?.getTime() ?? 0) - ms)).toBeLessThan(5_000);
+
+  it('clocks in, takes a break and clocks out offline; the cloud records it at the times it happened, once', async () => {
+    const server = await giveRole('Server');
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 2);
+    const token = await staffToken(r);
+
+    // The internet is down; the Relay knows Sam's job roles from its HQ copy.
+    net.down = true;
+    const state = await ok<{ jobRoles: { id: string; name: string }[]; open: unknown }>(
+      r.app.inject({
+        method: 'GET',
+        url: '/api/v1/terminal/clock',
+        headers: { ...bearer(token), 'x-device-token': ORG_A.deviceToken },
+      }),
+    );
+    expect(state).toMatchObject({ jobRoles: [{ id: server, name: 'Server' }], open: null });
+    const mine = await queued(r, token, '/terminal/clock-in', 0, { jobRoleId: null });
+    expect(mine.json().error.code).toBe('NOT_YOUR_JOB_ROLE');
+
+    // The tablet could not reach the Relay either: its changes arrive later, with its own times.
+    const now = Date.now();
+    const H = 3_600_000;
+    const entryId = randomUUID();
+    await ok(
+      queued(r, token, '/terminal/clock-in', 4 * H, { jobRoleId: server, id: entryId }),
+      201,
+    );
+    await ok(queued(r, token, '/terminal/break-start', 2 * H));
+    const again = await queued(r, token, '/terminal/break-start', 2 * H);
+    expect(again.json().error.code).toBe('ON_BREAK');
+    await ok(queued(r, token, '/terminal/break-end', 1.5 * H));
+    const out = await ok<{
+      open: unknown;
+      today: { workedSeconds: number; breakSeconds: number }[];
+    }>(queued(r, token, '/terminal/clock-out', 0));
+    expect(out.open).toBeNull();
+    expect(out.today).toHaveLength(1);
+    expect(Math.abs(out.today[0]!.workedSeconds - 3.5 * 3600)).toBeLessThan(10);
+    expect(Math.abs(out.today[0]!.breakSeconds - 0.5 * 3600)).toBeLessThan(10);
+
+    // While the Relay owns the location the cloud refuses clock changes sent to it.
+    const terminal = await cloudTerminal();
+    const refused = await terminal('POST', '/terminal/clock-in', { jobRoleId: server });
+    expect(refused.json().error.code).toBe('RELAY_OWNED');
+
+    // Back online: an answer is lost on the way, the batch goes again, and it applies once.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    while ((await r.sync.tick()).pending > 0);
+    const { entries, breaks } = await cloudEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      id: entryId,
+      membershipId: sam,
+      locationId: loc,
+      jobRoleId: server,
+      source: 'relay',
+      deviceId: ORG_A.ids.device,
+    });
+    near(entries[0]!.clockedInAt, now - 4 * H);
+    near(entries[0]!.clockedOutAt, now);
+    expect(breaks).toHaveLength(1);
+    near(breaks[0]!.startedAt, now - 2 * H);
+    near(breaks[0]!.endedAt, now - 1.5 * H);
+
+    // HQ sees the shift as the Relay counted it.
+    const onNow = await ok<{ people: { entryId: string; workedSeconds: number; name: string }[] }>(
+      cloud('GET', `/locations/${loc}/on-now`),
+    );
+    const shown = onNow.people.find((p) => p.entryId === entryId);
+    expect(Math.abs(shown!.workedSeconds - out.today[0]!.workedSeconds)).toBeLessThan(10);
+  });
+
+  it('takes over someone clocked in in the cloud, who clocks out on the Relay', async () => {
+    const server = await giveRole('Server');
+    const terminal = await cloudTerminal();
+    const inCloud = await ok<{ open: { entryId: string } }>(
+      terminal('POST', '/terminal/clock-in', { jobRoleId: server }),
+      201,
+    );
+    const entryId = inCloud.open.entryId;
+
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    expect(await ok(pos('GET', '/terminal/clock'))).toMatchObject({
+      open: { entryId, jobRoleName: 'Server' },
+    });
+    const done = await ok<{ open: unknown }>(pos('POST', '/terminal/clock-out', {}));
+    expect(done.open).toBeNull();
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const { entries } = await cloudEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ id: entryId, source: 'terminal' });
+    expect(entries[0]!.clockedOutAt).not.toBeNull();
+  });
+
+  it('holds the clock-ins of someone still clocked in elsewhere, and replays them once that is fixed', async () => {
+    const server = await giveRole('Server');
+    const other = await ok<{ id: string }>(
+      cloud('POST', '/locations', {
+        businessId: biz,
+        name: 'Second site',
+        timezone: 'America/New_York',
+      }),
+      201,
+    );
+    // Sam is still clocked in at the other site (a terminal there, in the cloud).
+    const [left] = await owners.db
+      .insert(schema.timeEntries)
+      .values({
+        orgId: ORG_A.ids.org,
+        businessId: biz,
+        locationId: other.id,
+        membershipId: sam,
+        jobRoleId: server,
+        tradingDay: '2026-12-21',
+        clockedInAt: new Date(Date.now() - 20 * 3_600_000),
+        source: 'terminal',
+      })
+      .returning();
+
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const pos = await staffOn(r);
+    const inHere = await ok<{ open: { entryId: string } }>(
+      pos('POST', '/terminal/clock-in', { jobRoleId: server }),
+      201,
+    );
+    await ok(pos('POST', '/terminal/clock-out', {}));
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 2 });
+    const held = await ok<{ events: { id: string; type: string; reasonCode: string }[] }>(
+      cloud('GET', `/sync-quarantine?locationId=${loc}`),
+    );
+    expect(held.events.map((e) => [e.type, e.reasonCode])).toEqual([
+      ['time.clocked_in', 'ALREADY_CLOCKED_IN'],
+      ['time.clocked_out', 'HELD_BEHIND'],
+    ]);
+
+    // Fixed: the forgotten entry is clocked out (HQ's timesheet edit comes in slice 4). Replay applies both.
+    await owners.db
+      .update(schema.timeEntries)
+      .set({ clockedOutAt: new Date(Date.now() - 12 * 3_600_000) })
+      .where(eq(schema.timeEntries.id, left!.id));
+    expect(await ok(cloud('POST', `/sync-quarantine/${held.events[0]!.id}/replay`))).toEqual({
+      replayed: 2,
+      stillHeld: 0,
+      error: null,
+    });
+    const { entries } = await cloudEntries();
+    const here = entries.find((e) => e.id === inHere.open.entryId);
+    expect(here).toMatchObject({ source: 'relay', locationId: loc });
+    expect(here!.clockedOutAt).not.toBeNull();
   });
 });
 

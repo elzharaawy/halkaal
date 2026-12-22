@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { closeOpenDrawer } from './drawer';
 import { E2E_CATEGORY, e2eMenu } from './menu';
+import { purgeTime } from './purge';
 
 /**
  * The terminal against a real Relay (not the cloud): the Relay is stopped in the middle of an order, the
@@ -119,6 +120,8 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
   };
 
   let relayDeviceId: string | null = null;
+  const started = new Date();
+  let marcoId = '';
   let owner: Record<string, string> = {};
   let locationId = '';
   const created: { tableId?: string } = {};
@@ -146,6 +149,9 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       await request.get(`${API}/terminal/device`, { headers: { 'x-device-token': TERMINAL_TOKEN } })
     ).json();
     locationId = device.locationId;
+    marcoId = (
+      await (await request.get(`${API}/terminal/staff`, { headers: tablet() })).json()
+    ).staff.find((s: { displayName: string }) => s.displayName === 'Marco Rossi').membershipId;
     await closeOpenDrawer(request, API, owner, locationId);
     const items = await e2eMenu(request, API, owner, locationId);
     const tableName = `OFF ${Date.now().toString(36)}`;
@@ -195,6 +201,12 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await page.getByRole('button', { name: /Marco Rossi/ }).click();
     await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
     await page.keyboard.type('1234');
+    // The clock screen once while the Relay answers: the tablet keeps its copy for working offline (phase 6 slice 3).
+    await page.getByRole('button', { name: 'Clock in / out' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Marco, you are not clocked in' }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Floor' }).click();
     await page.getByRole('tab', { name: 'Offline room' }).click();
     await page.getByRole('button', { name: `Table ${tableName}, free` }).click();
     await page.getByRole('button', { name: `Open table ${tableName}` }).click();
@@ -235,6 +247,14 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     // The Relay's cash drawer is out of reach too.
     await page.getByRole('button', { name: 'Floor' }).click();
     await expect(page.getByRole('button', { name: 'Cash drawer' })).toBeDisabled();
+    // Clocking in still works: kept on the tablet with its time, sent when the Relay is back.
+    await page.getByRole('button', { name: 'Clock in / out' }).click();
+    await page.getByRole('button', { name: /^Clock in at / }).click();
+    await expect(page.getByRole('heading', { name: /^Clocked in since / })).toBeVisible();
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Saved on this tablet' }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Floor' }).click();
 
     // ── The Relay is back ────────────────────────────────────────────────────
     const backAt = Date.now();
@@ -282,6 +302,14 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       expect(Date.parse(line.sentAt)).toBeLessThan(backAt);
     expect(Date.parse(takeaways[0].openedAt)).toBeLessThan(backAt);
 
+    // The clock-in reached the Relay once, at the time Marco clocked in on the tablet.
+    const clock = await (
+      await request.get(`${RELAY}/api/v1/terminal/clock`, { headers: tablet(marco) })
+    ).json();
+    expect(clock.open.jobRoleName).toBe('Server');
+    expect(Date.parse(clock.open.clockedInAt)).toBeLessThan(backAt);
+    expect(clock.today).toHaveLength(1);
+
     // The tablet shows the Relay's numbers and its own copy agrees.
     await page.getByRole('button', { name: new RegExp(`^Table ${tableName}, open order`) }).click();
     await expect(page.getByText(new RegExp(`^#${seated.orderNumber} · Marco`))).toBeVisible();
@@ -298,6 +326,25 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await expect
       .poll(async () => (await inCloud(takeaways[0].id))?.lines?.length ?? 0, { timeout: 60_000 })
       .toBe(1);
+    // HQ sees Marco on now once the Relay has synced; then he clocks out on the Relay and the cloud has that too.
+    const onNow = async () =>
+      (
+        await (
+          await request.get(`${API}/locations/${locationId}/on-now`, { headers: owner })
+        ).json()
+      ).people.find((p: { entryId: string }) => p.entryId === clock.open.entryId) ?? null;
+    await expect
+      .poll(async () => (await onNow())?.clockedInAt, { timeout: 60_000 })
+      .toBe(clock.open.clockedInAt);
+    const out = await request.post(`${RELAY}/api/v1/terminal/clock-out`, {
+      headers: tablet(marco),
+      data: {},
+    });
+    expect(out.ok(), await out.text()).toBe(true);
+    await expect
+      .poll(async () => (await onNow())?.clockedOutAt ?? null, { timeout: 60_000 })
+      .not.toBeNull();
+
     const cloudOrder = await inCloud(seated.id);
     expect(cloudOrder.orderNumber).toBe(seated.orderNumber);
     expect(cloudOrder.lines.map((l: { id: string }) => l.id).sort()).toEqual(
@@ -349,6 +396,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       await request
         .patch(`${API}/tables/${created.tableId}`, { headers: owner, data: { isActive: false } })
         .catch(() => null);
+    if (marcoId) await purgeTime(marcoId, started);
     rmSync(data, { recursive: true, force: true });
   }
 });

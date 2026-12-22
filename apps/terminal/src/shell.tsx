@@ -64,9 +64,10 @@ function OfflineNotice() {
         >
           <ServerOff className="size-2.5 shrink-0 text-warning" aria-hidden />
           <span>
-            <strong>Working offline.</strong> The Relay can’t be reached. Orders are kept on this
-            tablet{pending > 0 ? ` (${pending} change${pending === 1 ? '' : 's'} waiting)` : ''} and
-            sent when it is back. Payments, refunds, voids and the cash drawer need the Relay.
+            <strong>Working offline.</strong> The Relay can’t be reached. Orders and clock-ins are
+            kept on this tablet
+            {pending > 0 ? ` (${pending} change${pending === 1 ? '' : 's'} waiting)` : ''} and sent
+            when it is back. Payments, refunds, voids and the cash drawer need the Relay.
           </span>
         </div>
       ) : pending > 0 ? (

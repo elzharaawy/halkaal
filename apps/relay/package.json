@@ -18,6 +18,7 @@
     "@fastify/static": "^11.0.0",
     "@tably/db": "workspace:*",
     "@tably/domain": "workspace:*",
+    "@tably/labour": "workspace:*",
     "@tably/pos-core": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.10",

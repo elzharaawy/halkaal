@@ -42,6 +42,7 @@ import {
   compareVersions,
   type RelayRollout,
   relayVersionSchema,
+  tradingDay,
   uuidSchema,
   type RelayIdentity,
   type RelaySnapshot,
@@ -83,6 +84,7 @@ import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { type ApplyContext } from '../relay/apply';
 import { applyOrQuarantine, heldCount, replay } from '../relay/quarantine';
 import type { LedgerService } from '../ledger/ledger-service';
+import { policyOf, rolesOf } from './clock';
 import { loadPosMenu } from './menu';
 
 const {
@@ -589,6 +591,12 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           and(eq(devices.locationId, loc.id), isNull(devices.revokedAt), ne(devices.kind, 'relay')),
         )
         .orderBy(asc(devices.id));
+      // Job roles each person may clock in as today (phase 6 slice 3): names only, never pay.
+      const today = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
+      const jobRolesOf = new Map<string, Awaited<ReturnType<typeof rolesOf>>>();
+      for (const m of staff)
+        jobRolesOf.set(m.membershipId, await rolesOf(tx, loc.businessId, m.membershipId, today));
+      const breakPolicy = await policyOf(tx, loc.id);
       return {
         location: {
           id: loc.id,
@@ -618,7 +626,12 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           posY: t.posY,
           isActive: t.isActive,
         })),
-        staff: staff.map((m) => ({ ...m, pinHash: m.pinHash! })),
+        staff: staff.map((m) => ({
+          ...m,
+          pinHash: m.pinHash!,
+          jobRoles: jobRolesOf.get(m.membershipId) ?? [],
+        })),
+        breakPolicy,
         devices: tablets.map((d) => ({ ...d, kind: d.kind as 'terminal' | 'kds' })),
       };
     });

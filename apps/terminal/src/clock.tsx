@@ -3,7 +3,7 @@ import { Button, Card, cn } from '@tably/ui';
 import { ArrowLeft, Clock, Coffee } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError } from './api';
-import { clockOps } from './offline';
+import { clockOps, useQueue } from './offline';
 import { TopBar, type Staff } from './shell';
 
 const timeOf = (iso: string) =>
@@ -64,6 +64,8 @@ export function ClockScreen({ me, onDone }: { me: Staff; onDone: () => void }) {
     }
   };
 
+  const queue = useQueue();
+  const waiting = queue.orderIds.includes(`clock:${me.membershipId}`);
   const open = state?.open ?? null;
   const worked = useLiveSeconds(open, at);
   const first = me.displayName.split(' ')[0];
@@ -87,6 +89,12 @@ export function ClockScreen({ me, onDone }: { me: Staff; onDone: () => void }) {
                   ? `On a break since ${timeOf(open.onBreakSince)}`
                   : `Clocked in since ${timeOf(open.clockedInAt)}`}
           </h1>
+          {waiting ? (
+            <p role="status" className="rounded-md bg-info-soft px-1.5 py-1 text-foreground">
+              Saved on this tablet. It goes to the Relay, with the time you did it, when the Relay
+              is back.
+            </p>
+          ) : null}
           {error ? (
             <p role="alert" className="rounded-md bg-danger-soft px-1.5 py-1 text-danger">
               {error}

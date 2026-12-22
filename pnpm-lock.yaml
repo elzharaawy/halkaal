@@ -437,6 +437,9 @@ importers:
       '@tably/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@tably/labour':
+        specifier: workspace:*
+        version: link:../../packages/labour
       '@tably/pos-core':
         specifier: workspace:*
         version: link:../../packages/pos-core

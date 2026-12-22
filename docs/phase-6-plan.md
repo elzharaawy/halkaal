@@ -194,8 +194,25 @@ role get all three. Staff see only their own shifts, time and leave.
    - Terminal: "Clock in / out" on the floor opens the clock (design `terminal-clock`; "My week" waits for the rota, so the
      right side lists today's entries). HQ: an "On now" table on `/staff` for the selected location.
 
-3. **Clock in / out offline**: Relay events and snapshot, terminal offline queue, apply in the cloud, quarantine and
+3. **Clock in / out offline** (built): Relay events and snapshot, terminal offline queue, apply in the cloud, quarantine and
    drills like phase 2.
+   As built:
+   - Events (pos-core): `time.clocked_in`, `time.break_started`, `time.break_ended`, `time.clocked_out`, each carrying the
+     whole entry (`TimeEntryState` with its breaks); the aggregate is the entry.
+   - HQ copy: every person in `GET /relay/snapshot` carries the job roles they may clock in as today (names only, never
+     pay), and the location's automatic break (`breakPolicy`). Both are optional, so a copy kept from before still reads.
+     Takeover: people still clocked in at the location come with the first answer and clock out on the Relay.
+   - Relay (`clock-routes.ts`, SQLite `live_time_entries`, migration 0007): the cloud's `/terminal/clock*` paths, rules and
+     errors. Times come from `eventTime` (a change the tablet queued keeps its time, corrected for its clock) and never fall
+     before what is already recorded.
+   - Cloud (`relay/apply.ts`): inserts the entry the first time (`source = 'relay'`, trading day from when it happened, the
+     tablet as device), adds breaks, sets each end once; a replay changes nothing. A person still clocked in elsewhere is
+     `ALREADY_CLOCKED_IN` in quarantine (their later events `HELD_BEHIND`) until that entry is clocked out, then replay.
+   - Terminal: on a Relay that cannot be reached, clock in / break / clock out apply on the tablet (`local-clock.ts`, from the
+     last answer it kept) and queue in the outbox under `clock:<membership>` with the tablet's time; the clock screen says
+     it is saved on the tablet. It needs the clock screen opened once while the Relay answered.
+   - Drills (`relay-sync.test.ts` > "clock in and out on the Relay"): a whole shift offline with a lost answer, the takeover,
+     the quarantine and replay; `relay-offline.spec.ts` clocks in on the tablet while the Relay is stopped.
 4. **Timesheets**: per pay period, edits with reason and approval (`time_entry_changes`), manager approval, overtime
    split (`splitOvertime`) and gross estimate shown, `pay_periods` with the lock trigger.
 5. **Rotas**: plan the week, copy last week, open shifts, publish; labour cost and % of forecast sales (last year's same
