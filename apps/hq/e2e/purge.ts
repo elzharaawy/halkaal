@@ -162,10 +162,37 @@ export async function purgeJobRoles(names: string[]) {
 export async function purgeTime(membershipId: string, since: Date) {
   await inOwnerTransaction(async (q) => {
     const mine = `(select id from time_entries where membership_id = $1 and created_at >= $2)`;
+    await q(`delete from time_entry_changes where entry_id in ${mine}`, [membershipId, since]);
+    await q(`delete from timesheet_approvals where membership_id = $1 and created_at >= $2`, [
+      membershipId,
+      since,
+    ]);
     await q(`delete from time_breaks where entry_id in ${mine}`, [membershipId, since]);
     await q(`delete from time_entries where membership_id = $1 and created_at >= $2`, [
       membershipId,
       since,
     ]);
+  });
+}
+
+/** A pay period a test added (by id, and only one made since the test started). */
+export async function purgePayPeriod(periodId: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(`delete from timesheet_approvals where pay_period_id = $1`, [periodId]);
+    await q(`delete from pay_periods where id = $1 and created_at >= $2`, [periodId, since]);
+  });
+}
+
+/**
+ * Moves a clock-in the test just made back by some hours, so it can be closed at a time in the past (a forgotten
+ * clock-in from earlier in the day). Only an entry made since the test started, never closed.
+ */
+export async function backdateClockIn(entryId: string, hours: number, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(
+      `update time_entries set clocked_in_at = clocked_in_at - make_interval(hours => $2)
+        where id = $1 and created_at >= $3 and clocked_out_at is null`,
+      [entryId, hours, since],
+    );
   });
 }

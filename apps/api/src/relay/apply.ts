@@ -39,6 +39,8 @@ const {
   auditLog,
   timeEntries,
   timeBreaks,
+  locations,
+  businesses,
 } = schema;
 
 /** The Relay a batch came from: every event must be about its own location. */
@@ -55,6 +57,27 @@ export interface ApplyContext extends RelayScope {
   dayRolloverHour: number;
   currency: string;
   ledger: LedgerService;
+}
+
+/** The apply context of a Relay's event at a location (for replays from HQ). */
+export async function applyContextFor(
+  tx: Tx,
+  relay: { deviceId: string; locationId: string },
+  ledger: LedgerService,
+): Promise<ApplyContext> {
+  const [place] = await tx
+    .select({
+      orgId: locations.orgId,
+      businessId: locations.businessId,
+      timezone: locations.timezone,
+      dayRolloverHour: locations.dayRolloverHour,
+      currency: businesses.currency,
+    })
+    .from(locations)
+    .innerJoin(businesses, eq(businesses.id, locations.businessId))
+    .where(eq(locations.id, relay.locationId));
+  if (!place) throw new ApplyError('UNKNOWN_LOCATION', 'Location not found');
+  return { ...place, deviceId: relay.deviceId, locationId: relay.locationId, ledger };
 }
 
 /** Why an event cannot be applied (it is set aside; see quarantine). */

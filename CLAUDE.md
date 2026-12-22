@@ -443,6 +443,12 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   `time.clocked_in|break_started|break_ended|clocked_out` carry the whole entry and `relay/apply.ts` writes them (`source
 'relay'`, at the time they happened). The snapshot carries each person's `jobRoles` and the `breakPolicy`; the takeover
   carries open `timeEntries`. The terminal queues clock changes offline (`local-clock.ts`, outbox key `clock:<membership>`).
+- Slice 4 (`routes/timesheets.ts`, `@tably/labour` `pay.ts`: `splitOvertime`, `grossEstimate`, `roundEntry`): `pay_periods`,
+  `time_entry_changes` (close / correct, `before` / `after` snapshots, reason, who asked and decided; pending → applied /
+  rejected once), `timesheet_approvals`. Time rows change only inside an applied edit (the route sets `app.time_change`, the
+  triggers check it) and nothing changes in an approved period (409 `TIMESHEET_LOCKED`). `time:approve` (managers, owners)
+  applies edits at once; `staff:manage` alone makes pending ones. Closing an entry replays the person's held Relay clock
+  events (`released`). HQ `/timesheets`, `/timesheets/:membershipId` (Close / Correct with a required reason, edit history).
 
 ## Currency, tax and the chart of accounts
 
@@ -610,5 +616,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Storefront ordering, phase 6 beyond slice 3 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Storefront ordering, phase 6 beyond slice 4 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

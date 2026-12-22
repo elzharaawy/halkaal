@@ -22,6 +22,7 @@ import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import { assertVenue } from '../head-office';
 import { assertNotRelayOwned } from '../relay/owned';
+import { lockedFrom } from './timesheets';
 
 const {
   jobRoles,
@@ -260,7 +261,7 @@ export const clockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           .catch((e: unknown) => {
             if (isUniqueViolation(e))
               throw conflict('You are already clocked in', 'ALREADY_CLOCKED_IN');
-            throw e;
+            throw lockedFrom(e) ?? e;
           });
         return stateOf(tx, c.mid, place.id);
       });

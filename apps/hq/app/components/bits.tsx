@@ -167,3 +167,17 @@ export function PurchasingTabs() {
     />
   );
 }
+
+/** Staff sections (design: Staff, Rota, Timesheets, Leave, Payroll; the later ones come with their slices). */
+export function StaffTabs() {
+  const permissions = usePermissions();
+  const tabs = [
+    { to: '/staff', label: 'Staff', end: true, show: permissions.includes('staff:manage') },
+    {
+      to: '/timesheets',
+      label: 'Timesheets',
+      show: ['time:approve', 'payroll:run', 'staff:manage'].some((p) => permissions.includes(p)),
+    },
+  ].filter((t) => t.show);
+  return tabs.length > 1 ? <Tabs label="Staff sections" tabs={tabs} /> : null;
+}

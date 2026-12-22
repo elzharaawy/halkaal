@@ -91,6 +91,9 @@ const NAV = [
   { to: '/reports/inventory', label: 'Reports', icon: ChartColumn, permission: 'inventory:view' },
   { to: '/finance/accounts', label: 'Finance', icon: Landmark, permission: 'finance:view' },
   { to: '/staff', label: 'Staff', icon: Users, permission: 'staff:manage' },
+  // Managers who approve time and payroll reach the staff section through its timesheets.
+  { to: '/timesheets', label: 'Staff', icon: Users, permission: 'time:approve' },
+  { to: '/timesheets', label: 'Staff', icon: Users, permission: 'payroll:run' },
   { to: '/devices', label: 'Devices', icon: Tablet, permission: 'devices:manage' },
   // Locations is a Settings tab in the design; either permission opens the Settings section.
   { to: '/settings', label: 'Settings', icon: Settings2, permission: 'business:manage' },
@@ -209,6 +212,7 @@ function OrganisationSwitcher({
 }
 
 const SETTINGS_PATHS = ['/settings', '/locations'];
+const STAFF_PATHS = ['/staff', '/timesheets'];
 
 export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const { me, locations, currentLocationId, organisations } = loaderData;
@@ -236,7 +240,9 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
         ? SETTINGS_PATHS.some((p) => pathname.startsWith(p))
         : to.startsWith('/finance/')
           ? pathname.startsWith('/finance')
-          : pathname.startsWith(to);
+          : to === '/staff' || to === '/timesheets'
+            ? STAFF_PATHS.some((p) => pathname.startsWith(p))
+            : pathname.startsWith(to);
   return (
     <div className="flex h-dvh bg-background">
       <Sidebar>

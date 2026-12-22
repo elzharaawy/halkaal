@@ -29,6 +29,7 @@ import { statementRoutes } from './routes/statements';
 import { bankRoutes } from './routes/bank';
 import { labourRoutes } from './routes/labour';
 import { clockRoutes } from './routes/clock';
+import { timesheetRoutes } from './routes/timesheets';
 import { monthEndRoutes } from './routes/month-end';
 import { reportScheduleRoutes } from './routes/report-schedules';
 import { LogMailer, ResendMailer, type Mailer } from './mail';
@@ -189,6 +190,7 @@ export async function buildApp(config: Config) {
       await api.register(reportScheduleRoutes, { db });
       await api.register(labourRoutes, { db });
       await api.register(clockRoutes, { db });
+      await api.register(timesheetRoutes, { db, ledger });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });

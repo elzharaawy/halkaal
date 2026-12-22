@@ -2685,6 +2685,122 @@ export const timeBreaks = pgTable(
   ],
 );
 
+/**
+ * A business's pay period (phase 6 slice 4): start, end and pay date. Approving it (`payroll:run`) locks the time of
+ * every location in it (trigger): a time entry, break or change on a trading day inside an approved period is refused.
+ */
+export const payPeriods = pgTable(
+  'pay_periods',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    startsOn: date('starts_on', { mode: 'string' }).notNull(),
+    endsOn: date('ends_on', { mode: 'string' }).notNull(),
+    payDate: date('pay_date', { mode: 'string' }).notNull(),
+    /** open, approved (locked), exported and posted (slice 7). */
+    status: text('status').notNull().default('open'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    approvedByName: text('approved_by_name'),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('pay_periods_id_org_unique').on(t.id, t.orgId),
+    unique('pay_periods_start_unique').on(t.businessId, t.startsOn),
+    businessFk('pay_periods_business_fk', t),
+    check(
+      'pay_periods_dates_check',
+      sql`${t.endsOn} >= ${t.startsOn} and ${t.payDate} >= ${t.startsOn}`,
+    ),
+    check(
+      'pay_periods_status_check',
+      sql`${t.status} in ('open', 'approved', 'exported', 'posted')`,
+    ),
+  ],
+);
+
+/**
+ * Every edit of a time entry (phase 6 slice 4): what it was, what it becomes, the reason, who asked and who decided.
+ * Applied at once when the person editing may approve time (`time:approve`), otherwise pending until a manager
+ * approves or rejects it. Only the decision is ever written after the insert, once (trigger); never deleted.
+ */
+export const timeEntryChanges = pgTable(
+  'time_entry_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    entryId: uuid('entry_id').notNull(),
+    /** close: a forgotten clock-out; correct: other times, job role or breaks. */
+    kind: text('kind').notNull(),
+    before: jsonb('before').notNull(),
+    after: jsonb('after').notNull(),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('pending'),
+    requestedByMembershipId: uuid('requested_by_membership_id').notNull(),
+    requestedByName: text('requested_by_name').notNull(),
+    decidedByName: text('decided_by_name'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: text('reject_reason'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('time_entry_changes_business_fk', t),
+    locationFk('time_entry_changes_location_fk', t),
+    foreignKey({
+      name: 'time_entry_changes_entry_fk',
+      columns: [t.entryId, t.orgId],
+      foreignColumns: [timeEntries.id, timeEntries.orgId],
+    }),
+    check('time_entry_changes_kind_check', sql`${t.kind} in ('close', 'correct')`),
+    check(
+      'time_entry_changes_status_check',
+      sql`${t.status} in ('pending', 'applied', 'rejected')`,
+    ),
+    check('time_entry_changes_reason_check', sql`length(trim(${t.reason})) > 0`),
+    uniqueIndex('time_entry_changes_one_pending')
+      .on(t.entryId)
+      .where(sql`${t.status} = 'pending'`),
+    index('time_entry_changes_location_idx').on(t.locationId, t.status),
+  ],
+);
+
+/**
+ * A manager's approval of one person's timesheet at a location for a pay period (phase 6 slice 4), with the hours it
+ * approved. An edit to that time afterwards removes it (the edit is kept in `time_entry_changes`).
+ */
+export const timesheetApprovals = pgTable(
+  'timesheet_approvals',
+  {
+    id: id(),
+    orgId: orgId(),
+    payPeriodId: uuid('pay_period_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    workedSeconds: integer('worked_seconds').notNull(),
+    overtimeSeconds: integer('overtime_seconds').notNull(),
+    approvedByMembershipId: uuid('approved_by_membership_id').notNull(),
+    approvedByName: text('approved_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('timesheet_approvals_unique').on(t.payPeriodId, t.locationId, t.membershipId),
+    foreignKey({
+      name: 'timesheet_approvals_period_fk',
+      columns: [t.payPeriodId, t.orgId],
+      foreignColumns: [payPeriods.id, payPeriods.orgId],
+    }),
+    locationFk('timesheet_approvals_location_fk', t),
+    foreignKey({
+      name: 'timesheet_approvals_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2758,4 +2874,7 @@ export const TENANT_TABLES = [
   'minimum_wages',
   'time_entries',
   'time_breaks',
+  'pay_periods',
+  'time_entry_changes',
+  'timesheet_approvals',
 ] as const;

@@ -81,7 +81,7 @@ import { takeoverOf } from '../relay/takeover';
 import { bundleFile, releasesIn } from '../relay/updates';
 import { AppError, forbidden, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
-import { type ApplyContext } from '../relay/apply';
+import { applyContextFor } from '../relay/apply';
 import { applyOrQuarantine, heldCount, replay } from '../relay/quarantine';
 import type { LedgerService } from '../ledger/ledger-service';
 import { policyOf, rolesOf } from './clock';
@@ -952,24 +952,8 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     async (req) => identity(req.relay!.orgId, req.relay!.deviceId),
   );
   /** What applying a Relay's events needs: its location's clock and currency, and the ledger. */
-  async function applyContext(
-    tx: Tx,
-    relay: { deviceId: string; locationId: string },
-  ): Promise<ApplyContext> {
-    const [place] = await tx
-      .select({
-        orgId: locations.orgId,
-        businessId: locations.businessId,
-        timezone: locations.timezone,
-        dayRolloverHour: locations.dayRolloverHour,
-        currency: businesses.currency,
-      })
-      .from(locations)
-      .innerJoin(businesses, eq(businesses.id, locations.businessId))
-      .where(eq(locations.id, relay.locationId));
-    if (!place) throw notFound('Location not found');
-    return { ...place, deviceId: relay.deviceId, locationId: relay.locationId, ledger };
-  }
+  const applyContext = (tx: Tx, relay: { deviceId: string; locationId: string }) =>
+    applyContextFor(tx, relay, ledger);
 
   app.get(
     '/audit-log',

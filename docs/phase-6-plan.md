@@ -213,8 +213,40 @@ role get all three. Staff see only their own shifts, time and leave.
      it is saved on the tablet. It needs the clock screen opened once while the Relay answered.
    - Drills (`relay-sync.test.ts` > "clock in and out on the Relay"): a whole shift offline with a lost answer, the takeover,
      the quarantine and replay; `relay-offline.spec.ts` clocks in on the tablet while the Relay is stopped.
-4. **Timesheets**: per pay period, edits with reason and approval (`time_entry_changes`), manager approval, overtime
+4. **Timesheets** (built): per pay period, edits with reason and approval (`time_entry_changes`), manager approval, overtime
    split (`splitOvertime`) and gross estimate shown, `pay_periods` with the lock trigger.
+   As built:
+   - `@tably/labour` `pay.ts`: `workweekOf`, `splitOvertime` (federal `weekly40`: past 40 h in a workweek, in clock-in
+     order), `grossEstimate` (regular + 1.5x overtime + 2x double time, exact BigInt, half-even), `roundTime` / `roundEntry`
+     (the location's rounding, for pay only; the clocked times stay as they are).
+   - Tables (migrations 0072 / 0073): `pay_periods` (per business, never overlapping, status open → approved → exported →
+     posted only forward, dates fixed once approved), `time_entry_changes` (kind close / correct, `before` and `after`
+     snapshots of the entry with its breaks, reason, who asked, who decided, status pending → applied / rejected once; one
+     pending per entry; no DELETE), `timesheet_approvals` (per period, location and person, with the hours approved; gone
+     again when an applied edit changes that person's time in an open period).
+   - Triggers: in an approved period nothing about time changes (409 `TIMESHEET_LOCKED`, also a clock-in dated into it).
+     `time_entries` / `time_breaks` still only take a clock out or a break's end, **except** inside an applied edit: the
+     route sets `app.time_change` to the change's id and the trigger checks it names an applied change of that entry.
+   - Permission `time:approve` (managers and owners; migration 0073 adds it to existing roles). An edit by someone with it
+     applies at once; someone with only `staff:manage` creates a pending edit that a manager approves or rejects with a
+     reason (409 `STALE_EDIT` when the entry moved since). Checks: out after in, not in the future, at most 24 h, breaks
+     inside the shift, no overlap with the person's other shifts (`BAD_TIMES`, `BREAK_MISSING`, `OVERLAPS`, `NOT_OPEN`).
+     A break cannot be removed, only made zero long.
+   - **Relay**: an applied edit that closes an entry replays the person's clock events held in sync quarantine (the
+     `ALREADY_CLOCKED_IN` of slice 3 and what is `HELD_BEHIND` it) in the same transaction; the answer carries
+     `released { replayed, stillHeld }`. Drill: `relay-sync.test.ts` > "holds the clock-ins of someone still clocked in
+     elsewhere; closing that entry in HQ replays them once".
+   - API `routes/timesheets.ts`: `GET|POST /businesses/:id/pay-periods` (POST `payroll:run`, 409 `PERIOD_OVERLAPS`),
+     `POST /pay-periods/:id/approve` (`payroll:run`; 409 `NOT_READY` while anyone is clocked in, an edit waits or a
+     timesheet is unapproved), `GET /locations/:id/timesheets?periodId` and `.../timesheets/:membershipId` (`time:approve`,
+     `payroll:run` or `staff:manage`; gross only for `payroll:run`), `POST /locations/:id/timesheets/approve`
+     (`time:approve`), `POST /time-entries/:id/changes`, `POST /time-entry-changes/:id/approve|reject`. Overtime is
+     counted per person across the business (one employer), with the viewed location's workweek start.
+   - HQ: `/timesheets` (design `timesheets`: tiles, staff table with status, edits waiting with Approve / Reject, Approve N
+     timesheets, Lock for payroll, pay period picker and Add pay period, CSV at `/timesheets/export`) and
+     `/timesheets/:membershipId` (shifts with breaks, checks, Close for a forgotten clock-in and Correct, each with a
+     required reason, and the history of edits with the original times and who made and decided them). A "Timesheets" tab
+     next to Staff. The design's Tips column waits for slice 7 (tips go to payroll there). e2e `timesheets.spec.ts`.
 5. **Rotas**: plan the week, copy last week, open shifts, publish; labour cost and % of forecast sales (last year's same
    week or the last four weeks' average); staff see their shifts on the terminal; rota vs actual on the timesheet.
 6. **Leave**: policies, requests, approval, balances, shown on the rota; time off feeds the pay run as hours by type.

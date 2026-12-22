@@ -1,7 +1,12 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
+  hoursLabel,
   labourSettingsInputSchema,
+  localDateTime,
+  payPeriodInputSchema,
+  timeChangeInputSchema,
+  wallTimeInstant,
   minimumOn,
   overtimeWarning,
   payRuleWarning,
@@ -139,5 +144,49 @@ describe('labour settings', () => {
     expect(staffProfileInputSchema.safeParse({ ...profile, endedOn: '2025-12-31' }).success).toBe(
       false,
     );
+  });
+});
+
+describe('timesheet helpers (slice 4)', () => {
+  it('shows an instant as the wall time of the location, and reads it back', () => {
+    expect(localDateTime('2026-12-18T21:02:00Z', 'America/New_York')).toBe('2026-12-18T16:02');
+    expect(wallTimeInstant('2026-12-18T16:02', 'America/New_York')).toBe(
+      '2026-12-18T21:02:00.000Z',
+    );
+    // Summer time: four hours behind UTC.
+    expect(wallTimeInstant('2026-07-04T23:10', 'America/New_York')).toBe(
+      '2026-07-05T03:10:00.000Z',
+    );
+    expect(() => wallTimeInstant('16:02', 'America/New_York')).toThrow();
+  });
+
+  it('round-trips any minute of a year in a US time zone (but the hour that happens twice in November)', () => {
+    // 1:00-2:00 on Nov 1 2026 comes twice in Chicago (06:00-08:00 UTC): its wall time names two instants.
+    const twiceFrom = Date.UTC(2026, 10, 1, 6);
+    const twiceTo = Date.UTC(2026, 10, 1, 8);
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 365 * 24 * 60 }), (minute) => {
+        const at = Date.UTC(2026, 0, 1) + minute * 60_000;
+        fc.pre(at < twiceFrom || at >= twiceTo);
+        const iso = new Date(at).toISOString();
+        const local = localDateTime(iso, 'America/Chicago');
+        expect(wallTimeInstant(local, 'America/Chicago')).toBe(iso);
+      }),
+    );
+  });
+
+  it('shows hours with two decimals', () => {
+    expect(hoursLabel(9_000)).toBe('2.50');
+    expect(hoursLabel(0)).toBe('0.00');
+  });
+
+  it('needs a reason for an edit and keeps pay periods short and in order', () => {
+    const base = { kind: 'close', clockedOutAt: '2026-12-18T23:10:00.000Z' };
+    expect(timeChangeInputSchema.safeParse({ ...base, reason: '' }).success).toBe(false);
+    expect(timeChangeInputSchema.safeParse({ ...base, reason: 'Forgot' }).success).toBe(true);
+    const period = { startsOn: '2026-12-15', endsOn: '2026-12-21', payDate: '2026-12-26' };
+    expect(payPeriodInputSchema.safeParse(period).success).toBe(true);
+    expect(payPeriodInputSchema.safeParse({ ...period, endsOn: '2026-12-14' }).success).toBe(false);
+    expect(payPeriodInputSchema.safeParse({ ...period, endsOn: '2027-01-31' }).success).toBe(false);
   });
 });

@@ -2145,7 +2145,7 @@ describe('clock in and out on the Relay (phase 6 slice 3)', () => {
     expect(entries[0]!.clockedOutAt).not.toBeNull();
   });
 
-  it('holds the clock-ins of someone still clocked in elsewhere, and replays them once that is fixed', async () => {
+  it('holds the clock-ins of someone still clocked in elsewhere; closing that entry in HQ replays them once', async () => {
     const server = await giveRole('Server');
     const other = await ok<{ id: string }>(
       cloud('POST', '/locations', {
@@ -2187,17 +2187,41 @@ describe('clock in and out on the Relay (phase 6 slice 3)', () => {
       ['time.clocked_out', 'HELD_BEHIND'],
     ]);
 
-    // Fixed: the forgotten entry is clocked out (HQ's timesheet edit comes in slice 4). Replay applies both.
-    await owners.db
-      .update(schema.timeEntries)
-      .set({ clockedOutAt: new Date(Date.now() - 12 * 3_600_000) })
-      .where(eq(schema.timeEntries.id, left!.id));
-    expect(await ok(cloud('POST', `/sync-quarantine/${held.events[0]!.id}/replay`))).toEqual({
-      replayed: 2,
-      stillHeld: 0,
-      error: null,
+    // Fixed in HQ (phase 6 slice 4): the forgotten entry is closed with a reason. That releases the held events: both
+    // are replayed, in order, at once.
+    const closed = await ok<{ change: { status: string }; released: unknown }>(
+      cloud('POST', `/time-entries/${left!.id}/changes`, {
+        kind: 'close',
+        clockedOutAt: new Date(Date.now() - 12 * 3_600_000).toISOString(),
+        reason: 'Forgot to clock out at the second site',
+      }),
+      201,
+    );
+    expect(closed).toMatchObject({
+      change: { status: 'applied' },
+      released: { replayed: 2, stillHeld: 0 },
     });
+    const history = await ok<{
+      events: { type: string; status: string; resolvedByName: string }[];
+    }>(cloud('GET', `/sync-quarantine?locationId=${loc}&status=all`));
+    expect(history.events.map((e) => [e.type, e.status, e.resolvedByName])).toEqual([
+      ['time.clocked_in', 'replayed', ORG_A.ownerName],
+      ['time.clocked_out', 'replayed', ORG_A.ownerName],
+    ]);
+
+    // Once: another edit releases nothing, the next sync holds nothing, and each entry is there once.
+    const again = await ok<{ released: unknown }>(
+      cloud('POST', `/time-entries/${left!.id}/changes`, {
+        kind: 'correct',
+        clockedOutAt: new Date(Date.now() - 11 * 3_600_000).toISOString(),
+        reason: 'Stayed an hour longer',
+      }),
+      201,
+    );
+    expect(again.released).toEqual({ replayed: 0, stillHeld: 0 });
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
     const { entries } = await cloudEntries();
+    expect(entries.map((e) => e.id).sort()).toEqual([left!.id, inHere.open.entryId].sort());
     const here = entries.find((e) => e.id === inHere.open.entryId);
     expect(here).toMatchObject({ source: 'relay', locationId: loc });
     expect(here!.clockedOutAt).not.toBeNull();

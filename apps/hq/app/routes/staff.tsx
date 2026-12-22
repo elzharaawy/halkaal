@@ -36,6 +36,7 @@ import {
   Field,
   FormError,
   PageHeader,
+  StaffTabs,
   TextField,
   fail,
   useDialogState,
@@ -405,6 +406,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
           </>
         }
       />
+      <StaffTabs />
       {onNow ? <OnNowCard onNow={onNow} /> : null}
       <Table aria-label="Staff">
         <TableHeader>

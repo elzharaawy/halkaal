@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { instantOf } from './report-schedules';
 import { uuidSchema } from './schemas';
 
 /**
@@ -437,4 +438,227 @@ export type OnNow = z.infer<typeof onNowSchema>;
 export function durationLabel(seconds: number): string {
   const m = Math.floor(seconds / 60);
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+// ─── Timesheets (phase 6 slice 4) ────────────────────────────────────────────
+
+const instant = z.iso.datetime({ offset: true });
+
+export const PAY_PERIOD_STATUSES = ['open', 'approved', 'exported', 'posted'] as const;
+export type PayPeriodStatus = (typeof PAY_PERIOD_STATUSES)[number];
+
+export const payPeriodInputSchema = z
+  .object({ startsOn: day, endsOn: day, payDate: day })
+  .refine((p) => p.endsOn >= p.startsOn, {
+    message: 'The period ends before it starts',
+    path: ['endsOn'],
+  })
+  .refine((p) => p.payDate >= p.startsOn, {
+    message: 'Pay day is before the period',
+    path: ['payDate'],
+  })
+  .refine((p) => Date.parse(p.endsOn) - Date.parse(p.startsOn) <= 31 * 86_400_000, {
+    message: 'A pay period is at most a month',
+    path: ['endsOn'],
+  });
+
+export const payPeriodSchema = z.object({
+  id: uuidSchema,
+  businessId: uuidSchema,
+  startsOn: day,
+  endsOn: day,
+  payDate: day,
+  status: z.enum(PAY_PERIOD_STATUSES),
+  approvedAt: z.string().nullable(),
+  approvedByName: z.string().nullable(),
+});
+export type PayPeriod = z.infer<typeof payPeriodSchema>;
+export const payPeriodListSchema = z.object({ periods: z.array(payPeriodSchema) });
+
+/** A time entry as an edit sees it: before and after. */
+export const timeSnapshotSchema = z.object({
+  clockedInAt: z.string(),
+  clockedOutAt: z.string().nullable(),
+  jobRoleId: uuidSchema.nullable(),
+  breaks: z.array(
+    z.object({
+      id: uuidSchema,
+      startedAt: z.string(),
+      endedAt: z.string().nullable(),
+      paid: z.boolean(),
+    }),
+  ),
+});
+export type TimeSnapshot = z.infer<typeof timeSnapshotSchema>;
+
+export const TIME_CHANGE_KINDS = ['close', 'correct'] as const;
+
+/**
+ * An edit of a time entry, typed in HQ: close a forgotten clock-in (the clock-out time), or correct it (clock-in and out,
+ * job role, breaks: every break the entry has, by id, plus new ones without one). Always with a reason.
+ */
+export const timeChangeInputSchema = z.object({
+  kind: z.enum(TIME_CHANGE_KINDS),
+  clockedInAt: instant.optional(),
+  clockedOutAt: instant,
+  jobRoleId: uuidSchema.nullable().optional(),
+  breaks: z
+    .array(
+      z.object({
+        id: uuidSchema.optional(),
+        startedAt: instant,
+        endedAt: instant,
+        paid: z.boolean().default(false),
+      }),
+    )
+    .max(20)
+    .optional(),
+  reason: z.string().trim().min(3, 'Say why the time is changed').max(500),
+});
+export type TimeChangeInput = z.infer<typeof timeChangeInputSchema>;
+
+export const timeChangeSchema = z.object({
+  id: uuidSchema,
+  entryId: uuidSchema,
+  membershipId: uuidSchema,
+  personName: z.string(),
+  tradingDay: day,
+  jobRoleName: z.string().nullable(),
+  kind: z.enum(TIME_CHANGE_KINDS),
+  before: timeSnapshotSchema,
+  after: timeSnapshotSchema,
+  reason: z.string(),
+  status: z.enum(['pending', 'applied', 'rejected']),
+  requestedByName: z.string(),
+  decidedByName: z.string().nullable(),
+  decidedAt: z.string().nullable(),
+  rejectReason: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type TimeChange = z.infer<typeof timeChangeSchema>;
+
+/** What an applied edit set free: Relay clock events held behind the old entry, replayed (sync quarantine). */
+export const timeChangeResultSchema = z.object({
+  change: timeChangeSchema,
+  released: z.object({ replayed: z.number().int(), stillHeld: z.number().int() }),
+});
+export type TimeChangeResult = z.infer<typeof timeChangeResultSchema>;
+
+export const rejectTimeChangeSchema = z.object({ reason: z.string().trim().min(3).max(500) });
+
+export const TIMESHEET_STATUSES = [
+  'open_entry',
+  'edit_waiting',
+  'missed_break',
+  'ready',
+  'approved',
+] as const;
+export type TimesheetStatus = (typeof TIMESHEET_STATUSES)[number];
+
+export const timesheetRowSchema = z.object({
+  membershipId: uuidSchema,
+  name: z.string(),
+  shifts: z.number().int(),
+  workedSeconds: z.number().int(),
+  regularSeconds: z.number().int(),
+  overtimeSeconds: z.number().int(),
+  breakSeconds: z.number().int(),
+  missedBreaks: z.number().int(),
+  /** Before payroll taxes; only for `payroll:run`. Null when hidden or a shift has no rate. */
+  grossMinor: z.number().int().nullable(),
+  /** Shifts without a pay rate for their job role on their day. */
+  unpriced: z.number().int(),
+  openEntries: z.number().int(),
+  pendingEdits: z.number().int(),
+  approved: z
+    .object({ byName: z.string(), at: z.string(), workedSeconds: z.number().int() })
+    .nullable(),
+  status: z.enum(TIMESHEET_STATUSES),
+});
+export type TimesheetRow = z.infer<typeof timesheetRowSchema>;
+
+export const timesheetsQuerySchema = z.object({ periodId: uuidSchema.optional() });
+
+export const timesheetsSchema = z.object({
+  locationId: uuidSchema,
+  locationName: z.string(),
+  timezone: z.string(),
+  businessId: uuidSchema,
+  period: payPeriodSchema.nullable(),
+  periods: z.array(payPeriodSchema),
+  /** State rules Tably does not calculate (overtime, spread of hours). */
+  warnings: z.array(z.string()),
+  overtimeRule: z.string(),
+  canSeePay: z.boolean(),
+  canApprove: z.boolean(),
+  rows: z.array(timesheetRowSchema),
+  totals: z.object({
+    workedSeconds: z.number().int(),
+    overtimeSeconds: z.number().int(),
+    grossMinor: z.number().int().nullable(),
+    needsLook: z.number().int(),
+  }),
+  pending: z.array(timeChangeSchema),
+});
+export type Timesheets = z.infer<typeof timesheetsSchema>;
+
+export const timesheetEntrySchema = timeEntryViewSchema.extend({
+  tradingDay: day,
+  source: z.string(),
+  regularSeconds: z.number().int(),
+  overtimeSeconds: z.number().int(),
+  grossMinor: z.number().int().nullable(),
+  checks: z.array(z.string()),
+  breaks: timeSnapshotSchema.shape.breaks,
+  changes: z.array(timeChangeSchema),
+  locked: z.boolean(),
+});
+export type TimesheetEntry = z.infer<typeof timesheetEntrySchema>;
+
+export const personTimesheetSchema = z.object({
+  locationId: uuidSchema,
+  timezone: z.string(),
+  period: payPeriodSchema.nullable(),
+  periods: z.array(payPeriodSchema),
+  membershipId: uuidSchema,
+  name: z.string(),
+  jobRoles: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  canSeePay: z.boolean(),
+  canApprove: z.boolean(),
+  row: timesheetRowSchema.nullable(),
+  entries: z.array(timesheetEntrySchema),
+});
+export type PersonTimesheet = z.infer<typeof personTimesheetSchema>;
+
+export const approveTimesheetsSchema = z.object({
+  periodId: uuidSchema,
+  membershipIds: z.array(uuidSchema).min(1).max(500),
+});
+
+/** Hours with two decimals, as timesheets show them: 9000 s = "2.50". */
+export const hoursLabel = (seconds: number) => (seconds / 3600).toFixed(2);
+
+/** The wall time of an instant in a time zone, as a datetime-local field shows it: "2026-12-18T16:02". */
+export function localDateTime(iso: string, timezone: string): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(new Date(iso))
+      .map((p) => [p.type, p.value]),
+  ) as Record<string, string>;
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
+/** The instant of a wall time ("2026-12-18T16:02") in a time zone (report-schedules `instantOf`'s rules at a change). */
+export function wallTimeInstant(local: string, timezone: string): string {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(local);
+  if (!m) throw new Error(`Not a date and time: ${local}`);
+  return instantOf(m[1]!, Number(m[2]) * 60 + Number(m[3]), timezone).toISOString();
 }
