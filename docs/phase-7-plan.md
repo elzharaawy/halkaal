@@ -1,0 +1,319 @@
+# Phase 7 plan: subscriptions and the online storefront
+
+Status: **proposed** (2026-12-22). The questions in §14 need answers before slice 1; each has a recommendation.
+
+Same shape as `docs/phase-5-plan.md` and `docs/phase-6-plan.md`: one main decision, the rules in pure packages, the
+books, then slices that are each one commit with all checks green and `pnpm test:e2e:fresh` passing. Terms and
+conventions come from `CLAUDE.md` (integer money, UUIDv7, `withTenant` + RLS, posted entries are immutable, US dollars
+only, sales tax on top, the server prices every line, one writer per location, every money flow posts a balanced entry).
+
+## 1. Goal
+
+Two things a restaurant group needs before Tably can be sold and before guests can order from it:
+
+- **Subscriptions**: an organisation picks a Tably plan, starts on a trial, pays Tably by card every month, and sees its
+  invoices; what a plan includes (locations, the storefront, the Relay, payroll) is enforced by the API. "Subscriptions"
+  here means **restaurants paying Tably**; subscriptions sold to guests (memberships, meal plans) are §14.1.
+- **The online storefront**: each location gets a public page with its menu, opening hours and pickup times; a guest
+  builds an order, pays online by card, and the order reaches the kitchen display (and the kitchen printer) like a
+  POS order, with the sale in the books on the trading day it was paid, refunds from HQ, and the payment processor's
+  payouts reconciled to the bank.
+
+## 2. The main decision: Tably never touches card data, and the restaurant is the merchant
+
+- **A payment processor holds every card** (Stripe first, §14.2). Guests type card details only into the processor's
+  hosted fields or page; Tably's servers, logs and database never see a card number, so Tably stays in the lightest PCI
+  scope (SAQ A). Tably stores the processor's ids (payment, refund, payout, connected account) and amounts, nothing more.
+- **Two separate relationships with the processor**, never mixed:
+  1. **Tably bills organisations** for subscriptions from Tably's own processor account (customers = organisations).
+     That money is Tably's revenue and never appears in a tenant's books.
+  2. **Each business connects its own processor account** (a connected account) and is the **merchant of record** for
+     its guests: guest money settles to the restaurant's account, disputes and payouts are the restaurant's, and Tably
+     takes no cut in this phase (§14.4).
+- **The cloud owns online orders until they are paid.** An unpaid online order never reaches a kitchen. Once paid it
+  becomes a normal order at the location: in the cloud on a cloud location, or pulled by the Relay on a Relay location
+  (§9), so the one-writer rule from phase 2 still holds.
+- **Prices, tax and totals are the server's**, from the location's POS menu through the same `@tably/pos-core` rules the
+  terminal uses. The storefront sends menu item ids, modifier option ids and quantities, never an amount; the amount the
+  processor is asked to charge is the server's total.
+
+## 3. Words
+
+| Word                  | Meaning                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **Plan**              | What an organisation pays Tably for: a monthly price per location and the features it includes.                    |
+| **Subscription**      | One organisation's plan, its status (trialing, active, past due, cancelled) and its billing period.                |
+| **Entitlement**       | A feature or limit the subscription allows (`storefront`, `relay`, `payroll`, `locations: 3`), checked by the API. |
+| **Storefront**        | A location's public ordering page: slug, published or not, hours, pickup settings, look.                           |
+| **Quote**             | The server's price of a cart: lines, modifiers, tax, total, the pickup time it can make. Never stored as an order. |
+| **Online order**      | A guest's order from the storefront, from "awaiting payment" to collected; becomes a POS order once paid.          |
+| **Connected account** | The business's own account at the processor, where guest money goes.                                               |
+| **Payout**            | The processor sending a business's online takings, less fees, to its bank.                                         |
+| **Status link**       | The guest's link to their order's progress: carries a random token, not the order id.                              |
+
+## 4. Money, time and rules
+
+- Money stays integer cents; every amount sent to the processor is the server's total in cents. Sales tax is added on
+  top with `computeTax()`, per line, like the POS.
+- Pickup times are in the location's time zone; an order belongs to the **trading day it was paid** (`tradingDay()` of
+  the payment time), so reports and the books agree with phase 5.
+- Opening hours and pickup slots are per location (`storefront_hours`, exceptions for holidays). A slot has a capacity
+  (orders per 15 minutes) so a rush cannot swamp the kitchen (§14.13).
+- Online availability: the menu the storefront shows is the location's POS menu minus items marked "not online" and
+  anything 86'd on the KDS (already a location override, so it disappears at once).
+- Plans are priced per location per month; a subscription is charged in advance for the month; adding a location
+  mid-month is prorated by the processor. Tably works out none of the subscription maths itself.
+
+## 5. Rules in pure packages
+
+- `@tably/pos-core` gains `quoteOnlineOrder(menu, cart, hours, now)`: the same `priceLine` / `buildOrder` maths, plus
+  availability, modifier min / max, quantity limits and the next pickup slot. The API uses it for quotes and again at
+  checkout (the price is re-done, never trusted from the quote).
+- `@tably/domain` gains `storefront.ts` (schemas for the public projection, cart and quote; slug rules; `PICKUP_SLOT_MINUTES`),
+  `plans.ts` (`PLANS`, `FEATURES`, `entitled(subscription, feature, now)` with the grace rules of §14.6) and
+  `online-orders.ts` (the status machine: which move is allowed from which status).
+- `@tably/ledger` gains `onlineSaleEntry` (§7), `onlinePayoutEntry` and `onlineRefundEntry` (the refund entry reuses
+  `refundEntry` with 1030 as the tender).
+
+## 6. Data model (Postgres; every table a tenant table unless noted)
+
+| Table               | Level        | What it holds                                                                                                                                                     |
+| ------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plans`             | **global**   | Plan key, name, monthly price per location, features, the processor's price id. Seeded, read-only for `tably_app`.                                                |
+| `subscriptions`     | organisation | Plan, status, trial end, current period, processor customer and subscription ids, cancel at period end. One per organisation. Only the webhook handler writes it. |
+| `processor_events`  | **global**   | **Insert-only**: every processor webhook event id, type, received time and the outcome; unique on event id, so a replay is ignored.                               |
+| `storefronts`       | location     | Slug (unique, global index), published, display name, description, logo, pickup lead minutes, slot capacity, tips on or off, contact phone shown.                 |
+| `storefront_hours`  | location     | Weekly opening periods and dated exceptions (closed, special hours).                                                                                              |
+| `menu_items.online` | business     | New column: shown on the storefront (default true).                                                                                                               |
+| `payment_accounts`  | business     | The connected account id, its status (onboarding, enabled, restricted), charges and payouts enabled, last checked. No bank or card data.                          |
+| `online_orders`     | location     | Status, guest name, phone, e-mail, pickup time, notes, the quote's lines and totals (snapshots), status token hash, the POS order id once accepted.               |
+| `online_payments`   | location     | **Insert-only**: processor payment id, amount, tip, fee once known, captured time, the sale entry. Unique on the processor id.                                    |
+| `online_refunds`    | location     | **Insert-only**: processor refund id, amount, reason, who, the refund entry.                                                                                      |
+| `processor_payouts` | business     | **Insert-only**: payout id, arrival date, gross, fees, net, the entry. Unique on the payout id.                                                                   |
+
+Every new tenant table follows the `CLAUDE.md` checklist (composite FKs, RLS list, `TENANT_TABLES`). Guest contact
+details live on the online order only (no guest accounts this phase, §14.9) and are blanked by a retention job (§11).
+
+## 7. The books
+
+- New accounts: **1030 Online payments clearing** (asset: money the processor holds for the business) and the existing
+  **6400 Card processing fees**. Added to `US_HOSPITALITY_CHART` and by migration to existing charts; 1030 is a system
+  account (no manual lines).
+- **Online sale** (`onlineSaleEntry`, source `online_order`, dated the trading day of the payment): Dr 1030 the amount
+  charged (total + tip); Cr revenue per line's account, Cr 2100 sales tax, Cr 2200 tips. It is posted when the processor
+  confirms the payment (§12.2), in the same transaction that makes the POS order, so a paid order always has its entry
+  and never two (source unique index, plus `online_payments` unique on the processor id).
+- **Refund**: the phase 1 refund rules (`planRefund`, the last of a line gives back what is left) with the tender 1030,
+  dated the day of the refund.
+- **Payout** (`onlinePayoutEntry`, source `processor_payout`): Dr 1100 net, Dr 6400 fees, Cr 1030 gross, dated the
+  arrival date. The fees come from the processor's balance transactions, never estimated.
+- **Stock**: a paid online order deducts stock like any sale (`deductForSale`), in its savepoint.
+- Invariants, checked by the hourly reconciliation job: 1030's balance = paid online sales − refunds − payouts (the
+  processor's pending balance); every succeeded processor payment has exactly one online payment row and one sale entry;
+  no POS order made from an online order lacks a payment.
+- Tably's subscription charges are Tably's revenue and are not posted to tenant books; the owner gets a monthly invoice
+  (PDF from the processor) to enter as a bill if they want (§14.16).
+
+## 8. Who may do what
+
+- `billing:manage` (new; owners only, never grantable to another role this phase): change the plan, payment card (in
+  the processor's hosted portal), cancel. Everyone signed in to HQ sees the plan's name and any past-due banner.
+- `storefront:manage` (new; owners and managers business-wide): storefront settings, hours, publish / unpublish, the
+  "online" flag on menu items. Location managers may pause online orders for their location.
+- `payments:online` (new; owners): connect or disconnect the processor account.
+- Refunds of online orders use the existing `payments:refund` (or manager approval), from HQ or the terminal's closed
+  bills.
+- The kitchen and the terminal may **pause online orders** for the location for 15 / 30 / 60 minutes (a busy kitchen),
+  no permission beyond `pos:use` / `kds:use`.
+
+## 9. Relay locations and offline
+
+- The storefront always needs the cloud, and an order is only useful if the kitchen will see it. So a Relay location
+  accepts online orders only while its Relay has been seen in the last 2 minutes (`relaySyncState` not offline); else
+  the storefront shows "Online ordering is paused" and quotes are refused (409 `LOCATION_OFFLINE`).
+- A paid online order at a Relay location waits in the cloud as `paid`. The Relay pulls it with a signed
+  `GET /relay/online-orders?since=` on its sync loop (every few seconds while there are any), creates the live order and
+  kitchen tickets in its own `Store.write`, prints the ticket, and emits `order.opened` / `order.sent` events carrying
+  the online order id; the cloud marks it `accepted` when the Relay acknowledges it.
+- The sale entry is posted by the cloud when the payment succeeds (the money is already the processor's), not by the
+  Relay's `payment.captured`: the Relay's order carries a pre-paid online tender and its closing event says so, so the
+  cloud's event apply skips posting it (the journal source unique index backs this up).
+- If the Relay goes away after payment but before it pulls the order, the order stays `paid` and HQ shows it on
+  `/devices/sync` and the storefront's order list; after 10 minutes the guest's status page says the restaurant has
+  been told, and HQ can refund it.
+
+## 10. Screens and designs
+
+Slice 0 draws boards in `docs/design/07 storefront/` (same generator as phases 4 to 6) and adds them to
+`docs/design-map.md`:
+
+- HQ: Settings > Plan and billing (plan, usage, invoices, past-due banner), Storefront (settings, hours, preview,
+  publish), Online orders (list, detail, refund), Payments account (connect, status).
+- Storefront (`apps/storefront`): location page (menu by category, hours, pickup time), item dialog (modifiers),
+  basket, checkout (contact, pickup time, tip, the processor's payment fields), order status page.
+- Terminal and KDS: online orders marked as such on tickets and the floor's order list; a "Pause online orders" switch.
+
+## 11. Security
+
+### Public pages
+
+- **A separate site and origin.** The storefront runs on its own registrable domain (for example
+  `<slug>.<storefront domain>`), never HQ's, so HQ's session cookie can never be sent to or read by it, and a bug on a
+  public page cannot act as a signed-in HQ user. The storefront has no session cookie at all; the basket lives in the
+  browser's storage.
+- **A public API namespace with its own guard.** `/api/v1/public/*` is a separate Fastify plugin: no JWT, its own rate
+  limits, its own response schemas. It resolves the tenant from the slug through one `SECURITY DEFINER` function
+  (`public_storefront_by_slug`: published storefronts only, returns the org, business and location ids and the public
+  fields) and then works inside `withTenant` like every route, so RLS still applies. It is the only new cross-tenant
+  read, listed in `CLAUDE.md` with the others.
+- **Allow-listed projections.** Public responses are built from explicit schemas (menu item name, description, price,
+  modifiers, photo, allergens): no costs, recipes, stock, staff, internal notes, account codes or other locations.
+  Zod response schemas strip anything else, and a test asserts the public menu's JSON has only the allowed keys.
+- **Rate limits and abuse.** Per IP and per storefront on quotes and checkout (`@fastify/rate-limit`, already in the
+  API), a body size limit, at most 50 lines and 50 of each. Checkout is protected by a bot check (§14.15). Unpaid
+  orders expire after 15 minutes and never reach the kitchen, so spam costs the restaurant nothing.
+- **Unguessable guest links.** The status page uses a random 128-bit token (stored hashed), not the order id: UUIDv7 ids
+  are time-ordered and must not be guessable handles to someone's name and phone number. Status pages show the first
+  name and pickup time only.
+- **Content Security Policy and headers.** A strict CSP (scripts from the storefront and the processor's script origin
+  only, no inline script, `frame-ancestors 'none'`), HSTS, `X-Content-Type-Options`, `Referrer-Policy:
+strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from owners); photos are served from Tably's
+  storage after a type and size check, never hot-linked.
+- **Caching that cannot leak.** The menu and hours are cacheable for a short time (shared caches may hold them); quotes,
+  checkout and status pages are `Cache-Control: no-store`. Nothing with guest data is ever cached.
+- **No enumeration help.** Unpublished and unknown slugs answer the same 404; errors on public routes never include
+  internal ids or stack traces.
+- **Personal data.** Only what pickup needs: a first name, a phone number or e-mail for "your order is ready", optional
+  notes. Logs redact them. A daily job blanks guest contact details 90 days after collection (§14.10); the order and its
+  amounts stay for the books.
+
+### Online payments
+
+- **Hosted card fields only** (the processor's Payment Element or hosted page): card data goes from the guest's browser
+  to the processor; Tably never receives it, so nothing on Tably's side can log or leak it.
+- **The amount is the server's.** Checkout re-prices the basket with `quoteOnlineOrder`, writes the online order, and
+  only then asks the processor for a payment of exactly that total, with the online order id in its metadata and an
+  idempotency key derived from the online order, so a retry never creates a second charge.
+- **Webhooks are the only source of truth.** A payment counts when a signed webhook says it succeeded: the signature is
+  checked with the endpoint secret, events older than 5 minutes are refused, each event id is recorded once in
+  `processor_events` (a replay does nothing), and the handler re-reads the payment from the processor before acting.
+  The guest's browser saying "paid" changes nothing.
+- **Amounts are checked again on arrival.** The webhook handler compares the processor's amount and currency with the
+  online order's total; a mismatch puts the order in HQ's attention list instead of the kitchen.
+- **Connected accounts are linked only by the processor's onboarding flow**, started from HQ by someone with
+  `payments:online`, with a state value bound to the session; Tably stores the account id the processor returns, never
+  one typed in. A business can only charge into its own account.
+- **Refunds** go through the API with `payments:refund` (or approval), never more than what is left (`planRefund`), with
+  idempotency keys; the refund entry is posted when the processor confirms it.
+- **Disputes**: a dispute webhook puts the order on HQ's attention list with the deadline; responding happens in the
+  processor's dashboard this phase.
+- **Secrets**: processor keys and webhook secrets come from the environment (required in production, like
+  `SESSION_SECRET`), are never sent to a browser except the publishable key, and can be rotated without downtime (two
+  webhook secrets accepted during a rotation).
+- **Test mode first**: every environment but production uses the processor's test mode; production keys are refused
+  outside `NODE_ENV=production`.
+- **Subscriptions billing** uses the same rules: Tably's checkout and customer portal are the processor's hosted pages,
+  status changes come only from verified webhooks, and entitlements are checked in the API (never only in the UI). A
+  lapsed subscription never deletes data and never stops a venue's POS in the middle of service (§14.6).
+
+## 12. Order lifecycle
+
+1. **Quote** (`POST /public/storefronts/:slug/quotes`): server prices the basket, gives the next pickup slots. Nothing is
+   stored.
+2. **Checkout** (`POST /public/storefronts/:slug/orders`): re-priced, stored as `awaiting_payment` with a 15-minute
+   expiry; the processor payment is created for the total; the page shows the hosted fields.
+3. **Paid** (webhook): in one transaction the online payment row, the sale entry and, on a cloud location, the POS order
+   (type `online_pickup`, lines as snapshots, sent to the kitchen at once or at the slot's start minus the prep time);
+   on a Relay location the order waits for the Relay (§9).
+4. **Accepted / ready / collected**: the kitchen bumps it (ready: the guest is told by e-mail or SMS, §14.11), the
+   terminal marks it collected.
+5. **Expired** (never paid), **cancelled before acceptance** (refunded in full automatically) or **refunded** later from
+   HQ.
+
+## 13. Slices (each its own commit, all checks green)
+
+0. **Designs and decisions**: answers to §14 written in; boards in `docs/design/07 storefront/`, entries in
+   `docs/design-map.md`.
+1. **Plans and entitlements** (no billing yet): `plans` (seeded), `subscriptions`, `@tably/domain` `plans.ts`,
+   `requireFeature(feature)` in the API on the routes that make locations, Relays, storefronts and pay runs; HQ Settings >
+   Plan (read-only); the seed puts the demo organisation on a trial of the top plan. Tests: each feature refused without
+   its entitlement, the location limit, grace rules.
+2. **Subscription billing**: the processor's checkout and customer portal from HQ (`billing:manage`), the webhook route
+   (signature, `processor_events`, status machine), invoices list, past-due banner and e-mails through `Mailer`, grace
+   and read-only rules. Tests with recorded webhook payloads, replays and out-of-order events.
+3. **Storefront settings and the public menu**: `storefronts`, `storefront_hours`, `menu_items.online`, HQ Storefront page;
+   the public plugin (`public_storefront_by_slug`, rate limits, projections, 404 rule), `GET /public/storefronts/:slug`
+   and its menu; `apps/storefront` renders the location page (SSR, CSP and headers, short caching). Tests: projection
+   keys, unpublished = unknown, RLS, headers.
+4. **Basket and quotes**: `quoteOnlineOrder` in pos-core (property tests: totals = sum of lines, tax per line), pickup
+   slots and capacity, the item dialog and basket in the storefront, `POST .../quotes`. Still no orders.
+5. **Payments account**: connect the processor account from HQ (`payments:online`), `payment_accounts`, its status from
+   webhooks, accounts 1030 (and 6400 for existing charts) by migration; HQ shows whether online payments can be taken.
+6. **Checkout and online orders on cloud locations**: `online_orders`, `online_payments`, checkout, the payment webhook,
+   `onlineSaleEntry`, the POS order (`online_pickup`) and kitchen tickets, stock deduction, the status page with its token,
+   expiry job, HQ Online orders list, terminal and KDS marks, pause switch. e2e with the processor's test mode (mocked
+   in CI by a local fake that signs webhooks like the real one).
+7. **Relay locations**: `GET /relay/online-orders`, the Relay's pull, live order and printing, acknowledgement, the
+   pre-paid tender so the cloud does not post twice, "paused while offline" on the storefront; drills in
+   `relay-sync.test.ts` (cut the line after payment, before the pull; replay; Relay replaced).
+8. **Refunds, payouts and reconciliation**: refunds from HQ and the terminal's closed bills through the processor,
+   `onlineRefundEntry`; payouts from webhooks and balance transactions, `onlinePayoutEntry`; the hourly job's 1030
+   invariant and processor-vs-books check; disputes on the attention list; online sales in the sales reports by channel.
+9. **Hardening and launch checklist**: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
+   a dependency and header audit, the retention job, load test of the public menu, runbooks for key rotation and a
+   processor outage, `CLAUDE.md` and README.
+
+Slices 1-2 (selling Tably) and 3-8 (the storefront) are independent and can swap; 7 needs 6.
+
+## 14. Open questions and recommendations
+
+1. **What does "subscriptions" cover?** Restaurants paying Tably for plans, or also guests subscribing to a restaurant
+   (memberships, meal plans, gift cards)? **Recommendation:** restaurants paying Tably only in phase 7; guest memberships
+   and gift cards are a later phase, as they need stored value (a liability in the books) and guest accounts.
+2. **Which payment processor?** **Recommendation:** Stripe, for both relationships: Connect for guest payments into each
+   business's own account and Billing for Tably's subscriptions. It offers hosted card fields (SAQ A), signed webhooks,
+   idempotency keys and a test mode. Keep it behind a small `PaymentProcessor` interface so Square or Adyen can follow.
+3. **Which kind of connected account?** The restaurant's own full account (it signs up with the processor and sees its
+   own dashboard) or one Tably onboards and manages. **Recommendation:** the restaurant's own full account: the restaurant
+   is clearly the merchant of record, owns disputes and payouts, and Tably carries the least liability and support load.
+4. **Does Tably take a fee per online order?** **Recommendation:** no, not in phase 7: the storefront is part of the
+   plan's price. Leave the processor's platform-fee field unused, so it can be turned on later without a redesign.
+5. **Plans and prices?** **Recommendation:** two plans priced per location per month: **Core** (POS, KDS, menu, reports,
+   finance) and **Pro** (adds the Relay, inventory, payroll and the storefront); a 30-day trial of Pro without a card. The
+   actual prices are a business decision for the owner of Tably, not for this plan.
+6. **What happens when a subscription is not paid?** **Recommendation:** never stop a venue mid-service. Past due: a
+   banner and e-mails for 14 days; then HQ becomes read-only for changes outside the POS and the storefront is paused;
+   the POS, KDS and Relay keep taking orders and payments; nothing is deleted. Cancelled: the same read-only state,
+   with an export of the books available.
+7. **Pickup only, or delivery too?** **Recommendation:** pickup only in phase 7. Own-driver delivery needs zones, fees
+   and driver tracking; marketplace delivery (third-party apps) is an integration of its own. Both later.
+8. **Pay at pickup?** **Recommendation:** no, online payment only: unpaid orders are where spam and no-shows come from,
+   and the kitchen must be able to trust every ticket it gets.
+9. **Guest accounts?** **Recommendation:** guest checkout only (name, phone or e-mail), a receipt by e-mail, no passwords.
+   Accounts, saved cards and loyalty come with the guest-subscriptions phase.
+10. **How long are guest details kept?** **Recommendation:** 90 days after collection for name, phone and e-mail (enough
+    for refunds and disputes), then blanked by a daily job; amounts and lines stay for the books.
+11. **How is the guest told the order is ready?** **Recommendation:** e-mail through the existing `Mailer` first, and the
+    status page updating itself; SMS later, as it needs a provider, consent wording and per-message cost.
+12. **Different online prices or menus?** **Recommendation:** the same menu and prices as the POS, with a per-item
+    "online" flag; online-only prices later if owners ask.
+13. **Limit how many orders a kitchen gets?** **Recommendation:** yes, a capacity per 15-minute slot per location (default
+    10), plus the pause switch on the terminal and KDS.
+14. **Tips online?** **Recommendation:** yes, off by default per storefront; when on, the terminal's presets (15 / 18 /
+    20%, custom, none) apply to the amount due including tax, as on the terminal (`tipForPercent`), and tips go to 2200
+    like card tips (paid through payroll, phase 6).
+15. **Which bot check on checkout?** **Recommendation:** a privacy-friendly challenge that usually needs no puzzle (for
+    example Cloudflare Turnstile), on checkout only, verified server-side; the menu and quotes stay open, protected by
+    rate limits.
+16. **Should Tably's own invoices appear in the restaurant's books?** **Recommendation:** not automatically in phase 7:
+    invoices are downloadable, and the owner enters them as a bill for an expense-only supplier as they would any
+    software. An automatic bill can come later.
+17. **Where do storefronts live?** **Recommendation:** a Tably-run storefront domain, separate from HQ's, with one
+    subdomain per business (`<slug>.<storefront domain>`) and a page per location; custom domains (the restaurant's own,
+    with certificates) later.
+
+## 15. Not in this phase
+
+Delivery (own drivers and marketplaces), table reservations, order-ahead for dine-in and QR ordering at the table, guest
+accounts, loyalty, gift cards and stored value, guest memberships, online-only menus and prices, SMS, custom domains,
+Tably taking a fee per online order, more than one processor, currencies other than US dollars.
