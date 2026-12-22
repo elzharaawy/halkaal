@@ -24,6 +24,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AccessClaims } from '../auth/claims';
 import { assertBusinessWide, conflict, isForeignKeyViolation, isUniqueViolation } from '../authz';
+import { requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 
@@ -238,6 +239,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
         () =>
           withTenant(db, req.user.org, async (tx) => {
             await requireBusiness(tx, req.params.businessId);
+            await requireFeature(tx, req.user.org, 'inventory');
             const [row] = await tx
               .insert(stockItems)
               .values({

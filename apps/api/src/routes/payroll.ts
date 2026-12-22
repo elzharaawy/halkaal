@@ -30,6 +30,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertBusinessWide, conflict, isUniqueViolation } from '../authz';
 import type { AccessClaims } from '../auth/claims';
+import { requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { nameOf, tipsForPayroll } from '../finance/bank';
@@ -638,6 +639,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     },
     async (req, reply) =>
       withTenant(db, req.user.org, async (tx) => {
+        await requireFeature(tx, req.user.org, 'payroll');
         const { period, run } = await periodFor(tx, req.user, req.params.id);
         if (run) throw conflict('This period was already sent to payroll', 'RUN_EXISTS');
         if (period.status !== 'approved')

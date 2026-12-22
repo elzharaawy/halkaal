@@ -1,0 +1,132 @@
+import { z } from 'zod';
+
+/**
+ * Plans and entitlements (docs/phase-7-plan.md §3, §14.5, §14.6). What an organisation pays Tably for and what that
+ * allows. Prices live in the global `plans` table (editable by Tably's operator, placeholders until set); the rules
+ * here only decide access from a subscription's status and dates.
+ */
+
+export const PLAN_KEYS = ['core', 'pro'] as const;
+export type PlanKey = (typeof PLAN_KEYS)[number];
+
+/** Features a plan may include; everything not listed (POS, KDS, menu, reports, finance) is in every plan. */
+export const FEATURES = ['relay', 'inventory', 'payroll', 'storefront'] as const;
+export type Feature = (typeof FEATURES)[number];
+
+export const FEATURE_LABELS: Record<Feature, string> = {
+  relay: 'Relay (offline at the venue)',
+  inventory: 'Inventory and purchasing',
+  payroll: 'Staff pay runs and payroll',
+  storefront: 'Online storefront (pickup)',
+};
+
+export const SUBSCRIPTION_STATUSES = ['trialing', 'active', 'past_due', 'cancelled'] as const;
+export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
+
+/** Every organisation starts on a trial of Pro, without a card. */
+export const TRIAL_PLAN: PlanKey = 'pro';
+export const TRIAL_DAYS = 30;
+/** Days of banners and e-mails after a missed payment (or the end of a trial) before HQ becomes read-only. */
+export const GRACE_DAYS = 14;
+/** The price a plan is seeded with until Tably's operator sets a real one: obviously not a real price. */
+export const PLACEHOLDER_PRICE_MINOR = 99_999;
+
+const DAY_MS = 86_400_000;
+
+/** `full`: everything the plan allows. `grace`: the same, with a banner. `read_only`: HQ changes refused (§14.6). */
+export type Access = 'full' | 'grace' | 'read_only';
+
+export interface SubscriptionState {
+  planKey: PlanKey;
+  status: SubscriptionStatus;
+  trialEndsAt: Date | null;
+  /** When a payment first failed; null unless past due. */
+  pastDueSince: Date | null;
+}
+
+export interface PlanRules {
+  key: PlanKey;
+  features: readonly Feature[];
+  /** Venue locations allowed (head offices do not count); null = no limit. */
+  maxLocations: number | null;
+}
+
+/** When the grace (banner) period ends, if the subscription is in one or heading for read-only. */
+export function graceEndsAt(sub: SubscriptionState): Date | null {
+  if (sub.status === 'past_due') {
+    const since = sub.pastDueSince ?? sub.trialEndsAt;
+    return since ? new Date(since.getTime() + GRACE_DAYS * DAY_MS) : null;
+  }
+  if (sub.status === 'trialing' && sub.trialEndsAt)
+    return new Date(sub.trialEndsAt.getTime() + GRACE_DAYS * DAY_MS);
+  return null;
+}
+
+/** Whether HQ works fully, with a banner, or read-only at `now`. */
+export function accessOf(sub: SubscriptionState, now: Date): Access {
+  switch (sub.status) {
+    case 'active':
+      return 'full';
+    case 'cancelled':
+      return 'read_only';
+    case 'trialing': {
+      if (!sub.trialEndsAt || now < sub.trialEndsAt) return 'full';
+      // A trial that ended without a paid plan is treated like a missed payment from the trial's end.
+      return now < graceEndsAt(sub)! ? 'grace' : 'read_only';
+    }
+    case 'past_due': {
+      const end = graceEndsAt(sub);
+      return end && now >= end ? 'read_only' : 'grace';
+    }
+  }
+}
+
+/** Does the subscription allow this feature now? Read-only allows none of the extras. */
+export function entitled(
+  sub: SubscriptionState,
+  plan: PlanRules,
+  feature: Feature,
+  now: Date,
+): boolean {
+  return plan.features.includes(feature) && accessOf(sub, now) !== 'read_only';
+}
+
+/** Days left in a trial (rounded up), 0 once it has ended; null when not trialing. */
+export function trialDaysLeft(sub: SubscriptionState, now: Date): number | null {
+  if (sub.status !== 'trialing' || !sub.trialEndsAt) return null;
+  return Math.max(0, Math.ceil((sub.trialEndsAt.getTime() - now.getTime()) / DAY_MS));
+}
+
+export const planKeySchema = z.enum(PLAN_KEYS);
+
+export const planSchema = z.object({
+  key: planKeySchema,
+  name: z.string(),
+  description: z.string(),
+  /** Per venue location per month, before any tax the processor adds. */
+  priceMinor: z.number().int(),
+  /** True until Tably's operator sets a real price: shown as "Price not set"; going live is blocked. */
+  priceIsPlaceholder: z.boolean(),
+  features: z.array(z.enum(FEATURES)),
+  maxLocations: z.number().int().nullable(),
+});
+export type Plan = z.infer<typeof planSchema>;
+
+export const subscriptionViewSchema = z.object({
+  plan: planSchema,
+  status: z.enum(SUBSCRIPTION_STATUSES),
+  access: z.enum(['full', 'grace', 'read_only']),
+  trialEndsAt: z.string().nullable(),
+  trialDaysLeft: z.number().int().nullable(),
+  pastDueSince: z.string().nullable(),
+  graceEndsAt: z.string().nullable(),
+  currentPeriodEnd: z.string().nullable(),
+  cancelAtPeriodEnd: z.boolean(),
+  /** Venue locations in use (head offices do not count). */
+  locationsUsed: z.number().int(),
+  /** Venue locations allowed: the plan's limit unless Tably's operator set one for this organisation; null = none. */
+  locationLimit: z.number().int().nullable(),
+  /** Every plan, for the comparison on the plan page. */
+  plans: z.array(planSchema),
+});
+export type SubscriptionView = z.infer<typeof subscriptionViewSchema>;

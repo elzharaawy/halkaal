@@ -71,6 +71,7 @@ export default [
     route('reports/inventory', 'routes/reports-inventory.tsx'),
     route('reports/inventory/export', 'routes/reports-inventory-export.ts'),
     route('settings', 'routes/settings.tsx'),
+    route('settings/plan', 'routes/settings-plan.tsx'),
     route('switch', 'routes/switch.tsx'),
     route('relay-status', 'routes/relay-status.ts'),
     route('logout', 'routes/logout.tsx'),

@@ -76,6 +76,7 @@ import {
   isUniqueViolation,
 } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
+import { requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
 import { type RelayCertificateIssuer } from '../relay/certificates';
@@ -452,6 +453,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           if (!loc) throw notFound('Location not found');
           assertLocationAccess(c, loc);
           await assertVenue(tx, loc.id);
+          await requireFeature(tx, c.org, 'relay');
           const [request] = await tx
             .select()
             .from(relayPairingRequests)

@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs';
+import { schema } from '@tably/db/pg';
+import { eq } from 'drizzle-orm';
 import { createDb } from '../src/db';
 import { seedDemoFloor } from '../src/seed/seed-floor';
 import { seedDemoLabour } from '../src/seed/seed-labour';
@@ -24,6 +26,7 @@ if (!url) throw new Error('DATABASE_OWNER_URL is not set (the seed runs as the s
 if (process.env.NODE_ENV === 'production')
   throw new Error('Refusing to seed demo data in production');
 
+const DEMO_LOCATION_LIMIT = 1_000;
 const ownerPassword = process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password';
 const deviceToken = process.env.SEED_DEVICE_TOKEN ?? 'dev-terminal-token';
 const kdsToken = process.env.SEED_KDS_TOKEN ?? 'dev-kds-token';
@@ -45,6 +48,12 @@ await seedOrganisation(db, {
   manager: { ...DEMO_MANAGER, pin: '4321' },
   kitchenDisplay: { id: DEMO_KDS_ID, name: 'Camden Kitchen', token: kdsToken },
 });
+// The demo organisation is on a Pro trial like any other, but browser tests keep adding locations to it, so Tably's
+// own limit for it is set high (the per-organisation limit an operator may set). Development only.
+await db
+  .update(schema.subscriptions)
+  .set({ locationLimit: DEMO_LOCATION_LIMIT })
+  .where(eq(schema.subscriptions.orgId, DEMO_SEED_IDS.org));
 const menuResult = await seedDemoMenu(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
 const floorCreated = await seedDemoFloor(db, {
   orgId: DEMO_SEED_IDS.org,

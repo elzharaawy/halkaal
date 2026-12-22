@@ -82,7 +82,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **New tenant table checklist:** `org_id NOT NULL` (+ `business_id` / `location_id` if scoped); composite FKs
   `(parent_id, org_id)` so rows can't reference another org; add it to the RLS list in a new SQL migration and
   to `TENANT_TABLES` in `packages/db/src/pg/schema.ts` (a test fails if they drift).
-- **Global tables** (no RLS): `users`, `sessions`, `relay_pairing_requests` (a Relay before it belongs to anyone). A person can belong to several organisations through
+- **Global tables** (no RLS): `users`, `sessions`, `relay_pairing_requests` (a Relay before it belongs to anyone), `plans` (what Tably sells; read-only for `tably_app`). A person can belong to several organisations through
   `memberships`. Before the tenant is known (login, device lookup) use the `SECURITY DEFINER` functions
   `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads (plus
   `stock_reconcile_targets()`, ids only, for the hourly stock check, `sales_rollup_targets()`, ids and days, for the
@@ -483,6 +483,23 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   `payroll:run`, else job roles' standard rates and no salaries (the rota's rule). HQ `/reports/labour` (hub section
   Staff, report key `labour`, CSV and scheduled e-mails through `labourRows`).
 
+## Subscriptions and the storefront (phase 7)
+
+- Plan and decisions: `docs/phase-7-plan.md` (answers in §14; Stripe **test mode only**, behind a `PaymentProcessor`
+  interface, nothing outside its adapter depends on Stripe; no secret key in code or git). Designs: `docs/design/07 storefront/`.
+- Slice 1 (`apps/api/src/billing/plans.ts`, rules in `@tably/domain` `plans.ts`): `plans` (**global**, read-only for
+  `tably_app`: price per venue per month, `features`, `max_locations`; seeded with the placeholder **$999.99** and
+  `price_is_placeholder`; HQ shows "Price not set") and `subscriptions` (one per organisation, RLS, read-only for the app;
+  `location_limit` = a limit Tably's operator set for that organisation, else the plan's). Every organisation starts on a
+  30-day **Pro trial** (`seedOrganisation`, migration 0086 for existing ones; the dev seed sets the demo organisation's
+  limit to 1000 because e2e keeps adding locations). `accessOf`: `full` / `grace` (14 days after a missed payment or the
+  trial's end) / `read_only` (after that, or cancelled). Routes that start something a plan pays for call
+  `requireFeature(tx, org, feature)` (403 `NOT_IN_PLAN`): pairing a Relay, a new stock item, starting a stock count,
+  making a pay run (storefronts from slice 3); a new venue calls `assertLocationRoom` (409 `LOCATION_LIMIT`; head offices
+  do not count). **Never check a plan on POS, KDS or Relay traffic.** `GET /plans`, `GET /me/subscription`; HQ
+  `/settings/plan`. **Prices**: `pnpm --filter @tably/api plans:set-price <plan> <dollars> [--processor-price <id>]` (schema
+  owner); with `NODE_ENV=production` the API refuses to start while any plan has its placeholder (`assertPricesSet`).
+
 ## Currency, tax and the chart of accounts
 
 - `@tably/ledger` has one starter chart, `US_HOSPITALITY_CHART` (2100 "Sales tax payable", 1020 / 6100 / 6200 for drawer cash). `saleEntry()` builds the paid-order
@@ -649,5 +666,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Storefront ordering (phase 7, `docs/phase-7-plan.md`). Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Phase 7 (`docs/phase-7-plan.md`): slice 1 is built; billing, the storefront and online payments are next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

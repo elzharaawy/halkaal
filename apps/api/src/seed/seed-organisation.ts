@@ -1,5 +1,11 @@
 import { schema } from '@tably/db/pg';
-import { PERMISSIONS, type Permission, type SystemRole } from '@tably/domain';
+import {
+  PERMISSIONS,
+  TRIAL_DAYS,
+  TRIAL_PLAN,
+  type Permission,
+  type SystemRole,
+} from '@tably/domain';
 import { SYSTEM_ACCOUNT_CODES, US_HOSPITALITY_CHART } from '@tably/ledger';
 import { hashSecret, sha256 } from '../auth/crypto';
 import type { Db } from '../db';
@@ -103,6 +109,16 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
     await tx
       .insert(schema.locations)
       .values({ id: ids.location, orgId: ids.org, businessId: ids.business, name: s.locationName })
+      .onConflictDoNothing();
+    // Every organisation starts on a trial of Pro (phase 7 §14.5); an existing subscription is left alone.
+    await tx
+      .insert(schema.subscriptions)
+      .values({
+        orgId: ids.org,
+        planKey: TRIAL_PLAN,
+        status: 'trialing',
+        trialEndsAt: new Date(Date.now() + TRIAL_DAYS * 86_400_000),
+      })
       .onConflictDoNothing();
 
     for (const key of Object.keys(ROLE_PERMISSIONS) as SystemRole[]) {

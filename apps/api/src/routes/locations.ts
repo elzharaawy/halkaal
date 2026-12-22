@@ -19,6 +19,7 @@ import {
   isUniqueViolation,
   locationScope,
 } from '../authz';
+import { assertLocationRoom } from '../billing/plans';
 import { withTenant, type Db } from '../db';
 import { forbidden, notFound } from '../errors';
 
@@ -176,6 +177,7 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
           .from(businesses)
           .where(eq(businesses.id, body.businessId));
         if (!biz) throw notFound('Business not found');
+        if (body.kind !== 'head_office') await assertLocationRoom(tx, c.org);
         const [row] = await tx
           .insert(locations)
           .values({

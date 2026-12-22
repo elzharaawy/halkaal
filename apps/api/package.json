@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:seed": "tsx scripts/seed.ts",
-    "relay:ca": "tsx scripts/relay-ca.ts"
+    "relay:ca": "tsx scripts/relay-ca.ts",
+    "plans:set-price": "tsx scripts/plans-set-price.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",

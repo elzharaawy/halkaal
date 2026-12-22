@@ -30,6 +30,7 @@ import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertLocationAccess, conflict, isUniqueViolation } from '../authz';
+import { requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
 import { AppError, forbidden, notFound } from '../errors';
@@ -364,6 +365,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       const { created, result } = await withTenant(db, req.user.org, async (tx) => {
         const loc = await locationOf(tx, req, req.params.locationId);
         await assertVenue(tx, loc.id);
+        await requireFeature(tx, req.user.org, 'inventory');
         const existing = await tx
           .select()
           .from(stockCounts)

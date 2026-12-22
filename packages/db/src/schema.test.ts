@@ -9,8 +9,14 @@ const tables = (Object.values(schema) as unknown[]).filter((v): v is PgTable => 
 const byName = new Map(tables.map((t) => [getTableConfig(t).name, getTableConfig(t)]));
 
 // Global identity tables hold no tenant data and have no org_id (relay_pairing_requests: a Relay before
-// it belongs to anyone).
-const GLOBAL_TABLES = new Set(['users', 'sessions', 'organisations', 'relay_pairing_requests']);
+// it belongs to anyone; plans: what Tably sells, the same for everyone).
+const GLOBAL_TABLES = new Set([
+  'users',
+  'sessions',
+  'organisations',
+  'relay_pairing_requests',
+  'plans',
+]);
 
 describe('tenancy conventions', () => {
   it('every table is either global or listed in TENANT_TABLES', () => {

@@ -1212,6 +1212,67 @@ export const relayRollouts = pgTable('relay_rollouts', {
   updatedAt: updatedAt(),
 });
 
+// ─── Plans and subscriptions (docs/phase-7-plan.md) ──────────────────────────────
+
+/**
+ * What Tably sells (global, no RLS; `tably_app` may only read it). Prices are settings Tably's operator edits with
+ * `pnpm --filter @tably/api plans:set-price`; they start as obvious placeholders and going live is blocked until set.
+ */
+export const plans = pgTable(
+  'plans',
+  {
+    key: text('key').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    /** Per venue location per month, cents. */
+    priceMinor: minor('price_minor').notNull(),
+    priceIsPlaceholder: boolean('price_is_placeholder').notNull().default(true),
+    features: text('features')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** Venue locations allowed; null = no limit. */
+    maxLocations: integer('max_locations'),
+    /** The processor's price id (slice 2); null until set. */
+    processorPriceId: text('processor_price_id'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    priceSetAt: timestamp('price_set_at', { withTimezone: true }),
+    priceSetBy: text('price_set_by'),
+  },
+  (t) => [check('plans_price_not_negative', sql`${t.priceMinor} >= 0`)],
+);
+
+/** One organisation's plan and its status. Written by the seed, migrations and (slice 2) the processor's webhooks. */
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    orgId: uuid('org_id')
+      .primaryKey()
+      .references(() => organisations.id, { onDelete: 'cascade' }),
+    planKey: text('plan_key')
+      .notNull()
+      .references(() => plans.key),
+    status: text('status').notNull(),
+    trialEndsAt: timestamp('trial_ends_at', { withTimezone: true }),
+    pastDueSince: timestamp('past_due_since', { withTimezone: true }),
+    currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
+    cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
+    /** Venue locations this organisation may have, set by Tably's operator; null = the plan's limit. */
+    locationLimit: integer('location_limit'),
+    processor: text('processor'),
+    processorCustomerId: text('processor_customer_id'),
+    processorSubscriptionId: text('processor_subscription_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check(
+      'subscriptions_status_valid',
+      sql`${t.status} in ('trialing', 'active', 'past_due', 'cancelled')`,
+    ),
+  ],
+);
+
 // ─── Inventory and purchasing (docs/phase-4-plan.md) ───────────────────────────
 
 const sqlList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '));
@@ -3226,4 +3287,5 @@ export const TENANT_TABLES = [
   'pay_run_lines',
   'pay_run_imports',
   'pay_run_results',
+  'subscriptions',
 ] as const;
