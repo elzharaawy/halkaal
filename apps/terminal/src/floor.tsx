@@ -1,6 +1,6 @@
 import type { Floor, FloorTable, Order, PairedDevice } from '@tably/domain';
 import { Button, cn, Modal, ModalContent, SegmentedControl } from '@tably/ui';
-import { Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
+import { Clock, Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
 import { pos } from './offline';
@@ -165,12 +165,14 @@ export function FloorScreen({
   onOpen,
   onClosedBills,
   onDrawer,
+  onClock,
 }: {
   device: PairedDevice['device'];
   me: Staff;
   onOpen: (orderId: string) => void;
   onClosedBills: () => void;
   onDrawer: () => void;
+  onClock: () => void;
 }) {
   const { online, relayDown } = useContext(ShellContext);
   const [floor, setFloor] = useState<Floor | null>(null);
@@ -338,6 +340,9 @@ export function FloorScreen({
           </div>
           <Button variant="outline" size="lg" disabled={relayDown} onClick={onDrawer}>
             <Wallet aria-hidden /> Cash drawer
+          </Button>
+          <Button variant="outline" size="lg" onClick={onClock}>
+            <Clock aria-hidden /> Clock in / out
           </Button>
           <Button size="lg" disabled={!selected} onClick={() => selected && setPicking(selected)}>
             {selected ? `Open table ${selected.name}` : 'Choose a free table'}

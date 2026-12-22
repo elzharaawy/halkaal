@@ -433,8 +433,11 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 - Slice 1 (`routes/labour.ts`, rules in `@tably/domain` `labour.ts`): `job_roles`, `staff_profiles`, `staff_rates` and
   `minimum_wages` (insert-only versions, `ratesOn` picks the one in force on a day), `labour_settings` per location. Overtime
   rules are a per-location setting (`OVERTIME_RULES`, `weekly40` only so far); HQ warns for a state in
-  `STATES_WITH_OWN_OVERTIME` or none set (`overtimeWarning`). Pay is `payroll:run`, business-wide. HQ `/staff` (pay column),
+  `STATES_WITH_OWN_OVERTIME` or none set (`overtimeWarning`), and for other state pay rules left to the provider
+  (`STATES_WITH_OTHER_PAY_RULES`, `payRuleWarning`: New York's spread of hours). Pay is `payroll:run`, business-wide. HQ `/staff` (pay column),
   `/staff/job-roles`, `/staff/:membershipId/pay`, `/locations/:id/labour`.
+- Slice 2 (`routes/clock.ts`, maths in `@tably/labour`): `time_entries` / `time_breaks` (only ever clocked out / ended, one
+  open per person / entry). Terminal `/terminal/clock*` for a PIN sign-in on a terminal; HQ `GET /locations/:id/on-now`.
 
 ## Currency, tax and the chart of accounts
 
@@ -602,5 +605,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Storefront ordering, phase 6 beyond slice 1 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Storefront ordering, phase 6 beyond slice 2 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

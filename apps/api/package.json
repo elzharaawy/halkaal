@@ -24,6 +24,7 @@
     "@tably/domain": "workspace:*",
     "@tably/ledger": "workspace:*",
     "@tably/pos-core": "workspace:*",
+    "@tably/labour": "workspace:*",
     "@tably/stock": "workspace:*",
     "bullmq": "^6.7.15",
     "drizzle-orm": "^0.45.4",

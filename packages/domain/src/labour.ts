@@ -96,6 +96,22 @@ export function overtimeWarning(state: string | null): string | null {
   return `${name} has its own overtime rules that Tably does not calculate yet (${own}). Hours here are split by the federal rule only: check overtime with your payroll provider before you pay.`;
 }
 
+/**
+ * Other state pay rules Tably does not calculate, which the payroll provider must apply. New York's hospitality wage order
+ * (12 NYCRR 146-1.6, https://dol.ny.gov/hospitality-wage-order-faq): a workday spanning more than 10 hours, breaks and
+ * off-duty time included, earns one extra hour at the minimum wage.
+ */
+export const STATES_WITH_OTHER_PAY_RULES: Partial<Record<UsState, string>> = {
+  NY: 'spread of hours: one extra hour at the minimum wage when a workday spans more than 10 hours, breaks included',
+};
+
+/** What HQ warns about a state's other pay rules, or null when there are none Tably knows of. */
+export function payRuleWarning(state: string | null): string | null {
+  const rule = state ? STATES_WITH_OTHER_PAY_RULES[state as UsState] : undefined;
+  if (!rule) return null;
+  return `${US_STATES[state as UsState]} has a pay rule Tably does not calculate (${rule}). Your payroll provider must add it.`;
+}
+
 export const ROUNDING_MINUTES = [0, 5, 6, 15] as const;
 export const WEEKDAYS = [
   'Sunday',
@@ -287,6 +303,8 @@ export const labourSettingsSchema = z.object({
   saved: z.boolean(),
   updatedByName: z.string().nullable(),
   warning: z.string().nullable(),
+  /** Another state pay rule the payroll provider must apply (New York's spread of hours). */
+  payRuleWarning: z.string().nullable(),
   minimumWages: z.array(minimumWageSchema),
   /** The minimum in force today, if any was typed. */
   currentMinimum: minimumWageSchema.nullable(),
@@ -366,3 +384,57 @@ export function minimumOn<M extends { validFrom: string }>(
 /** "$12.50 / h" */
 export const hourlyLabel = (minor: number): string =>
   `${(minor / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' })} / h`;
+
+// ─── Clock in / out (slice 2) ────────────────────────────────────────────────
+
+export const clockInInputSchema = z.object({
+  /** One of the person's job roles; null only for someone who has none yet. */
+  jobRoleId: uuidSchema.nullable(),
+  /** The tablet makes the id (offline clock-ins keep it, slice 3). */
+  id: uuidSchema.optional(),
+});
+export const breakInputSchema = z.object({ paid: z.boolean().default(false) });
+
+const timeEntryViewSchema = z.object({
+  entryId: uuidSchema,
+  jobRoleId: uuidSchema.nullable(),
+  jobRoleName: z.string().nullable(),
+  clockedInAt: z.string(),
+  clockedOutAt: z.string().nullable(),
+  /** When the break going on now started, if any. */
+  onBreakSince: z.string().nullable(),
+  workedSeconds: z.number().int(),
+  breakSeconds: z.number().int(),
+});
+export type TimeEntryView = z.infer<typeof timeEntryViewSchema>;
+
+/** The signed-in person's clock on this terminal: their job roles, the open entry, today's entries. */
+export const clockStateSchema = z.object({
+  membershipId: uuidSchema,
+  jobRoles: z.array(z.object({ id: uuidSchema, name: z.string(), isDefault: z.boolean() })),
+  open: timeEntryViewSchema.nullable(),
+  today: z.array(timeEntryViewSchema),
+  tradingDay: day,
+});
+export type ClockState = z.infer<typeof clockStateSchema>;
+
+/** Who is clocked in at a location now, and who worked today (HQ). */
+export const onNowSchema = z.object({
+  locationId: uuidSchema,
+  tradingDay: day,
+  people: z.array(
+    timeEntryViewSchema.extend({
+      membershipId: uuidSchema,
+      name: z.string(),
+      /** Labels of what a manager should look at (`@tably/labour` checks). */
+      checks: z.array(z.string()),
+    }),
+  ),
+});
+export type OnNow = z.infer<typeof onNowSchema>;
+
+/** "7h 05m" */
+export function durationLabel(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}

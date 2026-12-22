@@ -15,6 +15,7 @@ import type {
   DrawerCount,
   Shift,
   ShiftReport,
+  ClockState,
 } from '@tably/domain';
 import { createRelayLink } from '@tably/ui';
 
@@ -144,6 +145,16 @@ export const api = {
       as: 'device',
     }),
   menu: (locationId: string) => request<PosMenu>(`/locations/${locationId}/menu`),
+  /** The signed-in person's clock (phase 6 slice 2). */
+  clock: () => request<ClockState>('/terminal/clock'),
+  clockIn: (body: { jobRoleId: string | null; id?: string }, commandId?: string) =>
+    request<ClockState>('/terminal/clock-in', { method: 'POST', body, commandId }),
+  clockOut: (commandId?: string) =>
+    request<ClockState>('/terminal/clock-out', { method: 'POST', body: {}, commandId }),
+  breakStart: (commandId?: string) =>
+    request<ClockState>('/terminal/break-start', { method: 'POST', body: {}, commandId }),
+  breakEnd: (commandId?: string) =>
+    request<ClockState>('/terminal/break-end', { method: 'POST', body: {}, commandId }),
   floor: (locationId: string, signal?: AbortSignal) =>
     request<Floor>(`/locations/${locationId}/floor`, { signal }),
   /** `id`: made by the tablet (a Relay keeps it; the cloud makes its own). */

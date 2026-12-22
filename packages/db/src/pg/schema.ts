@@ -2610,6 +2610,81 @@ export const minimumWages = pgTable(
   ],
 );
 
+/**
+ * One clock in to clock out (phase 6 slice 2). A fact: the only change allowed is the clock out, once (trigger); a
+ * correction is a change with a reason (slice 4). One open entry per person.
+ */
+export const timeEntries = pgTable(
+  'time_entries',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    /** Null for someone with no job role yet (flagged on the timesheet). */
+    jobRoleId: uuid('job_role_id'),
+    /** The trading day the shift started in. */
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    clockedInAt: timestamp('clocked_in_at', { withTimezone: true }).notNull(),
+    clockedOutAt: timestamp('clocked_out_at', { withTimezone: true }),
+    /** terminal (cloud), relay, or hq (slice 4). */
+    source: text('source').notNull().default('terminal'),
+    deviceId: uuid('device_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('time_entries_id_org_unique').on(t.id, t.orgId),
+    businessFk('time_entries_business_fk', t),
+    locationFk('time_entries_location_fk', t),
+    foreignKey({
+      name: 'time_entries_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'time_entries_job_role_fk',
+      columns: [t.jobRoleId, t.orgId],
+      foreignColumns: [jobRoles.id, jobRoles.orgId],
+    }),
+    check(
+      'time_entries_order_check',
+      sql`${t.clockedOutAt} is null or ${t.clockedOutAt} >= ${t.clockedInAt}`,
+    ),
+    check('time_entries_source_check', sql`${t.source} in ('terminal', 'relay', 'hq')`),
+    uniqueIndex('time_entries_one_open')
+      .on(t.membershipId)
+      .where(sql`${t.clockedOutAt} is null`),
+    index('time_entries_location_day_idx').on(t.locationId, t.tradingDay),
+  ],
+);
+
+/** A break inside a time entry; ended once, never otherwise changed. One open break per entry. */
+export const timeBreaks = pgTable(
+  'time_breaks',
+  {
+    id: id(),
+    orgId: orgId(),
+    entryId: uuid('entry_id').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    paid: boolean('paid').notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'time_breaks_entry_fk',
+      columns: [t.entryId, t.orgId],
+      foreignColumns: [timeEntries.id, timeEntries.orgId],
+    }),
+    check('time_breaks_order_check', sql`${t.endedAt} is null or ${t.endedAt} >= ${t.startedAt}`),
+    uniqueIndex('time_breaks_one_open')
+      .on(t.entryId)
+      .where(sql`${t.endedAt} is null`),
+    index('time_breaks_entry_idx').on(t.entryId),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2681,4 +2756,6 @@ export const TENANT_TABLES = [
   'staff_rates',
   'labour_settings',
   'minimum_wages',
+  'time_entries',
+  'time_breaks',
 ] as const;

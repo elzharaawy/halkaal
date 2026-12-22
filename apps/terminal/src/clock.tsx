@@ -1,0 +1,204 @@
+import { durationLabel, type ClockState, type TimeEntryView } from '@tably/domain';
+import { Button, Card, cn } from '@tably/ui';
+import { ArrowLeft, Clock, Coffee } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ApiError } from './api';
+import { clockOps } from './offline';
+import { TopBar, type Staff } from './shell';
+
+const timeOf = (iso: string) =>
+  new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+/** Worked so far, counted on from the last answer while the person is clocked in and not on a break. */
+function useLiveSeconds(entry: TimeEntryView | null, at: number) {
+  const [now, setNow] = useState(at);
+  useEffect(() => {
+    if (!entry || entry.clockedOutAt) return;
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, [entry]);
+  if (!entry) return 0;
+  const running = !entry.clockedOutAt && !entry.onBreakSince;
+  return entry.workedSeconds + (running ? Math.max(0, Math.floor((now - at) / 1000)) : 0);
+}
+
+/**
+ * Clock in and out (phase 6 slice 2, design `terminal-clock`): choose one of your job roles, clock in, take breaks, clock
+ * out. The terminal never shows pay.
+ */
+export function ClockScreen({ me, onDone }: { me: Staff; onDone: () => void }) {
+  const [state, setState] = useState<ClockState | null>(null);
+  const [at, setAt] = useState(() => Date.now());
+  const [role, setRole] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const take = useCallback((s: ClockState) => {
+    setState(s);
+    setAt(Date.now());
+    setRole((r) => r ?? s.jobRoles[0]?.id ?? null);
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    clockOps
+      .state(me)
+      .then((s) => live && take(s))
+      .catch(
+        (e: unknown) => live && setError(e instanceof ApiError ? e.message : 'Could not load'),
+      );
+    return () => {
+      live = false;
+    };
+  }, [me, take]);
+
+  const run = async (step: () => Promise<ClockState>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      take(await step());
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Something went wrong');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const open = state?.open ?? null;
+  const worked = useLiveSeconds(open, at);
+  const first = me.displayName.split(' ')[0];
+
+  return (
+    <>
+      <TopBar>
+        <Button variant="ghost" size="lg" onClick={onDone}>
+          <ArrowLeft aria-hidden /> Floor
+        </Button>
+      </TopBar>
+      <main className="grid min-h-0 flex-1 gap-2.5 overflow-auto p-2.5 lg:grid-cols-2">
+        <Card className="flex flex-col gap-2 p-3">
+          <h1 className="flex items-center gap-1 text-title font-semibold">
+            <Clock aria-hidden className="size-3 text-primary" />
+            {!state
+              ? 'Loading…'
+              : !open
+                ? `${first}, you are not clocked in`
+                : open.onBreakSince
+                  ? `On a break since ${timeOf(open.onBreakSince)}`
+                  : `Clocked in since ${timeOf(open.clockedInAt)}`}
+          </h1>
+          {error ? (
+            <p role="alert" className="rounded-md bg-danger-soft px-1.5 py-1 text-danger">
+              {error}
+            </p>
+          ) : null}
+          {state && !open ? (
+            <>
+              {state.jobRoles.length > 0 ? (
+                <>
+                  <p className="text-body-lg font-medium">Clock in as</p>
+                  <div className="grid grid-cols-2 gap-1" role="radiogroup" aria-label="Job role">
+                    {state.jobRoles.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={role === r.id}
+                        onClick={() => setRole(r.id)}
+                        className={cn(
+                          'h-7 rounded-lg border text-title-sm font-medium transition-colors',
+                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                          role === r.id
+                            ? 'border-primary bg-primary-soft text-primary'
+                            : 'bg-surface hover:bg-muted',
+                        )}
+                      >
+                        {r.name}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="text-body-lg text-muted-foreground">
+                  You have no job role yet: you can clock in, and a manager adds the role in HQ.
+                </p>
+              )}
+              <Button
+                size="lg"
+                disabled={busy || (state.jobRoles.length > 0 && !role)}
+                onClick={() => run(() => clockOps.clockIn(me, state.jobRoles.length ? role : null))}
+              >
+                <Clock aria-hidden /> Clock in at {timeOf(new Date().toISOString())}
+              </Button>
+            </>
+          ) : null}
+          {open ? (
+            <>
+              <dl className="grid grid-cols-2 gap-1 text-body-lg">
+                <dt className="text-muted-foreground">As</dt>
+                <dd className="font-medium">{open.jobRoleName ?? 'No job role'}</dd>
+                <dt className="text-muted-foreground">Worked</dt>
+                <dd className="font-medium tabular-nums">{durationLabel(worked)}</dd>
+                <dt className="text-muted-foreground">Breaks</dt>
+                <dd className="tabular-nums">{durationLabel(open.breakSeconds)}</dd>
+              </dl>
+              <div className="grid grid-cols-2 gap-1">
+                {open.onBreakSince ? (
+                  <Button
+                    size="lg"
+                    disabled={busy}
+                    onClick={() => run(() => clockOps.breakEnd(me))}
+                  >
+                    <Coffee aria-hidden /> End break
+                  </Button>
+                ) : (
+                  <Button
+                    size="lg"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => run(() => clockOps.breakStart(me))}
+                  >
+                    <Coffee aria-hidden /> Start break
+                  </Button>
+                )}
+                <Button
+                  size="lg"
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() => run(() => clockOps.clockOut(me))}
+                >
+                  Clock out
+                </Button>
+              </div>
+            </>
+          ) : null}
+        </Card>
+        <Card className="flex flex-col gap-1.5 p-3">
+          <h2 className="text-title-sm font-semibold">Today</h2>
+          {state && state.today.length === 0 ? (
+            <p className="text-body-lg text-muted-foreground">Nothing clocked today yet.</p>
+          ) : null}
+          <ul aria-label="Today" className="grid">
+            {state?.today.map((e) => (
+              <li
+                key={e.entryId}
+                className="flex items-center justify-between border-b py-1 text-body-lg last:border-0"
+              >
+                <span className="tabular-nums">
+                  {timeOf(e.clockedInAt)} – {e.clockedOutAt ? timeOf(e.clockedOutAt) : 'now'}
+                </span>
+                <span className="text-muted-foreground">{e.jobRoleName ?? 'No job role'}</span>
+                <span className="font-medium tabular-nums">
+                  {durationLabel(e.entryId === open?.entryId ? worked : e.workedSeconds)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-auto text-body text-muted-foreground">
+            Your manager sees your hours on the timesheet. Ask them to fix a missed clock out.
+          </p>
+        </Card>
+      </main>
+    </>
+  );
+}

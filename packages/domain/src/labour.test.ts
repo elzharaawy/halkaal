@@ -4,6 +4,7 @@ import {
   labourSettingsInputSchema,
   minimumOn,
   overtimeWarning,
+  payRuleWarning,
   rateSpans,
   ratesOn,
   staffProfileInputSchema,
@@ -93,6 +94,11 @@ describe('labour settings', () => {
     expect(overtimeWarning('CA')).toContain('California has its own overtime rules');
     expect(overtimeWarning('AK')).toContain('Alaska');
     expect(overtimeWarning(null)).toContain('Set the state');
+    expect(payRuleWarning('NY')).toContain(
+      'New York has a pay rule Tably does not calculate (spread of hours',
+    );
+    expect(payRuleWarning('CA')).toBeNull();
+    expect(payRuleWarning(null)).toBeNull();
   });
 
   it('takes the minimum in force on a day', () => {

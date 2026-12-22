@@ -157,3 +157,15 @@ export async function purgeJobRoles(names: string[]) {
     await q(`delete from job_roles where name = any($1)`, [names]);
   });
 }
+
+/** Remove the time a test clocked for one person since it started (entries are otherwise only ever clocked out). */
+export async function purgeTime(membershipId: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    const mine = `(select id from time_entries where membership_id = $1 and created_at >= $2)`;
+    await q(`delete from time_breaks where entry_id in ${mine}`, [membershipId, since]);
+    await q(`delete from time_entries where membership_id = $1 and created_at >= $2`, [
+      membershipId,
+      since,
+    ]);
+  });
+}

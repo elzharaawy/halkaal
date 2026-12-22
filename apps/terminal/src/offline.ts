@@ -519,3 +519,16 @@ export function startReplay(): () => void {
     offSession();
   };
 }
+
+/**
+ * The clock on this tablet (phase 6 slice 2). The tablet makes the entry's id, so a clock-in queued while offline keeps
+ * it (slice 3). `me` is whose clock it is.
+ */
+export const clockOps = {
+  state: (_me: { membershipId: string }) => api.clock(),
+  clockIn: (_me: { membershipId: string }, jobRoleId: string | null) =>
+    api.clockIn({ jobRoleId, id: newId() }, newId()),
+  clockOut: (_me: { membershipId: string }) => api.clockOut(newId()),
+  breakStart: (_me: { membershipId: string }) => api.breakStart(newId()),
+  breakEnd: (_me: { membershipId: string }) => api.breakEnd(newId()),
+};

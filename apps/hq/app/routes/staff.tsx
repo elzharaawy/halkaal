@@ -1,4 +1,11 @@
-import { hourlyLabel, type Location, type StaffMember, type StaffPayRow } from '@tably/domain';
+import {
+  durationLabel,
+  hourlyLabel,
+  type Location,
+  type OnNow,
+  type StaffMember,
+  type StaffPayRow,
+} from '@tably/domain';
 import {
   Badge,
   Button,
@@ -74,6 +81,11 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     locations: locs.locations,
     currentLocationId,
     pay: pay?.ok ? pay.data.staff : null,
+    onNow: currentLocationId
+      ? await api<OnNow>(context, `/locations/${currentLocationId}/on-now`).then((r) =>
+          r.ok ? r.data : null,
+        )
+      : null,
   };
 }
 
@@ -307,6 +319,60 @@ function ManageStaff({ member }: { member: StaffMember }) {
   );
 }
 
+const clockTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+/** Who is clocked in now and who worked today at the selected location (phase 6 slice 2). */
+function OnNowCard({ onNow }: { onNow: OnNow }) {
+  const on = onNow.people.filter((p) => !p.clockedOutAt);
+  return (
+    <Table aria-label="On now">
+      <TableHeader>
+        <TableRow>
+          <TableHead>On now ({on.length})</TableHead>
+          <TableHead>Job role</TableHead>
+          <TableHead>Clocked</TableHead>
+          <TableHead className="text-right">Worked</TableHead>
+          <TableHead>To look at</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {onNow.people.length === 0 ? (
+          <TableRow>
+            <TableCell colSpan={5} className="text-center text-muted-foreground">
+              Nobody has clocked in this trading day.
+            </TableCell>
+          </TableRow>
+        ) : null}
+        {onNow.people.map((p) => (
+          <TableRow key={p.entryId}>
+            <TableCell className="font-medium">{p.name}</TableCell>
+            <TableCell>{p.jobRoleName ?? 'No job role'}</TableCell>
+            <TableCell className="whitespace-nowrap tabular-nums">
+              {clockTime(p.clockedInAt)} – {p.clockedOutAt ? clockTime(p.clockedOutAt) : 'now'}
+              {p.onBreakSince ? (
+                <StatusPill tone="info" className="ml-1">
+                  On a break
+                </StatusPill>
+              ) : null}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">
+              {durationLabel(p.workedSeconds)}
+            </TableCell>
+            <TableCell>
+              {p.checks.map((c) => (
+                <StatusPill key={c} tone="warning" className="mr-0.5">
+                  {c}
+                </StatusPill>
+              ))}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
 /** "Server $12.50 / h · Bartender $14.00 / h", a salary, or a prompt. */
 function payLabel(p: StaffPayRow | undefined): string {
   if (!p) return 'Set up pay';
@@ -318,7 +384,7 @@ function payLabel(p: StaffPayRow | undefined): string {
 }
 
 export default function Staff({ loaderData }: Route.ComponentProps) {
-  const { staff, locations, currentLocationId, pay } = loaderData;
+  const { staff, locations, currentLocationId, pay, onNow } = loaderData;
   const perms = usePermissions();
   const payOf = new Map((pay ?? []).map((p) => [p.membershipId, p]));
   const current = locations.find((l) => l.id === currentLocationId);
@@ -339,6 +405,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
           </>
         }
       />
+      {onNow ? <OnNowCard onNow={onNow} /> : null}
       <Table>
         <TableHeader>
           <TableRow>

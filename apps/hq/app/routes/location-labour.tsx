@@ -309,15 +309,16 @@ export default function LocationLabourPage({ loaderData }: Route.ComponentProps)
           </Button>
         }
       />
-      {s.warning ? (
+      {[s.warning, s.payRuleWarning].filter(Boolean).map((w) => (
         <p
+          key={w}
           role="status"
           className="flex items-start gap-1 rounded-md bg-warning-soft px-1.5 py-1 text-body"
         >
           <AlertTriangle aria-hidden className="mt-0.5 size-2 shrink-0 text-warning" />
-          {s.warning}
+          {w}
         </p>
-      ) : null}
+      ))}
       <div className="grid items-start gap-2 lg:grid-cols-2">
         <Rules key={s.updatedByName ?? 'new'} s={s} canEdit={canEdit} />
         <MinimumWage s={s} canEdit={canEdit} />

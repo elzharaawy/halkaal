@@ -233,6 +233,7 @@ describe('labour settings', () => {
     expect(s.warning).toContain('California has its own overtime rules');
     s = await ok(api('PUT', `/locations/${loc}/labour-settings`, owner, { ...body, state: 'NY' }));
     expect(s.warning).toBeNull();
+    expect(s.payRuleWarning).toContain('spread of hours');
     await fails(
       api('PUT', `/locations/${loc}/labour-settings`, owner, {
         ...body,

@@ -11,6 +11,7 @@ import {
   minimumOn,
   minimumWageInputSchema,
   overtimeWarning,
+  payRuleWarning,
   rateSpans,
   ratesOn,
   staffPayRowSchema,
@@ -288,8 +289,11 @@ export const labourRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
         .select({ state: labourSettings.state })
         .from(labourSettings)
         .where(eq(labourSettings.locationId, homeLocationId));
-      const warning = overtimeWarning(settings?.state ?? null);
-      if (warning) warnings.push(warning);
+      for (const w of [
+        overtimeWarning(settings?.state ?? null),
+        payRuleWarning(settings?.state ?? null),
+      ])
+        if (w) warnings.push(w);
       const wages = await tx
         .select()
         .from(minimumWages)
@@ -568,6 +572,7 @@ export const labourRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
       saved: Boolean(row),
       updatedByName: row?.updatedByName ?? null,
       warning: overtimeWarning(state),
+      payRuleWarning: payRuleWarning(state),
       minimumWages: list,
       currentMinimum: minimumOn(list, tradingDay(new Date(), loc.timezone, loc.dayRolloverHour)),
     };

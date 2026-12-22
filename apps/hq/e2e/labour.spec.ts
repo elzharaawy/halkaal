@@ -52,6 +52,10 @@ test('staff: job roles, pay rates and labour rules', async ({ page }) => {
     await expect(page.getByRole('heading', { name: 'Labour rules: Camden High St' })).toBeVisible();
     await expect(page.getByLabel('State')).toHaveValue('NY');
     await expect(page.getByText('has its own overtime rules')).toHaveCount(0);
+    // New York's spread-of-hours pay is left to the payroll provider, and HQ says so.
+    await expect(
+      page.getByText(/New York has a pay rule Tably does not calculate \(spread of hours/),
+    ).toBeVisible();
     await page.getByLabel('State').selectOption('CA');
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByText('California has its own overtime rules')).toBeVisible();

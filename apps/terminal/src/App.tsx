@@ -3,6 +3,7 @@ import { Avatar, Button, Card, cn, PinPad, useRelayLink } from '@tably/ui';
 import { ServerOff } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './api';
+import { ClockScreen } from './clock';
 import { FloorScreen } from './floor';
 import { setActor, startReplay, useQueue } from './offline';
 import { OrderScreen } from './order-screen';
@@ -192,6 +193,7 @@ type View =
   | { name: 'receipt'; orderId: string; from?: 'closed' }
   | { name: 'closed' }
   | { name: 'drawer' }
+  | { name: 'clock' }
   | { name: 'close-shift'; shiftId: string }
   | { name: 'shift-report'; shiftId: string }
   | { name: 'refund'; orderId: string };
@@ -337,7 +339,10 @@ export function App() {
             onOpen={(orderId) => setView({ name: 'order', orderId })}
             onClosedBills={() => setView({ name: 'closed' })}
             onDrawer={() => setView({ name: 'drawer' })}
+            onClock={() => setView({ name: 'clock' })}
           />
+        ) : view.name === 'clock' ? (
+          <ClockScreen me={me} onDone={() => setView({ name: 'floor' })} />
         ) : view.name === 'order' ? (
           <OrderScreen
             key={view.orderId}

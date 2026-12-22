@@ -177,8 +177,23 @@ role get all three. Staff see only their own shifts, time and leave.
      `staff-profile`), `/locations/:id/labour` (design `labour-settings`, linked from the locations list) with the warning.
    - Seed: five demo job roles, New York labour rules, rates for Marco and Ana's salary. No minimum wage is seeded.
 
-2. **Clock in / out (cloud)**: `time_entries`, `time_breaks`, terminal clock screen after PIN sign-in, choose a job
+2. **Clock in / out (cloud)** (built): `time_entries`, `time_breaks`, terminal clock screen after PIN sign-in, choose a job
    role, one open entry per person, breaks; HQ "who is on now". `@tably/labour` `workedSeconds`, `checks`.
+   As built:
+   - `@tably/labour` (new pure package): `workedSeconds` (span less unpaid breaks, overlaps once, an automatic break only
+     when none was clocked), `breakSeconds`, `checks` (no break in a shift over 6 h, still open after 16 h, under 8 h
+     since the last shift: warnings only). Property test: worked + breaks = the span.
+   - Tables (migrations 0070 / 0071): `time_entries` (location, person, job role or none, trading day, in / out, source,
+     device; one open entry per person) and `time_breaks` (paid or unpaid; one open per entry). The only change allowed is
+     the clock out or the break's end, once (triggers); no DELETE. Corrections come with slice 4.
+   - API `routes/clock.ts`: `GET /terminal/clock`, `POST /terminal/clock-in|clock-out|break-start|break-end` for a PIN
+     sign-in on a terminal (403 `NOT_ON_TERMINAL` otherwise), at that terminal's location; a person with job roles must
+     clock in as one of them (409 `NOT_YOUR_JOB_ROLE`), someone without any may clock in with none; clocking out ends a
+     break. The terminal never sees pay. Refused at a head office and, until slice 3, on a Relay location (409 `RELAY_OWNED`).
+     `GET /locations/:id/on-now` (`location:manage`, `staff:manage` or `payroll:run`).
+   - Terminal: "Clock in / out" on the floor opens the clock (design `terminal-clock`; "My week" waits for the rota, so the
+     right side lists today's entries). HQ: an "On now" table on `/staff` for the selected location.
+
 3. **Clock in / out offline**: Relay events and snapshot, terminal offline queue, apply in the cloud, quarantine and
    drills like phase 2.
 4. **Timesheets**: per pay period, edits with reason and approval (`time_entry_changes`), manager approval, overtime
@@ -227,6 +242,9 @@ biometric clock-in, union rules, contractors (1099), multi-state employees worki
    seventh day) is a new rule value, not a redesign. Each location records its **US state**; HQ shows a warning on the
    location's labour settings, the staff pages and later the timesheets when the state has overtime rules Tably has not
    built (`STATES_WITH_OWN_OVERTIME`: Alaska, California, Colorado and Nevada have daily overtime), and when no state is set.
+   Other state pay rules Tably does not calculate get the same kind of warning (`STATES_WITH_OTHER_PAY_RULES`): New York's
+   **spread of hours** (12 NYCRR 146-1.6: a workday spanning more than 10 hours, breaks included, earns one extra hour at the
+   minimum wage, [NY DOL FAQ](https://dol.ny.gov/hospitality-wage-order-faq)); the payroll provider applies it.
 4. **Statutory sick leave?** The provider keeps it where it offers it; Tably shows imported balances and keeps its own
    only for policies the owner defines.
 5. **Where may staff clock in?** Only on the location's own terminals; no phone clock-in this phase.
