@@ -318,21 +318,37 @@ export type StockAttention = z.infer<typeof stockAttentionSchema>;
 
 // ─── Waste and transfers (slice 6) ───────────────────────────────────────────
 
-export const WASTE_REASONS = ['spoiled', 'dropped', 'overproduced', 'staff_meal', 'other'] as const;
+export const WASTE_REASONS = [
+  'spoiled',
+  'dropped',
+  'overproduced',
+  'staff_meal',
+  'other',
+  'not_collected',
+] as const;
 export type WasteReason = (typeof WASTE_REASONS)[number];
+/** The reasons a person picks when logging waste; `not_collected` is written by closing an online order nobody collected. */
+export const LOGGED_WASTE_REASONS = [
+  'spoiled',
+  'dropped',
+  'overproduced',
+  'staff_meal',
+  'other',
+] as const satisfies readonly WasteReason[];
 export const WASTE_REASON_LABEL: Record<WasteReason, string> = {
   spoiled: 'Spoiled',
   dropped: 'Dropped',
   overproduced: 'Overproduced',
   staff_meal: 'Staff meal',
   other: 'Other',
+  not_collected: 'Not collected',
 };
 
 /** Log waste: how much of one stock item (milli base units) went in the bin, and why. It costs the average cost. */
 export const logWasteInputSchema = z.object({
   stockItemId: uuidSchema,
   qtyMilli: z.number().int().positive(),
-  reason: z.enum(WASTE_REASONS),
+  reason: z.enum(LOGGED_WASTE_REASONS),
   note: z.string().trim().max(200).nullish(),
 });
 export type LogWasteInput = z.infer<typeof logWasteInputSchema>;

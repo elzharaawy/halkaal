@@ -563,6 +563,15 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   `online-order-expiry` + on every read. **The till takes payment**: nothing posts until the POS order is paid. A Relay
   location takes no online orders until slice 7 (`closedReason`). HQ `/online-orders`; storefront checkout in "Your
   order", status page `/:slug/orders/:token` (no-store, `Referrer-Policy: no-referrer`).
+  **Terminal and KDS** (after slice 6): the terminal polls the list every 5 s while signed in (`online-feed.ts`: a chime
+  made with Web Audio for each new order and every 30 s while one waits, `OnlineAlert` under the top bar on every screen,
+  `OnlineOrdersScreen`: accept, reject with a reason, pause 15 / 30 / 60, to collect, not collected). Two accepts at once
+  queue on the row lock and give the same order. **Not collected** (`POST /online-orders/:id/not-collected`, reason;
+  `orders:void` or a manager's PIN): an accepted order with no payment is voided (sent lines voided with the reason,
+  unsent ones dropped), the online order becomes `not_collected` (closing fields, once: trigger), nothing posts as a sale,
+  and the food made is logged as waste by the waste rules (`stock/waste.ts` `wasteOrder`: today's recipes of the sent
+  lines, one `stock_waste` row per item, reason `not_collected` (not offered in HQ's Log waste: `LOGGED_WASTE_REASONS`),
+  `wasteEntry`; nothing before the first count). KDS tickets carry `online` (guest's first name, `pickupLabel`).
 
 ## Currency, tax and the chart of accounts
 

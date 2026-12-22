@@ -3382,6 +3382,11 @@ export const onlineOrders = pgTable(
     decidedByMembershipId: uuid('decided_by_membership_id'),
     decidedByName: text('decided_by_name'),
     rejectReason: text('reject_reason'),
+    /** Accepted but never collected or paid: staff closed it with a reason (the POS order is voided, the food wasted). */
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    closedByName: text('closed_by_name'),
+    closedApprovedByName: text('closed_approved_by_name'),
+    closedReason: text('closed_reason'),
     createdAt: createdAt(),
   },
   (t) => [
@@ -3413,13 +3418,15 @@ export const onlineOrders = pgTable(
     }),
     check(
       'online_orders_status_check',
-      sql`${t.status} in ('pending', 'accepted', 'rejected', 'expired')`,
+      sql`${t.status} in ('pending', 'accepted', 'rejected', 'expired', 'not_collected')`,
     ),
     check(
       'online_orders_shape',
-      sql`(${t.status} = 'accepted') = (${t.orderId} is not null)
+      sql`(${t.status} in ('accepted', 'not_collected')) = (${t.orderId} is not null)
         and (${t.status} = 'rejected') = (${t.rejectReason} is not null)
-        and (${t.status} = 'pending') = (${t.decidedAt} is null)`,
+        and (${t.status} = 'pending') = (${t.decidedAt} is null)
+        and (${t.status} = 'not_collected') = (${t.closedAt} is not null)
+        and (${t.closedAt} is null) = (${t.closedReason} is null)`,
     ),
     check(
       'online_orders_totals_check',

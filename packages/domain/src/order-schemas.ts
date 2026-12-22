@@ -210,6 +210,11 @@ export const kitchenTicketSchema = z.object({
   sentAt: z.string(),
   doneAt: z.string().nullable(),
   lines: z.array(kitchenLineSchema),
+  /** An online order (pay at pickup): the guest's first name and the pickup time at the location ("18:45"). */
+  online: z
+    .object({ guestName: z.string(), pickupAt: z.string(), pickupLabel: z.string() })
+    .nullable()
+    .default(null),
 });
 export type KitchenTicket = z.infer<typeof kitchenTicketSchema>;
 

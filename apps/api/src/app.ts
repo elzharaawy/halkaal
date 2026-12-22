@@ -221,7 +221,7 @@ export async function buildApp(config: Config) {
       await api.register(payrollRoutes, { db, ledger });
       await api.register(labourReportRoutes, { db });
       await api.register(storefrontRoutes, { db });
-      await api.register(onlineOrderRoutes, { db });
+      await api.register(onlineOrderRoutes, { db, ledger, auth });
       await api.register(publicRoutes, { db, tokenSecret: config.JWT_SECRET });
       await api.register(billingRoutes, {
         db,

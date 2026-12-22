@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   errorResponseSchema,
+  minuteLabel,
   kitchenBoardSchema,
   kitchenItemAvailabilitySchema,
   kitchenItemSchema,
@@ -13,6 +14,7 @@ import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { localTime } from '@tably/pos-core';
 import { assertNotRelayOwned } from '../relay/owned';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
@@ -28,6 +30,7 @@ const {
   locations,
   menuCategories,
   menuItems,
+  onlineOrders,
   orderLines,
   orders,
 } = schema;
@@ -63,6 +66,32 @@ async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTicket[]> 
       ),
     );
   const order = new Map(orderRows.map((o) => [o.id, o]));
+  // Online orders (pay at pickup): the guest's first name and the pickup time at the location.
+  const onlineRows = await tx
+    .select({
+      orderId: onlineOrders.orderId,
+      guestName: onlineOrders.guestName,
+      pickupAt: onlineOrders.pickupAt,
+      timezone: locations.timezone,
+    })
+    .from(onlineOrders)
+    .innerJoin(locations, eq(locations.id, onlineOrders.locationId))
+    .where(
+      inArray(
+        onlineOrders.orderId,
+        rows.map((r) => r.orderId),
+      ),
+    );
+  const online = new Map(
+    onlineRows.map((r) => [
+      r.orderId,
+      {
+        guestName: r.guestName.trim().split(/\s+/)[0] ?? r.guestName,
+        pickupAt: r.pickupAt.toISOString(),
+        pickupLabel: minuteLabel(localTime(r.pickupAt, r.timezone).minute),
+      },
+    ]),
+  );
   const lineRows = await tx
     .select()
     .from(orderLines)
@@ -86,6 +115,7 @@ async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTicket[]> 
       status: t.status === 'done' ? 'done' : 'new',
       sentAt: t.sentAt.toISOString(),
       doneAt: iso(t.doneAt),
+      online: online.get(t.orderId) ?? null,
       lines: lineRows
         .filter((l) => l.ticketId === t.id)
         .map((l) => ({

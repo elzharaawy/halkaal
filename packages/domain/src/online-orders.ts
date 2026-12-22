@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { approvalSchema } from './payments';
 import { uuidSchema } from './schemas';
 import { cartLineSchema, MAX_BASKET_LINES } from './storefront-quote';
 
@@ -8,7 +9,14 @@ import { cartLineSchema, MAX_BASKET_LINES } from './storefront-quote';
  * expires. Payment is taken at the till like any order.
  */
 
-export const ONLINE_ORDER_STATUSES = ['pending', 'accepted', 'rejected', 'expired'] as const;
+export const ONLINE_ORDER_STATUSES = [
+  'pending',
+  'accepted',
+  'rejected',
+  'expired',
+  /** Accepted, then never collected or paid: staff closed it with a reason. */
+  'not_collected',
+] as const;
 export type OnlineOrderStatus = (typeof ONLINE_ORDER_STATUSES)[number];
 
 /** Staff have this long to accept an order before it expires. */
@@ -118,6 +126,11 @@ export const onlineOrderSchema = z.object({
   decidedAt: z.string().nullable(),
   decidedByName: z.string().nullable(),
   rejectReason: z.string().nullable(),
+  /** Closed as not collected: when, by whom, approved by (a manager's PIN) and why. */
+  closedAt: z.string().nullable(),
+  closedByName: z.string().nullable(),
+  closedApprovedByName: z.string().nullable(),
+  closedReason: z.string().nullable(),
   lines: z.array(publicLineSchema),
   subtotalMinor: z.number().int(),
   taxMinor: z.number().int(),
@@ -137,6 +150,20 @@ export type OnlineOrdersList = z.infer<typeof onlineOrdersListSchema>;
 export const rejectOnlineOrderSchema = z.object({
   reason: z.string().trim().min(1).max(MAX_REJECT_REASON),
 });
+/** Close an accepted, unpaid online order nobody collected: `orders:void`, or a manager's PIN. */
+export const notCollectedSchema = z.object({
+  reason: z.string().trim().min(1).max(MAX_REJECT_REASON),
+  approval: approvalSchema.optional(),
+});
+export type NotCollected = z.infer<typeof notCollectedSchema>;
+
+export const notCollectedResultSchema = z.object({
+  onlineOrder: onlineOrderSchema,
+  /** The food that was made, logged as waste at the average cost (none before inventory went live). */
+  waste: z.object({ items: z.number().int(), valueMinor: z.number().int() }),
+});
+export type NotCollectedResult = z.infer<typeof notCollectedResultSchema>;
+
 export const onlinePauseSchema = z.object({
   /** 0 resumes. */
   minutes: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60)]),
@@ -145,5 +172,10 @@ export const onlinePauseSchema = z.object({
 /** A status label for staff and guests. */
 export function onlineStatusLabel(o: Pick<OnlineOrder, 'status' | 'paid'>): string {
   if (o.status === 'accepted') return o.paid ? 'Paid' : 'Accepted';
-  return { pending: 'Waiting', rejected: 'Rejected', expired: 'Expired' }[o.status];
+  return {
+    pending: 'Waiting',
+    rejected: 'Rejected',
+    expired: 'Expired',
+    not_collected: 'Not collected',
+  }[o.status];
 }

@@ -5,7 +5,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
 import { expireEveryOrg } from '../src/online/online-orders';
 import { seedDemoMenu } from '../src/seed/seed-menu';
-import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase, STAFF_PIN } from './helpers';
+import {
+  bearer,
+  createTestApp,
+  loginAs,
+  MANAGER_PIN,
+  ORG_A,
+  ORG_B,
+  resetDatabase,
+  STAFF_PIN,
+} from './helpers';
 
 // Phase 7 slice 6, pay at pickup (plan §0): a guest checks out with a name and phone number, staff accept (a takeaway
 // order sent to the kitchen) or reject it, unaccepted orders expire, and payment is taken at the till.
@@ -460,5 +469,193 @@ describe('limits against fake orders', () => {
     } finally {
       await limited.app.close();
     }
+  });
+});
+
+describe('on the terminal and the kitchen display', () => {
+  /** A waiting order of 2 × plain + 1 × other; returns its id. */
+  async function waitingOrder(phone = '(212) 555-0177') {
+    const pickupAt = await firstSlot();
+    const res = await checkout(checkoutBody({ pickupAt, phone }));
+    expect(res.statusCode, res.body).toBe(201);
+    const rows = await onlineRows();
+    return rows.find((r) => r.guestPhone === '+1' + phone.replace(/\D/g, ''))!.id;
+  }
+
+  it('two people accepting at once make one order', async () => {
+    const id = await waitingOrder();
+    const [a, b] = await Promise.all([
+      api('POST', `/online-orders/${id}/accept`, staff),
+      api('POST', `/online-orders/${id}/accept`, owner),
+    ]);
+    expect(a.statusCode, a.body).toBe(200);
+    expect(b.statusCode, b.body).toBe(200);
+    expect(a.json().order.id).toBe(b.json().order.id);
+    const posOrders = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.orgId, ORG_A.ids.org));
+    expect(posOrders).toHaveLength(1);
+    const tickets = await owners.db
+      .select()
+      .from(schema.kitchenTickets)
+      .where(eq(schema.kitchenTickets.orderId, a.json().order.id));
+    expect(tickets.length).toBeGreaterThan(0);
+    // A reject racing the accept loses: the order was decided.
+    const late = await api('POST', `/online-orders/${id}/reject`, staff, { reason: 'Busy' });
+    expect(late.json().error.code).toBe('ONLINE_ORDER_DECIDED');
+  });
+
+  it('marks online tickets on the kitchen display with the guest and pickup time', async () => {
+    const id = await waitingOrder();
+    expect((await api('POST', `/online-orders/${id}/accept`, staff)).statusCode).toBe(200);
+    // pair a kitchen display the way HQ and the device do it
+    const code = (
+      await api('POST', '/devices/pairing-codes', owner, {
+        locationId: loc,
+        kind: 'kds',
+        name: 'Kitchen screen',
+      })
+    ).json().code as string;
+    const paired = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/devices/pair',
+      payload: { code },
+    });
+    const board = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/kds/board',
+      headers: { 'x-device-token': paired.json().deviceToken },
+    });
+    expect(board.statusCode, board.body).toBe(200);
+    const tickets = board.json().tickets as {
+      orderType: string;
+      online: { guestName: string; pickupLabel: string; pickupAt: string } | null;
+    }[];
+    expect(tickets.length).toBeGreaterThan(0);
+    const [row] = await onlineRows();
+    for (const t of tickets) {
+      expect(t.orderType).toBe('takeaway');
+      expect(t.online?.guestName).toBe('Lucia');
+      expect(t.online?.pickupAt).toBe(row!.pickupAt.toISOString());
+      expect(t.online?.pickupLabel).toMatch(/^\d{2}:\d{2}$/);
+    }
+  });
+
+  it('closes an accepted order nobody collected: no sale, the food made logged as waste', async () => {
+    // Inventory is live: one stock item, a recipe for the plain item (1 each a portion) and a posted first count.
+    const dough = (
+      await api('POST', `/businesses/${ORG_A.ids.business}/stock-items`, owner, {
+        name: 'Dough ball',
+        category: 'food',
+        baseUnit: 'each',
+      })
+    ).json();
+    const recipe = await api('POST', `/businesses/${ORG_A.ids.business}/recipes`, owner, {
+      target: { kind: 'menu_item', id: plain.id },
+      yieldMilli: 1_000,
+      validFrom: '2026-01-01T00:00:00Z',
+      lines: [{ stockItemId: dough.id, qtyMilli: 1_000 }],
+    });
+    expect(recipe.statusCode, recipe.body).toBe(201);
+    const count = (
+      await api('POST', `/locations/${loc}/stock-counts`, owner, { kind: 'first' })
+    ).json();
+    expect(
+      (
+        await api('PUT', `/stock-counts/${count.id}/lines`, owner, {
+          lines: [{ stockItemId: dough.id, countedMilli: 10_000, valueMinor: 500 }],
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await api('POST', `/stock-counts/${count.id}/post`, owner)).statusCode).toBe(200);
+
+    const id = await waitingOrder();
+    // Not accepted yet: nothing to close.
+    const early = await api('POST', `/online-orders/${id}/not-collected`, owner, { reason: 'x' });
+    expect(early.json().error.code).toBe('NOT_ACCEPTED');
+    const accepted = (await api('POST', `/online-orders/${id}/accept`, staff)).json();
+    const orderId = accepted.order.id as string;
+
+    // Staff without orders:void need a manager's PIN; a wrong one is refused.
+    const noPin = await api('POST', `/online-orders/${id}/not-collected`, staff, {
+      reason: 'Guest did not come',
+    });
+    expect(noPin.statusCode).toBe(403);
+    expect(noPin.json().error.code).toBe('APPROVAL_REQUIRED');
+    const wrong = await api('POST', `/online-orders/${id}/not-collected`, staff, {
+      reason: 'Guest did not come',
+      approval: { membershipId: ORG_A.manager!.membershipId, pin: '0000' },
+    });
+    expect(wrong.statusCode).toBe(403);
+
+    const closed = await api('POST', `/online-orders/${id}/not-collected`, staff, {
+      reason: 'Guest did not come',
+      approval: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+    });
+    expect(closed.statusCode, closed.body).toBe(200);
+    const result = closed.json();
+    expect(result.onlineOrder.status).toBe('not_collected');
+    expect(result.onlineOrder.closedReason).toBe('Guest did not come');
+    expect(result.onlineOrder.closedApprovedByName).toBeTruthy();
+    // 2 dough balls at the average cost of 50¢
+    expect(result.waste).toEqual({ items: 1, valueMinor: 100 });
+
+    // The POS order is voided with its lines on record; nothing was sold or paid.
+    const [order] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, orderId));
+    expect(order!.status).toBe('void');
+    const lines = await owners.db
+      .select()
+      .from(schema.orderLines)
+      .where(eq(schema.orderLines.orderId, orderId));
+    expect(
+      lines.every((l) => l.status === 'void' && l.voidReason?.startsWith('Not collected')),
+    ).toBe(true);
+    expect(await saleEntries()).toHaveLength(0);
+    const waste = await owners.db
+      .select()
+      .from(schema.stockWaste)
+      .where(eq(schema.stockWaste.orgId, ORG_A.ids.org));
+    expect(waste).toHaveLength(1);
+    expect(waste[0]).toMatchObject({ reason: 'not_collected', qtyMilli: 2_000, valueMinor: 100 });
+    const wasteEntries = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(
+        and(
+          eq(schema.journalEntries.sourceType, 'stock_waste'),
+          eq(schema.journalEntries.sourceId, waste[0]!.id),
+        ),
+      );
+    expect(wasteEntries).toHaveLength(1);
+    const [level] = await owners.db
+      .select()
+      .from(schema.stockLevels)
+      .where(eq(schema.stockLevels.stockItemId, dough.id));
+    expect(level).toMatchObject({ qtyMilli: 8_000, valueMinor: 400 });
+
+    // Once only; the guest's page says so; the phone has room again.
+    const again = await api('POST', `/online-orders/${id}/not-collected`, owner, { reason: 'x' });
+    expect(again.json().error.code).toBe('ONLINE_ORDER_DECIDED');
+    const list = (await api('GET', `/locations/${loc}/online-orders`, staff)).json();
+    expect(list.orders[0].status).toBe('not_collected');
+  });
+
+  it('refuses to close an order that was paid', async () => {
+    const id = await waitingOrder();
+    const accepted = (await api('POST', `/online-orders/${id}/accept`, staff)).json();
+    const pay = await api('POST', `/orders/${accepted.order.id}/payments`, staff, {
+      method: 'card',
+      amountMinor: accepted.order.totalMinor,
+      reference: 'A1',
+    });
+    expect(pay.statusCode, pay.body).toBe(201);
+    const closed = await api('POST', `/online-orders/${id}/not-collected`, owner, { reason: 'x' });
+    expect(closed.statusCode).toBe(409);
+    expect(closed.json().error.code).toBe('ONLINE_ORDER_PAID');
+    expect(await saleEntries(accepted.order.id)).toHaveLength(1);
   });
 });

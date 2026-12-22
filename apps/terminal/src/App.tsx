@@ -6,6 +6,8 @@ import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './a
 import { ClockScreen } from './clock';
 import { FloorScreen } from './floor';
 import { setActor, startReplay, useQueue } from './offline';
+import { OnlineOrdersScreen } from './online';
+import { OnlineContext, useOnlineFeed } from './online-feed';
 import { OrderScreen } from './order-screen';
 import { PaymentScreen, ReceiptScreen, SplitScreen, type BillTarget } from './payment';
 import { ClosedBillsScreen, RefundScreen } from './refunds';
@@ -194,6 +196,7 @@ type View =
   | { name: 'closed' }
   | { name: 'drawer' }
   | { name: 'clock' }
+  | { name: 'online' }
   | { name: 'close-shift'; shiftId: string }
   | { name: 'shift-report'; shiftId: string }
   | { name: 'refund'; orderId: string };
@@ -279,6 +282,13 @@ export function App() {
     session.onUnauthorised(() => signOut('Your session ended. Please sign in again.'));
   }, [signOut]);
 
+  const feed = useOnlineFeed(device?.locationId ?? null, !!me && !!device && !relayDown);
+  const onlineCtx = {
+    feed,
+    open: () => setView({ name: 'online' }),
+    showing: view.name === 'online',
+  };
+
   const shell = {
     device,
     online,
@@ -291,129 +301,141 @@ export function App() {
 
   return (
     <ShellContext.Provider value={shell}>
-      <div className="flex h-dvh flex-col bg-background">
-        {!me || !device || phase !== 'ready' ? (
-          <TopBar>
-            {device ? (
-              <span className="text-title-sm text-muted-foreground">{device.name}</span>
-            ) : null}
-          </TopBar>
-        ) : null}
-        {phase === 'loading' ? (
-          <p className="m-auto text-body-lg text-muted-foreground">Loading…</p>
-        ) : phase === 'unpaired' ? (
-          <PairScreen
-            onRelay={link.onRelay}
-            onPaired={() => {
-              setPhase('loading');
-              void loadDevice();
-            }}
-          />
-        ) : phase === 'error' ? (
-          <div className="m-auto flex flex-col items-center gap-1">
-            <p role="alert" className="text-danger">
-              {loadError}
-            </p>
-            <Button
-              onClick={() => {
+      <OnlineContext.Provider value={onlineCtx}>
+        <div className="flex h-dvh flex-col bg-background">
+          {!me || !device || phase !== 'ready' ? (
+            <TopBar>
+              {device ? (
+                <span className="text-title-sm text-muted-foreground">{device.name}</span>
+              ) : null}
+            </TopBar>
+          ) : null}
+          {phase === 'loading' ? (
+            <p className="m-auto text-body-lg text-muted-foreground">Loading…</p>
+          ) : phase === 'unpaired' ? (
+            <PairScreen
+              onRelay={link.onRelay}
+              onPaired={() => {
                 setPhase('loading');
                 void loadDevice();
               }}
-            >
-              Try again
-            </Button>
-          </div>
-        ) : !me || !device ? (
-          <SignIn
-            staff={staffList}
-            notice={notice}
-            onSignedIn={(s) => {
-              setNotice(null);
-              setMe(s);
-            }}
-          />
-        ) : view.name === 'floor' ? (
-          <FloorScreen
-            device={device}
-            me={me}
-            onOpen={(orderId) => setView({ name: 'order', orderId })}
-            onClosedBills={() => setView({ name: 'closed' })}
-            onDrawer={() => setView({ name: 'drawer' })}
-            onClock={() => setView({ name: 'clock' })}
-          />
-        ) : view.name === 'clock' ? (
-          <ClockScreen me={me} onDone={() => setView({ name: 'floor' })} />
-        ) : view.name === 'order' ? (
-          <OrderScreen
-            key={view.orderId}
-            orderId={view.orderId}
-            device={device}
-            me={me}
-            onBack={() => setView({ name: 'floor' })}
-            onPay={() => setView({ name: 'pay', orderId: view.orderId, from: 'order' })}
-            onSplit={() => setView({ name: 'split', orderId: view.orderId })}
-          />
-        ) : view.name === 'split' ? (
-          <SplitScreen
-            key={view.orderId}
-            orderId={view.orderId}
-            onBack={() => setView({ name: 'order', orderId: view.orderId })}
-            onPay={(target) =>
-              setView({ name: 'pay', orderId: view.orderId, target, from: 'split' })
-            }
-            onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
-          />
-        ) : view.name === 'pay' ? (
-          <PaymentScreen
-            key={`${view.orderId}:${view.target?.label ?? ''}`}
-            orderId={view.orderId}
-            target={view.target}
-            onBack={() =>
-              setView(
-                view.from === 'split'
-                  ? { name: 'split', orderId: view.orderId }
-                  : { name: 'order', orderId: view.orderId },
-              )
-            }
-            onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
-            onDone={() => setView({ name: 'floor' })}
-          />
-        ) : view.name === 'drawer' ? (
-          <DrawerScreen
-            locationId={device.locationId}
-            onBack={() => setView({ name: 'floor' })}
-            onClose={(shiftId) => setView({ name: 'close-shift', shiftId })}
-            onReport={(shiftId) => setView({ name: 'shift-report', shiftId })}
-          />
-        ) : view.name === 'close-shift' ? (
-          <CloseShiftScreen
-            shiftId={view.shiftId}
-            onBack={() => setView({ name: 'drawer' })}
-            onClosed={(shiftId) => setView({ name: 'shift-report', shiftId })}
-          />
-        ) : view.name === 'shift-report' ? (
-          <ShiftReportScreen shiftId={view.shiftId} onDone={() => setView({ name: 'drawer' })} />
-        ) : view.name === 'closed' ? (
-          <ClosedBillsScreen
-            locationId={device.locationId}
-            onBack={() => setView({ name: 'floor' })}
-            onOpen={(orderId) => setView({ name: 'refund', orderId })}
-          />
-        ) : view.name === 'refund' ? (
-          <RefundScreen
-            key={view.orderId}
-            orderId={view.orderId}
-            onBack={() => setView({ name: 'closed' })}
-            onReceipt={() => setView({ name: 'receipt', orderId: view.orderId, from: 'closed' })}
-          />
-        ) : (
-          <ReceiptScreen
-            orderId={view.orderId}
-            onDone={() => setView(view.from === 'closed' ? { name: 'closed' } : { name: 'floor' })}
-          />
-        )}
-      </div>
-      {relayDown && !me ? <RelayOffline /> : null}
+            />
+          ) : phase === 'error' ? (
+            <div className="m-auto flex flex-col items-center gap-1">
+              <p role="alert" className="text-danger">
+                {loadError}
+              </p>
+              <Button
+                onClick={() => {
+                  setPhase('loading');
+                  void loadDevice();
+                }}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : !me || !device ? (
+            <SignIn
+              staff={staffList}
+              notice={notice}
+              onSignedIn={(s) => {
+                setNotice(null);
+                setMe(s);
+              }}
+            />
+          ) : view.name === 'floor' ? (
+            <FloorScreen
+              device={device}
+              me={me}
+              onOpen={(orderId) => setView({ name: 'order', orderId })}
+              onClosedBills={() => setView({ name: 'closed' })}
+              onDrawer={() => setView({ name: 'drawer' })}
+              onClock={() => setView({ name: 'clock' })}
+              onOnline={() => setView({ name: 'online' })}
+            />
+          ) : view.name === 'online' ? (
+            <OnlineOrdersScreen
+              me={me}
+              locationId={device.locationId}
+              onBack={() => setView({ name: 'floor' })}
+              onOpenOrder={(orderId) => setView({ name: 'order', orderId })}
+            />
+          ) : view.name === 'clock' ? (
+            <ClockScreen me={me} onDone={() => setView({ name: 'floor' })} />
+          ) : view.name === 'order' ? (
+            <OrderScreen
+              key={view.orderId}
+              orderId={view.orderId}
+              device={device}
+              me={me}
+              onBack={() => setView({ name: 'floor' })}
+              onPay={() => setView({ name: 'pay', orderId: view.orderId, from: 'order' })}
+              onSplit={() => setView({ name: 'split', orderId: view.orderId })}
+            />
+          ) : view.name === 'split' ? (
+            <SplitScreen
+              key={view.orderId}
+              orderId={view.orderId}
+              onBack={() => setView({ name: 'order', orderId: view.orderId })}
+              onPay={(target) =>
+                setView({ name: 'pay', orderId: view.orderId, target, from: 'split' })
+              }
+              onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
+            />
+          ) : view.name === 'pay' ? (
+            <PaymentScreen
+              key={`${view.orderId}:${view.target?.label ?? ''}`}
+              orderId={view.orderId}
+              target={view.target}
+              onBack={() =>
+                setView(
+                  view.from === 'split'
+                    ? { name: 'split', orderId: view.orderId }
+                    : { name: 'order', orderId: view.orderId },
+                )
+              }
+              onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
+              onDone={() => setView({ name: 'floor' })}
+            />
+          ) : view.name === 'drawer' ? (
+            <DrawerScreen
+              locationId={device.locationId}
+              onBack={() => setView({ name: 'floor' })}
+              onClose={(shiftId) => setView({ name: 'close-shift', shiftId })}
+              onReport={(shiftId) => setView({ name: 'shift-report', shiftId })}
+            />
+          ) : view.name === 'close-shift' ? (
+            <CloseShiftScreen
+              shiftId={view.shiftId}
+              onBack={() => setView({ name: 'drawer' })}
+              onClosed={(shiftId) => setView({ name: 'shift-report', shiftId })}
+            />
+          ) : view.name === 'shift-report' ? (
+            <ShiftReportScreen shiftId={view.shiftId} onDone={() => setView({ name: 'drawer' })} />
+          ) : view.name === 'closed' ? (
+            <ClosedBillsScreen
+              locationId={device.locationId}
+              onBack={() => setView({ name: 'floor' })}
+              onOpen={(orderId) => setView({ name: 'refund', orderId })}
+            />
+          ) : view.name === 'refund' ? (
+            <RefundScreen
+              key={view.orderId}
+              orderId={view.orderId}
+              onBack={() => setView({ name: 'closed' })}
+              onReceipt={() => setView({ name: 'receipt', orderId: view.orderId, from: 'closed' })}
+            />
+          ) : (
+            <ReceiptScreen
+              orderId={view.orderId}
+              onDone={() =>
+                setView(view.from === 'closed' ? { name: 'closed' } : { name: 'floor' })
+              }
+            />
+          )}
+        </div>
+        {relayDown && !me ? <RelayOffline /> : null}
+      </OnlineContext.Provider>
     </ShellContext.Provider>
   );
 }

@@ -1,8 +1,10 @@
 import type { PairedDevice, StaffListItem } from '@tably/domain';
 import { Avatar, BrandMark, Button, ConnectionStatus, type ConnectionState } from '@tably/ui';
-import { Lock, ServerOff } from 'lucide-react';
+import { BellRing, Lock, ServerOff } from 'lucide-react';
 import { createContext, useContext, type ReactNode } from 'react';
 import { dismissFailed, useQueue } from './offline';
+import { useOnlineOrders, waiting } from './online-feed';
+import { formatMoney } from './selection';
 
 export interface Staff {
   membershipId: string;
@@ -94,6 +96,43 @@ function OfflineNotice() {
 }
 
 /**
+ * The alert on every screen while an online order waits (pay at pickup): who, when, how long is left to accept it,
+ * and a button to the online orders screen. The terminal chimes as well (`useOnlineFeed`).
+ */
+export function OnlineAlert() {
+  const { feed, open, showing } = useOnlineOrders();
+  const { me } = useContext(ShellContext);
+  const pending = waiting(feed.list?.orders ?? []);
+  if (!me || showing || pending.length === 0) return null;
+  const first =
+    feed.latest && pending.some((o) => o.id === feed.latest!.id) ? feed.latest : pending[0]!;
+  return (
+    <div
+      role="alert"
+      className="flex items-center gap-1.5 bg-primary px-2 py-1.5 text-body-lg text-on-primary"
+    >
+      <BellRing className="size-3 shrink-0 animate-pulse" aria-hidden />
+      <span className="min-w-0 flex-1">
+        <strong>
+          {pending.length === 1 ? 'New online order' : `${pending.length} online orders waiting`}
+        </strong>
+        {` · ${first.guestName}, pickup ${timeOf(first.pickupAt)} · ${formatMoney(first.totalMinor)}`}
+      </span>
+      <Button size="lg" variant="outline" className="bg-surface text-foreground" onClick={open}>
+        Review
+      </Button>
+    </div>
+  );
+}
+
+const timeOf = (iso: string) =>
+  new Date(iso).toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+
+/**
  * The 72px terminal top bar (design: terminal-01..04): brand, business and location, a screen
  * specific middle (device name, floor areas, "Ordering"), connection status and the user chip.
  */
@@ -140,6 +179,7 @@ export function TopBar({ children }: { children?: ReactNode }) {
         )}
       </header>
       <OfflineNotice />
+      <OnlineAlert />
     </>
   );
 }

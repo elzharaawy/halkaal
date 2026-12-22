@@ -104,10 +104,14 @@ export function summary(
 }
 
 export const ticketTitle = (t: KitchenTicket) =>
-  t.tableName ?? (t.orderType === 'takeaway' ? `Takeaway #${t.orderNumber}` : `#${t.orderNumber}`);
+  t.online
+    ? `#${t.orderNumber} · ${t.online.guestName}`
+    : (t.tableName ??
+      (t.orderType === 'takeaway' ? `Takeaway #${t.orderNumber}` : `#${t.orderNumber}`));
 
-/** "Marco R. · Dine-in" */
+/** "Marco R. · Dine-in"; an online order: "Online · pickup 18:45". */
 export function ticketSubtitle(t: KitchenTicket): string {
+  if (t.online) return `Online · pickup ${t.online.pickupLabel}`;
   const server = t.serverName
     ? (() => {
         const [first, ...rest] = t.serverName.trim().split(/\s+/);

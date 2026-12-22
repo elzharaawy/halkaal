@@ -24,6 +24,7 @@ export function kitchenTicketOf(
     status: t.status,
     sentAt: t.sentAt,
     doneAt: t.doneAt,
+    online: null,
     lines: lines.map((l) => ({
       id: l.id,
       name: l.name,

@@ -1,7 +1,7 @@
 import {
   formatQuantity,
   WASTE_REASON_LABEL,
-  WASTE_REASONS,
+  LOGGED_WASTE_REASONS,
   type StockBaseUnit,
   type StockItem,
   type StockLevelRow as StockLevel,
@@ -76,7 +76,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   const qty = readQuantity(text(form, 'quantity'), base, COUNT_UNIT[base]);
   if (!qty) return fail(`Say how much was wasted, like 0.4 ${COUNT_UNIT[base]}`);
   const reason = text(form, 'reason') as WasteReason;
-  if (!WASTE_REASONS.includes(reason)) return fail('Choose a reason');
+  if (!(LOGGED_WASTE_REASONS as readonly string[]).includes(reason)) return fail('Choose a reason');
   const result = await api(context, `/locations/${text(form, 'locationId')}/stock-waste`, {
     method: 'POST',
     body: { stockItemId, qtyMilli: qty, reason, note: text(form, 'note') || null },
@@ -90,6 +90,7 @@ export const REASON_TONE: Record<WasteReason, BadgeTone> = {
   overproduced: 'neutral',
   staff_meal: 'success',
   other: 'neutral',
+  not_collected: 'danger',
 };
 
 const when = (iso: string) => {
@@ -255,7 +256,7 @@ function LogWaste({
           <fieldset className="grid gap-1">
             <legend className="mb-1 text-sm font-medium">Reason</legend>
             <div className="flex flex-wrap gap-1">
-              {WASTE_REASONS.map((r) => (
+              {LOGGED_WASTE_REASONS.map((r) => (
                 <label key={r} className="cursor-pointer">
                   <input
                     type="radio"

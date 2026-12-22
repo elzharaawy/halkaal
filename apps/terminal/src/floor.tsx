@@ -1,9 +1,10 @@
 import type { Floor, FloorTable, Order, PairedDevice } from '@tably/domain';
 import { Button, cn, Modal, ModalContent, SegmentedControl } from '@tably/ui';
-import { Clock, Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
+import { Clock, Globe, Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
 import { pos } from './offline';
+import { useOnlineOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
 import { orderRef, ShellContext, TopBar, type Staff } from './shell';
 
@@ -166,6 +167,7 @@ export function FloorScreen({
   onClosedBills,
   onDrawer,
   onClock,
+  onOnline,
 }: {
   device: PairedDevice['device'];
   me: Staff;
@@ -173,8 +175,11 @@ export function FloorScreen({
   onClosedBills: () => void;
   onDrawer: () => void;
   onClock: () => void;
+  onOnline: () => void;
 }) {
   const { online, relayDown } = useContext(ShellContext);
+  const { feed } = useOnlineOrders();
+  const onlineWaiting = waiting(feed.list?.orders ?? []).length;
   const [floor, setFloor] = useState<Floor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [area, setAreaState] = useState<string | null>(() =>
@@ -344,6 +349,17 @@ export function FloorScreen({
           <Button variant="outline" size="lg" onClick={onClock}>
             <Clock aria-hidden /> Clock in / out
           </Button>
+          {feed.list?.storefront || (feed.list?.orders.length ?? 0) > 0 ? (
+            <Button
+              variant={onlineWaiting > 0 ? 'primary' : 'outline'}
+              size="lg"
+              onClick={onOnline}
+            >
+              <Globe aria-hidden /> Online orders
+              {onlineWaiting > 0 ? ` (${onlineWaiting} waiting)` : ''}
+              {feed.list?.pausedUntil ? ' · paused' : ''}
+            </Button>
+          ) : null}
           <Button size="lg" disabled={!selected} onClick={() => selected && setPicking(selected)}>
             {selected ? `Open table ${selected.name}` : 'Choose a free table'}
           </Button>

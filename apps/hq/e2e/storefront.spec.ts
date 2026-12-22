@@ -6,6 +6,7 @@ const OWNER = {
 };
 const STOREFRONT = `http://localhost:${process.env.E2E_STOREFRONT_PORT ?? 4174}`;
 const SLUG = 'nonnas-camden-e2e';
+const TERMINAL = `http://localhost:${process.env.E2E_TERMINAL_PORT ?? 5175}/terminal/`;
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 
 /** One item into the basket and through checkout (pay at pickup); answers the status page's address. */
@@ -195,6 +196,50 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   // The status page of an unknown order is a plain 404.
   const noOrder = await page.goto(`${STOREFRONT}/${SLUG}/orders/${'A'.repeat(43)}`);
   expect(noOrder?.status()).toBe(404);
+
+  // On the terminal: the alert for a new order, accept it there, close it as not collected (Marco needs Ana's PIN),
+  // reject another with a reason, and the pause switch.
+  const terminalUrl = await placeOrder(page, `${runName} C`);
+  await placeOrder(page, `${runName} D`);
+  const till = await page.context().newPage();
+  await till.goto(TERMINAL);
+  await till.getByRole('button', { name: /Marco Rossi/ }).click();
+  await till.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+  await till.keyboard.type('1234');
+  const alert = till.getByRole('alert').filter({ hasText: /online order/ });
+  await expect(alert).toBeVisible();
+  await alert.getByRole('button', { name: 'Review' }).click();
+  await expect(till.getByRole('heading', { name: /^Waiting to accept/ })).toBeVisible();
+  await till.getByRole('button', { name: `Accept ${runName} C's order` }).click();
+  await expect(till.getByText(`Accepted ${runName} C's order`)).toBeVisible();
+  await till.getByRole('button', { name: `Reject ${runName} D's order` }).click();
+  const reject = till.getByRole('dialog');
+  await reject.getByRole('radio', { name: 'Kitchen too busy' }).click();
+  await reject.getByRole('button', { name: 'Reject order' }).click();
+  await expect(reject).toBeHidden();
+  await expect(alert).toBeHidden();
+  const collect = till.getByTestId('online-collect').filter({ hasText: `${runName} C` });
+  await expect(collect).toBeVisible();
+  await collect.getByRole('button', { name: `${runName} C's order was not collected` }).click();
+  const approve = till.getByRole('dialog', { name: 'Manager approval needed' });
+  await approve.getByRole('radio', { name: 'Guest did not come' }).click();
+  await approve.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
+  await till.keyboard.type('4321');
+  await approve.getByRole('button', { name: 'Approve and close' }).click();
+  await expect(approve).toBeHidden();
+  await expect(till.getByText(`Closed ${runName} C's order as not collected`)).toBeVisible();
+  await expect(collect).toHaveCount(0);
+  await till.getByRole('button', { name: 'Pause online orders for 15 minutes' }).click();
+  await expect(till.getByText(/^Paused until \d{2}:\d{2}$/)).toBeVisible();
+  await page.goto(`${STOREFRONT}/${SLUG}?paused=1`);
+  await expect(page.getByText(/paused/i).first()).toBeVisible();
+  await till.getByRole('button', { name: 'Take orders again' }).click();
+  await expect(till.getByText('Taking online orders', { exact: true })).toBeVisible();
+  await till.close();
+  await page.goto(terminalUrl);
+  await expect(page.getByTestId('order-status')).toHaveText(
+    /^Order #\d+ was not collected, so the restaurant closed it\.$/,
+  );
 
   // Unpublished again: the guest page is gone, like an unknown address.
   await page.goto('/locations');

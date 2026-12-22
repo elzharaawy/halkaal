@@ -1,6 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
   errorResponseSchema,
+  notCollectedResultSchema,
+  notCollectedSchema,
   onlineOrderSchema,
   onlineOrdersListSchema,
   onlinePauseSchema,
@@ -8,19 +10,24 @@ import {
   rejectOnlineOrderSchema,
   uuidSchema,
 } from '@tably/domain';
-import { and, desc, eq, gte, or } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { makeAuthorise } from '../approval';
+import type { AuthService } from '../auth/service';
 import { canAccessLocation, conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import { assertVenue } from '../head-office';
 import { expireDue, makePosOrder, staffViews } from '../online/online-orders';
+import type { LedgerService } from '../ledger/ledger-service';
 import { assertNotRelayOwned } from '../relay/owned';
+import { wasteOrder } from '../stock/waste';
 import { loadOrders } from './orders';
 
-const { onlineOrders, storefronts, locations, memberships, users, orders } = schema;
+const { onlineOrders, storefronts, locations, memberships, users, orders, orderLines, payments } =
+  schema;
 
 const bearer = [{ bearerAuth: [] }];
 const errors = {
@@ -35,7 +42,12 @@ const errors = {
  * Online orders for staff (phase 7 slice 6, pay at pickup): the list, accept (a takeaway POS order sent to the kitchen),
  * reject with a reason, and the pause switch. `pos:use` at the location, like the terminal (plan §8).
  */
-export const onlineOrderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const onlineOrderRoutes: FastifyPluginAsyncZod<{
+  db: Db;
+  ledger: LedgerService;
+  auth: AuthService;
+}> = async (app, { db, ledger, auth }) => {
+  const authorise = makeAuthorise(auth);
   const usePos = async (req: FastifyRequest) => {
     await app.requireAuth(req);
     if (!req.user.perms.includes('pos:use'))
@@ -197,6 +209,94 @@ export const onlineOrderRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           .returning();
         return (await staffViews(tx, [updated!]))[0]!;
       }),
+  );
+
+  app.post(
+    '/online-orders/:id/not-collected',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['online orders'],
+        summary:
+          'Close an accepted, unpaid online order nobody collected: the order is voided, nothing is sold, the food made is logged as waste',
+        security: bearer,
+        params: z.object({ id: uuidSchema }),
+        body: notCollectedSchema,
+        response: { 200: notCollectedResultSchema, ...errors },
+      },
+    },
+    async (req) => {
+      // Voiding food already made: `orders:void`, or a manager's PIN on the terminal (like a void).
+      const approvedBy = await authorise(req, 'orders:void', req.body.approval);
+      return withTenant(db, req.user.org, async (tx) => {
+        const row = await lockOnline(tx, req, req.params.id);
+        if (row.status === 'not_collected')
+          throw conflict('This order was closed as not collected already', 'ONLINE_ORDER_DECIDED');
+        if (row.status !== 'accepted' || !row.orderId)
+          throw conflict('Only an accepted order can be marked not collected', 'NOT_ACCEPTED');
+        await assertNotRelayOwned(tx, row.locationId);
+        const [order] = await tx
+          .select()
+          .from(orders)
+          .where(eq(orders.id, row.orderId))
+          .for('update');
+        if (order!.status === 'paid')
+          throw conflict('This order was paid: it was collected', 'ONLINE_ORDER_PAID');
+        if (order!.status !== 'open')
+          throw conflict('This order was closed at the till already', 'ORDER_CLOSED');
+        const [paid] = await tx
+          .select({ id: payments.id })
+          .from(payments)
+          .where(eq(payments.orderId, order!.id))
+          .limit(1);
+        if (paid)
+          throw conflict(
+            'Part of this bill is paid: finish or refund it at the till',
+            'ONLINE_ORDER_PAID',
+          );
+        const now = new Date();
+        const who = await whoAmI(tx, req.user.mid);
+        const reason = req.body.reason;
+        const before = (await loadOrders(tx, [order!]))[0]!;
+        const note = `Online order #${order!.orderNumber} not collected: ${reason}`;
+        // Lines not sent were never made: they go, as on a cancel. Sent lines are voided and stay on record.
+        await tx
+          .delete(orderLines)
+          .where(and(eq(orderLines.orderId, order!.id), eq(orderLines.status, 'pending')));
+        await tx
+          .update(orderLines)
+          .set({
+            status: 'void',
+            voidReason: `Not collected: ${reason}`.slice(0, 200),
+            voidedAt: now,
+            voidedByName: who,
+            voidApprovedByName: approvedBy,
+          })
+          .where(and(eq(orderLines.orderId, order!.id), inArray(orderLines.status, ['sent'])));
+        await tx
+          .update(orders)
+          .set({ status: 'void', closedAt: now, version: sql`${orders.version} + 1` })
+          .where(eq(orders.id, order!.id));
+        const waste = await wasteOrder(tx, ledger, before, {
+          reason: 'not_collected',
+          note,
+          byName: who,
+          at: now,
+        });
+        const [updated] = await tx
+          .update(onlineOrders)
+          .set({
+            status: 'not_collected',
+            closedAt: now,
+            closedByName: who,
+            closedApprovedByName: approvedBy,
+            closedReason: reason,
+          })
+          .where(eq(onlineOrders.id, row.id))
+          .returning();
+        return { onlineOrder: (await staffViews(tx, [updated!]))[0]!, waste };
+      });
+    },
   );
 
   app.post(

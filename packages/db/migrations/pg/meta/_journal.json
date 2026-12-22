@@ -673,6 +673,20 @@
       "when": 1797972746364,
       "tag": "0095_subscription_changes_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1797977188549,
+      "tag": "0096_online_orders_not_collected",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1797977194490,
+      "tag": "0097_online_orders_not_collected_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -159,7 +159,17 @@ function TicketCard({
       <header className={cn('flex items-start justify-between gap-2 px-2 py-1.5', tone.header)}>
         <div className="min-w-0">
           <h2 className="truncate text-title font-bold">{title}</h2>
-          <p className="truncate text-body text-muted-foreground">{ticketSubtitle(ticket)}</p>
+          <p
+            className={cn(
+              'truncate text-body',
+              ticket.online ? 'font-semibold text-info' : 'text-muted-foreground',
+            )}
+          >
+            {ticket.online ? (
+              <span aria-hidden className="mr-0.5 inline-block size-1 rounded-full bg-info" />
+            ) : null}
+            {ticketSubtitle(ticket)}
+          </p>
         </div>
         <time
           aria-label={`Waiting ${formatElapsed(seconds)}`}

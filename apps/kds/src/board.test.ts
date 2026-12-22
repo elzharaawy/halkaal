@@ -29,6 +29,7 @@ function ticket(over: Partial<KitchenTicket> & { minutesAgo?: number } = {}): Ki
     sentAt: new Date(NOW - minutesAgo * 60_000).toISOString(),
     doneAt: null,
     lines: [],
+    online: null,
     ...rest,
   };
 }
@@ -126,6 +127,17 @@ describe('labels', () => {
     );
     expect(ticketSubtitle(ticket({ serverName: 'Marco Rossi' }))).toBe('Marco R. · Dine-in');
     expect(ticketSubtitle(ticket({ serverName: null, orderType: 'takeaway' }))).toBe('Takeaway');
+  });
+
+  it('marks online orders with the guest and the pickup time', () => {
+    const online = ticket({
+      tableName: null,
+      orderType: 'takeaway',
+      orderNumber: 42,
+      online: { guestName: 'Lucia', pickupAt: '2026-12-18T18:45:00Z', pickupLabel: '18:45' },
+    });
+    expect(ticketTitle(online)).toBe('#42 · Lucia');
+    expect(ticketSubtitle(online)).toBe('Online · pickup 18:45');
   });
 
   it('summarises the board', () => {

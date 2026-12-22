@@ -56,6 +56,7 @@ export default function OrderStatus({ loaderData }: Route.ComponentProps) {
       : `Order #${order.number} is in the kitchen.`,
     rejected: 'The restaurant could not take your order.',
     expired: 'The restaurant did not confirm your order in time, so it was cancelled.',
+    not_collected: `Order #${order.number} was not collected, so the restaurant closed it.`,
   }[order.status];
   const Icon = order.status === 'pending' ? Clock : order.status === 'accepted' ? Check : X;
   return (

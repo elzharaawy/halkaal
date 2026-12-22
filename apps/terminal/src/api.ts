@@ -16,6 +16,9 @@ import type {
   Shift,
   ShiftReport,
   ClockState,
+  NotCollectedResult,
+  OnlineOrder,
+  OnlineOrdersList,
 } from '@tably/domain';
 import { createRelayLink } from '@tably/ui';
 
@@ -257,6 +260,27 @@ export const api = {
       body: { approval },
     }),
   shiftReport: (shiftId: string) => request<ShiftReport>(`/shifts/${shiftId}/report`),
+  /** Online orders (pay at pickup): waiting ones and the last day's. */
+  onlineOrders: (locationId: string, signal?: AbortSignal) =>
+    request<OnlineOrdersList>(`/locations/${locationId}/online-orders`, { signal }),
+  acceptOnline: (id: string) =>
+    request<{ onlineOrder: OnlineOrder; order: Order }>(`/online-orders/${id}/accept`, {
+      method: 'POST',
+      body: {},
+    }),
+  rejectOnline: (id: string, reason: string) =>
+    request<OnlineOrder>(`/online-orders/${id}/reject`, { method: 'POST', body: { reason } }),
+  /** Accepted, never collected or paid: the order is voided and the food logged as waste. */
+  notCollected: (id: string, reason: string, approval?: Approval) =>
+    request<NotCollectedResult>(`/online-orders/${id}/not-collected`, {
+      method: 'POST',
+      body: { reason, approval },
+    }),
+  pauseOnline: (locationId: string, minutes: 0 | 15 | 30 | 60) =>
+    request<OnlineOrdersList>(`/locations/${locationId}/online-pause`, {
+      method: 'POST',
+      body: { minutes },
+    }),
   closedOrders: (locationId: string) =>
     request<{ day: string; orders: Order[] }>(`/locations/${locationId}/orders`),
 };

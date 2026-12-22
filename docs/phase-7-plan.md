@@ -356,9 +356,17 @@ accepted it in time) → paid at the till like any order. The steps below are th
    `ORDERING_PAUSED`. A Relay location takes no online orders until slice 7 (its storefront shows ordering closed; this
    replaces slice 4's "while its Relay is online"). HQ `/online-orders` (design `online-orders` with pay-at-pickup tiles);
    the storefront's checkout is inside "Your order" (no separate checkout page, as there are no card fields) and the status
-   page is `/:slug/orders/:token` (no-store, no referrer, noindex, updates itself every 10 s). **Not built:** the terminal
-   and KDS marks for online orders and the pause switch on them (`kds-online`; HQ has the switch), e-mail to the guest,
-   the retention job (slice 9).
+   page is `/:slug/orders/:token` (no-store, no referrer, noindex, updates itself every 10 s). **Not built:** e-mail to
+   the guest.
+   **Terminal, KDS and not collected (2026-12-23).** The terminal shows new online orders on every screen (a chime made in
+   the browser for each new order and every 30 s while one waits, an alert bar under the top bar) and has an Online
+   orders screen: accept, reject with a reason, the pause switch (all `pos:use`, plan §8), the accepted orders to collect
+   and pay at the till, and **not collected**: an accepted order with no payment is closed with a reason (`orders:void` or
+   a manager's PIN, as it voids food already made): the POS order is voided with its lines on record, nothing posts as a
+   sale, and the food made (today's recipes of the sent lines) is logged as waste by the waste rules (`stock_waste`
+   reason `not_collected`, `wasteEntry` Dr 5100; nothing before the first count). Online tickets on the KDS show the
+   guest's first name and the pickup time (`kds-online`; the KDS's own pause switch is not built, the terminal and HQ
+   have it). Two accepts at once wait on the row lock: one order, the second answer is the same order.
 7. **Relay locations**: `GET /relay/online-orders`, the Relay's pull, live order and printing, acknowledgement, the
    pre-paid tender so the cloud does not post twice, "paused while offline" on the storefront; drills in
    `relay-sync.test.ts` (cut the line after payment, before the pull; replay; Relay replaced).
