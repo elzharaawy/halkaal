@@ -1,4 +1,4 @@
-import type { Location, StaffMember } from '@tably/domain';
+import { hourlyLabel, type Location, type StaffMember, type StaffPayRow } from '@tably/domain';
 import {
   Badge,
   Button,
@@ -24,7 +24,7 @@ import {
   TableRow,
 } from '@tably/ui';
 import { KeyRound, Plus, Settings2, Unlock } from 'lucide-react';
-import { useFetcher } from 'react-router';
+import { Link, useFetcher } from 'react-router';
 import {
   Field,
   FormError,
@@ -32,6 +32,7 @@ import {
   TextField,
   fail,
   useDialogState,
+  usePermissions,
   type ActionResult,
 } from '../components/bits';
 import { api, apiOrThrow } from '../lib/api.server';
@@ -62,7 +63,18 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const staff = await apiOrThrow<{ staff: StaffMember[] }>(context, '/staff', {
     query: { locationId: currentLocationId },
   });
-  return { staff: staff.staff, locations: locs.locations, currentLocationId };
+  // Pay is for payroll only (plan §13 answer 12): the API refuses the rest.
+  const anchor =
+    locs.locations.find((l) => l.id === (currentLocationId ?? saved)) ?? locs.locations[0];
+  const pay = anchor
+    ? await api<{ staff: StaffPayRow[] }>(context, `/businesses/${anchor.businessId}/staff-pay`)
+    : null;
+  return {
+    staff: staff.staff,
+    locations: locs.locations,
+    currentLocationId,
+    pay: pay?.ok ? pay.data.staff : null,
+  };
 }
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
@@ -295,8 +307,20 @@ function ManageStaff({ member }: { member: StaffMember }) {
   );
 }
 
+/** "Server $12.50 / h · Bartender $14.00 / h", a salary, or a prompt. */
+function payLabel(p: StaffPayRow | undefined): string {
+  if (!p) return 'Set up pay';
+  if (p.employmentType === 'salaried' && p.salaryMinor)
+    return `${(p.salaryMinor / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })} / yr`;
+  return (
+    p.jobRoles.map((j) => `${j.name} ${hourlyLabel(j.rateMinor)}`).join(' · ') || 'No job role'
+  );
+}
+
 export default function Staff({ loaderData }: Route.ComponentProps) {
-  const { staff, locations, currentLocationId } = loaderData;
+  const { staff, locations, currentLocationId, pay } = loaderData;
+  const perms = usePermissions();
+  const payOf = new Map((pay ?? []).map((p) => [p.membershipId, p]));
   const current = locations.find((l) => l.id === currentLocationId);
   return (
     <>
@@ -304,7 +328,16 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
         description={
           current ? `People at ${current.name}.` : 'Everyone you manage, across all locations.'
         }
-        actions={<AddStaff locations={locations} currentLocationId={currentLocationId} />}
+        actions={
+          <>
+            {perms.includes('payroll:run') || perms.includes('location:manage') ? (
+              <Button asChild variant="outline">
+                <Link to="/staff/job-roles">Job roles</Link>
+              </Button>
+            ) : null}
+            <AddStaff locations={locations} currentLocationId={currentLocationId} />
+          </>
+        }
       />
       <Table>
         <TableHeader>
@@ -312,6 +345,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
             <TableHead>Name</TableHead>
             <TableHead>Role</TableHead>
             <TableHead>Location</TableHead>
+            {pay ? <TableHead>Job roles & pay</TableHead> : null}
             <TableHead>Sign-in</TableHead>
             <TableHead>Status</TableHead>
             <TableHead>
@@ -322,7 +356,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
         <TableBody>
           {staff.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={6} className="text-center text-muted-foreground">
+              <TableCell colSpan={pay ? 7 : 6} className="text-center text-muted-foreground">
                 No staff here yet.
               </TableCell>
             </TableRow>
@@ -339,6 +373,13 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
                 <Badge tone={m.roleKey === 'owner' ? 'primary' : 'neutral'}>{m.roleName}</Badge>
               </TableCell>
               <TableCell>{m.locationName ?? 'All locations'}</TableCell>
+              {pay ? (
+                <TableCell>
+                  <Link to={`/staff/${m.membershipId}/pay`} className="hover:underline">
+                    {payLabel(payOf.get(m.membershipId))}
+                  </Link>
+                </TableCell>
+              ) : null}
               <TableCell className="flex h-6 items-center gap-0.5">
                 {m.hasPin ? <Badge>PIN</Badge> : null}
                 {m.hasPassword ? <Badge>HQ login</Badge> : null}

@@ -23,7 +23,7 @@ import {
   TableRow,
 } from '@tably/ui';
 import { Pencil, Plus } from 'lucide-react';
-import { useFetcher } from 'react-router';
+import { Link, useFetcher } from 'react-router';
 import {
   Field,
   FormError,
@@ -287,6 +287,11 @@ export default function Locations({ loaderData }: Route.ComponentProps) {
                 {String(l.dayRolloverHour).padStart(2, '0')}:00
               </TableCell>
               <TableCell className="text-right">
+                {l.kind === 'venue' ? (
+                  <Button asChild variant="ghost" size="sm">
+                    <Link to={`/locations/${l.id}/labour`}>Labour rules</Link>
+                  </Button>
+                ) : null}
                 <Sheet>
                   <SheetTrigger asChild>
                     <Button variant="ghost" size="sm" aria-label={`Edit ${l.name}`}>

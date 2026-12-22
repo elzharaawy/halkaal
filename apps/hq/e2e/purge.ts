@@ -142,3 +142,18 @@ export async function purgeSchedules(createdByName: string, since: Date) {
     ]);
   });
 }
+
+/** Remove job roles a test made (by exact `E2E ` name), with the rates given for them. */
+export async function purgeJobRoles(names: string[]) {
+  if (!names.every((n) => n.startsWith('E2E ')))
+    throw new Error('Only job roles named E2E ... can be purged');
+  await inOwnerTransaction(async (q) => {
+    const role = `(select id from job_roles where name = any($1))`;
+    await q(`delete from staff_rates where job_role_id in ${role}`, [names]);
+    await q(
+      `update staff_profiles set default_job_role_id = null where default_job_role_id in ${role}`,
+      [names],
+    );
+    await q(`delete from job_roles where name = any($1)`, [names]);
+  });
+}

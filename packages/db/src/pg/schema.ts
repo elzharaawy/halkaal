@@ -2440,6 +2440,176 @@ export const reportSchedules = pgTable(
   ],
 );
 
+// ─── Staff and payroll (phase 6) ────────────────────────────────────────────
+
+/** What someone does on a shift (server, line cook), with a default rate. Archived, never deleted. */
+export const jobRoles = pgTable(
+  'job_roles',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    defaultRateMinor: minor('default_rate_minor').notNull(),
+    tipped: boolean('tipped').notNull().default(false),
+    /** A design token's name, the role's colour on the rota. */
+    tone: text('tone').notNull().default('info'),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('job_roles_id_org_unique').on(t.id, t.orgId),
+    businessFk('job_roles_business_fk', t),
+    uniqueIndex('job_roles_business_name_unique').on(t.businessId, sql`lower(${t.name})`),
+    check('job_roles_rate_check', sql`${t.defaultRateMinor} >= 0`),
+    check(
+      'job_roles_tone_check',
+      sql`${t.tone} in ('info', 'success', 'warning', 'danger', 'primary')`,
+    ),
+  ],
+);
+
+/**
+ * Employment facts of someone who works shifts, one per membership. Never an SSN, bank account or tax form: those stay
+ * with the payroll provider (plan §2).
+ */
+export const staffProfiles = pgTable(
+  'staff_profiles',
+  {
+    membershipId: uuid('membership_id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    employmentType: text('employment_type').notNull().default('hourly'),
+    exempt: boolean('exempt').notNull().default(false),
+    salaryMinor: minor('salary_minor'),
+    homeLocationId: uuid('home_location_id'),
+    defaultJobRoleId: uuid('default_job_role_id'),
+    startedOn: date('started_on', { mode: 'string' }),
+    endedOn: date('ended_on', { mode: 'string' }),
+    payrollId: text('payroll_id'),
+    updatedByName: text('updated_by_name'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'staff_profiles_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    businessFk('staff_profiles_business_fk', t),
+    foreignKey({
+      name: 'staff_profiles_home_location_fk',
+      columns: [t.homeLocationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'staff_profiles_default_job_role_fk',
+      columns: [t.defaultJobRoleId, t.orgId],
+      foreignColumns: [jobRoles.id, jobRoles.orgId],
+    }),
+    check('staff_profiles_type_check', sql`${t.employmentType} in ('hourly', 'salaried')`),
+    check(
+      'staff_profiles_salary_check',
+      sql`(${t.employmentType} = 'salaried' and (${t.salaryMinor} is null or ${t.salaryMinor} >= 0)) or (${t.employmentType} = 'hourly' and ${t.salaryMinor} is null)`,
+    ),
+    check(
+      'staff_profiles_dates_check',
+      sql`${t.endedOn} is null or ${t.startedOn} is null or ${t.endedOn} >= ${t.startedOn}`,
+    ),
+  ],
+);
+
+/**
+ * A person's rate for a job role from a day on. Insert-only versions (like recipes): a change is a new row, and a row with
+ * `active = false` takes the role away from that day. A shift is paid at the rate in force on its day.
+ */
+export const staffRates = pgTable(
+  'staff_rates',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    jobRoleId: uuid('job_role_id').notNull(),
+    rateMinor: minor('rate_minor').notNull(),
+    validFrom: date('valid_from', { mode: 'string' }).notNull(),
+    active: boolean('active').notNull().default(true),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('staff_rates_business_fk', t),
+    foreignKey({
+      name: 'staff_rates_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'staff_rates_job_role_fk',
+      columns: [t.jobRoleId, t.orgId],
+      foreignColumns: [jobRoles.id, jobRoles.orgId],
+    }),
+    check('staff_rates_rate_check', sql`${t.rateMinor} >= 0`),
+    index('staff_rates_membership_idx').on(t.membershipId, t.validFrom),
+  ],
+);
+
+/** A location's labour rules (plan §4): its state, work week, overtime rule, rounding and automatic break. */
+export const labourSettings = pgTable(
+  'labour_settings',
+  {
+    locationId: uuid('location_id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** US postal code; decides which overtime rules apply and whether HQ warns. */
+    state: text('state'),
+    workweekStart: integer('workweek_start').notNull().default(1),
+    overtimeRule: text('overtime_rule').notNull().default('weekly40'),
+    roundingMinutes: integer('rounding_minutes').notNull().default(0),
+    autoBreakMinutes: integer('auto_break_minutes'),
+    autoBreakAfterMinutes: integer('auto_break_after_minutes'),
+    updatedByName: text('updated_by_name').notNull(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    locationFk('labour_settings_location_fk', t),
+    businessFk('labour_settings_business_fk', t),
+    check('labour_settings_state_check', sql`${t.state} is null or ${t.state} ~ '^[A-Z]{2}$'`),
+    check('labour_settings_week_check', sql`${t.workweekStart} between 0 and 6`),
+    check('labour_settings_rule_check', sql`${t.overtimeRule} in ('weekly40')`),
+    check('labour_settings_rounding_check', sql`${t.roundingMinutes} in (0, 5, 6, 15)`),
+    check(
+      'labour_settings_break_check',
+      sql`(${t.autoBreakMinutes} is null) = (${t.autoBreakAfterMinutes} is null)`,
+    ),
+  ],
+);
+
+/** The minimum wage a location's owner typed, from a day on (insert-only). Tably warns with it; it decides nothing. */
+export const minimumWages = pgTable(
+  'minimum_wages',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    validFrom: date('valid_from', { mode: 'string' }).notNull(),
+    minimumMinor: minor('minimum_minor').notNull(),
+    tippedMinimumMinor: minor('tipped_minimum_minor').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    locationFk('minimum_wages_location_fk', t),
+    check(
+      'minimum_wages_amounts_check',
+      sql`${t.minimumMinor} >= 0 and ${t.tippedMinimumMinor} >= 0 and ${t.tippedMinimumMinor} <= ${t.minimumMinor}`,
+    ),
+    index('minimum_wages_location_idx').on(t.locationId, t.validFrom),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2506,4 +2676,9 @@ export const TENANT_TABLES = [
   'bank_statement_lines',
   'accounting_periods',
   'report_schedules',
+  'job_roles',
+  'staff_profiles',
+  'staff_rates',
+  'labour_settings',
+  'minimum_wages',
 ] as const;

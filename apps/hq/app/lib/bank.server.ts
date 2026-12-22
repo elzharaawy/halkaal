@@ -8,7 +8,7 @@ export async function send(
   context: Ctx,
   path: string,
   body?: unknown,
-  method: 'POST' | 'PUT' | 'DELETE' = 'POST',
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST',
 ): Promise<ActionResult> {
   const r = await api(context, path, { method, ...(body === undefined ? {} : { body }) });
   return r.ok ? { ok: true } : fail(r.error?.message ?? 'Something went wrong');

@@ -477,6 +477,20 @@
       "when": 1797885715370,
       "tag": "0067_month_end_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797925882258,
+      "tag": "0068_staff",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1797925886188,
+      "tag": "0069_staff_rules",
+      "breakpoints": true
     }
   ]
 }

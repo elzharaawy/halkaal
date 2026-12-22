@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { createDb } from '../src/db';
 import { seedDemoFloor } from '../src/seed/seed-floor';
+import { seedDemoLabour } from '../src/seed/seed-labour';
 import { seedDemoMenu } from '../src/seed/seed-menu';
 import { seedDemoStock } from '../src/seed/seed-stock';
 import {
@@ -50,6 +51,25 @@ const floorCreated = await seedDemoFloor(db, {
   locationId: DEMO_SEED_IDS.location,
 });
 const stockCreated = await seedDemoStock(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
+const labourCreated = await seedDemoLabour(db, {
+  orgId: DEMO_SEED_IDS.org,
+  businessId: DEMO_SEED_IDS.business,
+  locationId: DEMO_SEED_IDS.location,
+  staff: [
+    {
+      membershipId: DEMO_SEED_IDS.staffMembership,
+      jobs: [
+        { role: 'Server', rateMinor: 1_250 },
+        { role: 'Bartender', rateMinor: 1_400 },
+      ],
+    },
+    {
+      membershipId: DEMO_MANAGER.membershipId,
+      jobs: [{ role: 'Manager', rateMinor: 0 }],
+      salaryMinor: 5_800_000,
+    },
+  ],
+});
 await pool.end();
 
 console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High St
@@ -57,5 +77,6 @@ console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High S
   Staff PIN:     Marco Rossi / 1234 (staff), Ana Costa / 4321 (manager)
   Device token:  ${deviceToken} (terminal), ${kdsToken} (kitchen display)
   Menu:          ${menuResult === 'created' ? 'demo menu created' : menuResult === 'updated' ? 'demo menu moved to US dollars' : 'demo menu already up to date'}
+  Staff pay:     ${labourCreated ? '5 job roles, rates for Marco and Ana, New York labour rules' : 'already has job roles (left as is)'}
   Stock:         ${stockCreated ? 'demo stock catalogue and 7 suppliers created' : 'already has stock or suppliers (left as is)'}
   Floor plan:    ${floorCreated ? '13 demo tables created' : 'already has tables (left as is)'}`);

@@ -156,8 +156,27 @@ role get all three. Staff see only their own shifts, time and leave.
 
 0. **Designs and decisions** (done): the answers to §13 written in; boards in `docs/design/06 staff/`, entries in
    `docs/design-map.md`.
-1. **Job roles, rates and staff profiles**: tables, `staff_rates` versions, HQ staff profile with job roles and rates,
+1. **Job roles, rates and staff profiles** (built): tables, `staff_rates` versions, HQ staff profile with job roles and rates,
    labour settings per location (overtime rule, minimum wage, breaks, rounding). Seed demo roles and rates.
+   As built:
+   - Tables (migrations 0068 / 0069): `job_roles` (unique name per business, archived not deleted), `staff_profiles` (one per
+     membership: hourly / salaried, exempt, salary, home location, default job role, dates, payroll id; **no SSN, bank or
+     tax data**), `staff_rates` and `minimum_wages` (insert-only versions: no UPDATE/DELETE for `tably_app`, a trigger for
+     the owner), `labour_settings` (one per location: US state, work week start, overtime rule, rounding, automatic break).
+   - `@tably/domain` `labour.ts`: `US_STATES`, `OVERTIME_RULES` (`weekly40` only, a closed list a daily rule joins),
+     `STATES_WITH_OWN_OVERTIME` (AK, CA, CO, NV) and `overtimeWarning(state)`, `ratesOn` (each role's rate on a day; a later
+     change on the same day wins; `active: false` takes the role away), `rateSpans`, `minimumOn`.
+   - Permission `payroll:run` (owners): job role writes, pay and profiles, business-wide. Job role names (without rates)
+     are readable with `staff:manage` or `location:manage`; labour settings are `location:manage` at the location. The
+     **Payroll admin** role waits for slice 7, when there is a pay run to run.
+   - API `routes/labour.ts`: `GET|POST /businesses/:id/job-roles`, `PATCH /job-roles/:id`, `GET /businesses/:id/staff-pay`,
+     `GET /businesses/:id/staff/:membershipId/pay` (today's rates, history, warnings: the state's overtime rules and any
+     rate under the location's minimum, tipped roles against the tipped minimum), `PUT .../profile`, `POST .../rates`,
+     `GET|PUT /locations/:id/labour-settings`, `POST /locations/:id/minimum-wages`.
+   - HQ: a "Job roles & pay" column on `/staff` (payroll only), `/staff/job-roles`, `/staff/:membershipId/pay` (design
+     `staff-profile`), `/locations/:id/labour` (design `labour-settings`, linked from the locations list) with the warning.
+   - Seed: five demo job roles, New York labour rules, rates for Marco and Ana's salary. No minimum wage is seeded.
+
 2. **Clock in / out (cloud)**: `time_entries`, `time_breaks`, terminal clock screen after PIN sign-in, choose a job
    role, one open entry per person, breaks; HQ "who is on now". `@tably/labour` `workedSeconds`, `checks`.
 3. **Clock in / out offline**: Relay events and snapshot, terminal offline queue, apply in the cloud, quarantine and
