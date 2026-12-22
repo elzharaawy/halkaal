@@ -284,6 +284,8 @@ export const labourSettingsInputSchema = z
     /** An automatic unpaid break: minutes, after a shift of so many minutes. Both null = clocked by staff. */
     autoBreakMinutes: z.number().int().min(1).max(120).nullable(),
     autoBreakAfterMinutes: z.number().int().min(60).max(960).nullable(),
+    /** Labour cost target on the rota, as a share of sales in ppm (1% to 100%); left out = unchanged (30% at first). */
+    labourTargetPpm: z.number().int().min(10_000).max(1_000_000).optional(),
   })
   .refine((s) => (s.autoBreakMinutes === null) === (s.autoBreakAfterMinutes === null), {
     message: 'Give both the break and the shift length it follows, or neither',
@@ -300,6 +302,7 @@ export const labourSettingsSchema = z.object({
   roundingMinutes: z.number().int(),
   autoBreakMinutes: z.number().int().nullable(),
   autoBreakAfterMinutes: z.number().int().nullable(),
+  labourTargetPpm: z.number().int(),
   /** Never saved: the defaults until someone saves. */
   saved: z.boolean(),
   updatedByName: z.string().nullable(),
@@ -312,7 +315,11 @@ export const labourSettingsSchema = z.object({
 });
 export type LabourSettings = z.infer<typeof labourSettingsSchema>;
 
+/** Labour cost target shown against forecast sales until a location sets its own (`labour_settings`): 30%. */
+export const LABOUR_TARGET_PPM = 300_000;
+
 export const DEFAULT_LABOUR_SETTINGS: Omit<LabourSettingsInput, 'state'> = {
+  labourTargetPpm: LABOUR_TARGET_PPM,
   workweekStart: 1,
   overtimeRule: 'weekly40',
   roundingMinutes: 0,

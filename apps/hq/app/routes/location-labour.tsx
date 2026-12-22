@@ -75,6 +75,10 @@ export async function action({
     });
   }
   const auto = text(form, 'breakMode') === 'auto';
+  // "28.5" % of sales, kept to tenths of a percent.
+  const target = Number(text(form, 'labourTarget'));
+  if (!Number.isFinite(target) || target < 1 || target > 100)
+    return fail('Enter a labour target between 1 and 100 %');
   return send(
     context,
     `${base}/labour-settings`,
@@ -85,6 +89,7 @@ export async function action({
       roundingMinutes: Number(text(form, 'roundingMinutes')),
       autoBreakMinutes: auto ? Number(text(form, 'breakMinutes')) : null,
       autoBreakAfterMinutes: auto ? Math.round(Number(text(form, 'breakAfterHours')) * 60) : null,
+      labourTargetPpm: Math.round(target * 10) * 1_000,
     },
     'PUT',
   );
@@ -168,6 +173,18 @@ function Rules({ s, canEdit }: { s: LabourSettings; canEdit: boolean }) {
                 <option value={15}>Nearest 15 minutes</option>
               </select>
             </Field>
+            <TextField
+              id="lab-target"
+              name="labourTarget"
+              label="Labour cost target (% of sales)"
+              type="number"
+              min={1}
+              max={100}
+              step={0.1}
+              defaultValue={s.labourTargetPpm / 10_000}
+              hint="The rota shows labour cost against forecast sales with this target."
+              required
+            />
             <Field label="Unpaid break" htmlFor="lab-break">
               <select
                 id="lab-break"

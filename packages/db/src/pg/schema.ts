@@ -2570,6 +2570,8 @@ export const labourSettings = pgTable(
     roundingMinutes: integer('rounding_minutes').notNull().default(0),
     autoBreakMinutes: integer('auto_break_minutes'),
     autoBreakAfterMinutes: integer('auto_break_after_minutes'),
+    /** Labour cost target as a share of sales, in parts per million (300 000 = 30%), shown on the rota. */
+    labourTargetPpm: integer('labour_target_ppm').notNull().default(300_000),
     updatedByName: text('updated_by_name').notNull(),
     updatedAt: updatedAt(),
   },
@@ -2580,6 +2582,7 @@ export const labourSettings = pgTable(
     check('labour_settings_week_check', sql`${t.workweekStart} between 0 and 6`),
     check('labour_settings_rule_check', sql`${t.overtimeRule} in ('weekly40')`),
     check('labour_settings_rounding_check', sql`${t.roundingMinutes} in (0, 5, 6, 15)`),
+    check('labour_settings_target_check', sql`${t.labourTargetPpm} between 10000 and 1000000`),
     check(
       'labour_settings_break_check',
       sql`(${t.autoBreakMinutes} is null) = (${t.autoBreakAfterMinutes} is null)`,

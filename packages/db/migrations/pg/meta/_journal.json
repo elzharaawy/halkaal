@@ -547,6 +547,13 @@
       "when": 1797938398472,
       "tag": "0077_self_approval_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797940641838,
+      "tag": "0078_labour_target",
+      "breakpoints": true
     }
   ]
 }

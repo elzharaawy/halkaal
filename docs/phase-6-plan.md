@@ -289,6 +289,9 @@ role get all three. Staff see only their own shifts, time and leave.
      (owner)", "Self-approved by the owner" on the edit). Edits now record `decided_by_membership_id`. Triggers back it
      up (`OWN_TIME`; a flag only for an owner's own). Rejecting one's own waiting edit is allowed (it withdraws it). HQ
      leaves one's own timesheet out of Approve N and shows who must decide.
+   - _Labour target per location_ (migration 0078): `labour_settings.labour_target_ppm` (1% to 100%, default
+     `LABOUR_TARGET_PPM` 30%), set under the location's labour rules ("Labour cost target (% of sales)"; left out of a
+     PUT = unchanged); the rota's `targetPpm` is the location's.
 6. **Leave**: policies, requests, approval, balances, shown on the rota; time off feeds the pay run as hours by type.
 7. **Pay runs and the books**: `PayrollExport` (first provider, §13), `PayrollResults` import with a mapping step,
    comparison with Tably's estimates, `payrollEntry` posting, accrual with auto-reversal, the new accounts, tips sent

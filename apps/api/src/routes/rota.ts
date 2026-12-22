@@ -66,6 +66,15 @@ export async function workweekStartOf(tx: Tx, locationId: string) {
   return s?.w ?? 1;
 }
 
+/** The location's labour cost target (ppm of sales), 30% until it sets one. */
+export async function targetOf(tx: Tx, locationId: string) {
+  const [s] = await tx
+    .select({ t: labourSettings.labourTargetPpm })
+    .from(labourSettings)
+    .where(eq(labourSettings.locationId, locationId));
+  return s?.t ?? LABOUR_TARGET_PPM;
+}
+
 /** Published shifts of people at a location between two trading days, as the terminal shows them (never pay). */
 export async function publishedShifts(
   tx: Tx,
@@ -454,7 +463,7 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
           },
           forecast,
           labourPpm: labourPpm(cost.costMinor, forecast.salesMinor),
-          targetPpm: LABOUR_TARGET_PPM,
+          targetPpm: await targetOf(tx, p.id),
         };
       }),
   );

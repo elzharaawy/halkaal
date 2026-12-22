@@ -355,6 +355,29 @@ describe('rota (phase 6 slice 5)', () => {
     expect(ot.labourPpm).toBeNull();
   });
 
+  it("shows the location's own labour target, 30% until it sets one", async () => {
+    expect((await week()).targetPpm).toBe(300_000);
+    const settings = {
+      state: 'NY',
+      workweekStart: 1,
+      overtimeRule: 'weekly40',
+      roundingMinutes: 0,
+      autoBreakMinutes: null,
+      autoBreakAfterMinutes: null,
+    };
+    const put = (body: Record<string, unknown>) =>
+      api('PUT', `/locations/${loc}/labour-settings`, owner, { ...settings, ...body });
+    // Saving the other rules alone keeps the default.
+    expect((await ok(put({}))).labourTargetPpm).toBe(300_000);
+    expect((await ok(put({ labourTargetPpm: 285_000 }))).labourTargetPpm).toBe(285_000);
+    expect((await week()).targetPpm).toBe(285_000);
+    // Left out on a later save: unchanged.
+    expect((await ok(put({ roundingMinutes: 15 }))).labourTargetPpm).toBe(285_000);
+    await fails(put({ labourTargetPpm: 0 }), 400);
+    await fails(put({ labourTargetPpm: 1_000_001 }), 400);
+    expect((await week()).targetPpm).toBe(285_000);
+  });
+
   it("shows staff their published shifts on the terminal's clock, and the rota beside the timesheet", async () => {
     const server = await role('Server', 1_600, 2_000);
     const staff = await staffToken();

@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/pg';
 import {
+  LABOUR_TARGET_PPM,
   DEFAULT_LABOUR_SETTINGS,
   errorResponseSchema,
   hourlyLabel,
@@ -569,6 +570,7 @@ export const labourRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
       roundingMinutes: row?.roundingMinutes ?? 0,
       autoBreakMinutes: row?.autoBreakMinutes ?? null,
       autoBreakAfterMinutes: row?.autoBreakAfterMinutes ?? null,
+      labourTargetPpm: row?.labourTargetPpm ?? LABOUR_TARGET_PPM,
       saved: Boolean(row),
       updatedByName: row?.updatedByName ?? null,
       warning: overtimeWarning(state),
@@ -612,8 +614,11 @@ export const labourRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
         const loc = await placeOf(tx, req.user, req.params.locationId);
+        const { labourTargetPpm, ...rest } = req.body;
         const values = {
-          ...req.body,
+          ...rest,
+          // Left out: unchanged (a new row starts at the default).
+          ...(labourTargetPpm === undefined ? {} : { labourTargetPpm }),
           updatedByName: await nameOf(tx, req.user.sub),
           updatedAt: new Date(),
         };

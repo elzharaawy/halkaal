@@ -12,8 +12,6 @@ const instant = z.iso.datetime({ offset: true });
 
 /** Longest planned shift. */
 export const MAX_ROTA_SHIFT_HOURS = 16;
-/** Labour cost target shown against forecast sales: 30% (a per-location setting is later work). */
-export const LABOUR_TARGET_PPM = 300_000;
 
 export const rotaShiftInputSchema = z
   .object({

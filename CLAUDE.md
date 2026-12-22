@@ -456,7 +456,8 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   at people's own rates only for `payroll:run` (`costBasis: 'pay_rates'`); everyone else gets every shift at its job
   role's standard rate (`standard_rates`), so no total or change in one gives a person's rate away. Forecast = same week last year from the rollups, else the last four weeks' average. Staff see
   published shifts in the clock state's `week` ("My week" on the terminal; on a Relay from the snapshot's `staff[].rota`).
-  Timesheets carry `rotaSeconds`. HQ `/rota` (design `rota-week`).
+  Timesheets carry `rotaSeconds`. HQ `/rota` (design `rota-week`). The labour % target is per location
+  (`labour_settings.labour_target_ppm`, default 30%, set on `/locations/:id/labour`).
 
 ## Currency, tax and the chart of accounts
 

@@ -65,6 +65,20 @@ test('staff: job roles, pay rates and labour rules', async ({ page }) => {
     await page.getByLabel('State').selectOption('NY');
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByText('has its own overtime rules')).toHaveCount(0);
+
+    // The labour cost target is the location's own (30% until set), and the rota shows it.
+    const labourRules = page.url();
+    const target = page.getByLabel('Labour cost target (% of sales)');
+    await expect(target).toHaveValue('30');
+    await target.fill('28.5');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+    await page.goto('/rota');
+    await expect(page.getByText('Target 28.5%')).toBeVisible();
+    await page.goto(labourRules);
+    await page.getByLabel('Labour cost target (% of sales)').fill('30');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
   } finally {
     await purgeJobRoles([ROLE]);
   }
