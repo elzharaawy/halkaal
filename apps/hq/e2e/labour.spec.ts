@@ -10,6 +10,14 @@ const ROLE = `E2E Barback ${Date.now().toString(36)}`;
 // Phase 6 slice 1: a job role, a person's rate for it, and a location's labour rules with the warning for a state whose
 // overtime rules are not built. The job role and its rate are removed again; the state is put back.
 test('staff: job roles, pay rates and labour rules', async ({ page }) => {
+  /** Clicks Save and waits for the action's answer (the page posts to itself). */
+  const saved = async (click: Promise<void>) => {
+    const answer = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().includes('/labour'),
+    );
+    await click;
+    expect((await answer).ok()).toBe(true);
+  };
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/login');
   await page.getByLabel('Email').fill(OWNER.email);
@@ -71,14 +79,13 @@ test('staff: job roles, pay rates and labour rules', async ({ page }) => {
     const target = page.getByLabel('Labour cost target (% of sales)');
     await expect(target).toHaveValue('30');
     await target.fill('28.5');
-    await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+    // "Saved." from the state above is still showing: wait for this save's own answer.
+    await saved(page.getByRole('button', { name: 'Save' }).click());
     await page.goto('/rota');
     await expect(page.getByText('Target 28.5%')).toBeVisible();
     await page.goto(labourRules);
     await page.getByLabel('Labour cost target (% of sales)').fill('30');
-    await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+    await saved(page.getByRole('button', { name: 'Save' }).click());
   } finally {
     await purgeJobRoles([ROLE]);
   }

@@ -184,4 +184,36 @@ describe('placeholder prices block going live', () => {
     await expect(live.app.ready()).resolves.toBeDefined();
     await live.app.close();
   });
+
+  it('checkout refuses a plan whose price is still the placeholder (409 PRICES_NOT_SET)', async () => {
+    // Production starts only with real prices; a plan put back to its placeholder later (an operator's mistake, or a
+    // new plan added without a price) must still never reach the processor.
+    await setPlanPrice(owners.db, { key: 'core', priceMinor: 6_900, by: 'ops' });
+    await setPlanPrice(owners.db, { key: 'pro', priceMinor: 14_900, by: 'ops' });
+    const live = await createTestApp({ ...PRODUCTION, QUEUES_ENABLED: 'false' });
+    try {
+      await live.app.ready();
+      const token = await loginAs(live.app, ORG_A.ownerEmail);
+      await owners.db
+        .update(schema.plans)
+        .set({ priceMinor: PLACEHOLDER_PRICE_MINOR, priceIsPlaceholder: true })
+        .where(eq(schema.plans.key, 'pro'));
+      const res = await live.app.inject({
+        method: 'POST',
+        url: '/api/v1/billing/checkout',
+        headers: bearer(token),
+        payload: { planKey: 'pro' },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toMatchObject({ code: 'PRICES_NOT_SET' });
+      // The organisation was not touched: no processor customer was made for it.
+      const [sub] = await owners.db
+        .select()
+        .from(schema.subscriptions)
+        .where(eq(schema.subscriptions.orgId, org));
+      expect(sub).toMatchObject({ processor: null, processorCustomerId: null });
+    } finally {
+      await live.app.close();
+    }
+  });
 });

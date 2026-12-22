@@ -265,8 +265,8 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
    is a new checkout; the old subscription ending afterwards is recorded as `superseded`. The read-only guard covers
    every API route for HQ sign-ins; `/auth/*` and billing stay open. Tested against the fake processor and, for Stripe,
    against a stand-in `fetch` and Stripe-style signatures; running against Stripe needs the test keys in
-   `apps/api/README.md`. Not tested on its own: checkout refusing placeholder prices, reachable only in production,
-   which already refuses to start with them.
+   `apps/api/README.md`. Checkout refusing a placeholder price (409
+   `PRICES_NOT_SET`) is tested with a production app whose plan is put back to its placeholder after it started.
 3. **Storefront settings and the public menu**: `storefronts`, `storefront_hours`, `menu_items.online`, HQ Storefront page;
    the public plugin (`public_storefront_by_slug`, rate limits, projections, 404 rule), `GET /public/storefronts/:slug`
    and its menu; `apps/storefront` renders the location page (SSR, CSP and headers, short caching). Tests: projection
