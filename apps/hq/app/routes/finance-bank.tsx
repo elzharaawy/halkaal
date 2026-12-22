@@ -202,6 +202,8 @@ function PayoutForm({ places, close }: { places: Place[]; close: ReturnType<type
       </div>
       <div className="grid grid-cols-2 gap-2">
         <TextField
+          // A new location means its own trading day: start the field again from it.
+          key={place.id}
           id="payout-paid"
           name="paidOn"
           label="Reached the bank on"
@@ -314,6 +316,8 @@ function DepositForm({ places, close }: { places: Place[]; close: ReturnType<typ
       />
       <div className="grid grid-cols-2 gap-2">
         <TextField
+          // A new location means its own trading day: start the field again from it.
+          key={place.id}
           id="deposit-paid"
           name="paidOn"
           label="Deposited on"
