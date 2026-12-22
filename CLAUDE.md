@@ -487,7 +487,10 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 ## Subscriptions and the storefront (phase 7)
 
 - Plan and decisions: `docs/phase-7-plan.md` (answers in §14; Stripe **test mode only**, behind a `PaymentProcessor`
-  interface, nothing outside its adapter depends on Stripe; no secret key in code or git). Designs: `docs/design/07 storefront/`.
+  interface, nothing outside its adapter depends on Stripe; no secret key in code or git). **Since 2026-12-23 (§0) Stripe
+  is skipped**: the adapter and interface stay, switched off; build nothing new for Stripe or online card payments.
+  Online orders are **pay at pickup** (staff accept, the till takes payment); slice 5 and the online-payment parts of
+  slices 6 and 8 are postponed. Designs: `docs/design/07 storefront/`.
 - Slice 1 (`apps/api/src/billing/plans.ts`, rules in `@tably/domain` `plans.ts`): `plans` (**global**, read-only for
   `tably_app`: price per venue per month, `features`, `max_locations`; seeded with the placeholder **$999.99** and
   `price_is_placeholder`; HQ shows "Price not set") and `subscriptions` (one per organisation, RLS, read-only for the app;

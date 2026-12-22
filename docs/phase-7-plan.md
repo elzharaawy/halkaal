@@ -1,7 +1,33 @@
 # Phase 7 plan: subscriptions and the online storefront
 
 Status: **approved** (2026-12-22): the answers to the seventeen questions in §14 are written into the plan (all as
-recommended, with additions to 2, 5 and 6).
+recommended, with additions to 2, 5 and 6). **Changed 2026-12-23: Stripe is skipped for now** (§0).
+
+## 0. Change of plan (2026-12-23): no Stripe for now, online orders are pay at pickup
+
+- **Stripe and online card payments are postponed.** The `PaymentProcessor` interface, the fake processor and the
+  Stripe adapter built in slice 2 stay in the code, **switched off**: nothing new is built for Stripe or for taking cards
+  online. Production can start with no payment processor at all (`PAYMENT_PROCESSOR=none`); HQ then hides the card
+  buttons (change plan, payment card, invoices) and tells the owner how to contact Tably to pay.
+- **Subscriptions are kept by hand.** Tably's operator activates, extends or cancels an organisation's plan with an
+  operator command (schema owner, like `plans:set-price`), which records who, when and why. Entitlements, the 14-day
+  grace and the read-only state (§14.6) work as before; a plan kept by hand that runs past its paid-until date is
+  treated as past due.
+- **Online orders are "pay at pickup".** The guest checks out with a name and phone number (no card); the order waits in
+  the cloud until staff **accept** it (then it becomes a normal takeaway order, sent to the kitchen) or **reject** it
+  with a reason; one nobody accepts in time **expires**. The guest follows it on a status page with an unguessable
+  address. Staff take the payment at the till with the normal methods, so the sale, tax, tips, stock deduction and the
+  books post exactly as for any POS order (`saleEntry`, `deductForSale`), on the day it is paid. An unpaid, rejected or
+  expired online order posts nothing.
+- **What is postponed:** slice 5 (payments account) as a whole; from slice 6 the online payment, `online_payments`, the
+  payment webhook and `onlineSaleEntry`; from slice 8 refunds through the processor, payouts, account 1030 and the
+  processor-vs-books checks (refunds of online orders use the till's refund, as they were paid there). §2, §7, §11
+  "Online payments" and §12 describe the online-payment design for when it returns; where they disagree with this
+  section, this section wins for now.
+- **Why the plan's answer to §14.8 changes:** without online payment, pay at pickup is the only way to take online
+  orders. The risks named there (spam, no-shows, a kitchen that cannot trust a ticket) are met by staff accepting each
+  order before it reaches the kitchen, rate limits, a cap on open orders per phone number, slot capacity and the
+  pause switch (§11, slice 6).
 
 Same shape as `docs/phase-5-plan.md` and `docs/phase-6-plan.md`: one main decision, the rules in pure packages, the
 books, then slices that are each one commit with all checks green and `pnpm test:e2e:fresh` passing. Terms and
@@ -225,6 +251,11 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
 
 ## 12. Order lifecycle
 
+**For now (pay at pickup, §0):** quote (as below) → **checkout** (`POST /public/storefronts/:slug/orders`: name, phone,
+pickup slot, an idempotency key; re-priced; stored as `pending` with an expiry) → **accepted** by staff (a takeaway POS
+order with the lines as priced at checkout, sent to the kitchen) or **rejected** (with a reason) or **expired** (nobody
+accepted it in time) → paid at the till like any order. The steps below are the online-payment design, postponed.
+
 1. **Quote** (`POST /public/storefronts/:slug/quotes`): server prices the basket, gives the next pickup slots. Nothing is
    stored.
 2. **Checkout** (`POST /public/storefronts/:slug/orders`): re-priced, stored as `awaiting_payment` with a 15-minute
@@ -297,16 +328,22 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
    API refuses prices from the browser and oversized baskets, never names another business's item, and answers 409
    `LOCATION_OFFLINE`; the browser test adds an item through its dialog, sees tax and total from the server, keeps the
    basket across a reload and empties it.
-5. **Payments account**: connect the processor account from HQ (`payments:online`), `payment_accounts`, its status from
+5. **Payments account** (**postponed**, §0): connect the processor account from HQ (`payments:online`), `payment_accounts`, its status from
    webhooks, accounts 1030 (and 6400 for existing charts) by migration; HQ shows whether online payments can be taken.
-6. **Checkout and online orders on cloud locations**: `online_orders`, `online_payments`, checkout, the payment webhook,
-   `onlineSaleEntry`, the POS order (`online_pickup`) and kitchen tickets, stock deduction, the status page with its token,
-   expiry job, HQ Online orders list, terminal and KDS marks, pause switch. e2e with the processor's test mode (mocked
-   in CI by a local fake that signs webhooks like the real one).
+6. **Checkout and online orders on cloud locations, pay at pickup** (changed by §0): `online_orders`, checkout with name
+   and phone (idempotency key, re-priced by the server, the slot's capacity, per-phone cap on open orders, rate limits),
+   the order waiting for staff to accept or reject it before it reaches the kitchen, the POS takeaway order and kitchen
+   tickets on accept, the guest's status page with its unguessable token, expiry of orders nobody accepts, HQ Online
+   orders list and the pause switch. Payment is taken at the till, so sale, tax, stock and books post as for any order.
+   Tests: a double click or retry never makes two orders, the price is always the server's, an unpaid, rejected or
+   expired order posts no sale, a status page cannot be guessed. **Postponed** (§0): `online_payments`, the payment
+   webhook and `onlineSaleEntry` (online card payments).
 7. **Relay locations**: `GET /relay/online-orders`, the Relay's pull, live order and printing, acknowledgement, the
    pre-paid tender so the cloud does not post twice, "paused while offline" on the storefront; drills in
    `relay-sync.test.ts` (cut the line after payment, before the pull; replay; Relay replaced).
-8. **Refunds, payouts and reconciliation**: refunds from HQ and the terminal's closed bills through the processor,
+8. **Refunds, payouts and reconciliation** (online-payment parts **postponed**, §0: refunds through the processor,
+   payouts, 1030 and the processor-vs-books check; online orders paid at the till are refunded at the till; online sales
+   in the sales reports by channel can still be built): refunds from HQ and the terminal's closed bills through the processor,
    `onlineRefundEntry`; payouts from webhooks and balance transactions, `onlinePayoutEntry`; the hourly job's 1030
    invariant and processor-vs-books check; disputes on the attention list; online sales in the sales reports by channel.
 9. **Hardening and launch checklist**: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
@@ -359,6 +396,8 @@ All seventeen are answered **as recommended**; the additions to 2, 5 and 6 are w
    and driver tracking; marketplace delivery (third-party apps) is an integration of its own. Both later.
 8. **Pay at pickup?** **Recommendation:** no, online payment only: unpaid orders are where spam and no-shows come from,
    and the kitchen must be able to trust every ticket it gets.
+   **Changed (2026-12-23, §0):** pay at pickup for now, as online card payments are postponed; staff accept each order
+   before it reaches the kitchen, and checkout is limited per guest, per phone number and per slot.
 9. **Guest accounts?** **Recommendation:** guest checkout only (name, phone or e-mail), a receipt by e-mail, no passwords.
    Accounts, saved cards and loyalty come with the guest-subscriptions phase.
 10. **How long are guest details kept?** **Recommendation:** 90 days after collection for name, phone and e-mail (enough
