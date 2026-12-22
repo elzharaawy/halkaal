@@ -2,6 +2,7 @@ import {
   formatMinor,
   guessColumn,
   hoursLabel,
+  journalRef,
   parseCsv,
   PAYROLL_RESULT_FIELDS,
   readPayrollResults,
@@ -25,7 +26,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { AlertTriangle, Check, Circle, Download, Info, Send, Upload } from 'lucide-react';
+import { AlertTriangle, Check, Circle, Download, Info, Send, Undo2, Upload } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import {
@@ -33,6 +34,7 @@ import {
   FormError,
   PageHeader,
   StaffTabs,
+  TextField,
   fail,
   useDialogState,
   type ActionResult,
@@ -89,6 +91,12 @@ export async function action({
     }
     case 'post':
       result = await api(context, `/pay-runs/${text(form, 'runId')}/post`, { method: 'POST' });
+      break;
+    case 'reverse':
+      result = await api(context, `/pay-runs/${text(form, 'runId')}/reverse`, {
+        method: 'POST',
+        body: { reason: text(form, 'reason'), entryDate: text(form, 'entryDate') || undefined },
+      });
       break;
     default:
       return fail('Unknown action');
@@ -248,6 +256,87 @@ function ImportResults({ run }: { run: PayRun }) {
   );
 }
 
+/** Reverse a posted run: opposite entries, tips owed again and the timesheets open for the corrected run. */
+function ReverseRun({ run }: { run: PayRun }) {
+  const fetcher = useFetcher<typeof action>({ key: 'reverse-run' });
+  const [open, setOpen] = useDialogState(fetcher.data);
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button variant="outline">
+          <Undo2 aria-hidden /> Reverse pay run
+        </Button>
+      </ModalTrigger>
+      <ModalContent
+        title="Reverse this pay run"
+        description="Posts the opposite of each of its entries on the day you choose; the originals stay on record. The card tips it paid are owed again and the timesheets open, so you can correct them and make a new run."
+      >
+        <fetcher.Form method="post" className="grid gap-2">
+          <input type="hidden" name="intent" value="reverse" />
+          <input type="hidden" name="runId" value={run.run!.id} />
+          <TextField
+            id="reverse-date"
+            name="entryDate"
+            label="Reversal date"
+            type="date"
+            min={run.period.payDate}
+            defaultValue={run.period.payDate}
+            required
+          />
+          <TextField id="reverse-reason" name="reason" label="Reason" maxLength={200} required />
+          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+          <ModalFooter>
+            <ModalClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </ModalClose>
+            <Button type="submit" disabled={fetcher.state !== 'idle'}>
+              Reverse
+            </Button>
+          </ModalFooter>
+        </fetcher.Form>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+/** Runs of this period that were reversed: who, when, why, and their entries with the reversals. */
+function ReversedRuns({ run }: { run: PayRun }) {
+  if (run.reversedRuns.length === 0) return null;
+  return (
+    <section aria-label="Reversed pay runs" className="grid gap-1">
+      <h2 className="text-title-sm font-semibold">Reversed pay runs</h2>
+      {run.reversedRuns.map((r) => (
+        <div key={r.id} className="rounded-lg border border-border bg-surface px-2 py-1.5 text-sm">
+          <p>
+            Posted by {r.postedByName ?? 'someone'}, reversed on {shortDay(r.reversalDate)} by{' '}
+            {r.reversedByName}: <span className="font-medium">{r.reason}</span>
+          </p>
+          <p className="text-muted-foreground">
+            {r.entries.map((e, i) => (
+              <span key={e.entryId}>
+                {i > 0 ? ' · ' : ''}
+                <Link to={`/finance/journal/${e.entryId}`} className="underline">
+                  {e.entryNo ? journalRef(e.entryNo) : 'the entry'}
+                </Link>
+                {e.reversalEntryId ? (
+                  <>
+                    {' reversed by '}
+                    <Link to={`/finance/journal/${e.reversalEntryId}`} className="underline">
+                      {e.reversalEntryNo ? journalRef(e.reversalEntryNo) : 'its reversal'}
+                    </Link>
+                  </>
+                ) : null}
+              </span>
+            ))}
+          </p>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export default function PayRunPage({ loaderData }: Route.ComponentProps) {
   const { run } = loaderData;
   const send = useFetcher<typeof action>({ key: 'send-run' });
@@ -297,6 +386,9 @@ export default function PayRunPage({ loaderData }: Route.ComponentProps) {
                 </Button>
               </postRun.Form>
             ) : null}
+            {status === 'posted' && run.reversal.allowed && !run.reversal.blocker ? (
+              <ReverseRun run={run} />
+            ) : null}
           </>
         }
       />
@@ -304,6 +396,11 @@ export default function PayRunPage({ loaderData }: Route.ComponentProps) {
       <Steps run={run} />
       <FormError message={send.data && !send.data.ok ? send.data.error : null} />
       <FormError message={postRun.data && !postRun.data.ok ? postRun.data.error : null} />
+      {status === 'posted' && run.reversal.allowed && run.reversal.blocker ? (
+        <p role="note" className="rounded-md bg-warning-soft px-1.5 py-1 text-sm text-warning">
+          {run.reversal.blocker}
+        </p>
+      ) : null}
       {run.blockers.map((b) => (
         <p
           key={b}
@@ -452,6 +549,7 @@ export default function PayRunPage({ loaderData }: Route.ComponentProps) {
           </div>
         </div>
       ) : null}
+      <ReversedRuns run={run} />
     </>
   );
 }

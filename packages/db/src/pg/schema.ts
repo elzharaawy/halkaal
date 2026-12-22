@@ -3001,8 +3001,9 @@ export const leaveRequests = pgTable(
 );
 
 /**
- * A pay period's payroll (phase 6 slice 7): made when its file is sent to the payroll provider, one per period. Status
- * moves forward only (exported, imported, posted); a trigger keeps it so and refuses DELETE.
+ * A pay period's payroll (phase 6 slice 7): made when its file is sent to the payroll provider, one live run per period.
+ * Status moves forward only (exported, imported, posted, reversed); a trigger keeps it so and refuses DELETE. A
+ * reversed run (phase 6 slice 7b) stays on record with its reason; the period can then have a corrected run.
  */
 export const payRuns = pgTable(
   'pay_runs',
@@ -3016,18 +3017,32 @@ export const payRuns = pgTable(
     exportedAt: timestamp('exported_at', { withTimezone: true }).notNull().defaultNow(),
     postedByName: text('posted_by_name'),
     postedAt: timestamp('posted_at', { withTimezone: true }),
+    reversedByName: text('reversed_by_name'),
+    reversedAt: timestamp('reversed_at', { withTimezone: true }),
+    reversalReason: text('reversal_reason'),
+    /** The day the reversing entries are dated. */
+    reversalDate: date('reversal_date', { mode: 'string' }),
     createdAt: createdAt(),
   },
   (t) => [
     unique('pay_runs_id_org_unique').on(t.id, t.orgId),
-    unique('pay_runs_period_unique').on(t.payPeriodId),
+    uniqueIndex('pay_runs_period_live_unique')
+      .on(t.payPeriodId)
+      .where(sql`${t.status} <> 'reversed'`),
     businessFk('pay_runs_business_fk', t),
     foreignKey({
       name: 'pay_runs_period_fk',
       columns: [t.payPeriodId, t.orgId],
       foreignColumns: [payPeriods.id, payPeriods.orgId],
     }),
-    check('pay_runs_status_check', sql`${t.status} in ('exported', 'imported', 'posted')`),
+    check(
+      'pay_runs_status_check',
+      sql`${t.status} in ('exported', 'imported', 'posted', 'reversed')`,
+    ),
+    check(
+      'pay_runs_reversal_check',
+      sql`(${t.status} = 'reversed') = (${t.reversedAt} IS NOT NULL AND ${t.reversalReason} IS NOT NULL AND ${t.reversalDate} IS NOT NULL)`,
+    ),
   ],
 );
 

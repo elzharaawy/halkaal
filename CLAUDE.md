@@ -470,6 +470,13 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   deductions). Export: plain CSV only; **Gusto is off until its template is in (409 `NEEDS_TEMPLATE`)**. Post = one entry per
   location on the pay date (source `pay_run`), card tips paid close 2200 as `tip_payouts` method `payroll`. HQ `/payroll`,
   `/payroll/:periodId`; Tips column on timesheets.
+  **Reversing** a posted run (`POST /pay-runs/:id/reverse`, reason, `entryDate` default the pay date, never before it): the
+  owner or a Payroll admin only (role key, business-wide: 403 `OWNER_OR_PAYROLL_ADMIN`; `payroll:run` alone is not enough).
+  Each location's entry gets its opposite (`reverseSource`, linked by `reverses_entry_id`; a locked month is 409
+  `PERIOD_LOCKED`), its payroll tip payouts are undone (owed again), the run becomes `reversed` (kept, with who / why) and
+  the period goes back to `open` (trigger: only once no live run is left), so a corrected run can be made: one **live** run
+  per period (partial unique index). Refused when a 1100 line of the run is on a matched bank statement (409
+  `WAGES_ALREADY_PAID`: take the statement back or correct by an off-cycle run and a manual entry).
 
 ## Currency, tax and the chart of accounts
 

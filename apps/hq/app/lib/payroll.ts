@@ -1,8 +1,11 @@
 import type { BadgeTone } from '@tably/ui';
 
-/** Where a pay period's payroll is, as a pill (`ready`: approved, not sent yet). */
+/**
+ * Where a pay period's payroll is, as a pill (`ready`: approved, not sent yet; `reversed`: its run was reversed and the
+ * timesheets are open for the corrected run).
+ */
 export const PAY_RUN_PILL: Record<
-  'open' | 'ready' | 'exported' | 'imported' | 'posted',
+  'open' | 'ready' | 'exported' | 'imported' | 'posted' | 'reversed',
   { label: string; tone: BadgeTone }
 > = {
   open: { label: 'Timesheets open', tone: 'neutral' },
@@ -10,6 +13,7 @@ export const PAY_RUN_PILL: Record<
   exported: { label: 'Sent to payroll', tone: 'info' },
   imported: { label: 'Results imported', tone: 'primary' },
   posted: { label: 'Posted', tone: 'success' },
+  reversed: { label: 'Reversed · to correct', tone: 'danger' },
 };
 
 const DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });

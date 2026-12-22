@@ -11,6 +11,7 @@ import {
   payRunSchema,
   PLAIN_PAYROLL_COLUMNS,
   plainPayrollRows,
+  reversePayRunSchema,
   uuidSchema,
   type CurrencyCode,
   type PayRun,
@@ -24,13 +25,13 @@ import {
   sumPayroll,
   type PayrollAmounts,
 } from '@tably/ledger';
-import { and, asc, desc, eq, inArray, like } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, like, ne } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertBusinessWide, conflict, isUniqueViolation } from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
-import { AppError, notFound } from '../errors';
+import { AppError, forbidden, notFound } from '../errors';
 import { nameOf, tipsForPayroll } from '../finance/bank';
 import { leaveSecondsBetween } from '../labour/leave';
 import type { LedgerService } from '../ledger/ledger-service';
@@ -44,8 +45,12 @@ import { timeSheetOf } from './timesheets';
  */
 
 const {
+  accounts,
+  bankStatementLines,
+  bankStatements,
   businesses,
   journalEntries,
+  journalLines,
   locations,
   memberships,
   payPeriods,
@@ -57,6 +62,11 @@ const {
   users,
 } = schema;
 
+/** Who may reverse a posted pay run: the owner or a Payroll admin (never a custom role given payroll:run). */
+const REVERSING_ROLES = ['owner', 'payroll_admin'];
+const mayReverse = (c: AccessClaims, businessId: string) =>
+  REVERSING_ROLES.includes(c.role) && !c.lid && (!c.bid || c.bid === businessId);
+
 const errors = {
   400: errorResponseSchema,
   401: errorResponseSchema,
@@ -66,6 +76,11 @@ const errors = {
 };
 const bearer = [{ bearerAuth: [] }];
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
+const reversedRun = () =>
+  conflict(
+    'This pay run was reversed and stays as it is: make the corrected run from the pay period',
+    'PAY_RUN_REVERSED',
+  );
 
 type PeriodRow = typeof payPeriods.$inferSelect;
 type RunRow = typeof payRuns.$inferSelect;
@@ -105,7 +120,10 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     const [period] = await tx.select().from(payPeriods).where(eq(payPeriods.id, id));
     if (!period) throw notFound('Pay period not found');
     assertBusinessWide(c, period.businessId);
-    const [run] = await tx.select().from(payRuns).where(eq(payRuns.payPeriodId, period.id));
+    const [run] = await tx
+      .select()
+      .from(payRuns)
+      .where(and(eq(payRuns.payPeriodId, period.id), ne(payRuns.status, 'reversed')));
     return { period, run: run ?? null };
   }
 
@@ -304,7 +322,91 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
       .sort((a, b) => a.locationName.localeCompare(b.locationName));
   }
 
-  async function view(tx: Tx, period: PeriodRow, run: RunRow | null): Promise<PayRun> {
+  /**
+   * The bank statement that already shows this run's money leaving the bank (one of its 1100 lines is matched on it),
+   * else null. A run whose wages are matched as paid is not reversed: the people were paid.
+   */
+  async function paidOnStatement(tx: Tx, run: RunRow): Promise<string | null> {
+    const [hit] = await tx
+      .select({ day: bankStatements.statementDate })
+      .from(journalLines)
+      .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+      .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+      .innerJoin(bankStatementLines, eq(bankStatementLines.lineId, journalLines.id))
+      .innerJoin(bankStatements, eq(bankStatements.id, bankStatementLines.statementId))
+      .where(
+        and(
+          eq(journalEntries.businessId, run.businessId),
+          eq(journalEntries.sourceType, 'pay_run'),
+          like(journalEntries.sourceId, `${run.id}:%`),
+          isNull(journalEntries.reversesEntryId),
+          eq(accounts.code, '1100'),
+        ),
+      )
+      .orderBy(asc(bankStatements.statementDate))
+      .limit(1);
+    return hit?.day ?? null;
+  }
+
+  const paidMessage = (statementDate: string) =>
+    `The wages of this pay run are matched as paid on the bank statement of ${statementDate}, so it cannot be ` +
+    'reversed: the people have been paid. If that match was a mistake, take the statement back on Finance > Bank > ' +
+    'Match and reverse again. Otherwise correct the pay with your payroll provider (an off-cycle run) and record the ' +
+    'difference as a manual journal entry.';
+
+  async function reversedRunsOf(tx: Tx, period: PeriodRow): Promise<PayRun['reversedRuns']> {
+    const runs = await tx
+      .select()
+      .from(payRuns)
+      .where(and(eq(payRuns.payPeriodId, period.id), eq(payRuns.status, 'reversed')))
+      .orderBy(desc(payRuns.reversedAt));
+    const out: PayRun['reversedRuns'] = [];
+    for (const r of runs) {
+      const entries = await tx
+        .select({
+          id: journalEntries.id,
+          no: journalEntries.entryNo,
+          reverses: journalEntries.reversesEntryId,
+        })
+        .from(journalEntries)
+        .where(
+          and(
+            eq(journalEntries.businessId, r.businessId),
+            eq(journalEntries.sourceType, 'pay_run'),
+            like(journalEntries.sourceId, `${r.id}:%`),
+          ),
+        )
+        .orderBy(asc(journalEntries.id));
+      out.push({
+        id: r.id,
+        postedByName: r.postedByName,
+        postedAt: iso(r.postedAt),
+        reversedByName: r.reversedByName ?? '',
+        reversedAt: r.reversedAt!.toISOString(),
+        reason: r.reversalReason ?? '',
+        reversalDate: r.reversalDate!,
+        entries: entries
+          .filter((e) => e.reverses === null)
+          .map((e) => {
+            const back = entries.find((x) => x.reverses === e.id);
+            return {
+              entryId: e.id,
+              entryNo: e.no,
+              reversalEntryId: back?.id ?? null,
+              reversalEntryNo: back?.no ?? null,
+            };
+          }),
+      });
+    }
+    return out;
+  }
+
+  async function view(
+    tx: Tx,
+    c: AccessClaims,
+    period: PeriodRow,
+    run: RunRow | null,
+  ): Promise<PayRun> {
     const blockers: string[] = [];
     if (period.status === 'open')
       blockers.push('Approve every timesheet and lock the period for payroll first.');
@@ -364,6 +466,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
             eq(journalEntries.businessId, run.businessId),
             eq(journalEntries.sourceType, 'pay_run'),
             like(journalEntries.sourceId, `${run.id}:%`),
+            isNull(journalEntries.reversesEntryId),
           ),
         );
       postings = (await postingsOf(tx, run, lines, results, remitted)).map((p) => {
@@ -405,6 +508,14 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
       postings,
       exports: PAYROLL_EXPORTS.map((e) => ({ ...e })),
       blockers,
+      reversal: {
+        allowed: mayReverse(c, period.businessId),
+        blocker:
+          run?.status === 'posted'
+            ? await paidOnStatement(tx, run).then((d) => (d ? paidMessage(d) : null))
+            : null,
+      },
+      reversedRuns: await reversedRunsOf(tx, period),
     };
   }
 
@@ -426,9 +537,22 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
         const rows = await tx
           .select({ p: payPeriods, runStatus: payRuns.status })
           .from(payPeriods)
-          .leftJoin(payRuns, eq(payRuns.payPeriodId, payPeriods.id))
+          .leftJoin(
+            payRuns,
+            and(eq(payRuns.payPeriodId, payPeriods.id), ne(payRuns.status, 'reversed')),
+          )
           .where(eq(payPeriods.businessId, req.params.businessId))
           .orderBy(desc(payPeriods.startsOn));
+        const reversed = new Set(
+          (
+            await tx
+              .select({ id: payRuns.payPeriodId })
+              .from(payRuns)
+              .where(
+                and(eq(payRuns.businessId, req.params.businessId), eq(payRuns.status, 'reversed')),
+              )
+          ).map((r) => r.id),
+        );
         return {
           businessId: req.params.businessId,
           periods: rows.map(({ p, runStatus }) => ({
@@ -437,7 +561,10 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
             endsOn: p.endsOn,
             payDate: p.payDate,
             status: p.status as PayRun['period']['status'],
-            runStatus: (runStatus as PayRunStatus | null) ?? null,
+            // A reversed run shows until the corrected one is made, while the timesheets are open again.
+            runStatus:
+              (runStatus as PayRunStatus | null) ??
+              (p.status === 'open' && reversed.has(p.id) ? 'reversed' : null),
           })),
         };
       }),
@@ -459,7 +586,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
         const { period, run } = await periodFor(tx, req.user, req.params.id);
-        return view(tx, period, run);
+        return view(tx, req.user, period, run);
       }),
   );
 
@@ -542,7 +669,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
           .where(eq(payPeriods.id, period.id))
           .returning();
         reply.code(201);
-        return view(tx, updated!, made);
+        return view(tx, req.user, updated!, made);
       }),
   );
 
@@ -563,6 +690,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
         const { run, period } = await runFor(tx, req.user, req.params.id);
+        if (run.status === 'reversed') throw reversedRun();
         if (run.status === 'posted')
           throw conflict('The pay run is in the books: it cannot change', 'PAY_RUN_POSTED');
         const body = req.body;
@@ -626,7 +754,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
                 .where(eq(payRuns.id, run.id))
                 .returning()
             : [run];
-        return view(tx, period, updated!);
+        return view(tx, req.user, period, updated!);
       }),
   );
 
@@ -646,6 +774,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
         const { run, period } = await runFor(tx, req.user, req.params.id);
+        if (run.status === 'reversed') throw reversedRun();
         if (run.status === 'posted')
           throw conflict('The pay run is already in the books', 'PAY_RUN_POSTED');
         const latest = await latestImport(tx, run);
@@ -719,7 +848,97 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
           .set({ status: 'posted' })
           .where(eq(payPeriods.id, period.id))
           .returning();
-        return view(tx, p2!, updated!);
+        return view(tx, req.user, p2!, updated!);
+      }),
+  );
+  app.post(
+    '/pay-runs/:id/reverse',
+    {
+      preHandler: payroll,
+      schema: {
+        tags: ['staff'],
+        summary:
+          'Reverse a posted pay run (owner or Payroll admin, with a reason): opposite entries linked to the originals, the tips owed again and the timesheets open for a corrected run',
+        security: bearer,
+        params: z.object({ id: uuidSchema }),
+        body: reversePayRunSchema,
+        response: { 200: payRunSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { run, period } = await runFor(tx, req.user, req.params.id);
+        if (!mayReverse(req.user, run.businessId))
+          throw forbidden(
+            'Only the owner or a Payroll admin may reverse a pay run',
+            'OWNER_OR_PAYROLL_ADMIN',
+          );
+        if (run.status === 'reversed')
+          throw conflict('This pay run is already reversed', 'ALREADY_REVERSED');
+        if (run.status !== 'posted')
+          throw conflict(
+            'Only a posted pay run is reversed: this one is not in the books yet, so import corrected results instead',
+            'NOT_POSTED',
+          );
+        const paidOn = await paidOnStatement(tx, run);
+        if (paidOn) throw conflict(paidMessage(paidOn), 'WAGES_ALREADY_PAID');
+        const entryDate = req.body.entryDate ?? period.payDate;
+        if (entryDate < period.payDate)
+          throw new AppError(
+            400,
+            'BEFORE_PAY_DATE',
+            `A reversal is dated on or after the pay date (${period.payDate})`,
+          );
+        const reason = req.body.reason;
+        const byName = await nameOf(tx, req.user.sub);
+        // Each location's entry gets its opposite, linked to it (reverses_entry_id). A day in a locked month is
+        // refused (409 PERIOD_LOCKED): a person chose the date, so it never moves on its own.
+        const originals = await tx
+          .select({ sourceId: journalEntries.sourceId, description: journalEntries.description })
+          .from(journalEntries)
+          .where(
+            and(
+              eq(journalEntries.businessId, run.businessId),
+              eq(journalEntries.sourceType, 'pay_run'),
+              like(journalEntries.sourceId, `${run.id}:%`),
+              isNull(journalEntries.reversesEntryId),
+            ),
+          )
+          .orderBy(asc(journalEntries.id));
+        for (const e of originals)
+          await ledger.reverseSource(
+            tx,
+            run.businessId,
+            { type: 'pay_run', id: e.sourceId! },
+            entryDate,
+            `Reversal of ${e.description}: ${reason}`,
+          );
+        // The card tips it paid are owed again (the reversal gives 2200 back), so the corrected run pays them once.
+        await tx
+          .update(tipPayouts)
+          .set({
+            undoneAt: new Date(),
+            undoneByName: byName,
+            undoneReason: `Pay run reversed: ${reason}`,
+          })
+          .where(and(eq(tipPayouts.payRunId, run.id), isNull(tipPayouts.undoneAt)));
+        await tx
+          .update(payRuns)
+          .set({
+            status: 'reversed',
+            reversedByName: byName,
+            reversedAt: new Date(),
+            reversalReason: reason,
+            reversalDate: entryDate,
+          })
+          .where(eq(payRuns.id, run.id));
+        // The timesheets open again for corrections; approving and locking the period starts the corrected run.
+        const [reopened] = await tx
+          .update(payPeriods)
+          .set({ status: 'open', approvedAt: null, approvedByName: null })
+          .where(eq(payPeriods.id, period.id))
+          .returning();
+        return view(tx, req.user, reopened!, null);
       }),
   );
 };

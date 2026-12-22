@@ -10,8 +10,8 @@ const OWNER = {
 
 // Phase 6 slice 7: a locked pay period with five hours of Marco's (in January 2025, a week no other test uses) goes
 // through the pay run screen: the plain CSV downloads, the Gusto file is off ("needs template"), the period is marked
-// sent, the provider's results are imported through the column mapping and posted to the books. The period, its time,
-// the run and its entry are removed again, even when the test fails.
+// sent, the provider's results are imported through the column mapping, posted to the books and reversed. The period,
+// its time, the run and its entries are removed again, even when the test fails.
 let started = new Date();
 let cleanup: { periodId: string; entries: string[] } | null = null;
 test.afterEach(async () => {
@@ -109,6 +109,21 @@ test('payroll: CSV out, results in, posted to the books', async ({ page, request
 
   await page.getByRole('button', { name: 'Post to the books' }).click();
   await expect(page.getByRole('list', { name: 'Pay run steps' })).toContainText('Posted (done)');
-  await page.getByRole('link', { name: 'the entry' }).click();
+  await expect(page.getByRole('link', { name: 'the entry' })).toBeVisible();
+
+  // Reversed with a reason: the run stays on record with its entry and the reversal, the timesheets open again.
+  await page.getByRole('button', { name: 'Reverse pay run' }).click();
+  const reverse = page.getByRole('dialog', { name: 'Reverse this pay run' });
+  await expect(reverse.getByLabel('Reversal date')).toHaveValue(payDate);
+  await reverse.getByLabel('Reason').fill('Wrong hours for Marco');
+  await reverse.getByRole('button', { name: 'Reverse' }).click();
+  await expect(reverse).toBeHidden();
+  const history = page.getByRole('region', { name: 'Reversed pay runs' });
+  await expect(history).toContainText('Wrong hours for Marco');
+  await expect(history).toContainText('reversed by');
+  await expect(page.getByRole('list', { name: 'Pay run steps' })).toContainText(
+    'Timesheets approved (to do)',
+  );
+  await history.getByRole('link').first().click();
   await expect(page.getByText('Wages and salaries')).toBeVisible();
 });

@@ -11,7 +11,7 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
 const cents = z.number().int().min(0).max(100_000_000);
 
 /** A pay run's steps after the period is approved: file sent to the provider, its results imported, posted. */
-export const PAY_RUN_STATUSES = ['exported', 'imported', 'posted'] as const;
+export const PAY_RUN_STATUSES = ['exported', 'imported', 'posted', 'reversed'] as const;
 export type PayRunStatus = (typeof PAY_RUN_STATUSES)[number];
 
 /**
@@ -171,8 +171,43 @@ export const payRunSchema = z.object({
   ),
   /** Problems that stop the next step (e.g. "Approve the period first"). */
   blockers: z.array(z.string()),
+  /**
+   * Reversing the posted run: whether this person may (owner or Payroll admin, business-wide), and why it cannot be
+   * reversed now (the wages are already matched on a bank statement), else null.
+   */
+  reversal: z.object({
+    allowed: z.boolean(),
+    blocker: z.string().nullable(),
+  }),
+  /** Earlier runs of this period that were reversed, newest first: kept on record, never deleted. */
+  reversedRuns: z.array(
+    z.object({
+      id: uuidSchema,
+      postedByName: z.string().nullable(),
+      postedAt: z.string().nullable(),
+      reversedByName: z.string(),
+      reversedAt: z.string(),
+      reason: z.string(),
+      reversalDate: day,
+      entries: z.array(
+        z.object({
+          entryId: uuidSchema,
+          entryNo: z.number().int().nullable(),
+          reversalEntryId: uuidSchema.nullable(),
+          reversalEntryNo: z.number().int().nullable(),
+        }),
+      ),
+    }),
+  ),
 });
 export type PayRun = z.infer<typeof payRunSchema>;
+
+/** Reverse a posted pay run: a reason, and the day of the reversing entries (default the pay date). */
+export const reversePayRunSchema = z.object({
+  reason: z.string().trim().min(1).max(200),
+  entryDate: day.optional(),
+});
+export type ReversePayRunInput = z.infer<typeof reversePayRunSchema>;
 
 export const payrollPeriodsSchema = z.object({
   businessId: uuidSchema,

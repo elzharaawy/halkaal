@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/pg';
 import { tradingDay } from '@tably/domain';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, withTenant } from '../src/db';
 import {
@@ -336,6 +336,261 @@ describe('pay runs', () => {
       lockedByName: 'Test',
     } as never);
     await fails(api('POST', `/pay-runs/${run.run.id}/post`, owner), 409, 'PERIOD_LOCKED');
+  });
+});
+
+/** A period whose run is posted: approved, locked, sent, the results imported and posted. */
+async function postedRun() {
+  const period = await approvedPeriod();
+  await post(
+    `/locations/${loc}/timesheets/approve`,
+    { periodId: period.id, membershipIds: [sam] },
+    owner,
+    200,
+  );
+  await post(`/pay-periods/${period.id}/approve`, {}, owner, 200);
+  const sent = await post(`/pay-periods/${period.id}/pay-run`, {});
+  await post(`/pay-runs/${sent.run.id}/results`, results(), owner, 200);
+  const beforePosting = await books();
+  const run = await post(`/pay-runs/${sent.run.id}/post`, {}, owner, 200);
+  return { period, runId: sent.run.id as string, run, beforePosting };
+}
+
+/** Balances without the accounts at zero, to compare the books before and after. */
+const nonZero = (b: Record<string, number>) =>
+  Object.fromEntries(Object.entries(b).filter(([, v]) => v !== 0));
+
+async function payrollAdmin() {
+  await post('/staff', {
+    displayName: 'Pat Payroll',
+    roleKey: 'payroll_admin',
+    email: 'pat@alpha.test',
+    password: 'payroll-admin-password',
+  });
+  return loginAs(ctx.app, 'pat@alpha.test', 'payroll-admin-password');
+}
+
+describe('reversing a pay run', () => {
+  it('posts the opposite entries, owes the tips again, and a corrected run pays exactly once', async () => {
+    const { period, runId, run, beforePosting } = await postedRun();
+    const original = run.postings[0].entryId as string;
+    await fails(
+      api('POST', `/pay-runs/${runId}/reverse`, owner, { reason: '' }),
+      400,
+      'VALIDATION_ERROR',
+    );
+
+    const reversed = await post(
+      `/pay-runs/${runId}/reverse`,
+      { reason: 'Sam was paid the wrong rate' },
+      owner,
+      200,
+    );
+    // The period is open again for corrections; the reversed run stays on record with who and why.
+    expect(reversed.run).toBeNull();
+    expect(reversed.period.status).toBe('open');
+    expect(reversed.reversedRuns).toEqual([
+      expect.objectContaining({
+        id: runId,
+        postedByName: ORG_A.ownerName,
+        reversedByName: ORG_A.ownerName,
+        reason: 'Sam was paid the wrong rate',
+        reversalDate: period.payDate,
+        entries: [expect.objectContaining({ entryId: original })],
+      }),
+    ]);
+    const back = reversed.reversedRuns[0].entries[0].reversalEntryId as string;
+    const entry = await get(`/journal-entries/${back}`);
+    expect(entry.entry).toMatchObject({ entryDate: period.payDate, reversesEntryId: original });
+    // The books are back where they were before the run was posted, and they balance (books() checks it).
+    expect(nonZero(await books())).toEqual(nonZero(beforePosting));
+    // The card tips are owed again; the payroll payout is undone, kept on record.
+    let tips = await get(`/locations/${loc}/tips`);
+    expect(tips.staff.find((s: { membershipId: string }) => s.membershipId === sam).owedMinor).toBe(
+      450,
+    );
+    expect(tips.payouts.find((p: { method: string }) => p.method === 'payroll')).toMatchObject({
+      amountMinor: 450,
+      undone: expect.objectContaining({ reason: 'Pay run reversed: Sam was paid the wrong rate' }),
+    });
+    const list = await get(`/businesses/${biz}/payroll`);
+    expect(list.periods[0]).toMatchObject({ status: 'open', runStatus: 'reversed' });
+
+    // Once only, and nothing more goes into the reversed run.
+    await fails(
+      api('POST', `/pay-runs/${runId}/reverse`, owner, { reason: 'Again' }),
+      409,
+      'ALREADY_REVERSED',
+    );
+    await fails(
+      api('POST', `/pay-runs/${runId}/results`, owner, results()),
+      409,
+      'PAY_RUN_REVERSED',
+    );
+    await fails(api('POST', `/pay-runs/${runId}/post`, owner), 409, 'PAY_RUN_REVERSED');
+    await expectPgError(
+      withTenant(app.db, ORG_A.ids.org, (tx) =>
+        tx.update(schema.payRuns).set({ status: 'posted' }).where(eq(schema.payRuns.id, runId)),
+      ),
+      /moves forward|permission denied/,
+    );
+
+    // The corrected run: lock the period again, send, import the right numbers and post.
+    await post(`/pay-periods/${period.id}/approve`, {}, owner, 200);
+    const again = await post(`/pay-periods/${period.id}/pay-run`, {});
+    expect(again.run.id).not.toBe(runId);
+    expect(again.people[0]).toMatchObject({ cardTipsMinor: 450 });
+    await post(
+      `/pay-runs/${again.run.id}/results`,
+      results({ grossMinor: 10_100, netMinor: 9_550 }),
+      owner,
+      200,
+    );
+    const fixed = await post(`/pay-runs/${again.run.id}/post`, {}, owner, 200);
+    expect(fixed.reversedRuns).toHaveLength(1);
+    const after = await books();
+    // Paid once: the wages and the bank show only the corrected run, and the tips are closed once.
+    expect(after['7000']).toBe(10_100);
+    expect(after['7010']).toBe(800);
+    expect(after['2200'] ?? 0).toBe(0);
+    expect((after['1100'] ?? 0) - (beforePosting['1100'] ?? 0)).toBe(-(9_550 + 1_000 + 800));
+    tips = await get(`/locations/${loc}/tips`);
+    const standing = tips.payouts.filter((p: { undone: unknown }) => !p.undone);
+    expect(standing.map((p: { amountMinor: number }) => p.amountMinor)).toEqual([450]);
+    expect(tips.staff.find((s: { membershipId: string }) => s.membershipId === sam).owedMinor).toBe(
+      0,
+    );
+    // Both runs are still there: nothing was deleted.
+    const runs = await owners.db
+      .select({ status: schema.payRuns.status })
+      .from(schema.payRuns)
+      .where(eq(schema.payRuns.payPeriodId, period.id));
+    expect(runs.map((r) => r.status).sort()).toEqual(['posted', 'reversed']);
+  });
+
+  it('refuses wages already matched as paid, a locked month, a day before the pay date, and other roles', async () => {
+    const { period, runId, run } = await postedRun();
+    const posted = await books();
+    // The net pay is ticked on a bank statement: the people were paid, so it is not reversed.
+    const [bankLine] = await owners.db
+      .select({ id: schema.journalLines.id })
+      .from(schema.journalLines)
+      .innerJoin(schema.accounts, eq(schema.accounts.id, schema.journalLines.accountId))
+      .where(
+        and(
+          eq(schema.journalLines.entryId, run.postings[0].entryId),
+          eq(schema.accounts.code, '1100'),
+        ),
+      );
+    const [statement] = await owners.db
+      .insert(schema.bankStatements)
+      .values({
+        orgId: ORG_A.ids.org,
+        businessId: biz,
+        statementDate: period.payDate,
+        balanceMinor: 0,
+        byName: 'Test',
+      })
+      .returning();
+    await owners.db.insert(schema.bankStatementLines).values({
+      lineId: bankLine!.id,
+      orgId: ORG_A.ids.org,
+      statementId: statement!.id,
+    });
+    const paid = await fails(
+      api('POST', `/pay-runs/${runId}/reverse`, owner, { reason: 'Wrong rate' }),
+      409,
+      'WAGES_ALREADY_PAID',
+    );
+    expect(paid.message).toContain(`bank statement of ${period.payDate}`);
+    expect(paid.message).toContain('take the statement back on Finance > Bank > Match');
+    expect(paid.message).toContain('manual journal entry');
+    expect((await get(`/pay-periods/${period.id}/pay-run`)).reversal).toEqual({
+      allowed: true,
+      blocker: paid.message,
+    });
+    await owners.db
+      .delete(schema.bankStatements)
+      .where(eq(schema.bankStatements.id, statement!.id));
+
+    // Not dated before the pay date, nor in a locked month.
+    await fails(
+      api('POST', `/pay-runs/${runId}/reverse`, owner, {
+        reason: 'Wrong rate',
+        entryDate: addDays(period.payDate, -1),
+      }),
+      400,
+      'BEFORE_PAY_DATE',
+    );
+    await owners.db.insert(schema.accountingPeriods).values({
+      orgId: ORG_A.ids.org,
+      businessId: biz,
+      month: period.payDate.slice(0, 7),
+      lockedByName: 'Test',
+    } as never);
+    await fails(
+      api('POST', `/pay-runs/${runId}/reverse`, owner, { reason: 'Wrong rate' }),
+      409,
+      'PERIOD_LOCKED',
+    );
+
+    // Managers do not run payroll; a custom role given payroll:run may run it but not reverse it.
+    const manager = await pinLogin(ORG_A.manager!.membershipId, MANAGER_PIN);
+    expect(
+      (await api('POST', `/pay-runs/${runId}/reverse`, manager, { reason: 'Wrong rate' }))
+        .statusCode,
+    ).toBe(403);
+    const pat = await payrollAdmin();
+    const [clerk] = await owners.db
+      .insert(schema.roles)
+      .values({
+        orgId: ORG_A.ids.org,
+        key: 'payroll_clerk',
+        name: 'Payroll clerk',
+        permissions: ['payroll:run'],
+        isSystem: false,
+      } as never)
+      .returning();
+    await post('/staff', {
+      displayName: 'Cleo Clerk',
+      roleKey: 'payroll_admin',
+      email: 'cleo@alpha.test',
+      password: 'payroll-clerk-password',
+    });
+    const [cleoUser] = await owners.db
+      .select({ id: schema.users.id })
+      .from(schema.users)
+      .where(eq(schema.users.email, 'cleo@alpha.test'));
+    await owners.db
+      .update(schema.memberships)
+      .set({ roleId: clerk!.id })
+      .where(eq(schema.memberships.userId, cleoUser!.id));
+    const cleo = await loginAs(ctx.app, 'cleo@alpha.test', 'payroll-clerk-password');
+    expect((await get(`/pay-periods/${period.id}/pay-run`, cleo)).reversal.allowed).toBe(false);
+    await fails(
+      api('POST', `/pay-runs/${runId}/reverse`, cleo, { reason: 'Wrong rate' }),
+      403,
+      'OWNER_OR_PAYROLL_ADMIN',
+    );
+    // Nothing was posted by any refusal.
+    expect(await books()).toEqual(posted);
+
+    // A Payroll admin reverses it on a day in the next, open month.
+    const nextMonth = `${addDays(`${period.payDate.slice(0, 7)}-28`, 7).slice(0, 7)}-02`;
+    const done = await post(
+      `/pay-runs/${runId}/reverse`,
+      { reason: 'Wrong rate', entryDate: nextMonth },
+      pat,
+      200,
+    );
+    expect(done.reversedRuns[0]).toMatchObject({
+      reversedByName: 'Pat Payroll',
+      reversalDate: nextMonth,
+    });
+    const reversal = await get(
+      `/journal-entries/${done.reversedRuns[0].entries[0].reversalEntryId}`,
+    );
+    expect(reversal.entry.entryDate).toBe(nextMonth);
   });
 });
 

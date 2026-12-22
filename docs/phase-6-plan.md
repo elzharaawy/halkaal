@@ -357,8 +357,18 @@ role get all three. Staff see only their own shifts, time and leave.
    - HQ `/payroll` (pay periods and where their payroll is), `/payroll/:periodId` (design `pay-run`: steps, tiles, people
      with estimate against the provider's gross, what posting writes and a link to the entry), Payroll tab for
      `payroll:run`. e2e `payroll.spec.ts`.
+   - **Reversing a posted run** (added after slice 7, migrations 0083 / 0084, `POST /pay-runs/:id/reverse`): owner or Payroll
+     admin only (by role, business-wide; a custom role with `payroll:run` cannot), with a required reason and a date on or
+     after the pay date (default the pay date; a locked month is 409 `PERIOD_LOCKED`, like anything a person dates). Each
+     location's entry gets an opposite entry linked to it (`reverses_entry_id`); nothing is deleted. The card tips the run
+     paid are undone on the tips page (owed again, 2200 back), the run is `reversed` with who, when and why, and the pay
+     period goes back to open so the timesheets can be corrected, approved and locked again for a corrected run (a new run;
+     one live run per period). Posting is the payment here (net pay leaves 1100 on the pay date), so "already paid" means
+     the run's 1100 line is ticked on a matched bank statement: then it is refused (409 `WAGES_ALREADY_PAID`) with what to
+     do: take the statement back if the match was wrong, else correct with the provider (off-cycle) and a manual entry.
+     HQ: Reverse pay run on `/payroll/:periodId` and the reversed runs listed under the page with both entries.
    - Not built: the Gusto file (needs the template); the accrual at period end with auto-reversal (§7) and 2400 Wages
-     payable; off-cycle runs and reversing a posted run (a correction is a manual entry for now); results by API.
+     payable; off-cycle runs (a correction after payment is a manual entry for now); results by API.
 8. **Labour reports**: labour cost and hours by day, location and job role against net sales (from the ledger), rota
    vs actual, overtime, on the reports hub and in scheduled e-mails.
 
