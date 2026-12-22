@@ -154,7 +154,7 @@ role get all three. Staff see only their own shifts, time and leave.
 
 ## 10. Slices (each its own commit, all checks green)
 
-0. **Designs and decisions**: the answers to §13 written in; boards in `docs/design/06 staff/`, entries in
+0. **Designs and decisions** (done): the answers to §13 written in; boards in `docs/design/06 staff/`, entries in
    `docs/design-map.md`.
 1. **Job roles, rates and staff profiles**: tables, `staff_rates` versions, HQ staff profile with job roles and rates,
    labour settings per location (overtime rule, minimum wage, breaks, rounding). Seed demo roles and rates.

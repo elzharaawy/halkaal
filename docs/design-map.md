@@ -384,3 +384,19 @@ loss and balance sheet stay the reference for those screens.
 | `tips-payout`     | Tips held and owed, Pay out tips dialog                                                                                            | HQ `/finance/tips`                                                 | Built (phase 5 slice 7): "Paid from" (drawer or bank transfer) added to the dialog, a list of payouts with Undo under the table                                                                                                                 |
 | `month-end`       | Month end: checklist, Posted after close, lock, QuickBooks Online and CSV export                                                   | HQ `/finance/close`                                                | Built (phase 5 slice 8): month select; stock lines only when stock is kept; a line for manual entries not posted; who locked and unlocked, and what QuickBooks needs, in the side card; a long month has several QuickBooks files               |
 | `schedule-report` | Schedule a report dialog                                                                                                           | HQ `/reports`                                                      | Built (phase 5 slice 8): Location is its own select; people are a list of checkboxes, not chips; weekly asks the day; open a schedule in the panel to change or stop it                                                                         |
+
+## Staff and payroll (phase 6, `docs/design/06 staff/`)
+
+Boards (HTML in `source/`, PNG at 2x in `screens/`) drawn in slice 0 of `docs/phase-6-plan.md`. No HR image existed before.
+
+| Image             | Screen                                                                                             | App / route                  | Status           |
+| ----------------- | -------------------------------------------------------------------------------------------------- | ---------------------------- | ---------------- |
+| `staff-list`      | Staff with job roles, pay, type and sign-in                                                        | HQ `/staff`                  | planned, slice 1 |
+| `staff-profile`   | Job roles and pay rates, rate history, employment, payroll id                                      | HQ `/staff/:id`              | planned, slice 1 |
+| `labour-settings` | A location's labour rules and minimum wage; warning for a state whose overtime rules are not built | HQ `/locations/:id/labour`   | planned, slice 1 |
+| `terminal-clock`  | Clock in as a job role, my week                                                                    | Terminal (after PIN sign-in) | planned, slice 2 |
+| `timesheets`      | Timesheets of a pay period, edits to approve                                                       | HQ `/timesheets`             | planned, slice 4 |
+| `rota-week`       | The week's rota with labour cost and % of forecast                                                 | HQ `/rota`                   | planned, slice 5 |
+| `leave`           | Leave requests, balances, Request leave dialog                                                     | HQ `/leave`                  | planned, slice 6 |
+| `pay-run`         | Pay run with Gusto's results and the posting                                                       | HQ `/payroll/:id`            | planned, slice 7 |
+| `labour-report`   | Labour cost against sales by job role                                                              | HQ `/reports/labour`         | planned, slice 8 |
