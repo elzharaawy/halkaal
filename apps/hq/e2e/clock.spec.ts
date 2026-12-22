@@ -48,12 +48,15 @@ test('clock in and out on the terminal, seen in HQ', async ({ page, request }) =
   await hq.getByLabel('Password').fill(OWNER.password);
   await hq.getByRole('button', { name: 'Sign in' }).click();
   await expect(hq.getByRole('heading', { name: 'Overview' })).toBeVisible();
-  // HQ on the terminal's location, Camden High St.
-  await hq.getByRole('combobox', { name: 'Location' }).click();
-  await Promise.all([
-    hq.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
-    hq.getByRole('option', { name: 'Camden High St', exact: true }).click(),
-  ]);
+  // HQ on the terminal's location, Camden High St (with one location there is no picker: it is the one).
+  const picker = hq.getByRole('combobox', { name: 'Location' });
+  if ((await picker.count()) > 0 && !(await picker.innerText()).includes('Camden High St')) {
+    await picker.click();
+    await Promise.all([
+      hq.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+      hq.getByRole('option', { name: 'Camden High St', exact: true }).click(),
+    ]);
+  }
   await hq.goto('/staff');
   const row = hq
     .getByRole('table', { name: 'On now' })
