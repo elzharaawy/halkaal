@@ -16,6 +16,7 @@ import {
   REPORTS,
   salesRows,
   salesTaxRows,
+  labourRows,
   staffRows,
   statementCsv,
   tradingDay,
@@ -31,6 +32,7 @@ import {
   type SalesReport,
   type SalesStaffReport,
   type SalesTaxReport,
+  type LabourReport,
   type ScheduleCadence,
   type ScheduleCovers,
   type VoidsRefundsReport,
@@ -132,6 +134,8 @@ async function rowsFor(
       );
     case 'sales-tax':
       return get<SalesTaxReport>(`${biz}/sales-tax?month=${days.to.slice(0, 7)}`, salesTaxRows);
+    case 'labour':
+      return get<LabourReport>(`${biz}/labour-report?${q}`, labourRows);
   }
 }
 

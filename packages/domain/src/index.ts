@@ -31,3 +31,4 @@ export * from './labour';
 export * from './rota';
 export * from './leave';
 export * from './payroll';
+export * from './labour-report';

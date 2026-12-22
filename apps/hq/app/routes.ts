@@ -50,6 +50,8 @@ export default [
     route('reports/operations/kitchen', 'routes/reports-operations-kitchen.tsx'),
     route('reports/operations/voids', 'routes/reports-operations-voids.tsx'),
     route('reports/operations/export/:report', 'routes/reports-operations-export.ts'),
+    route('reports/labour', 'routes/reports-labour.tsx'),
+    route('reports/labour/export', 'routes/reports-labour-export.ts'),
     route('finance', 'routes/finance.ts'),
     route('finance/accounts', 'routes/finance-accounts.tsx'),
     route('finance/journal', 'routes/finance-journal.tsx'),

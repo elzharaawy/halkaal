@@ -98,6 +98,14 @@ export const REPORTS = [
     built: true,
   },
   {
+    key: 'labour',
+    section: 'staff',
+    name: 'Labour',
+    sub: 'Cost and hours against sales, rota vs actual',
+    path: '/reports/labour',
+    built: true,
+  },
+  {
     key: 'sales-tax',
     section: 'finance',
     name: 'Sales tax report',

@@ -6,7 +6,16 @@ import {
   type ReportSchedules,
 } from '@tably/domain';
 import { Button, cn } from '@tably/ui';
-import { Activity, Bell, ChartColumn, ChevronRight, Landmark, Package, Star } from 'lucide-react';
+import {
+  Activity,
+  Bell,
+  ChartColumn,
+  ChevronRight,
+  Landmark,
+  Package,
+  Star,
+  Users,
+} from 'lucide-react';
 import { Link, useFetcher } from 'react-router';
 import { fail, PageHeader, usePermissions, type ActionResult } from '../components/bits';
 import { ScheduleDialog, ScheduledPanel } from '../components/report-schedules';
@@ -82,6 +91,7 @@ const SECTIONS = [
   { key: 'sales', label: 'Sales', icon: ChartColumn, permission: 'reports:read' },
   { key: 'operations', label: 'Operations', icon: Activity, permission: 'reports:read' },
   { key: 'inventory', label: 'Inventory', icon: Package, permission: 'inventory:view' },
+  { key: 'staff', label: 'Staff', icon: Users, permission: 'reports:read' },
   { key: 'finance', label: 'Finance', icon: Landmark, permission: 'reports:read' },
 ] as const;
 

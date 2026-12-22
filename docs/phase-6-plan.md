@@ -371,6 +371,24 @@ role get all three. Staff see only their own shifts, time and leave.
      payable; off-cycle runs (a correction after payment is a manual entry for now); results by API.
 8. **Labour reports**: labour cost and hours by day, location and job role against net sales (from the ledger), rota
    vs actual, overtime, on the reports hub and in scheduled e-mails.
+   **As built** (`routes/labour-report.ts`, `@tably/domain` `labour-report.ts`): `GET /businesses/:id/labour-report?from&to
+&locationId` (`reports:read`, the member's scope and range rules like the sales reports, `scopeOf`). Hours are clocked
+   time through the timesheets' maths (`timeSheetOf`: rounding, breaks, overtime over whole workweeks at every location),
+   per job role, trading day and location; rota hours are the **published** shifts with a person; net sales are the
+   revenue of the sale and refund entries of those trading days (the same figure as the sales summary). **Cost follows the
+   rota's rule** (the gap closed after slice 5): people's own rates and salaries only for `payroll:run` (`costBasis:
+'pay_rates'`); everyone else gets every hour at its job role's standard rate (overtime 1.5x) and no salaried line
+   (`standard_rates`, `salaried: null`), so no row, total or change in one gives a person's pay away; hours with no rate
+   are counted but unpriced. Salaried staff: yearly salary × days employed in the range / 365 (`salaryForDays`,
+   `employedDays`, half-even), at their home location (no home location: only in a report of every location). Labour % =
+   cost / net sales; sales per labour hour; the target when every location shown shares one. HQ `/reports/labour` (design
+   `labour-report`; on the hub's new **Staff** section; CSV at `/reports/labour/export`), and the hub's schedules mail it
+   (`labourRows`). e2e `labour-report.spec.ts`.
+   - Differs from the design: the shared range chips (Today, Yesterday, Last 7 days, This month, Last month, Custom) rather
+     than This / Last week; cost from all clocked time, not only approved time (so the current week shows); tables by
+     location and day added under the job roles.
+   - Not built: labour by hour of day; scheduled-hours cost (the rota tile has it); employer taxes in the cost (they come
+     from the provider's results once a run is posted, in the P&L).
 
 Slices 1 to 4 are useful on their own (hours for the owner's existing payroll); 5 and 6 can swap.
 

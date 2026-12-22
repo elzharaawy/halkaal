@@ -477,6 +477,11 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   the period goes back to `open` (trigger: only once no live run is left), so a corrected run can be made: one **live** run
   per period (partial unique index). Refused when a 1100 line of the run is on a matched bank statement (409
   `WAGES_ALREADY_PAID`: take the statement back or correct by an off-cycle run and a manual entry).
+- Slice 8 (`routes/labour-report.ts`, `@tably/domain` `labour-report.ts`): `GET /businesses/:id/labour-report?from&to&locationId`
+  (`reports:read`, `scopeOf`): clocked hours (`timeSheetOf` maths) and cost by job role, day and location, published rota
+  hours beside them, net sales from the sale / refund entries. Cost at own rates and salaries (`salaryForDays`) only for
+  `payroll:run`, else job roles' standard rates and no salaries (the rota's rule). HQ `/reports/labour` (hub section
+  Staff, report key `labour`, CSV and scheduled e-mails through `labourRows`).
 
 ## Currency, tax and the chart of accounts
 
@@ -644,5 +649,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Storefront ordering, phase 6 beyond slice 7 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Storefront ordering (phase 7, `docs/phase-7-plan.md`). Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

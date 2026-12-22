@@ -49,7 +49,7 @@ await admin.query(init.slice(init.indexOf('DO $$'), init.indexOf('$$;') + 3));
 await admin.query(`drop database if exists ${DB} with (force)`);
 await admin.query(`create database ${DB} owner tably_owner`);
 await admin.end();
-console.log(`test:e2e:fresh: new database ${DB} on ${host}:${pgPort}`);
+console.info(`test:e2e:fresh: new database ${DB} on ${host}:${pgPort}`);
 
 // ── Redis: an empty database of its own ──────────────────────────────────────
 await new Promise((resolve, reject) => {
@@ -94,7 +94,7 @@ const env = {
 };
 
 function run(label, command, args, cwd) {
-  console.log(`test:e2e:fresh: ${label}`);
+  console.info(`test:e2e:fresh: ${label}`);
   const r = spawnSync(command, args, { cwd, env, stdio: 'inherit', shell: true });
   if (r.status !== 0) process.exit(r.status ?? 1);
 }

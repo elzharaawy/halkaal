@@ -32,6 +32,7 @@ import { clockRoutes } from './routes/clock';
 import { timesheetRoutes } from './routes/timesheets';
 import { leaveRoutes } from './routes/leave';
 import { payrollRoutes } from './routes/payroll';
+import { labourReportRoutes } from './routes/labour-report';
 import { rotaRoutes } from './routes/rota';
 import { monthEndRoutes } from './routes/month-end';
 import { reportScheduleRoutes } from './routes/report-schedules';
@@ -197,6 +198,7 @@ export async function buildApp(config: Config) {
       await api.register(rotaRoutes, { db });
       await api.register(leaveRoutes, { db });
       await api.register(payrollRoutes, { db, ledger });
+      await api.register(labourReportRoutes, { db });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });
