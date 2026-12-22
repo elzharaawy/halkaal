@@ -348,9 +348,16 @@ describe('rota (phase 6 slice 5)', () => {
     await ok(api('DELETE', `/rota-shifts/${more.id}`, mia), 204);
     expect(ot.totals.costMinor - (await week(MON, mia)).totals.costMinor).toBe(2_400 * 4);
     // Nothing in what the planner gets mentions a rate, nor gives Sam's.
-    const body = JSON.stringify(await week(MON, mia));
-    expect(body).not.toContain('rateMinor');
-    expect(body).not.toContain('2000');
+    const plannerView = await week(MON, mia);
+    expect(JSON.stringify(plannerView)).not.toContain('rateMinor');
+    // Compare numbers, not text: a random id can contain the digits "2000".
+    const numbers: number[] = [];
+    JSON.stringify(plannerView, (_key, value: unknown) => {
+      if (typeof value === 'number') numbers.push(value);
+      return value;
+    });
+    expect(numbers).not.toContain(2_000);
+    expect(numbers).not.toContain(3_000);
     // Labour % is worked out from the same standard-rate cost.
     expect(ot.labourPpm).toBeNull();
   });
