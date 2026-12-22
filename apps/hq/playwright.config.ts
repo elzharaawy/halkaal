@@ -48,8 +48,9 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      // The staff terminal (Vite dev server; it proxies /api to the API above).
-      command: `pnpm --filter @tably/terminal exec vite --port ${TERMINAL_PORT}`,
+      // The staff terminal (Vite dev server; it proxies /api to the API above). `--bypass-lock`: a
+      // developer's own `pnpm dev` may already run this app on its usual port; ours has its own.
+      command: `pnpm --filter @tably/terminal exec vite --port ${TERMINAL_PORT} --bypass-lock`,
       url: `http://localhost:${TERMINAL_PORT}/terminal/`,
       env: { VITE_API_PROXY: `http://127.0.0.1:${API_PORT}` },
       reuseExistingServer: !ciLike,
@@ -57,7 +58,7 @@ export default defineConfig({
     },
     {
       // The kitchen display (Vite dev server; signs in as the seeded dev-kds-token device).
-      command: `pnpm --filter @tably/kds exec vite --port ${KDS_PORT}`,
+      command: `pnpm --filter @tably/kds exec vite --port ${KDS_PORT} --bypass-lock`,
       url: `http://localhost:${KDS_PORT}/kds/`,
       env: { VITE_API_PROXY: `http://127.0.0.1:${API_PORT}` },
       reuseExistingServer: !ciLike,
