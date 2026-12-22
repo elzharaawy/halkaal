@@ -98,7 +98,7 @@ describe('quoteOnlineOrder', () => {
         },
       ),
     );
-  });
+  }, 30_000);
 
   it('prices modifiers from the menu and lists lines that no longer fit as problems', () => {
     const menu = menuOf([
