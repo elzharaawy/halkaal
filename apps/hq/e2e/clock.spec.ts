@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { purgeTime } from './purge';
 
 const API = process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`;
-const TERMINAL = 'http://localhost:5175/terminal/';
+const TERMINAL = `http://localhost:${process.env.E2E_TERMINAL_PORT ?? 5175}/terminal/`;
 const TERMINAL_TOKEN = process.env.SEED_TERMINAL_TOKEN ?? 'dev-terminal-token';
 const OWNER = {
   email: 'owner@harbour.test',

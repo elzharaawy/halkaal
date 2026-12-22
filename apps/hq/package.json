@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "typecheck": "react-router typegen && tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:fresh": "node e2e/fresh.mjs"
   },
   "dependencies": {
     "@react-router/node": "^7.18.8",

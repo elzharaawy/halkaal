@@ -742,7 +742,8 @@ describe('the books and the stock agree', () => {
             (x: number, b: { balanceMinor: number }) => x + b.balanceMinor,
             0,
           );
-          expect((await balances())['2300'] ?? 0).toBe(-owed);
+          // 0 - owed, not -owed: with nothing owed, -0 is not 0 to toBe.
+          expect((await balances())['2300'] ?? 0).toBe(0 - owed);
         },
       ),
       { numRuns: 8 },

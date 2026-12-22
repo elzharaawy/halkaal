@@ -61,9 +61,25 @@ pnpm typecheck    # tsc across all packages
 pnpm test         # Vitest (API tests need `pnpm db:up`)
 pnpm test:e2e     # Playwright against the real API + HQ (needs db:up, db:migrate, db:seed;
                   # first time: pnpm --filter @tably/hq exec playwright install chromium)
+pnpm test:e2e:fresh  # the same tests like CI: own freshly seeded database (run before every push)
 pnpm format       # Prettier
 pnpm db:reset     # wipe the dev database, migrate and re-seed
 ```
+
+### Browser tests like CI: `pnpm test:e2e:fresh`
+
+CI runs the browser tests on a database made from nothing: migrated, seeded, no journal entries, one venue. A dev
+database that has been used for a while hides failures that only show there (a test that needs a second location, or
+data left by an earlier run). `pnpm test:e2e:fresh` (`apps/hq/e2e/fresh.mjs`) runs them the same way on this machine:
+
+- drops and makes a database of its own, **`tably_e2e`**, on the Compose Postgres (it refuses any database `.env`
+  names, and any host but this machine), migrates and seeds it like CI, and empties Redis database 9 for its queues;
+- starts its own API, HQ, terminal and kitchen display on their own ports (4300, 4373, 5375, 5376; the Relay test 4310),
+  never reusing a running dev server, with CI's settings (one retry, no `.only`);
+- passes its arguments to Playwright: `pnpm test:e2e:fresh e2e/clock.spec.ts`.
+
+It needs `pnpm db:up` and never touches the dev database (`tably`), so it can run next to `pnpm dev`. **Run it
+before every push.**
 
 Work on one package with `pnpm --filter @tably/<name> <script>`, for example `pnpm --filter @tably/ledger test`.
 

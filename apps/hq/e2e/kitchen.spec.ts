@@ -3,7 +3,7 @@ import { e2eMenu } from './menu';
 
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 // The KDS dev server signs in as the seeded kitchen display (dev-kds-token).
-const KDS = 'http://localhost:5176/kds/';
+const KDS = `http://localhost:${process.env.E2E_KDS_PORT ?? 5176}/kds/`;
 const TERMINAL_TOKEN = process.env.SEED_TERMINAL_TOKEN ?? 'dev-terminal-token';
 const OWNER = {
   email: 'owner@harbour.test',

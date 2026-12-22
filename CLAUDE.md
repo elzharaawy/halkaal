@@ -56,6 +56,7 @@ pnpm dev             # everything: api 4000, relay 4100, hq 5173, storefront 517
 pnpm build | lint | typecheck | test     # all via Turborepo
 pnpm format          # Prettier (CI runs format:check)
 pnpm test:e2e        # Playwright (HQ); first run: pnpm --filter @tably/hq exec playwright install chromium
+pnpm test:e2e:fresh  # the same, like CI: own freshly seeded tably_e2e database and ports (run before every push)
 pnpm db:generate     # after editing packages/db/src/*/schema.ts: generate migrations
 pnpm db:reset        # wipe the dev database, migrate and re-seed
 ```

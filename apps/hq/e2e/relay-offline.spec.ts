@@ -16,7 +16,7 @@ import { purgeTime } from './purge';
 
 const API_PORT = Number(process.env.E2E_API_PORT ?? 4000);
 const API = `http://127.0.0.1:${API_PORT}/api/v1`;
-const RELAY_PORT = 4110;
+const RELAY_PORT = Number(process.env.E2E_RELAY_PORT ?? 4110);
 const RELAY = `http://127.0.0.1:${RELAY_PORT}`;
 const TERMINAL_TOKEN = process.env.SEED_TERMINAL_TOKEN ?? 'dev-terminal-token';
 const OWNER = {
