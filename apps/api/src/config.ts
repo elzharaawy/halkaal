@@ -35,8 +35,20 @@ const envSchema = z.object({
   RESEND_API_KEY: z.string().min(1).optional(),
   /** The sender, on a domain verified at Resend: `Tably <reports@example.com>`. Required with a key. */
   MAIL_FROM: z.string().min(1).optional(),
-  /** Where HQ is reached, for the links in e-mails. */
+  /** Where HQ is reached, for the links in e-mails and the processor's return pages. */
   HQ_URL: z.string().url().default('http://localhost:5173'),
+  /** Where browsers reach this API (the fake processor's pages). Default http://localhost:<API_PORT>. */
+  API_PUBLIC_URL: z.string().url().optional(),
+  /**
+   * Who bills Tably's subscriptions (phase 7 §14.2): `fake` (development and tests; refused in production) or `stripe`
+   * (test mode only). Keys come from the environment, never from code or git.
+   */
+  PAYMENT_PROCESSOR: z.enum(['fake', 'stripe']).default('fake'),
+  STRIPE_SECRET_KEY: z.string().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  STRIPE_PUBLISHABLE_KEY: z.string().optional(),
+  /** The fake processor signs its webhooks with this. */
+  FAKE_PROCESSOR_SECRET: z.string().min(16).default('fake-processor-webhook-secret'),
 });
 
 export type Config = z.infer<typeof envSchema> & {

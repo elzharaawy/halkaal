@@ -40,6 +40,15 @@ export async function allPlans(tx: Tx | Db): Promise<Plan[]> {
   return rows.map(planOf);
 }
 
+/** A plan with the processor's price id (kept off the API: clients never need it). */
+export async function planForCheckout(
+  db: Db,
+  key: string,
+): Promise<{ plan: Plan; processorPriceId: string | null } | null> {
+  const [row] = await db.select().from(plans).where(eq(plans.key, key));
+  return row ? { plan: planOf(row), processorPriceId: row.processorPriceId } : null;
+}
+
 export interface LoadedSubscription {
   state: SubscriptionState;
   row: typeof subscriptions.$inferSelect;
@@ -86,7 +95,7 @@ export async function requireFeature(
   );
 }
 
-async function venuesInUse(tx: Tx, orgId: string): Promise<number> {
+export async function venuesInUse(tx: Tx, orgId: string): Promise<number> {
   const [row] = await tx
     .select({ n: count() })
     .from(locations)
@@ -113,6 +122,7 @@ export async function assertLocationRoom(tx: Tx, orgId: string): Promise<void> {
 export async function subscriptionView(
   tx: Tx,
   orgId: string,
+  processor: string,
   now = new Date(),
 ): Promise<SubscriptionView> {
   const loaded = await loadSubscription(tx, orgId);
@@ -129,6 +139,9 @@ export async function subscriptionView(
     cancelAtPeriodEnd: row.cancelAtPeriodEnd,
     locationsUsed: await venuesInUse(tx, orgId),
     locationLimit: locationLimitOf(loaded),
+    processor,
+    hasBillingAccount: row.processor === processor && row.processorCustomerId !== null,
+    testMode: true,
     plans: await allPlans(tx),
   };
 }

@@ -259,6 +259,14 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
    `Mailer` when a subscription goes past due or is cancelled, and the read-only guard with its exceptions (§14.6).
    Tests against the fake processor (signatures, replays, out of order, every status, the guard and its exceptions) and
    the Stripe adapter's webhook check and mapping with Stripe's own test signatures (no network).
+   **Built (2026-12-22).** As planned. The Stripe adapter calls Stripe's REST API with `fetch` (no SDK, so no new
+   dependency); the fake processor serves its own checkout and portal pages from the API (failed payment, paying the
+   open invoice and cancelling are buttons there) and delivers its signed webhooks to the API's own route. A plan change
+   is a new checkout; the old subscription ending afterwards is recorded as `superseded`. The read-only guard covers
+   every API route for HQ sign-ins; `/auth/*` and billing stay open. Tested against the fake processor and, for Stripe,
+   against a stand-in `fetch` and Stripe-style signatures; running against Stripe needs the test keys in
+   `apps/api/README.md`. Not tested on its own: checkout refusing placeholder prices, reachable only in production,
+   which already refuses to start with them.
 3. **Storefront settings and the public menu**: `storefronts`, `storefront_hours`, `menu_items.online`, HQ Storefront page;
    the public plugin (`public_storefront_by_slug`, rate limits, projections, 404 rule), `GET /public/storefronts/:slug`
    and its menu; `apps/storefront` renders the location page (SSR, CSP and headers, short caching). Tests: projection

@@ -498,7 +498,23 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   making a pay run (storefronts from slice 3); a new venue calls `assertLocationRoom` (409 `LOCATION_LIMIT`; head offices
   do not count). **Never check a plan on POS, KDS or Relay traffic.** `GET /plans`, `GET /me/subscription`; HQ
   `/settings/plan`. **Prices**: `pnpm --filter @tably/api plans:set-price <plan> <dollars> [--processor-price <id>]` (schema
-  owner); with `NODE_ENV=production` the API refuses to start while any plan has its placeholder (`assertPricesSet`).
+  owner; a price id alone keeps the placeholder); with `NODE_ENV=production` the API refuses to start while any plan has
+  its placeholder (`assertPricesSet`).
+- Slice 2 (`apps/api/src/billing/`): `PaymentProcessor` (`processor.ts`) with two adapters picked by `processors.ts` from
+  `PAYMENT_PROCESSOR`: `fake.ts` (default; in memory, its own hosted pages at `/api/v1/fake-processor/*` and webhooks
+  signed like Stripe's, delivered by `app.inject`; refused in production) and `stripe.ts` (**the only file that knows
+  Stripe**: REST over `fetch`, no SDK; `sk_test_` / `rk_test_` / `pk_test_` keys only; a lint rule in
+  `apps/api/eslint.config.js` and `test/stripe.test.ts` keep everything else off it). `billing:manage` (owners only):
+  `POST /billing/checkout {planKey}` and `POST /billing/portal` answer the processor's page; `GET /billing/invoices`.
+  `POST /billing/webhook` (public, raw body, signature + 5 min window): **webhooks are the only thing that changes a
+  subscription**, and `applyProcessorEvent` (`events.ts`) re-reads the subscription from the processor, so replays
+  (`processor_events`, global, insert-only, once per event id) and late events cannot move it backwards; an old
+  subscription ending after a plan change is `superseded`; going past due or cancelled e-mails the owners. **Read-only**
+  (`read-only.ts`, a preHandler on every API route): an HQ sign-in's changes are 409 `READ_ONLY` while `accessOf` is
+  `read_only`; reads (exports) stay open, routes with `config: { readOnlyOk: true }` (billing) and `/auth/*` too, and
+  terminal, KDS and Relay requests (orders, payments, clocking in and out) are never checked. HQ: `BillingBanner` on every
+  page (grace warning, read-only notice with Pay the bill / Export data), Change plan dialog, Manage payment card and
+  invoices on `/settings/plan`. Stripe keys to create: `apps/api/README.md` > Payment processor.
 
 ## Currency, tax and the chart of accounts
 

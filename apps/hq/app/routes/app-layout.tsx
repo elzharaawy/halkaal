@@ -1,4 +1,4 @@
-import type { Location, RelayLocationStatus } from '@tably/domain';
+import type { Location, RelayLocationStatus, SubscriptionView } from '@tably/domain';
 import {
   Avatar,
   BrandMark,
@@ -38,6 +38,7 @@ import {
   useLocation,
   useMatches,
 } from 'react-router';
+import { BillingBanner } from '../components/billing-banner';
 import { RelayCard, SyncPill, useRelayStatus } from '../components/relay-status';
 import { api, apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
 import { readLocationId } from '../lib/session.server';
@@ -57,12 +58,14 @@ interface Me {
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const [me, locs, saved, relays] = await Promise.all([
+  const [me, locs, saved, relays, subscription] = await Promise.all([
     apiOrThrow<Me>(context, '/me'),
     apiOrThrow<{ locations: Location[] }>(context, '/locations'),
     readLocationId(request),
     // The Relay card and the synced pill are extras: the page works without them.
     api<{ relays: RelayLocationStatus[] }>(context, '/relays/status'),
+    // The billing banner (phase 7): an extra as well.
+    api<SubscriptionView>(context, '/me/subscription'),
   ]);
   const locations = locs.locations;
   // A location-scoped user always works in their own location.
@@ -79,6 +82,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     organisations: getAuth(context).organisations,
     // Rendered on the server and the client alike, so "12s ago" does not differ at hydration.
     relayStatus: { relays: relays.ok ? relays.data.relays : [], now: Date.now() },
+    subscription: subscription.ok ? subscription.data : null,
   };
 }
 
@@ -216,7 +220,7 @@ const SETTINGS_PATHS = ['/settings', '/locations'];
 const STAFF_PATHS = ['/staff', '/rota', '/timesheets', '/leave', '/payroll'];
 
 export default function AppLayout({ loaderData }: Route.ComponentProps) {
-  const { me, locations, currentLocationId, organisations } = loaderData;
+  const { me, locations, currentLocationId, organisations, subscription } = loaderData;
   const relayStatus = useRelayStatus(loaderData.relayStatus);
   const relayHere = relayStatus.relays.find((r) => r.locationId === currentLocationId);
   const { pathname } = useLocation();
@@ -316,6 +320,13 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
         </header>
         {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}
         <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 [&>*]:shrink-0">
+          {subscription ? (
+            <BillingBanner
+              subscription={subscription}
+              canPay={perms.includes('billing:manage')}
+              canExport={perms.includes('finance:view')}
+            />
+          ) : null}
           <Outlet />
         </main>
       </div>

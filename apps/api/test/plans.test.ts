@@ -33,6 +33,7 @@ afterEach(async () => {
     priceIsPlaceholder: true,
     priceSetAt: null,
     priceSetBy: null,
+    processorPriceId: null,
   });
 });
 
@@ -104,12 +105,13 @@ describe('plans and entitlements', () => {
 
     await setSubscription({ trialEndsAt: new Date(Date.now() - 15 * 86_400_000) });
     expect((await api('GET', '/me/subscription')).json().access).toBe('read_only');
+    // HQ itself is read-only now (slice 2), so the change is refused before the plan is looked at.
     const res = await api('POST', `/locations/${loc}/relays`, { code: 'ABCDEF' });
-    expect(res.statusCode).toBe(403);
-    expect(res.json().error.message).toMatch(/paused until the subscription is paid/);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('READ_ONLY');
 
     await setSubscription({ status: 'cancelled', trialEndsAt: null });
-    expect((await refusals()).every((r) => r.code === 'NOT_IN_PLAN')).toBe(true);
+    expect((await refusals()).every((r) => r.code === 'READ_ONLY')).toBe(true);
   });
 
   it('limits venues to the plan; head offices do not count', async () => {
@@ -132,17 +134,14 @@ describe('plans and entitlements', () => {
     expect((await api('GET', '/me/subscription')).json().locationLimit).toBe(3);
   });
 
-  it('the app can read plans and its own subscription but never write them', async () => {
+  it('the app reads plans but never writes them, and never deletes a subscription', async () => {
     await expectPgError(
       runtime.db.update(schema.plans).set({ priceMinor: 1 }).where(eq(schema.plans.key, 'pro')),
       /permission denied/,
     );
     await expectPgError(
       withTenant(runtime.db, org, (tx) =>
-        tx
-          .update(schema.subscriptions)
-          .set({ status: 'active' })
-          .where(eq(schema.subscriptions.orgId, org)),
+        tx.delete(schema.subscriptions).where(eq(schema.subscriptions.orgId, org)),
       ),
       /permission denied/,
     );
@@ -153,9 +152,17 @@ describe('plans and entitlements', () => {
   });
 });
 
+// Production runs Stripe (test mode only): made-up test-mode keys, nothing here calls Stripe.
+const PRODUCTION = {
+  NODE_ENV: 'production',
+  PAYMENT_PROCESSOR: 'stripe',
+  STRIPE_SECRET_KEY: 'sk_test_example',
+  STRIPE_WEBHOOK_SECRET: 'whsec_example',
+};
+
 describe('placeholder prices block going live', () => {
   it('production refuses to start until the operator has set every price', async () => {
-    const prod = await createTestApp({ NODE_ENV: 'production', QUEUES_ENABLED: 'false' });
+    const prod = await createTestApp({ ...PRODUCTION, QUEUES_ENABLED: 'false' });
     await expect(prod.app.ready()).rejects.toThrow(/Plan prices are not set \(core, pro\)/);
     await prod.app.close().catch(() => undefined);
 
@@ -165,12 +172,15 @@ describe('placeholder prices block going live', () => {
     await expect(
       setPlanPrice(owners.db, { key: 'gold', priceMinor: 100, by: 'ops' }),
     ).rejects.toThrow(/Unknown plan/);
+    // Linking a processor price keeps the placeholder: the price is still not decided.
+    await setPlanPrice(owners.db, { key: 'core', processorPriceId: 'price_core', by: 'ops' });
+    expect((await api('GET', '/plans')).json().plans[0].priceIsPlaceholder).toBe(true);
     await setPlanPrice(owners.db, { key: 'core', priceMinor: 6_900, by: 'ops' });
     await setPlanPrice(owners.db, { key: 'pro', priceMinor: 14_900, by: 'ops' });
     const pro = (await api('GET', '/plans')).json().plans[1];
     expect(pro).toMatchObject({ priceMinor: 14_900, priceIsPlaceholder: false });
 
-    const live = await createTestApp({ NODE_ENV: 'production', QUEUES_ENABLED: 'false' });
+    const live = await createTestApp({ ...PRODUCTION, QUEUES_ENABLED: 'false' });
     await expect(live.app.ready()).resolves.toBeDefined();
     await live.app.close();
   });

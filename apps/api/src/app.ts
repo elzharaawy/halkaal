@@ -35,6 +35,11 @@ import { payrollRoutes } from './routes/payroll';
 import { labourReportRoutes } from './routes/labour-report';
 import { billingRoutes } from './routes/billing';
 import { assertPricesSet } from './billing/plans';
+import { FakeProcessor } from './billing/fake';
+import type { PaymentProcessor } from './billing/processor';
+import { createProcessor } from './billing/processors';
+import { readOnlyGuard } from './billing/read-only';
+import { fakeProcessorRoutes } from './routes/fake-processor';
 import { rotaRoutes } from './routes/rota';
 import { monthEndRoutes } from './routes/month-end';
 import { reportScheduleRoutes } from './routes/report-schedules';
@@ -68,6 +73,8 @@ export interface AppServices {
   ledger: LedgerService;
   queues: Queues | null;
   mailer: Mailer;
+  /** Who bills Tably's subscriptions (the fake one outside production). */
+  processor: PaymentProcessor;
   /** Send the scheduled reports that are due (the queue does this every minute). */
   sendReports: (now?: Date) => Promise<{ sent: number; problems: number }>;
 }
@@ -110,6 +117,10 @@ export async function buildApp(config: Config) {
     if (res.statusCode === 403 || res.statusCode === 404) return null;
     throw new Error(`The report answered ${res.statusCode}`);
   };
+  const processor = createProcessor(
+    config,
+    config.API_PUBLIC_URL ?? `http://localhost:${config.API_PORT}`,
+  );
   const sendReports = (now?: Date) =>
     sendDueReports(db, { mailer, fetchAs, hqUrl: config.HQ_URL }, now);
 
@@ -171,6 +182,8 @@ export async function buildApp(config: Config) {
   const auth = new AuthService(app, db, config);
   await app.register(
     async (api) => {
+      // HQ goes read-only for an unpaid subscription (phase 7 §14.6); the venue's devices never do.
+      api.addHook('preHandler', readOnlyGuard(db));
       await api.register(healthRoutes, { health });
       await api.register(authRoutes, { auth });
       await api.register(meRoutes, { db });
@@ -201,7 +214,27 @@ export async function buildApp(config: Config) {
       await api.register(leaveRoutes, { db });
       await api.register(payrollRoutes, { db, ledger });
       await api.register(labourReportRoutes, { db });
-      await api.register(billingRoutes, { db });
+      await api.register(billingRoutes, {
+        db,
+        processor,
+        mailer,
+        hqUrl: config.HQ_URL,
+        production: config.NODE_ENV === 'production',
+      });
+      if (processor instanceof FakeProcessor) {
+        await api.register(fakeProcessorRoutes, { fake: processor });
+        // The fake "sends" its webhooks straight to our own webhook route.
+        processor.deliver = async (payload, headers) => {
+          const res = await app.inject({
+            method: 'POST',
+            url: `${API_PREFIX}/billing/webhook`,
+            payload,
+            headers,
+          });
+          if (res.statusCode !== 200)
+            throw new Error(`webhook answered ${res.statusCode}: ${res.body}`);
+        };
+      }
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });
@@ -224,7 +257,7 @@ export async function buildApp(config: Config) {
     await pool.end();
   });
 
-  const services: AppServices = { db, ledger, queues, mailer, sendReports };
+  const services: AppServices = { db, ledger, queues, mailer, processor, sendReports };
   return { app, services };
 }
 

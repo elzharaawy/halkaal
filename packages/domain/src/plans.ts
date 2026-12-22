@@ -126,7 +126,27 @@ export const subscriptionViewSchema = z.object({
   locationsUsed: z.number().int(),
   /** Venue locations allowed: the plan's limit unless Tably's operator set one for this organisation; null = none. */
   locationLimit: z.number().int().nullable(),
+  /** Which processor bills it (`fake` outside production) and whether there is a card on file there. */
+  processor: z.string(),
+  hasBillingAccount: z.boolean(),
+  /** Stripe runs in test mode only this phase (§14.2): no real card is charged. */
+  testMode: z.boolean(),
   /** Every plan, for the comparison on the plan page. */
   plans: z.array(planSchema),
 });
 export type SubscriptionView = z.infer<typeof subscriptionViewSchema>;
+
+export const checkoutRequestSchema = z.object({ planKey: planKeySchema });
+export const redirectSchema = z.object({ url: z.string().url() });
+
+export const billingInvoiceSchema = z.object({
+  id: z.string(),
+  date: z.string(),
+  periodStart: z.string().nullable(),
+  periodEnd: z.string().nullable(),
+  amountMinor: z.number().int(),
+  status: z.enum(['draft', 'open', 'paid', 'void', 'uncollectible']),
+  /** The processor's PDF, when it has one. */
+  pdfUrl: z.string().nullable(),
+});
+export type BillingInvoice = z.infer<typeof billingInvoiceSchema>;

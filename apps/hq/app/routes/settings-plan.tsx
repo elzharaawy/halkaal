@@ -1,22 +1,38 @@
 import {
   FEATURE_LABELS,
   formatMinor,
+  type BillingInvoice,
   type Plan,
   type SubscriptionStatus,
   type SubscriptionView,
 } from '@tably/domain';
 import {
+  Button,
   Card,
   CardContent,
   CardHeader,
   CardTitle,
+  Modal,
+  ModalClose,
+  ModalContent,
+  ModalFooter,
+  ModalTrigger,
   StatTile,
   StatusPill,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  cn,
   type BadgeTone,
 } from '@tably/ui';
 import { Check, Info } from 'lucide-react';
-import { PageHeader, SettingsTabs } from '../components/bits';
-import { apiOrThrow } from '../lib/api.server';
+import { useState } from 'react';
+import { Form, redirect, useNavigation } from 'react-router';
+import { FormError, PageHeader, SettingsTabs, usePermissions } from '../components/bits';
+import { api, apiOrThrow } from '../lib/api.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/settings-plan';
 
@@ -24,8 +40,32 @@ export const meta: Route.MetaFunction = () => [{ title: 'Plan & billing · Tably
 
 export const handle: PageHandle = { section: 'Settings', title: 'Plan & billing' };
 
-export async function loader({ context }: Route.LoaderArgs) {
-  return { subscription: await apiOrThrow<SubscriptionView>(context, '/me/subscription') };
+export async function loader({ request, context }: Route.LoaderArgs) {
+  const [subscription, invoices] = await Promise.all([
+    apiOrThrow<SubscriptionView>(context, '/me/subscription'),
+    // Owners only (`billing:manage`); everyone else simply sees no invoices.
+    api<{ invoices: BillingInvoice[] }>(context, '/billing/invoices'),
+  ]);
+  return {
+    subscription,
+    invoices: invoices.ok ? invoices.data.invoices : null,
+    checkoutDone: new URL(request.url).searchParams.get('checkout') === 'done',
+  };
+}
+
+/** Both buttons leave HQ for the payment processor's own page (card details are never typed in Tably). */
+export async function action({ request, context }: Route.ActionArgs) {
+  const form = await request.formData();
+  const intent = String(form.get('intent'));
+  const result =
+    intent === 'checkout'
+      ? await api<{ url: string }>(context, '/billing/checkout', {
+          method: 'POST',
+          body: { planKey: String(form.get('planKey')) },
+        })
+      : await api<{ url: string }>(context, '/billing/portal', { method: 'POST' });
+  if (result.ok) return redirect(result.data.url);
+  return { ok: false as const, error: result.error?.message ?? 'Something went wrong' };
 }
 
 const STATUS: Record<SubscriptionStatus, { label: string; tone: BadgeTone }> = {
@@ -35,8 +75,18 @@ const STATUS: Record<SubscriptionStatus, { label: string; tone: BadgeTone }> = {
   cancelled: { label: 'Cancelled', tone: 'danger' },
 };
 
+const INVOICE_TONE: Record<BillingInvoice['status'], BadgeTone> = {
+  paid: 'success',
+  open: 'warning',
+  draft: 'neutral',
+  void: 'neutral',
+  uncollectible: 'danger',
+};
+
 const longDate = (iso: string) =>
   new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const shortDate = (iso: string) =>
+  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 /** "Price not set" until Tably's operator sets a real price (phase 7 §14.5). */
 const priceText = (plan: Plan) =>
@@ -46,24 +96,121 @@ const priceText = (plan: Plan) =>
 
 const EVERY_PLAN = 'POS, kitchen display, menu, reports, finance';
 
+const limitText = (plan: Plan) =>
+  plan.maxLocations === null ? 'any number of locations' : `up to ${plan.maxLocations} locations`;
+
 function planSummary(plan: Plan) {
-  const limit =
-    plan.maxLocations === null ? 'any number of locations' : `up to ${plan.maxLocations} locations`;
   const extras = plan.features.map((f) => FEATURE_LABELS[f].toLowerCase());
-  return `${plan.name}: ${[EVERY_PLAN, ...extras].join(', ')}; ${limit}.`;
+  return `${plan.name}: ${[EVERY_PLAN, ...extras].join(', ')}; ${limitText(plan)}.`;
 }
 
-export default function SettingsPlan({ loaderData }: Route.ComponentProps) {
-  const { subscription: s } = loaderData;
+function ChangePlan({ plans, current }: { plans: Plan[]; current: Plan }) {
+  const [planKey, setPlanKey] = useState(current.key);
+  const busy = useNavigation().state !== 'idle';
+  return (
+    <Modal>
+      <ModalTrigger asChild>
+        <Button>Change plan</Button>
+      </ModalTrigger>
+      <ModalContent
+        title="Change plan"
+        description="Prices are per location per month. Card details are taken on the payment processor's page."
+        className="max-w-80"
+      >
+        <Form method="post" className="grid gap-2">
+          <input type="hidden" name="intent" value="checkout" />
+          <fieldset className="grid gap-1.5 sm:grid-cols-2">
+            <legend className="sr-only">Plan</legend>
+            {plans.map((p) => (
+              <label
+                key={p.key}
+                className={cn(
+                  'grid cursor-pointer gap-0.5 rounded-lg border p-2',
+                  planKey === p.key && 'border-2 border-primary',
+                )}
+              >
+                <input
+                  type="radio"
+                  name="planKey"
+                  value={p.key}
+                  checked={planKey === p.key}
+                  onChange={() => setPlanKey(p.key)}
+                  className="sr-only"
+                />
+                <span className="text-body-lg font-semibold">{p.name}</span>
+                <span className="text-amount font-semibold">
+                  {p.priceIsPlaceholder ? 'Price not set' : formatMinor(p.priceMinor)}
+                </span>
+                <span className="text-body-sm text-muted-foreground">
+                  {p.description} · {limitText(p)}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          {plans.some((p) => p.priceIsPlaceholder) ? (
+            <p className="text-body-sm text-muted-foreground">
+              Prices are not set yet: Tably sets the real prices before billing goes live. Test
+              mode: no real card is charged.
+            </p>
+          ) : null}
+          <ModalFooter>
+            <ModalClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </ModalClose>
+            <Button type="submit" disabled={busy}>
+              {busy ? 'Opening…' : 'Continue to payment'}
+            </Button>
+          </ModalFooter>
+        </Form>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+export default function SettingsPlan({ loaderData, actionData }: Route.ComponentProps) {
+  const { subscription: s, invoices, checkoutDone } = loaderData;
   const { plan } = s;
   const status = STATUS[s.status];
+  const canManage = usePermissions().includes('billing:manage');
+  const busy = useNavigation().state !== 'idle';
   const nextCharge = plan.priceIsPlaceholder ? null : plan.priceMinor * s.locationsUsed;
   return (
     <div className="grid gap-3">
-      <PageHeader description="Your Tably plan, what it includes and how many locations it covers." />
+      <PageHeader
+        description="Your Tably plan, what it includes and how many locations it covers."
+        actions={
+          canManage ? (
+            <>
+              {s.hasBillingAccount ? (
+                <Form method="post">
+                  <input type="hidden" name="intent" value="portal" />
+                  <Button type="submit" variant="outline" disabled={busy}>
+                    Manage payment card
+                  </Button>
+                </Form>
+              ) : null}
+              <ChangePlan plans={s.plans} current={plan} />
+            </>
+          ) : null
+        }
+      />
       <SettingsTabs />
+      {actionData && !actionData.ok ? <FormError message={actionData.error} /> : null}
 
-      {s.status === 'trialing' && s.trialEndsAt ? (
+      {checkoutDone ? (
+        <div
+          role="status"
+          className="flex items-center gap-1.5 rounded-lg bg-success-soft p-2 text-body"
+        >
+          <Check className="size-2.5 shrink-0 text-success" aria-hidden />
+          <p>
+            Thank you. The payment processor confirms the plan in a moment, and this page shows it
+            once it does.
+          </p>
+        </div>
+      ) : s.status === 'trialing' && s.trialEndsAt ? (
         <div
           role="status"
           className="flex items-center gap-1.5 rounded-lg bg-info-soft p-2 text-body"
@@ -86,7 +233,9 @@ export default function SettingsPlan({ loaderData }: Route.ComponentProps) {
           detail={
             s.status === 'trialing' && s.trialEndsAt
               ? `Trial until ${longDate(s.trialEndsAt)}`
-              : priceText(plan)
+              : s.cancelAtPeriodEnd && s.currentPeriodEnd
+                ? `Ends ${longDate(s.currentPeriodEnd)}`
+                : priceText(plan)
           }
         />
         <StatTile
@@ -110,40 +259,107 @@ export default function SettingsPlan({ loaderData }: Route.ComponentProps) {
           detail={
             nextCharge === null
               ? 'Tably sets the price before billing starts'
-              : `${s.locationsUsed} locations × ${formatMinor(plan.priceMinor)}`
+              : `${s.locationsUsed} locations × ${formatMinor(plan.priceMinor)}${
+                  s.currentPeriodEnd ? ` · ${shortDate(s.currentPeriodEnd)}` : ''
+                }`
           }
         />
         <StatTile
           label="Status"
           value={<StatusPill tone={status.tone}>{status.label}</StatusPill>}
-          detail="Test mode: no real card is charged"
+          detail={s.testMode ? 'Test mode: no real card is charged' : undefined}
         />
       </div>
 
-      <Card className="max-w-3xl">
-        <CardHeader>
-          <CardTitle>What {plan.name} includes</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-1.5">
-          <ul className="grid gap-1">
-            {[EVERY_PLAN, ...plan.features.map((f) => FEATURE_LABELS[f])].map((line) => (
-              <li key={line} className="flex items-center gap-1 text-body">
-                <Check className="size-2 shrink-0 text-success" aria-hidden />
-                {line}
-              </li>
-            ))}
-          </ul>
-          <div className="grid gap-0.5 border-t pt-1.5 text-body-sm text-muted-foreground">
-            {s.plans
-              .filter((p) => p.key !== plan.key)
-              .map((p) => (
-                <p key={p.key}>
-                  {planSummary(p)} {priceText(p)}.
-                </p>
+      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        {invoices ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Invoices</CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-1.5">
+              {invoices.length === 0 ? (
+                <p className="text-body text-muted-foreground">No invoices yet.</p>
+              ) : (
+                <Table aria-label="Invoices">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Period</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>
+                        <span className="sr-only">PDF</span>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {invoices.map((i) => (
+                      <TableRow key={i.id}>
+                        <TableCell>{longDate(i.date)}</TableCell>
+                        <TableCell>
+                          {i.periodStart && i.periodEnd
+                            ? `${shortDate(i.periodStart)} – ${shortDate(i.periodEnd)}`
+                            : '–'}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatMinor(i.amountMinor)}
+                        </TableCell>
+                        <TableCell>
+                          <StatusPill tone={INVOICE_TONE[i.status]}>
+                            {i.status.charAt(0).toUpperCase() + i.status.slice(1)}
+                          </StatusPill>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {i.pdfUrl ? (
+                            <a
+                              href={i.pdfUrl}
+                              className="text-primary underline"
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              PDF
+                            </a>
+                          ) : null}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+              <p className="text-body-sm text-muted-foreground">
+                Invoices come from the payment processor. Enter them as a bill for an expense-only
+                supplier if you want them in your books.
+              </p>
+            </CardContent>
+          </Card>
+        ) : null}
+
+        <Card>
+          <CardHeader>
+            <CardTitle>What {plan.name} includes</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-1.5">
+            <ul className="grid gap-1">
+              {[EVERY_PLAN, ...plan.features.map((f) => FEATURE_LABELS[f])].map((line) => (
+                <li key={line} className="flex items-center gap-1 text-body">
+                  <Check className="size-2 shrink-0 text-success" aria-hidden />
+                  {line}
+                </li>
               ))}
-          </div>
-        </CardContent>
-      </Card>
+            </ul>
+            <div className="grid gap-0.5 border-t pt-1.5 text-body-sm text-muted-foreground">
+              {s.plans
+                .filter((p) => p.key !== plan.key)
+                .map((p) => (
+                  <p key={p.key}>
+                    {planSummary(p)} {priceText(p)}.
+                  </p>
+                ))}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
 
       <p className="text-body-sm text-muted-foreground">
         Only the owner can change the plan or the card. Card details are typed on the payment

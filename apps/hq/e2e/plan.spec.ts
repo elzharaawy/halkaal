@@ -17,11 +17,11 @@ test('plan & billing: the Pro trial, its locations and prices not set yet', asyn
   await page.goto('/settings');
   await page.getByRole('link', { name: 'Plan & billing' }).click();
   await expect(page.getByRole('heading', { name: 'Plan & billing' })).toBeVisible();
-  await expect(page.getByRole('status')).toContainText(/Pro trial: \d+ days left/);
-  await expect(page.getByText('Trialing', { exact: true })).toBeVisible();
+  // Trialing on a fresh database; active once billing.spec has paid through the fake processor.
+  await expect(page.getByText(/^(Trialing|Active)$/)).toBeVisible();
   // The dev seed sets the demo organisation's own limit high, as browser tests keep adding locations.
   await expect(page.getByText(/Pro allows 5/)).toBeVisible();
-  await expect(page.getByText('Price not set', { exact: true })).toBeVisible();
+  await expect(page.getByText('Price not set', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('heading', { name: 'What Pro includes' })).toBeVisible();
   await expect(page.getByText('Relay (offline at the venue)')).toBeVisible();
   await expect(page.getByText(/^Core: .*up to 2 locations\. Price not set\.$/)).toBeVisible();

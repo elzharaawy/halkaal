@@ -1273,6 +1273,19 @@ export const subscriptions = pgTable(
   ],
 );
 
+/**
+ * Every webhook event the payment processor sent (global, **insert-only**): recorded once per event id, so a replay is
+ * answered `duplicate` and changes nothing; `outcome` says what it did.
+ */
+export const processorEvents = pgTable('processor_events', {
+  eventId: text('event_id').primaryKey(),
+  processor: text('processor').notNull(),
+  type: text('type').notNull(),
+  orgId: uuid('org_id'),
+  outcome: text('outcome').notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // ─── Inventory and purchasing (docs/phase-4-plan.md) ───────────────────────────
 
 const sqlList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '));

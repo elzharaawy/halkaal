@@ -32,7 +32,13 @@ export default defineConfig({
       // Fails at once with a clear message when Postgres or Redis is down (else: a 60 s timeout, no reason).
       command: 'node e2e/check-services.mjs && pnpm --filter @tably/api exec tsx src/main.ts',
       url: `http://localhost:${API_PORT}/api/v1/health`,
-      env: { API_PORT: String(API_PORT), RATE_LIMIT_ENABLED: 'false', LOG_LEVEL: 'warn' },
+      env: {
+        API_PORT: String(API_PORT),
+        RATE_LIMIT_ENABLED: 'false',
+        LOG_LEVEL: 'warn',
+        // The payment processor's pages send the owner back here (phase 7).
+        HQ_URL: `http://localhost:${HQ_PORT}`,
+      },
       reuseExistingServer: !ciLike,
       timeout: 60_000,
     },

@@ -4,24 +4,34 @@ import { eq } from 'drizzle-orm';
 import type { Db } from '../db';
 
 /**
- * Tably's operator sets a plan's real price (phase 7 §14.5). Runs as the schema owner (`tably_app` cannot write
- * `plans`); clears the placeholder flag and records who and when. Not reachable from the API.
+ * Tably's operator sets a plan's real price and/or links it to the processor's price id (phase 7 §14.5). Runs as the
+ * schema owner (`tably_app` cannot write `plans`). Setting a price clears the placeholder flag and records who and
+ * when; linking only a price id keeps the placeholder (prices not decided yet). Not reachable from the API.
  */
 export async function setPlanPrice(
   db: Db,
-  input: { key: string; priceMinor: number; by: string; processorPriceId?: string | null },
+  input: { key: string; priceMinor?: number; by: string; processorPriceId?: string | null },
 ): Promise<void> {
   if (!PLAN_KEYS.includes(input.key as PlanKey))
     throw new Error(`Unknown plan "${input.key}" (plans: ${PLAN_KEYS.join(', ')})`);
-  if (!Number.isSafeInteger(input.priceMinor) || input.priceMinor <= 0)
+  if (input.priceMinor === undefined && input.processorPriceId === undefined)
+    throw new Error('Give a price, a processor price id, or both');
+  if (
+    input.priceMinor !== undefined &&
+    (!Number.isSafeInteger(input.priceMinor) || input.priceMinor <= 0)
+  )
     throw new Error('The price must be more than $0.00');
   const updated = await db
     .update(schema.plans)
     .set({
-      priceMinor: input.priceMinor,
-      priceIsPlaceholder: false,
-      priceSetAt: new Date(),
-      priceSetBy: input.by,
+      ...(input.priceMinor !== undefined
+        ? {
+            priceMinor: input.priceMinor,
+            priceIsPlaceholder: false,
+            priceSetAt: new Date(),
+            priceSetBy: input.by,
+          }
+        : {}),
       ...(input.processorPriceId !== undefined ? { processorPriceId: input.processorPriceId } : {}),
     })
     .where(eq(schema.plans.key, input.key))

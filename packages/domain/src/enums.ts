@@ -33,6 +33,8 @@ export const PERMISSIONS = [
   'payroll:run',
   'time:approve',
   'staff:schedule',
+  /** Change Tably's plan and the card it is paid with (owners only, phase 7 §8). */
+  'billing:manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
