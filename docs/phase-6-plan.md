@@ -324,6 +324,41 @@ role get all three. Staff see only their own shifts, time and leave.
 7. **Pay runs and the books**: `PayrollExport` (first provider, §13), `PayrollResults` import with a mapping step,
    comparison with Tably's estimates, `payrollEntry` posting, accrual with auto-reversal, the new accounts, tips sent
    to payroll closing 2200.
+   **As built** (migrations 0081 / 0082, `routes/payroll.ts`, `payrollEntry` in `@tably/ledger` `payroll.ts`, file maths in
+   `@tably/domain` `payroll.ts`):
+   - **Payroll admin** system role (`payroll_admin`: `payroll:run`, `time:approve`, `staff:schedule`, `reports:read`; no
+     finance or staff management). Only someone with `payroll:run` may make or change one (403, like bookkeepers and
+     `finance:manage`). Migration 0082 adds it to existing organisations.
+   - **Accounts** 7000 Wages and salaries, 7010 Employer payroll taxes, 7020 Employee benefits, 2410 Payroll taxes payable,
+     2420 Payroll deductions payable (starter chart, and 0082 for existing charts).
+   - A pay run is a pay period's payroll, one per period (`pay_runs`, status exported, imported, posted, forward only, never
+     deleted; trigger). It needs the period locked (409 `PERIOD_NOT_APPROVED`). What goes out per person and location
+     (`pay_run_lines`, insert-only, kept when the period is marked sent): regular and overtime hours from the timesheets'
+     maths (`timeSheetOf`, now shared), approved leave by kind, card and cash tips earned in the period (card tips capped
+     at what that location still owes them), and the gross estimate.
+   - **Files**: `PayrollExport` keys `csv` (plain CSV, `PLAIN_PAYROLL_COLUMNS`: employee, Tably ID, location, hours by
+     kind, tips, estimate) and `gusto`, **switched off and marked "needs template"** (409 `NEEDS_TEMPLATE`): Gusto's
+     columns are not guessed; it is built once its template is in hand (§13.1).
+   - **Results**: `POST /pay-runs/:id/results` with per person gross (wages), tips paid, employee taxes, deductions, net,
+     employer taxes and benefits, and whether the provider pays the taxes over. Net must equal gross + tips - employee
+     taxes - deductions (400 `RESULTS_DONT_ADD_UP`; a check constraint backs it), tips at most the card tips sent (409
+     `TIPS_MORE_THAN_SENT`). Insert-only `pay_run_imports` / `pay_run_results`; the latest import before posting counts.
+     HQ reads the provider's CSV in the browser (`parseCsv`), guesses which column is which (`guessColumn`) and lets the
+     person change it (the mapping step), finds people by Tably ID or name (`readPayrollResults`) and shows problems
+     before importing. Differences from Tably's estimate are shown, never changed.
+   - **Posting** (`POST /pay-runs/:id/post`): one entry per location, source `pay_run`, id `<run>:<location>`, dated the
+     pay date (a locked month is 409 `PERIOD_LOCKED`; it is not in `POSTS_LATE`): Dr 7000 / 7010 / 7020, Dr 2200 tips;
+     Cr 1100 net pay (plus employee and employer taxes when the provider pays them over, else Cr 2410), Cr 2420
+     deductions and benefits. Each person's numbers are spread over the locations they worked at by hours (tips by the
+     card tips sent from each; someone with no hours goes to the head office, else the first location). The tips paid
+     are `tip_payouts` with method `payroll` and `pay_run_id`, so tips owed and 2200 go down together; they cannot be
+     undone on the tips page (409 `PAID_THROUGH_PAYROLL`). Nothing is added to a posted run (trigger).
+   - Timesheets show a **Tips** column (card and cash tips earned, `payroll:run` only) and in the CSV.
+   - HQ `/payroll` (pay periods and where their payroll is), `/payroll/:periodId` (design `pay-run`: steps, tiles, people
+     with estimate against the provider's gross, what posting writes and a link to the entry), Payroll tab for
+     `payroll:run`. e2e `payroll.spec.ts`.
+   - Not built: the Gusto file (needs the template); the accrual at period end with auto-reversal (§7) and 2400 Wages
+     payable; off-cycle runs and reversing a posted run (a correction is a manual entry for now); results by API.
 8. **Labour reports**: labour cost and hours by day, location and job role against net sales (from the ledger), rota
    vs actual, overtime, on the reports hub and in scheduled e-mails.
 

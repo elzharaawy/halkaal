@@ -464,6 +464,12 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   status, trigger: `OWN_TIME` unless owner, `TIMESHEET_LOCKED`). Policies and balances need `payroll:run`; `time:approve`
   decides. Approving opens the person's rota shifts on those days (409 `ON_LEAVE` to plan one there); the rota week carries
   `leave`. `leaveSecondsBetween` gives approved leave hours by kind for the pay run. HQ `/leave`.
+- Slice 7 (`routes/payroll.ts`, `@tably/ledger` `payrollEntry`, `@tably/domain` `payroll.ts`): role `payroll_admin` (only
+  `payroll:run` holders grant it); accounts 7000 / 7010 / 7020 / 2410 / 2420. `pay_runs` (one per locked pay period, forward
+  only), `pay_run_lines` / `pay_run_imports` / `pay_run_results` (insert-only; net = gross + tips - employee taxes -
+  deductions). Export: plain CSV only; **Gusto is off until its template is in (409 `NEEDS_TEMPLATE`)**. Post = one entry per
+  location on the pay date (source `pay_run`), card tips paid close 2200 as `tip_payouts` method `payroll`. HQ `/payroll`,
+  `/payroll/:periodId`; Tips column on timesheets.
 
 ## Currency, tax and the chart of accounts
 
@@ -631,5 +637,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Storefront ordering, phase 6 beyond slice 6 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Storefront ordering, phase 6 beyond slice 7 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

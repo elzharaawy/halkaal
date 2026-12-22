@@ -190,6 +190,7 @@ export function StaffTabs() {
         permissions.includes(p),
       ),
     },
+    { to: '/payroll', label: 'Payroll', show: permissions.includes('payroll:run') },
   ].filter((t) => t.show);
   return tabs.length > 1 ? <Tabs label="Staff sections" tabs={tabs} /> : null;
 }

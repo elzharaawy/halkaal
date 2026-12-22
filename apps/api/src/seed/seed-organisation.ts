@@ -36,6 +36,17 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'finance:close',
     'reports:read',
   ],
+  // Phase 6 slice 7: runs payroll (pay rates, pay runs, leave policies), approves time and plans the rota. Only someone
+  // who runs payroll may make or change one.
+  payroll_admin: ['payroll:run', 'time:approve', 'staff:schedule', 'reports:read'],
+};
+
+const ROLE_NAMES: Record<SystemRole, string> = {
+  owner: 'Owner',
+  manager: 'Manager',
+  staff: 'Staff',
+  bookkeeper: 'Bookkeeper',
+  payroll_admin: 'Payroll admin',
 };
 
 export interface OrganisationSeed {
@@ -101,7 +112,7 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
           id: ids.roles[key],
           orgId: ids.org,
           key,
-          name: key[0]!.toUpperCase() + key.slice(1),
+          name: ROLE_NAMES[key],
           permissions: [...ROLE_PERMISSIONS[key]],
           isSystem: true,
         })
@@ -213,6 +224,7 @@ export const DEMO_SEED_IDS: OrganisationSeed['ids'] = {
     manager: '019b2a00-0000-7000-8000-000000000012',
     staff: '019b2a00-0000-7000-8000-000000000013',
     bookkeeper: '019b2a00-0000-7000-8000-000000000014',
+    payroll_admin: '019b2a00-0000-7000-8000-000000000015',
   },
   ownerUser: '019b2a00-0000-7000-8000-000000000021',
   ownerMembership: '019b2a00-0000-7000-8000-000000000031',

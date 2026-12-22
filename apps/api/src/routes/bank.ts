@@ -437,6 +437,11 @@ export const bankRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }
           await lockBank(tx, businessId);
           const row = await read();
           if (row.undoneAt) throw conflict('This is already undone', 'ALREADY_UNDONE');
+          if ('payRunId' in row && row.payRunId)
+            throw conflict(
+              'Tips paid through payroll are part of the pay run, which is in the books',
+              'PAID_THROUGH_PAYROLL',
+            );
           const byName = await nameOf(tx, req.user.sub);
           const { reason } = req.body;
           if ('cashMovementId' in row && row.cashMovementId)

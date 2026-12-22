@@ -2299,6 +2299,8 @@ export const tipPayouts = pgTable(
     amountMinor: minor('amount_minor').notNull(),
     /** From the drawer: the paid-out its cash count sees. */
     cashMovementId: uuid('cash_movement_id'),
+    /** Through payroll (slice 7): the pay run whose entry paid it (its 2200 debit), so it has no entry of its own. */
+    payRunId: uuid('pay_run_id'),
   },
   (t) => [
     businessFk('tip_payouts_business_fk', t),
@@ -2316,7 +2318,7 @@ export const tipPayouts = pgTable(
     check('tip_payouts_amount_check', sql`${t.amountMinor} > 0`),
     check(
       'tip_payouts_method_check',
-      sql`(${t.method} = 'cash' AND ${t.cashMovementId} IS NOT NULL) OR (${t.method} = 'bank' AND ${t.cashMovementId} IS NULL)`,
+      sql`(${t.method} = 'cash' AND ${t.cashMovementId} IS NOT NULL AND ${t.payRunId} IS NULL) OR (${t.method} = 'bank' AND ${t.cashMovementId} IS NULL AND ${t.payRunId} IS NULL) OR (${t.method} = 'payroll' AND ${t.cashMovementId} IS NULL AND ${t.payRunId} IS NOT NULL)`,
     ),
     index('tip_payouts_location_idx').on(t.locationId, t.entryDate),
   ],
@@ -2998,6 +3000,133 @@ export const leaveRequests = pgTable(
   ],
 );
 
+/**
+ * A pay period's payroll (phase 6 slice 7): made when its file is sent to the payroll provider, one per period. Status
+ * moves forward only (exported, imported, posted); a trigger keeps it so and refuses DELETE.
+ */
+export const payRuns = pgTable(
+  'pay_runs',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    payPeriodId: uuid('pay_period_id').notNull(),
+    status: text('status').notNull().default('exported'),
+    exportedByName: text('exported_by_name').notNull(),
+    exportedAt: timestamp('exported_at', { withTimezone: true }).notNull().defaultNow(),
+    postedByName: text('posted_by_name'),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('pay_runs_id_org_unique').on(t.id, t.orgId),
+    unique('pay_runs_period_unique').on(t.payPeriodId),
+    businessFk('pay_runs_business_fk', t),
+    foreignKey({
+      name: 'pay_runs_period_fk',
+      columns: [t.payPeriodId, t.orgId],
+      foreignColumns: [payPeriods.id, payPeriods.orgId],
+    }),
+    check('pay_runs_status_check', sql`${t.status} in ('exported', 'imported', 'posted')`),
+  ],
+);
+
+/** What Tably sent for one person at one location (insert-only, written when the run is made). */
+export const payRunLines = pgTable(
+  'pay_run_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    payRunId: uuid('pay_run_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    name: text('name').notNull(),
+    locationId: uuid('location_id').notNull(),
+    locationName: text('location_name').notNull(),
+    regularSeconds: integer('regular_seconds').notNull(),
+    overtimeSeconds: integer('overtime_seconds').notNull(),
+    ptoSeconds: integer('pto_seconds').notNull(),
+    sickSeconds: integer('sick_seconds').notNull(),
+    unpaidSeconds: integer('unpaid_seconds').notNull(),
+    grossEstimateMinor: minor('gross_estimate_minor'),
+    cardTipsMinor: minor('card_tips_minor').notNull(),
+    cashTipsMinor: minor('cash_tips_minor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'pay_run_lines_run_fk',
+      columns: [t.payRunId, t.orgId],
+      foreignColumns: [payRuns.id, payRuns.orgId],
+    }),
+    foreignKey({
+      name: 'pay_run_lines_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    locationFk('pay_run_lines_location_fk', t),
+    unique('pay_run_lines_unique').on(t.payRunId, t.membershipId, t.locationId),
+  ],
+);
+
+/** One import of the provider's results (insert-only). The latest one before posting is the one posted. */
+export const payRunImports = pgTable(
+  'pay_run_imports',
+  {
+    id: id(),
+    orgId: orgId(),
+    payRunId: uuid('pay_run_id').notNull(),
+    fileName: text('file_name'),
+    taxesRemittedByProvider: boolean('taxes_remitted_by_provider').notNull(),
+    importedByName: text('imported_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('pay_run_imports_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'pay_run_imports_run_fk',
+      columns: [t.payRunId, t.orgId],
+      foreignColumns: [payRuns.id, payRuns.orgId],
+    }),
+    index('pay_run_imports_run_idx').on(t.payRunId, t.createdAt),
+  ],
+);
+
+/** The provider's numbers for one person in one import (insert-only, cents). */
+export const payRunResults = pgTable(
+  'pay_run_results',
+  {
+    id: id(),
+    orgId: orgId(),
+    importId: uuid('import_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    grossMinor: minor('gross_minor').notNull(),
+    tipsMinor: minor('tips_minor').notNull(),
+    employeeTaxesMinor: minor('employee_taxes_minor').notNull(),
+    deductionsMinor: minor('deductions_minor').notNull(),
+    netMinor: minor('net_minor').notNull(),
+    employerTaxesMinor: minor('employer_taxes_minor').notNull(),
+    employerBenefitsMinor: minor('employer_benefits_minor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'pay_run_results_import_fk',
+      columns: [t.importId, t.orgId],
+      foreignColumns: [payRunImports.id, payRunImports.orgId],
+    }),
+    foreignKey({
+      name: 'pay_run_results_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    unique('pay_run_results_unique').on(t.importId, t.membershipId),
+    check(
+      'pay_run_results_adds_up_check',
+      sql`${t.netMinor} = ${t.grossMinor} + ${t.tipsMinor} - ${t.employeeTaxesMinor} - ${t.deductionsMinor}`,
+    ),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -3078,4 +3207,8 @@ export const TENANT_TABLES = [
   'leave_policies',
   'leave_adjustments',
   'leave_requests',
+  'pay_runs',
+  'pay_run_lines',
+  'pay_run_imports',
+  'pay_run_results',
 ] as const;

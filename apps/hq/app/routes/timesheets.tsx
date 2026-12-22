@@ -388,7 +388,10 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
                 <TableHead className="text-right">Overtime</TableHead>
                 <TableHead>Breaks</TableHead>
                 {sheets.canSeePay ? (
-                  <TableHead className="text-right">Gross estimate</TableHead>
+                  <>
+                    <TableHead className="text-right">Gross estimate</TableHead>
+                    <TableHead className="text-right">Tips</TableHead>
+                  </>
                 ) : null}
                 <TableHead>Status</TableHead>
                 <TableHead>
@@ -400,7 +403,7 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
               {sheets.rows.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={sheets.canSeePay ? 9 : 8}
+                    colSpan={sheets.canSeePay ? 10 : 8}
                     className="text-center text-muted-foreground"
                   >
                     Nobody clocked in at {sheets.locationName} in this period.
@@ -449,6 +452,11 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
                         ) : (
                           formatMinor(r.grossMinor)
                         )}
+                      </TableCell>
+                    ) : null}
+                    {sheets.canSeePay ? (
+                      <TableCell className="text-right tabular-nums">
+                        {formatMinor(r.tipsMinor ?? 0)}
                       </TableCell>
                     ) : null}
                     <TableCell>

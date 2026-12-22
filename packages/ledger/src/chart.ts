@@ -18,6 +18,8 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '2100', name: 'Sales tax payable', type: 'liability' },
   { code: '2200', name: 'Tips payable', type: 'liability' },
   { code: '2300', name: 'Accounts payable', type: 'liability' },
+  { code: '2410', name: 'Payroll taxes payable', type: 'liability' },
+  { code: '2420', name: 'Payroll deductions payable', type: 'liability' },
   { code: '3000', name: "Owner's equity", type: 'equity' },
   { code: '4000', name: 'Food sales', type: 'revenue' },
   { code: '4010', name: 'Beverage sales', type: 'revenue' },
@@ -29,6 +31,9 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '6200', name: 'Paid outs', type: 'expense' },
   { code: '6300', name: 'Cleaning and supplies', type: 'expense' },
   { code: '6400', name: 'Card processing fees', type: 'expense' },
+  { code: '7000', name: 'Wages and salaries', type: 'expense' },
+  { code: '7010', name: 'Employer payroll taxes', type: 'expense' },
+  { code: '7020', name: 'Employee benefits', type: 'expense' },
 ];
 
 /**

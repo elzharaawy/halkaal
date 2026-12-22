@@ -49,7 +49,7 @@ import { assertBusinessWide, assertLocationAccess, conflict } from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
-import { nameOf } from '../finance/bank';
+import { nameOf, tipsForPayroll } from '../finance/bank';
 import type { LedgerService } from '../ledger/ledger-service';
 import { applyContextFor } from '../relay/apply';
 import { replay } from '../relay/quarantine';
@@ -96,6 +96,142 @@ const periodDto = (p: PeriodRow): PayPeriod => ({
   approvedAt: iso(p.approvedAt),
   approvedByName: p.approvedByName,
 });
+
+/** A location's labour rules as the hours maths needs them. */
+export async function labourSettingsOf(tx: Tx, locationId: string) {
+  const [s] = await tx
+    .select()
+    .from(labourSettings)
+    .where(eq(labourSettings.locationId, locationId));
+  const policy: BreakPolicy = {
+    autoBreakMinutes: s?.autoBreakMinutes ?? null,
+    autoBreakAfterMinutes: s?.autoBreakAfterMinutes ?? null,
+  };
+  return {
+    policy,
+    rule: (s?.overtimeRule ?? 'weekly40') as 'weekly40',
+    workweekStart: s?.workweekStart ?? 1,
+    rounding: s?.roundingMinutes ?? 0,
+    state: (s?.state ?? null) as UsState | null,
+  };
+}
+
+/**
+ * Everyone's clocked time at a location in a pay period: worked seconds, the overtime split over whole workweeks at
+ * every location of the business, and (when `pay`) the gross estimate at their rates. Timesheets and pay runs share it.
+ */
+export async function timeSheetOf(
+  tx: Tx,
+  place: Place,
+  period: PeriodRow,
+  pay: boolean,
+  only?: string,
+) {
+  const settings = await labourSettingsOf(tx, place.id);
+  const now = new Date().toISOString();
+  const here = await tx
+    .select()
+    .from(timeEntries)
+    .where(
+      and(
+        eq(timeEntries.locationId, place.id),
+        gte(timeEntries.tradingDay, period.startsOn),
+        lte(timeEntries.tradingDay, period.endsOn),
+        only ? eq(timeEntries.membershipId, only) : undefined,
+      ),
+    )
+    .orderBy(asc(timeEntries.clockedInAt));
+  const people = [...new Set(here.map((e) => e.membershipId))];
+  // The whole workweeks: from the start of the week holding the period's first day, at every location of the business.
+  const weekStart = workweekOf(period.startsOn, settings.workweekStart);
+  const all = people.length
+    ? await tx
+        .select()
+        .from(timeEntries)
+        .where(
+          and(
+            eq(timeEntries.businessId, place.businessId),
+            inArray(timeEntries.membershipId, people),
+            gte(timeEntries.tradingDay, weekStart),
+            lte(timeEntries.tradingDay, period.endsOn),
+          ),
+        )
+        .orderBy(asc(timeEntries.clockedInAt))
+    : [];
+  const bs = all.length
+    ? await tx
+        .select()
+        .from(timeBreaks)
+        .where(
+          inArray(
+            timeBreaks.entryId,
+            all.map((e) => e.id),
+          ),
+        )
+    : [];
+  const worked = new Map<string, number>();
+  for (const e of all) {
+    const s = snapshotOf(e, bs);
+    worked.set(e.id, workedSeconds(roundEntry(s, settings.rounding), now, settings.policy));
+  }
+  const splits = new Map<string, Split>();
+  for (const mid of people) {
+    const mine = all.filter((e) => e.membershipId === mid);
+    const split = splitOvertime(
+      mine.map((e) => ({
+        id: e.id,
+        tradingDay: e.tradingDay,
+        clockedInAt: e.clockedInAt.toISOString(),
+        workedSeconds: worked.get(e.id) ?? 0,
+      })),
+      settings.rule,
+      settings.workweekStart,
+    );
+    for (const [id, s] of split) splits.set(id, s);
+  }
+  const rates = people.length
+    ? (
+        await tx
+          .select()
+          .from(staffRates)
+          .where(
+            and(
+              eq(staffRates.businessId, place.businessId),
+              inArray(staffRates.membershipId, people),
+            ),
+          )
+      ).map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }))
+    : [];
+  const grossOf = (e: EntryRow): number | null => {
+    if (!e.jobRoleId) return null;
+    const rate = ratesOn(
+      rates.filter((r) => r.membershipId === e.membershipId),
+      e.tradingDay,
+    ).find((r) => r.jobRoleId === e.jobRoleId);
+    return rate ? grossEstimate(splits.get(e.id)!, rate.rateMinor) : null;
+  };
+  const previousOf = (e: EntryRow) => {
+    const prev = all
+      .filter((x) => x.membershipId === e.membershipId && x.clockedInAt < e.clockedInAt)
+      .at(-1);
+    return prev ? snapshotOf(prev, []) : null;
+  };
+  const entries = here.map((e) => {
+    const snap = snapshotOf(e, bs);
+    const codes = checks(snap, now, { previous: previousOf(e), policy: settings.policy });
+    const split = splits.get(e.id)!;
+    return {
+      row: e,
+      snap,
+      split,
+      worked: worked.get(e.id) ?? 0,
+      breakSecs: breakSeconds(snap, now),
+      gross: grossOf(e),
+      codes,
+    };
+  });
+  return { settings, entries, people, pay };
+}
 
 /** A refusal from the lock trigger (an approved pay period), answered as 409 TIMESHEET_LOCKED. */
 export function lockedFrom(error: unknown): AppError | null {
@@ -182,23 +318,9 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
     return place;
   }
 
-  async function settingsOf(tx: Tx, locationId: string) {
-    const [s] = await tx
-      .select()
-      .from(labourSettings)
-      .where(eq(labourSettings.locationId, locationId));
-    const policy: BreakPolicy = {
-      autoBreakMinutes: s?.autoBreakMinutes ?? null,
-      autoBreakAfterMinutes: s?.autoBreakAfterMinutes ?? null,
-    };
-    return {
-      policy,
-      rule: (s?.overtimeRule ?? 'weekly40') as 'weekly40',
-      workweekStart: s?.workweekStart ?? 1,
-      rounding: s?.roundingMinutes ?? 0,
-      state: (s?.state ?? null) as UsState | null,
-    };
-  }
+  const settingsOf = labourSettingsOf;
+  const sheet = (tx: Tx, c: AccessClaims, place: Place, period: PeriodRow, only?: string) =>
+    timeSheetOf(tx, place, period, canSeePay(c), only);
 
   async function periodsOf(tx: Tx, businessId: string) {
     return tx
@@ -281,114 +403,6 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
    * overtime split over the person's whole workweeks in the business, and the gross estimate at the rate of its job role
    * on its day.
    */
-  async function sheet(tx: Tx, c: AccessClaims, place: Place, period: PeriodRow, only?: string) {
-    const settings = await settingsOf(tx, place.id);
-    const now = new Date().toISOString();
-    const here = await tx
-      .select()
-      .from(timeEntries)
-      .where(
-        and(
-          eq(timeEntries.locationId, place.id),
-          gte(timeEntries.tradingDay, period.startsOn),
-          lte(timeEntries.tradingDay, period.endsOn),
-          only ? eq(timeEntries.membershipId, only) : undefined,
-        ),
-      )
-      .orderBy(asc(timeEntries.clockedInAt));
-    const people = [...new Set(here.map((e) => e.membershipId))];
-    // The whole workweeks: from the start of the week holding the period's first day, at every location of the business.
-    const weekStart = workweekOf(period.startsOn, settings.workweekStart);
-    const all = people.length
-      ? await tx
-          .select()
-          .from(timeEntries)
-          .where(
-            and(
-              eq(timeEntries.businessId, place.businessId),
-              inArray(timeEntries.membershipId, people),
-              gte(timeEntries.tradingDay, weekStart),
-              lte(timeEntries.tradingDay, period.endsOn),
-            ),
-          )
-          .orderBy(asc(timeEntries.clockedInAt))
-      : [];
-    const bs = all.length
-      ? await tx
-          .select()
-          .from(timeBreaks)
-          .where(
-            inArray(
-              timeBreaks.entryId,
-              all.map((e) => e.id),
-            ),
-          )
-      : [];
-    const worked = new Map<string, number>();
-    for (const e of all) {
-      const s = snapshotOf(e, bs);
-      worked.set(e.id, workedSeconds(roundEntry(s, settings.rounding), now, settings.policy));
-    }
-    const splits = new Map<string, Split>();
-    for (const mid of people) {
-      const mine = all.filter((e) => e.membershipId === mid);
-      const split = splitOvertime(
-        mine.map((e) => ({
-          id: e.id,
-          tradingDay: e.tradingDay,
-          clockedInAt: e.clockedInAt.toISOString(),
-          workedSeconds: worked.get(e.id) ?? 0,
-        })),
-        settings.rule,
-        settings.workweekStart,
-      );
-      for (const [id, s] of split) splits.set(id, s);
-    }
-    const rates = people.length
-      ? (
-          await tx
-            .select()
-            .from(staffRates)
-            .where(
-              and(
-                eq(staffRates.businessId, place.businessId),
-                inArray(staffRates.membershipId, people),
-              ),
-            )
-        ).map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }))
-      : [];
-    const pay = canSeePay(c);
-    const grossOf = (e: EntryRow): number | null => {
-      if (!e.jobRoleId) return null;
-      const rate = ratesOn(
-        rates.filter((r) => r.membershipId === e.membershipId),
-        e.tradingDay,
-      ).find((r) => r.jobRoleId === e.jobRoleId);
-      return rate ? grossEstimate(splits.get(e.id)!, rate.rateMinor) : null;
-    };
-    const previousOf = (e: EntryRow) => {
-      const prev = all
-        .filter((x) => x.membershipId === e.membershipId && x.clockedInAt < e.clockedInAt)
-        .at(-1);
-      return prev ? snapshotOf(prev, []) : null;
-    };
-    const entries = here.map((e) => {
-      const snap = snapshotOf(e, bs);
-      const codes = checks(snap, now, { previous: previousOf(e), policy: settings.policy });
-      const split = splits.get(e.id)!;
-      return {
-        row: e,
-        snap,
-        split,
-        worked: worked.get(e.id) ?? 0,
-        breakSecs: breakSeconds(snap, now),
-        gross: grossOf(e),
-        codes,
-      };
-    });
-    return { settings, entries, people, pay };
-  }
-
   /** Planned (published) seconds per person at the location in the period: the rota beside the time worked. */
   async function rotaSecondsOf(tx: Tx, place: Place, period: PeriodRow) {
     const out = new Map<string, number>();
@@ -431,6 +445,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
       );
     const names = await namesOf(tx, s.people);
     const rota = await rotaSecondsOf(tx, place, period);
+    const tips = s.pay ? await tipsForPayroll(tx, place, period.startsOn, period.endsOn) : null;
     return s.people
       .map((mid): TimesheetRow => {
         const mine = s.entries.filter((e) => e.row.membershipId === mid);
@@ -460,6 +475,9 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
           breakSeconds: sum((e) => e.breakSecs),
           missedBreaks,
           grossMinor: s.pay && unpriced === 0 ? sum((e) => e.gross ?? 0) : null,
+          tipsMinor: tips
+            ? (tips.get(mid)?.cardMinor ?? 0) + (tips.get(mid)?.cashMinor ?? 0)
+            : null,
           unpriced,
           openEntries,
           pendingEdits,

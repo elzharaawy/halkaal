@@ -217,7 +217,8 @@ export const tipPayoutSchema = z.object({
   ...recorded,
   membershipId: uuidSchema,
   staffName: z.string(),
-  method: z.enum(TIP_PAYOUT_METHODS),
+  /** `payroll`: card tips paid through a pay run (phase 6 slice 7), part of its entry; it cannot be undone here. */
+  method: z.enum([...TIP_PAYOUT_METHODS, 'payroll']),
   amountMinor: cents,
 });
 export type TipPayout = z.infer<typeof tipPayoutSchema>;

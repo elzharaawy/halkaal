@@ -590,6 +590,8 @@ export const timesheetRowSchema = z.object({
   missedBreaks: z.number().int(),
   /** Before payroll taxes; only for `payroll:run`. Null when hidden or a shift has no rate. */
   grossMinor: z.number().int().nullable(),
+  /** Card and cash tips earned here in the period (slice 7); only for `payroll:run`, else null. */
+  tipsMinor: z.number().int().nullable(),
   /** Shifts without a pay rate for their job role on their day. */
   unpriced: z.number().int(),
   openEntries: z.number().int(),

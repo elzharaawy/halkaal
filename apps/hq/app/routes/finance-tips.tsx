@@ -255,18 +255,28 @@ export default function TipsPage({ loaderData }: Route.ComponentProps) {
               <TableRow key={p.id} className={undoneClass(p.undone)}>
                 <TableCell>{day(p.entryDate)}</TableCell>
                 <TableCell>{p.staffName}</TableCell>
-                <TableCell>{p.method === 'cash' ? 'Cash drawer' : 'Bank'}</TableCell>
+                <TableCell>
+                  {p.method === 'cash'
+                    ? 'Cash drawer'
+                    : p.method === 'payroll'
+                      ? 'Payroll'
+                      : 'Bank'}
+                </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {formatMoney(p.amountMinor)}
                 </TableCell>
                 <TableCell>{p.byName}</TableCell>
                 <TableCell className="text-right">
-                  <UndoCell
-                    undone={p.undone}
-                    path={`/tip-payouts/${p.id}`}
-                    what="tip payout"
-                    canManage={canManage}
-                  />
+                  {p.method === 'payroll' ? (
+                    <span className="text-body-sm text-muted-foreground">In the pay run</span>
+                  ) : (
+                    <UndoCell
+                      undone={p.undone}
+                      path={`/tip-payouts/${p.id}`}
+                      what="tip payout"
+                      canManage={canManage}
+                    />
+                  )}
                 </TableCell>
               </TableRow>
             ))}

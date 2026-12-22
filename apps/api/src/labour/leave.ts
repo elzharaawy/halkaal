@@ -65,11 +65,13 @@ export async function leaveSecondsBetween(tx: Tx, businessId: string, from: stri
         gte(leaveRequests.endsOn, from),
       ),
     );
+  /** Keyed `${membershipId}:${locationId}` (the location the leave was asked for at). */
   const out = new Map<string, Record<LeaveKind, number>>();
   for (const { r, kind } of rows) {
-    const mine = out.get(r.membershipId) ?? { pto: 0, sick: 0, unpaid: 0 };
+    const key = `${r.membershipId}:${r.locationId}`;
+    const mine = out.get(key) ?? { pto: 0, sick: 0, unpaid: 0 };
     mine[kind as LeaveKind] += leaveSecondsIn(r, from, to);
-    out.set(r.membershipId, mine);
+    out.set(key, mine);
   }
   return out;
 }

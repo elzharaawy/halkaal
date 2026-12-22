@@ -220,3 +220,49 @@ export async function purgeLeave(membershipId: string, since: Date) {
     ]);
   });
 }
+
+/** A finished shift for one person, written straight into the time table (a test's own hours in a past period). */
+export async function insertTimeEntry(e: {
+  locationId: string;
+  membershipId: string;
+  tradingDay: string;
+  clockedInAt: string;
+  hours: number;
+}): Promise<string> {
+  let id = '';
+  await inOwnerTransaction(async (q) => {
+    const res = await q<{ id: string }>(
+      `insert into time_entries (org_id, business_id, location_id, membership_id, trading_day, clocked_in_at,
+         clocked_out_at, source)
+       select l.org_id, l.business_id, l.id, $2, $3, $4::timestamptz,
+         $4::timestamptz + make_interval(hours => $5), 'terminal'
+       from locations l where l.id = $1
+       returning id`,
+      [e.locationId, e.membershipId, e.tradingDay, e.clockedInAt, e.hours],
+    );
+    id = res.rows[0]!.id;
+  });
+  return id;
+}
+
+/** A pay period a test made, with its pay run, entries, approvals and the time entries it wrote (by id). */
+export async function purgePayroll(periodId: string, timeEntryIds: string[], since: Date) {
+  await inOwnerTransaction(async (q) => {
+    const runs = `(select id from pay_runs where pay_period_id = $1)`;
+    const entries = `(select id from journal_entries where source_type = 'pay_run'
+      and split_part(source_id, ':', 1)::uuid in ${runs})`;
+    await q(`delete from journal_lines where entry_id in ${entries}`, [periodId]);
+    await q(`delete from journal_entries where id in ${entries}`, [periodId]);
+    await q(`delete from tip_payouts where pay_run_id in ${runs}`, [periodId]);
+    await q(
+      `delete from pay_run_results where import_id in (select id from pay_run_imports where pay_run_id in ${runs})`,
+      [periodId],
+    );
+    await q(`delete from pay_run_imports where pay_run_id in ${runs}`, [periodId]);
+    await q(`delete from pay_run_lines where pay_run_id in ${runs}`, [periodId]);
+    await q(`delete from pay_runs where pay_period_id = $1`, [periodId]);
+    await q(`delete from timesheet_approvals where pay_period_id = $1`, [periodId]);
+    await q(`delete from time_entries where id = any($1::uuid[])`, [timeEntryIds]);
+    await q(`delete from pay_periods where id = $1 and created_at >= $2`, [periodId, since]);
+  });
+}

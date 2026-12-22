@@ -213,7 +213,7 @@ function OrganisationSwitcher({
 }
 
 const SETTINGS_PATHS = ['/settings', '/locations'];
-const STAFF_PATHS = ['/staff', '/rota', '/timesheets', '/leave'];
+const STAFF_PATHS = ['/staff', '/rota', '/timesheets', '/leave', '/payroll'];
 
 export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const { me, locations, currentLocationId, organisations } = loaderData;

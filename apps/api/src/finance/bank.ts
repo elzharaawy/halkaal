@@ -287,8 +287,64 @@ export async function tipsReport(
       ...recorded(p),
       membershipId: p.membershipId,
       staffName: p.staffName,
-      method: p.method as 'cash' | 'bank',
+      method: p.method as 'cash' | 'bank' | 'payroll',
       amountMinor: p.amountMinor,
     })),
   };
+}
+
+/**
+ * Tips per person at a location for a pay run (phase 6 slice 7): card and cash tips earned on trading days `from` to
+ * `to`, and the card tips still owed there (earned at any time less standing payouts), which caps what payroll pays.
+ */
+export async function tipsForPayroll(
+  tx: Tx,
+  place: { id: string; timezone: string; dayRolloverHour: number },
+  from: string,
+  to: string,
+) {
+  const rows = await tx
+    .select({
+      orderId: payments.orderId,
+      kind: payments.kind,
+      method: payments.method,
+      tipMinor: payments.tipMinor,
+      membershipId: payments.takenByMembershipId,
+      at: payments.createdAt,
+    })
+    .from(payments)
+    .innerJoin(orders, eq(orders.id, payments.orderId))
+    .where(
+      and(
+        eq(payments.locationId, place.id),
+        eq(orders.status, 'paid'),
+        sql`${payments.tipMinor} > 0`,
+      ),
+    );
+  const earned = earnedTips(
+    rows.map(({ at, ...r }) => ({
+      ...r,
+      kind: r.kind as 'payment' | 'refund',
+      day: tradingDay(at, place.timezone, place.dayRolloverHour),
+    })),
+  );
+  const paid = await tx
+    .select({ membershipId: tipPayouts.membershipId, amountMinor: tipPayouts.amountMinor })
+    .from(tipPayouts)
+    .where(and(eq(tipPayouts.locationId, place.id), isNull(tipPayouts.undoneAt)));
+  const out = new Map<string, { cardMinor: number; cashMinor: number; owedMinor: number }>();
+  const of = (id: string) => {
+    let v = out.get(id);
+    if (!v) out.set(id, (v = { cardMinor: 0, cashMinor: 0, owedMinor: 0 }));
+    return v;
+  };
+  for (const e of earned) {
+    const v = of(e.membershipId);
+    v.owedMinor += e.amountMinor;
+    if (e.day < from || e.day > to) continue;
+    if (e.method === 'cash') v.cashMinor += e.amountMinor;
+    else v.cardMinor += e.amountMinor;
+  }
+  for (const p of paid) of(p.membershipId).owedMinor -= p.amountMinor;
+  return out;
 }

@@ -56,6 +56,7 @@ const ROLES = [
   { key: 'staff', label: 'Staff' },
   { key: 'manager', label: 'Manager' },
   { key: 'bookkeeper', label: 'Bookkeeper' },
+  { key: 'payroll_admin', label: 'Payroll admin' },
   { key: 'owner', label: 'Owner' },
 ] as const;
 

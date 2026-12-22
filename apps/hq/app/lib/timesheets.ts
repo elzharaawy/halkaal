@@ -64,7 +64,7 @@ export function timesheetRows(t: Timesheets): string[][] {
     'Break hours',
     'Missed breaks',
   ];
-  if (t.canSeePay) head.push('Gross estimate');
+  if (t.canSeePay) head.push('Gross estimate', 'Tips');
   head.push('Status');
   return [
     head,
@@ -78,7 +78,11 @@ export function timesheetRows(t: Timesheets): string[][] {
         hoursLabel(r.breakSeconds),
         String(r.missedBreaks),
       ];
-      if (t.canSeePay) row.push(r.grossMinor === null ? '' : formatMinor(r.grossMinor));
+      if (t.canSeePay)
+        row.push(
+          r.grossMinor === null ? '' : formatMinor(r.grossMinor),
+          r.tipsMinor === null ? '' : formatMinor(r.tipsMinor),
+        );
       row.push(STATUS_PILL[r.status].label(r));
       return row;
     }),

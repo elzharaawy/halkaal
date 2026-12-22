@@ -10,3 +10,4 @@ export * from './purchasing';
 export * from './manual';
 export * from './statements';
 export * from './bank';
+export * from './payroll';
