@@ -491,7 +491,12 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   interface, nothing outside its adapter depends on Stripe; no secret key in code or git). **Since 2026-12-23 (§0) Stripe
   is skipped**: the adapter and interface stay, switched off; build nothing new for Stripe or online card payments.
   Online orders are **pay at pickup** (staff accept, the till takes payment); slice 5 and the online-payment parts of
-  slices 6 and 8 are postponed. Designs: `docs/design/07 storefront/`.
+  slices 6 and 8 are postponed. **No processor**: `PAYMENT_PROCESSOR=none` (production's default; `fake` elsewhere)
+  makes `createProcessor` answer null: billing routes 409 `NO_PAYMENT_PROCESSOR`, no webhook, HQ hides the card buttons
+  and shows `BILLING_CONTACT`. Plans are kept by hand: `pnpm --filter @tably/api subscription:manual <org>
+activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manual.ts`, schema owner, dry run without
+  `--yes`), each change in `subscription_changes` (insert-only tenant table, app reads only); processor `manual` +
+  `current_period_end` = paid until, `SubscriptionState.paidUntil`: past it, grace then read-only (`accessOf`). Designs: `docs/design/07 storefront/`.
 - Slice 1 (`apps/api/src/billing/plans.ts`, rules in `@tably/domain` `plans.ts`): `plans` (**global**, read-only for
   `tably_app`: price per venue per month, `features`, `max_locations`; seeded with the placeholder **$999.99** and
   `price_is_placeholder`; HQ shows "Price not set") and `subscriptions` (one per organisation, RLS, read-only for the app;

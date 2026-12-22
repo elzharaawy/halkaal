@@ -181,7 +181,8 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
       <PageHeader
         description="Your Tably plan, what it includes and how many locations it covers."
         actions={
-          canManage ? (
+          // With no payment processor (plan §0) there is nothing to pay or change here: see "Paying for Tably".
+          canManage && s.processor ? (
             <>
               {s.hasBillingAccount ? (
                 <Form method="post">
@@ -198,6 +199,8 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
       />
       <SettingsTabs />
       {actionData && !actionData.ok ? <FormError message={actionData.error} /> : null}
+
+      {!s.processor ? <PayByContact view={s} /> : null}
 
       {checkoutDone ? (
         <div
@@ -220,8 +223,8 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
             <strong>
               {plan.name} trial: {s.trialDaysLeft === 0 ? 'ended' : `${s.trialDaysLeft} days left`}
             </strong>{' '}
-            (ends {longDate(s.trialEndsAt)}). No card is needed until then; add one to keep{' '}
-            {plan.name} after the trial.
+            (ends {longDate(s.trialEndsAt)}). No card is needed until then;{' '}
+            {s.processor ? 'add one' : 'contact Tably'} to keep {plan.name} after the trial.
           </p>
         </div>
       ) : null}
@@ -233,9 +236,11 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
           detail={
             s.status === 'trialing' && s.trialEndsAt
               ? `Trial until ${longDate(s.trialEndsAt)}`
-              : s.cancelAtPeriodEnd && s.currentPeriodEnd
-                ? `Ends ${longDate(s.currentPeriodEnd)}`
-                : priceText(plan)
+              : s.manual && s.currentPeriodEnd && s.status === 'active'
+                ? `Paid until ${longDate(s.currentPeriodEnd)}`
+                : s.cancelAtPeriodEnd && s.currentPeriodEnd
+                  ? `Ends ${longDate(s.currentPeriodEnd)}`
+                  : priceText(plan)
           }
         />
         <StatTile
@@ -272,7 +277,7 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
       </div>
 
       <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        {invoices ? (
+        {invoices && s.processor ? (
           <Card>
             <CardHeader>
               <CardTitle>Invoices</CardTitle>
@@ -361,10 +366,35 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
         </Card>
       </div>
 
-      <p className="text-body-sm text-muted-foreground">
-        Only the owner can change the plan or the card. Card details are typed on the payment
-        processor&apos;s page, never in Tably.
-      </p>
+      {s.processor ? (
+        <p className="text-body-sm text-muted-foreground">
+          Only the owner can change the plan or the card. Card details are typed on the payment
+          processor&apos;s page, never in Tably.
+        </p>
+      ) : null}
     </div>
+  );
+}
+
+/** No payment processor (plan §0): Tably keeps plans by hand, so the owner contacts Tably to pay or change plan. */
+export function PayByContact({ view: s }: { view: SubscriptionView }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Paying for Tably</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-1 text-body">
+        <p>
+          Tably does not take card payments here yet. To pay your bill, change your plan or cancel,
+          contact us:{' '}
+          <strong data-testid="billing-contact">{s.billingContact ?? 'Tably support'}</strong>.
+        </p>
+        {s.manual && s.currentPeriodEnd ? (
+          <p className="text-muted-foreground">
+            Your plan is paid until {longDate(s.currentPeriodEnd)}.
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }

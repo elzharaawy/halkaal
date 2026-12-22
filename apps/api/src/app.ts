@@ -77,7 +77,8 @@ export interface AppServices {
   queues: Queues | null;
   mailer: Mailer;
   /** Who bills Tably's subscriptions (the fake one outside production). */
-  processor: PaymentProcessor;
+  /** Null when Tably runs without a payment processor (plan §0). */
+  processor: PaymentProcessor | null;
   /** Send the scheduled reports that are due (the queue does this every minute). */
   sendReports: (now?: Date) => Promise<{ sent: number; problems: number }>;
 }
@@ -228,6 +229,7 @@ export async function buildApp(config: Config) {
         mailer,
         hqUrl: config.HQ_URL,
         production: config.NODE_ENV === 'production',
+        billingContact: config.BILLING_CONTACT ?? null,
       });
       if (processor instanceof FakeProcessor) {
         await api.register(fakeProcessorRoutes, { fake: processor });

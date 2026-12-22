@@ -61,11 +61,24 @@ async function viaProcessor<T>(run: () => Promise<T>): Promise<T> {
  * plan; `billing:manage` (owners) goes to the processor's checkout and portal and sees invoices. The processor's
  * webhooks are the only thing that changes a subscription.
  */
-export const billingRoutes: FastifyPluginAsyncZod<BillingDeps & { production: boolean }> = async (
-  app,
-  deps,
-) => {
-  const { db, processor, hqUrl, production } = deps;
+export const billingRoutes: FastifyPluginAsyncZod<
+  Omit<BillingDeps, 'processor'> & {
+    /** Null: Tably runs without a payment processor (plan §0); plans are kept by hand. */
+    processor: BillingDeps['processor'] | null;
+    production: boolean;
+    billingContact: string | null;
+  }
+> = async (app, deps) => {
+  const { db, processor, hqUrl, production, billingContact } = deps;
+  /** With no processor there is no card to take: HQ shows how to contact Tably instead. */
+  const requireProcessor = () => {
+    if (!processor)
+      throw conflict(
+        'Tably takes no card payments here yet: contact Tably to pay or change your plan',
+        'NO_PAYMENT_PROCESSOR',
+      );
+    return processor;
+  };
   const manage = app.requirePermission('billing:manage');
   const planPage = `${hqUrl}/settings/plan`;
 
@@ -95,7 +108,9 @@ export const billingRoutes: FastifyPluginAsyncZod<BillingDeps & { production: bo
       },
     },
     async (req) =>
-      withTenant(db, req.user.org, (tx) => subscriptionView(tx, req.user.org, processor.name)),
+      withTenant(db, req.user.org, (tx) =>
+        subscriptionView(tx, req.user.org, processor?.name ?? null, new Date(), billingContact),
+      ),
   );
 
   app.post(
@@ -112,6 +127,7 @@ export const billingRoutes: FastifyPluginAsyncZod<BillingDeps & { production: bo
       },
     },
     async (req) => {
+      const processor = requireProcessor();
       const c = req.user;
       const found = await planForCheckout(db, req.body.planKey);
       if (!found) throw new AppError(400, 'VALIDATION_ERROR', 'Unknown plan');
@@ -175,6 +191,7 @@ export const billingRoutes: FastifyPluginAsyncZod<BillingDeps & { production: bo
       },
     },
     async (req) => {
+      const processor = requireProcessor();
       const { row } = await withTenant(db, req.user.org, (tx) =>
         loadSubscription(tx, req.user.org),
       );
@@ -200,7 +217,8 @@ export const billingRoutes: FastifyPluginAsyncZod<BillingDeps & { production: bo
       const { row } = await withTenant(db, req.user.org, (tx) =>
         loadSubscription(tx, req.user.org),
       );
-      if (row.processor !== processor.name || !row.processorCustomerId) return { invoices: [] };
+      if (!processor || row.processor !== processor.name || !row.processorCustomerId)
+        return { invoices: [] };
       const customerId = row.processorCustomerId;
       const list = await viaProcessor(() => processor.listInvoices(customerId));
       return {
@@ -215,6 +233,8 @@ export const billingRoutes: FastifyPluginAsyncZod<BillingDeps & { production: bo
   );
 
   // The processor's webhooks: public, signed. The signature covers the exact bytes, so this route reads the raw body.
+  // Without a processor there is no webhook to take.
+  if (!processor) return;
   await app.register(async (hook) => {
     hook.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) =>
       done(null, body),
@@ -243,7 +263,7 @@ export const billingRoutes: FastifyPluginAsyncZod<BillingDeps & { production: bo
             );
           throw error;
         }
-        return { outcome: await applyProcessorEvent({ ...deps, log: req.log }, event) };
+        return { outcome: await applyProcessorEvent({ ...deps, processor, log: req.log }, event) };
       },
     );
   });

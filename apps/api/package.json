@@ -12,7 +12,8 @@
     "test": "vitest run",
     "db:seed": "tsx scripts/seed.ts",
     "relay:ca": "tsx scripts/relay-ca.ts",
-    "plans:set-price": "tsx scripts/plans-set-price.ts"
+    "plans:set-price": "tsx scripts/plans-set-price.ts",
+    "subscription:manual": "tsx scripts/subscription-manual.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",

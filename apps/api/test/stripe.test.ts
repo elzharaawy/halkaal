@@ -71,7 +71,7 @@ describe('Stripe adapter (test mode only)', () => {
       createProcessor(
         loadConfig({ ...base, STRIPE_SECRET_KEY: SECRET, STRIPE_WEBHOOK_SECRET: WHSEC }),
         'http://x',
-      ).name,
+      )?.name,
     ).toBe('stripe');
     expect(() =>
       createProcessor(

@@ -1275,6 +1275,48 @@ export const subscriptions = pgTable(
   ],
 );
 
+/** What a subscription looked like before or after a change made by hand. */
+export interface SubscriptionSnapshot {
+  planKey: string;
+  status: string;
+  trialEndsAt: string | null;
+  pastDueSince: string | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  processor: string | null;
+}
+
+/**
+ * Changes Tably's operator made to an organisation's plan by hand (plan §0: no payment processor for now), **insert-only**:
+ * what was done, the subscription before and after, who (as they gave their name), when and why. The app may read them.
+ */
+export const subscriptionChanges = pgTable(
+  'subscription_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    action: text('action').notNull(),
+    before: jsonb('before').$type<SubscriptionSnapshot>().notNull(),
+    after: jsonb('after').$type<SubscriptionSnapshot>().notNull(),
+    changedBy: text('changed_by').notNull(),
+    /** The operating-system account that ran the command, next to the name given. */
+    osUser: text('os_user').notNull(),
+    reason: text('reason').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('subscription_changes_org_idx').on(t.orgId, t.createdAt),
+    check(
+      'subscription_changes_action_check',
+      sql`${t.action} in ('activate', 'extend', 'cancel')`,
+    ),
+    check(
+      'subscription_changes_text_check',
+      sql`length(trim(${t.changedBy})) > 0 and length(trim(${t.reason})) > 0`,
+    ),
+  ],
+);
+
 /**
  * Every webhook event the payment processor sent (global, **insert-only**): recorded once per event id, so a replay is
  * answered `duplicate` and changes nothing; `outcome` says what it did.
@@ -3474,4 +3516,5 @@ export const TENANT_TABLES = [
   'storefronts',
   'storefront_hours',
   'online_orders',
+  'subscription_changes',
 ] as const;

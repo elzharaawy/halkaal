@@ -17,7 +17,14 @@ export function BillingBanner({
 }: {
   subscription: Pick<
     SubscriptionView,
-    'access' | 'status' | 'pastDueSince' | 'graceEndsAt' | 'trialEndsAt'
+    | 'access'
+    | 'status'
+    | 'pastDueSince'
+    | 'graceEndsAt'
+    | 'trialEndsAt'
+    | 'processor'
+    | 'manual'
+    | 'currentPeriodEnd'
   >;
   canPay: boolean;
   canExport: boolean;
@@ -25,14 +32,17 @@ export function BillingBanner({
   if (s.access === 'full') return null;
   const pay = canPay ? (
     <Button asChild>
-      <Link to="/settings/plan">Pay the bill</Link>
+      {/* Without a payment processor the plan page says how to contact Tably to pay (plan §0). */}
+      <Link to="/settings/plan">{s.processor ? 'Pay the bill' : 'How to pay'}</Link>
     </Button>
   ) : null;
   if (s.access === 'grace') {
     const what =
       s.status === 'past_due'
         ? 'The last payment for Tably did not go through'
-        : 'The Tably trial has ended';
+        : s.status === 'active' && s.manual
+          ? 'The paid Tably period has ended'
+          : 'The Tably trial has ended';
     return (
       <div
         role="alert"
@@ -53,7 +63,12 @@ export function BillingBanner({
   const since =
     s.status === 'cancelled'
       ? 'the subscription has ended'
-      : `the subscription has been past due since ${day(s.pastDueSince ?? s.trialEndsAt ?? new Date().toISOString())}`;
+      : `the subscription has been past due since ${day(
+          (s.status === 'active' && s.manual ? s.currentPeriodEnd : null) ??
+            s.pastDueSince ??
+            s.trialEndsAt ??
+            new Date().toISOString(),
+        )}`;
   return (
     <div
       role="alert"

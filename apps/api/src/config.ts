@@ -57,10 +57,13 @@ const envSchema = z.object({
   /** Where browsers reach this API (the fake processor's pages). Default http://localhost:<API_PORT>. */
   API_PUBLIC_URL: z.string().url().optional(),
   /**
-   * Who bills Tably's subscriptions (phase 7 §14.2): `fake` (development and tests; refused in production) or `stripe`
-   * (test mode only). Keys come from the environment, never from code or git.
+   * Who bills Tably's subscriptions (phase 7 §14.2): `none` (plan §0: no processor, plans are kept by hand with
+   * `subscription:manual`; the default in production), `fake` (the default in development and tests; refused in
+   * production) or `stripe` (test mode only, switched off for now). Keys come from the environment, never from code or git.
    */
-  PAYMENT_PROCESSOR: z.enum(['fake', 'stripe']).default('fake'),
+  PAYMENT_PROCESSOR: z.enum(['none', 'fake', 'stripe']).optional(),
+  /** With no processor, HQ tells owners how to reach Tably to pay (e-mail, phone or a link). */
+  BILLING_CONTACT: z.string().trim().min(1).max(200).optional(),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_PUBLISHABLE_KEY: z.string().optional(),
@@ -68,7 +71,8 @@ const envSchema = z.object({
   FAKE_PROCESSOR_SECRET: z.string().min(16).default('fake-processor-webhook-secret'),
 });
 
-export type Config = z.infer<typeof envSchema> & {
+export type Config = Omit<z.infer<typeof envSchema>, 'PAYMENT_PROCESSOR'> & {
+  PAYMENT_PROCESSOR: 'none' | 'fake' | 'stripe';
   accessTokenTtlSeconds: number;
   staffTokenTtlSeconds: number;
   refreshTokenTtlDays: number;
@@ -86,6 +90,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('Invalid API environment:\n  MAIL_FROM: required when RESEND_API_KEY is set');
   return {
     ...parsed.data,
+    PAYMENT_PROCESSOR:
+      parsed.data.PAYMENT_PROCESSOR ?? (parsed.data.NODE_ENV === 'production' ? 'none' : 'fake'),
     accessTokenTtlSeconds: 15 * 60,
     staffTokenTtlSeconds: 30 * 60,
     refreshTokenTtlDays: 30,

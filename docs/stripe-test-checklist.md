@@ -1,5 +1,8 @@
 # Stripe test checklist (phase 7 billing)
 
+> **On hold (2026-12-23):** Stripe is switched off for now (`docs/phase-7-plan.md` §0); plans are kept by hand with
+> `subscription:manual`. These steps apply again when Stripe is turned back on with `PAYMENT_PROCESSOR=stripe`.
+
 Short steps to try Tably's subscription billing against **Stripe test mode** once you have the test keys. No real card
 is charged at any point. Everything here also works with the fake processor (the default), which is what the automated
 tests use; this list is for checking the real Stripe adapter by hand.

@@ -5,6 +5,22 @@ The cloud API (Fastify, Postgres, Redis). Commands, conventions and the architec
 
 ## Payment processor
 
+**For now (phase 7 plan §0) Tably takes no card payments.** Production runs with `PAYMENT_PROCESSOR=none` (its default):
+the billing routes answer 409 `NO_PAYMENT_PROCESSOR`, there is no webhook, and HQ hides Change plan, Manage payment card
+and invoices and shows `BILLING_CONTACT` ("contact us to pay"). Tably's operator keeps each organisation's plan by hand,
+as the schema owner (`DATABASE_OWNER_URL`), with a dry run first:
+
+```bash
+pnpm --filter @tably/api subscription:manual <org id or slug> activate --plan pro --until 2027-01-31 --by "Your Name" --reason "Paid by bank transfer, invoice 12"
+pnpm --filter @tably/api subscription:manual <org> extend --until 2027-02-28 --by "Your Name" --reason "February paid" --yes
+pnpm --filter @tably/api subscription:manual <org> cancel --by "Your Name" --reason "Asked to cancel" --yes
+```
+
+Without `--yes` it prints the subscription before and after and changes nothing. Applied changes are written to
+`subscription_changes` (insert-only: before, after, the name given, the OS account, the reason, the time). A plan kept by
+hand is `active` until its paid-until date, then past due from then (14 days of grace, then read-only) until extended.
+The Stripe adapter and the fake below stay in the code, switched off in production.
+
 Tably's own subscriptions are billed through a `PaymentProcessor` (`src/billing/processor.ts`). Development, the tests
 and e2e use the **fake processor** (`PAYMENT_PROCESSOR=fake`, the default): it lives in the API's memory, serves its own
 hosted checkout and portal pages under `/api/v1/fake-processor/` (marked "Test mode") and signs its webhooks. Nothing

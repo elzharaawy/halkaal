@@ -39,6 +39,25 @@ describe('plans: access and entitlements', () => {
     expect(accessOf({ ...sub, status: 'active', pastDueSince: null }, day(99))).toBe('full');
   });
 
+  it('a plan kept by hand is full until its paid-until date, then grace for 14 days, then read-only', () => {
+    const sub: SubscriptionState = {
+      planKey: 'pro',
+      status: 'active',
+      trialEndsAt: day(-30),
+      pastDueSince: null,
+      paidUntil: day(31),
+    };
+    expect(accessOf(sub, day(30))).toBe('full');
+    expect(graceEndsAt(sub)).toEqual(day(45));
+    expect(accessOf(sub, day(31))).toBe('grace');
+    expect(accessOf(sub, day(44))).toBe('grace');
+    expect(accessOf(sub, day(45))).toBe('read_only');
+    expect(entitled(sub, pro, 'storefront', day(45))).toBe(false);
+    // Extended: full again.
+    expect(accessOf({ ...sub, paidUntil: day(62) }, day(45))).toBe('full');
+    expect(accessOf({ ...sub, status: 'cancelled' }, day(0))).toBe('read_only');
+  });
+
   it('features follow the plan, and read-only allows none', () => {
     const active: SubscriptionState = {
       planKey: 'pro',

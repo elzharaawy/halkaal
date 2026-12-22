@@ -42,7 +42,15 @@ export interface SubscriptionState {
   trialEndsAt: Date | null;
   /** When a payment first failed; null unless past due. */
   pastDueSince: Date | null;
+  /**
+   * A plan kept by hand by Tably's operator (plan §0): paid up to this time. Past it, an active plan is treated as past
+   * due from then (grace, then read-only) until the operator extends it. Null or absent for processor-billed plans.
+   */
+  paidUntil?: Date | null;
 }
+
+/** Processor name of a plan Tably's operator keeps by hand (`subscription:manual`). */
+export const MANUAL_PROCESSOR = 'manual';
 
 export interface PlanRules {
   key: PlanKey;
@@ -53,6 +61,8 @@ export interface PlanRules {
 
 /** When the grace (banner) period ends, if the subscription is in one or heading for read-only. */
 export function graceEndsAt(sub: SubscriptionState): Date | null {
+  if (sub.status === 'active' && sub.paidUntil)
+    return new Date(sub.paidUntil.getTime() + GRACE_DAYS * DAY_MS);
   if (sub.status === 'past_due') {
     const since = sub.pastDueSince ?? sub.trialEndsAt;
     return since ? new Date(since.getTime() + GRACE_DAYS * DAY_MS) : null;
@@ -65,8 +75,11 @@ export function graceEndsAt(sub: SubscriptionState): Date | null {
 /** Whether HQ works fully, with a banner, or read-only at `now`. */
 export function accessOf(sub: SubscriptionState, now: Date): Access {
   switch (sub.status) {
-    case 'active':
-      return 'full';
+    case 'active': {
+      // Kept by hand and not extended in time: like a missed payment from the paid-until date.
+      if (!sub.paidUntil || now < sub.paidUntil) return 'full';
+      return now < graceEndsAt(sub)! ? 'grace' : 'read_only';
+    }
     case 'cancelled':
       return 'read_only';
     case 'trialing': {
@@ -126,8 +139,15 @@ export const subscriptionViewSchema = z.object({
   locationsUsed: z.number().int(),
   /** Venue locations allowed: the plan's limit unless Tably's operator set one for this organisation; null = none. */
   locationLimit: z.number().int().nullable(),
-  /** Which processor bills it (`fake` outside production) and whether there is a card on file there. */
-  processor: z.string(),
+  /**
+   * Which processor bills it (`fake` outside production), or null when Tably runs without one (plan §0): then HQ hides
+   * the card buttons and shows `billingContact`. And whether there is a card on file there.
+   */
+  processor: z.string().nullable(),
+  /** How to reach Tably to pay, when there is no processor (`BILLING_CONTACT`); null = a generic line. */
+  billingContact: z.string().nullable(),
+  /** The plan is kept by hand by Tably's operator; `currentPeriodEnd` is when it is paid until. */
+  manual: z.boolean(),
   hasBillingAccount: z.boolean(),
   /** Stripe runs in test mode only this phase (§14.2): no real card is charged. */
   testMode: z.boolean(),

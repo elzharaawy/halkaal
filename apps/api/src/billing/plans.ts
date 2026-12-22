@@ -4,6 +4,7 @@ import {
   entitled,
   FEATURE_LABELS,
   graceEndsAt,
+  MANUAL_PROCESSOR,
   trialDaysLeft,
   type Feature,
   type Plan,
@@ -71,6 +72,7 @@ export async function loadSubscription(tx: Tx, orgId: string): Promise<LoadedSub
       status: sub.status as SubscriptionStatus,
       trialEndsAt: sub.trialEndsAt,
       pastDueSince: sub.pastDueSince,
+      paidUntil: sub.processor === MANUAL_PROCESSOR ? sub.currentPeriodEnd : null,
     },
   };
 }
@@ -122,8 +124,9 @@ export async function assertLocationRoom(tx: Tx, orgId: string): Promise<void> {
 export async function subscriptionView(
   tx: Tx,
   orgId: string,
-  processor: string,
+  processor: string | null,
   now = new Date(),
+  billingContact: string | null = null,
 ): Promise<SubscriptionView> {
   const loaded = await loadSubscription(tx, orgId);
   const { state, row, plan } = loaded;
@@ -140,8 +143,11 @@ export async function subscriptionView(
     locationsUsed: await venuesInUse(tx, orgId),
     locationLimit: locationLimitOf(loaded),
     processor,
-    hasBillingAccount: row.processor === processor && row.processorCustomerId !== null,
-    testMode: true,
+    billingContact: processor ? null : billingContact,
+    manual: row.processor === MANUAL_PROCESSOR,
+    hasBillingAccount:
+      processor !== null && row.processor === processor && row.processorCustomerId !== null,
+    testMode: processor !== null,
     plans: await allPlans(tx),
   };
 }

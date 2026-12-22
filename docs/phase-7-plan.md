@@ -10,7 +10,11 @@ recommended, with additions to 2, 5 and 6). **Changed 2026-12-23: Stripe is skip
   online. Production can start with no payment processor at all (`PAYMENT_PROCESSOR=none`); HQ then hides the card
   buttons (change plan, payment card, invoices) and tells the owner how to contact Tably to pay.
 - **Subscriptions are kept by hand.** Tably's operator activates, extends or cancels an organisation's plan with an
-  operator command (schema owner, like `plans:set-price`), which records who, when and why. Entitlements, the 14-day
+  operator command (schema owner, like `plans:set-price`), which records who, when and why. **Built (2026-12-23):**
+  `pnpm --filter @tably/api subscription:manual <org> activate|extend|cancel --by --reason [--plan] [--until] [--yes]`
+  (dry run without `--yes`; `src/billing/manual.ts`), `subscription_changes` (tenant table, insert-only, the app reads
+  only), processor `manual` with `current_period_end` = paid until; `PAYMENT_PROCESSOR=none` (production's default) and
+  `BILLING_CONTACT`; HQ's plan page shows "Paying for Tably" with the contact and the banner says "How to pay". Entitlements, the 14-day
   grace and the read-only state (§14.6) work as before; a plan kept by hand that runs past its paid-until date is
   treated as past due.
 - **Online orders are "pay at pickup".** The guest checks out with a name and phone number (no card); the order waits in
