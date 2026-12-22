@@ -5,6 +5,7 @@ const HQ_PORT = Number(process.env.E2E_HQ_PORT ?? 4173);
 const API_PORT = Number(process.env.E2E_API_PORT ?? 4000);
 const TERMINAL_PORT = Number(process.env.E2E_TERMINAL_PORT ?? 5175);
 const KDS_PORT = Number(process.env.E2E_KDS_PORT ?? 5176);
+const STOREFRONT_PORT = Number(process.env.E2E_STOREFRONT_PORT ?? 4174);
 /**
  * Like CI: own servers (never one already running), one retry, no `.only`. `pnpm test:e2e:fresh` (e2e/fresh.mjs) sets
  * E2E_FRESH with a freshly seeded database of its own.
@@ -49,6 +50,7 @@ export default defineConfig({
         PORT: String(HQ_PORT),
         API_URL: `http://127.0.0.1:${API_PORT}`,
         SESSION_SECRET: 'e2e-session-secret-e2e-session-secret-1234',
+        STOREFRONT_URL: `http://localhost:${STOREFRONT_PORT}`,
       },
       reuseExistingServer: !ciLike,
       timeout: 120_000,
@@ -69,6 +71,18 @@ export default defineConfig({
       env: { VITE_API_PROXY: `http://127.0.0.1:${API_PORT}` },
       reuseExistingServer: !ciLike,
       timeout: 60_000,
+    },
+    {
+      // The guest storefront (phase 7), built and served like production: its CSP and headers are checked.
+      command: 'pnpm --filter @tably/storefront build && pnpm --filter @tably/storefront start',
+      url: `http://localhost:${STOREFRONT_PORT}/`,
+      env: {
+        PORT: String(STOREFRONT_PORT),
+        API_URL: `http://127.0.0.1:${API_PORT}`,
+        NODE_ENV: 'production',
+      },
+      reuseExistingServer: !ciLike,
+      timeout: 120_000,
     },
   ],
 });

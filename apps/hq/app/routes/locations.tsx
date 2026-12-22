@@ -288,9 +288,14 @@ export default function Locations({ loaderData }: Route.ComponentProps) {
               </TableCell>
               <TableCell className="text-right">
                 {l.kind === 'venue' ? (
-                  <Button asChild variant="ghost" size="sm">
-                    <Link to={`/locations/${l.id}/labour`}>Labour rules</Link>
-                  </Button>
+                  <>
+                    <Button asChild variant="ghost" size="sm">
+                      <Link to={`/locations/${l.id}/labour`}>Labour rules</Link>
+                    </Button>
+                    <Button asChild variant="ghost" size="sm">
+                      <Link to={`/locations/${l.id}/storefront`}>Storefront</Link>
+                    </Button>
+                  </>
                 ) : null}
                 <Sheet>
                   <SheetTrigger asChild>

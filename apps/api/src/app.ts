@@ -34,6 +34,8 @@ import { leaveRoutes } from './routes/leave';
 import { payrollRoutes } from './routes/payroll';
 import { labourReportRoutes } from './routes/labour-report';
 import { billingRoutes } from './routes/billing';
+import { storefrontRoutes } from './routes/storefront';
+import { publicRoutes } from './routes/public';
 import { assertPricesSet } from './billing/plans';
 import { FakeProcessor } from './billing/fake';
 import type { PaymentProcessor } from './billing/processor';
@@ -214,6 +216,8 @@ export async function buildApp(config: Config) {
       await api.register(leaveRoutes, { db });
       await api.register(payrollRoutes, { db, ledger });
       await api.register(labourReportRoutes, { db });
+      await api.register(storefrontRoutes, { db });
+      await api.register(publicRoutes, { db });
       await api.register(billingRoutes, {
         db,
         processor,

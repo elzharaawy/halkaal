@@ -9,3 +9,9 @@ export function sessionSecret(): string {
   }
   return 'dev-only-hq-session-secret-change-me-please';
 }
+
+/** The guest storefront site, for links to published pages (phase 7). */
+export const storefrontUrl = (process.env.STOREFRONT_URL ?? 'http://localhost:5174').replace(
+  /\/$/,
+  '',
+);

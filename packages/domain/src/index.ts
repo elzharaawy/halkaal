@@ -33,3 +33,4 @@ export * from './leave';
 export * from './payroll';
 export * from './labour-report';
 export * from './plans';
+export * from './storefront';

@@ -31,6 +31,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'inventory:count',
     'time:approve',
     'staff:schedule',
+    'storefront:manage',
   ],
   staff: ['pos:use', 'kds:use', 'payments:take'],
   // Phase 5 decision 7: the books of the whole business, and the reports. finance:approve lets a bookkeeper be the

@@ -56,6 +56,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
     stationId: text(form, 'stationId').startsWith('__') ? null : text(form, 'stationId') || null,
     basePriceMinor: price,
     isActive: form.get('isActive') === 'on',
+    online: form.get('online') === 'on',
     modifierGroupIds: form.getAll('modifierGroupIds').map(String),
   };
   if (!body.categoryId || !body.taxCategoryId) return fail('Choose a category and a tax rate');
@@ -191,6 +192,15 @@ function ItemForm({
           className="size-2 accent-primary"
         />
         On the menu (untick to archive)
+      </label>
+      <label className="flex items-center gap-1 text-sm">
+        <input
+          type="checkbox"
+          name="online"
+          defaultChecked={item?.online ?? true}
+          className="size-2 accent-primary"
+        />
+        Shown on the storefront
       </label>
       <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
       <Button type="submit" disabled={fetcher.state !== 'idle'}>
@@ -353,6 +363,7 @@ export default function MenuItems({ loaderData }: Route.ComponentProps) {
                     {i.isActive ? (
                       <span className="truncate text-caption text-muted-foreground">
                         {i.stationId ? stationName.get(i.stationId) : 'No station'}
+                        {i.online ? '' : ' · Not online'}
                       </span>
                     ) : (
                       <StatusPill>Archived</StatusPill>

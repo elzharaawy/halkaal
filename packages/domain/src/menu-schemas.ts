@@ -128,6 +128,8 @@ export const menuItemSchema = z.object({
   basePriceMinor: z.number().int(),
   sortOrder: z.number().int(),
   isActive: z.boolean(),
+  /** Shown on the online storefront (phase 7). */
+  online: z.boolean(),
   modifierGroupIds: z.array(uuidSchema),
   overrides: z.array(itemOverrideSchema),
 });
@@ -141,6 +143,7 @@ export const menuItemInputSchema = z.object({
   basePriceMinor: priceMinorSchema,
   sortOrder: sortSchema.optional(),
   isActive: z.boolean().optional(),
+  online: z.boolean().optional(),
   /** In display order. */
   modifierGroupIds: z.array(uuidSchema).max(20).default([]),
 });

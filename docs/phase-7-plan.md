@@ -271,6 +271,17 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
    the public plugin (`public_storefront_by_slug`, rate limits, projections, 404 rule), `GET /public/storefronts/:slug`
    and its menu; `apps/storefront` renders the location page (SSR, CSP and headers, short caching). Tests: projection
    keys, unpublished = unknown, RLS, headers.
+   **Built (2026-12-22).** As planned. A storefront's page is `<storefront site>/<slug>` for now (the slug is unique across
+   Tably); the per-business subdomain of §14.17 comes with the storefront domain. The storefront site calls the public API
+   from its server only, so the browser never talks to the API; its CSP (per-page nonce, no inline script without it,
+   `frame-ancestors 'none'`) is sent by production builds, as the dev server injects unsigned scripts. A storefront whose
+   organisation's plan has no storefront, or is read-only, answers the same 404 as an unknown one; HQ can still set it up
+   and unpublish it. HQ edits one opening period per day (the API takes several) and the `storefront-settings` board's
+   location tabs are not built (HQ has no location tabs yet): the Storefront page is linked from the locations list.
+   Tests check every key of the public answers against the allow-list, that no ids, staff, e-mails, account codes or
+   station names of either test organisation appear, that one organisation's storefront never shows the other's menu,
+   the published-only lookup and RLS on the tables, the 404 rule, headers and the rate limit; the browser test sets up,
+   publishes and unpublishes the demo storefront and checks the page's CSP has no violations.
 4. **Basket and quotes**: `quoteOnlineOrder` in pos-core (property tests: totals = sum of lines, tax per line), pickup
    slots and capacity, the item dialog and basket in the storefront, `POST .../quotes`. Still no orders.
 5. **Payments account**: connect the processor account from HQ (`payments:online`), `payment_accounts`, its status from

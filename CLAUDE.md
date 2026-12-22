@@ -32,7 +32,7 @@ storefront (guest site) ──────────────────�
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `apps/api`           | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                                                                   |
 | `apps/hq`            | React Router 7 (framework mode, SSR) back office. Port 5173                                                                                        |
-| `apps/storefront`    | React Router 7 guest website (placeholder). Port 5174                                                                                              |
+| `apps/storefront`    | React Router 7 guest storefront (`/<slug>`: menu, pickup hours; strict CSP). Port 5174                                                             |
 | `apps/terminal`      | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                                                                              |
 | `apps/kds`           | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                                                                         |
 | `apps/relay`         | Venue service: SQLite (Drizzle), outbox, sync worker, pairing; serves terminal, kds and the console. Port 4100                                     |
@@ -86,7 +86,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `memberships`. Before the tenant is known (login, device lookup) use the `SECURITY DEFINER` functions
   `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads (plus
   `stock_reconcile_targets()`, ids only, for the hourly stock check, `sales_rollup_targets()`, ids and days, for the
-  rollup job, and `report_schedule_targets()`, ids of the schedules due).
+  rollup job, `report_schedule_targets()`, ids of the schedules due, and `public_storefront_by_slug()`, the ids of a
+  published storefront, for the public API).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -515,6 +516,20 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   terminal, KDS and Relay requests (orders, payments, clocking in and out) are never checked. HQ: `BillingBanner` on every
   page (grace warning, read-only notice with Pay the bill / Export data), Change plan dialog, Manage payment card and
   invoices on `/settings/plan`. Stripe keys to create: `apps/api/README.md` > Payment processor.
+- Slice 3 (`routes/storefront.ts`, `routes/public.ts`, `@tably/domain` `storefront.ts`): `storefronts` (one per venue; `slug`
+  unique across Tably, `SLUG_PATTERN`, `RESERVED_SLUGS`; never deleted, unpublished instead) and `storefront_hours` (weekly
+  periods and dated closed days, replaced as a whole), `menu_items.online` (default true). `storefront:manage` (owners,
+  managers) **business-wide**: `GET|PUT /locations/:id/storefront`, `PUT .../storefront/hours`, `POST .../storefront/publish`
+  (needs the plan's `storefront` and hours, 409 `NO_HOURS`; a taken address is 409 `SLUG_TAKEN`). **Public API**
+  (`/api/v1/public/*`, its own plugin: no JWT, rate limit 120/min per client, `nosniff`, `no-store` unless marked): the tenant
+  comes only from `public_storefront_by_slug()` (published only), then `withTenant`; unknown, unpublished, not in the plan and
+  read-only all answer the **same 404**. Responses are built field by field and checked by strict schemas
+  (`publicStorefrontSchema`, `publicMenuSchema`: the POS menu minus items not online, 86'd or archived; no ids of the
+  business, tax, station, cost or staff). Menu and storefront are `public, max-age=60`. **A new public field must be added
+  to the schema and to the key lists in `test/storefront.test.ts`.** `apps/storefront` calls the API from its server only
+  (`API_URL`); its server entry sets a per-page nonce CSP (`lib/security.ts`, production builds only), HSTS, no framing.
+  HQ `/locations/:id/storefront` (Storefront link on the locations list; `STOREFRONT_URL` for links), "Shown on the
+  storefront" on menu items. Pages live at `<storefront site>/<slug>` for now (a per-business subdomain later, §14.17).
 
 ## Currency, tax and the chart of accounts
 
@@ -682,5 +697,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Phase 7 (`docs/phase-7-plan.md`): slice 1 is built; billing, the storefront and online payments are next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Phase 7 (`docs/phase-7-plan.md`): slices 1-3 are built; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

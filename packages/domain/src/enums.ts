@@ -35,6 +35,8 @@ export const PERMISSIONS = [
   'staff:schedule',
   /** Change Tably's plan and the card it is paid with (owners only, phase 7 §8). */
   'billing:manage',
+  /** Storefront settings, hours, publishing and the menu's online flag (owners, managers business-wide; §8). */
+  'storefront:manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 

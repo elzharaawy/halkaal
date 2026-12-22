@@ -624,6 +624,20 @@
       "when": 1797953557368,
       "tag": "0088_billing_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1797959208637,
+      "tag": "0089_storefronts",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797959214311,
+      "tag": "0090_storefront_rules",
+      "breakpoints": true
     }
   ]
 }

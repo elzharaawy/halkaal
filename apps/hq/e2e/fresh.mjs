@@ -1,7 +1,7 @@
 // `pnpm test:e2e:fresh`: the browser tests the way CI runs them, on this machine. A database of their own
 // (`tably_e2e`, dropped and made again each run), migrated and seeded from nothing like CI's, Redis database 9
 // (emptied first), and their own servers on their own ports (API 4300, HQ 4373, terminal 5375, kitchen display
-// 5376, Relay 4310), so the dev database and any running dev servers are never touched. Arguments go to Playwright
+// 5376, Relay 4310, storefront 4374), so the dev database and any running dev servers are never touched. Arguments go to Playwright
 // (`pnpm test:e2e:fresh e2e/clock.spec.ts`). Needs `pnpm db:up` (the Compose Postgres and Redis).
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -87,6 +87,7 @@ const env = {
   E2E_TERMINAL_PORT: '5375',
   E2E_KDS_PORT: '5376',
   E2E_RELAY_PORT: '4310',
+  E2E_STOREFRONT_PORT: '4374',
   // Some Windows machines refuse ::1 (README > Troubleshooting).
   NODE_OPTIONS: [process.env.NODE_OPTIONS, '--dns-result-order=ipv4first']
     .filter(Boolean)

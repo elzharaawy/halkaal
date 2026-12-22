@@ -145,6 +145,7 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
       basePriceMinor: i.basePriceMinor,
       sortOrder: i.sortOrder,
       isActive: i.isActive,
+      online: i.online,
       modifierGroupIds: links.filter((x) => x.l.itemId === i.id).map((x) => x.l.groupId),
       overrides: overrides
         .filter((o) => o.itemId === i.id)
@@ -912,6 +913,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
       basePriceMinor: i!.basePriceMinor,
       sortOrder: i!.sortOrder,
       isActive: i!.isActive,
+      online: i!.online,
       modifierGroupIds: links.map((l) => l.groupId),
       overrides: overrides.map((o) => ({
         locationId: o.locationId,
@@ -960,6 +962,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
                 basePriceMinor: b.basePriceMinor,
                 sortOrder: b.sortOrder ?? 0,
                 isActive: b.isActive ?? true,
+                online: b.online ?? true,
               })
               .returning({ id: menuItems.id });
             await linkGroups(tx, req.user.org, row!.id, b.modifierGroupIds);

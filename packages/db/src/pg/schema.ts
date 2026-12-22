@@ -556,6 +556,8 @@ export const menuItems = pgTable(
     basePriceMinor: minor('base_price_minor').notNull(),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
+    /** Shown on the online storefront (phase 7 slice 3). */
+    online: boolean('online').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -3216,6 +3218,73 @@ export const payRunResults = pgTable(
   ],
 );
 
+// ─── The online storefront (docs/phase-7-plan.md §6, slice 3) ──────────────────────────────────
+
+/**
+ * A location's public ordering page. The slug is unique across Tably (one global index): the public API finds a
+ * storefront only through `public_storefront_by_slug()`, published ones only.
+ */
+export const storefronts = pgTable(
+  'storefronts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    slug: text('slug').notNull(),
+    published: boolean('published').notNull().default(false),
+    displayName: text('display_name').notNull(),
+    description: text('description'),
+    pickupLeadMinutes: integer('pickup_lead_minutes').notNull().default(20),
+    slotCapacity: integer('slot_capacity').notNull().default(10),
+    tipsEnabled: boolean('tips_enabled').notNull().default(false),
+    contactPhone: text('contact_phone'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('storefronts_slug_unique').on(t.slug),
+    uniqueIndex('storefronts_location_unique').on(t.locationId),
+    unique('storefronts_id_org_unique').on(t.id, t.orgId),
+    locationFk('storefronts_location_fk', t),
+    businessFk('storefronts_business_fk', t),
+    check(
+      'storefronts_slug_check',
+      sql`${t.slug} ~ '^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,38}[a-z0-9]$'`,
+    ),
+    check('storefronts_lead_check', sql`${t.pickupLeadMinutes} between 5 and 180`),
+    check('storefronts_capacity_check', sql`${t.slotCapacity} between 1 and 100`),
+  ],
+);
+
+/** Weekly pickup hours (weekday + minutes after local midnight) and dated closed days. Replaced as a whole by HQ. */
+export const storefrontHours = pgTable(
+  'storefront_hours',
+  {
+    id: id(),
+    orgId: orgId(),
+    storefrontId: uuid('storefront_id').notNull(),
+    weekday: integer('weekday'),
+    opensMinute: integer('opens_minute'),
+    closesMinute: integer('closes_minute'),
+    closedOn: date('closed_on'),
+  },
+  (t) => [
+    index('storefront_hours_storefront_idx').on(t.storefrontId),
+    foreignKey({
+      name: 'storefront_hours_storefront_fk',
+      columns: [t.storefrontId, t.orgId],
+      foreignColumns: [storefronts.id, storefronts.orgId],
+    }).onDelete('cascade'),
+    check(
+      'storefront_hours_shape',
+      sql`(${t.closedOn} is null and ${t.weekday} between 0 and 6 and ${t.opensMinute} between 0 and 1439
+        and ${t.closesMinute} between 1 and 1440 and ${t.closesMinute} > ${t.opensMinute})
+        or (${t.closedOn} is not null and ${t.weekday} is null and ${t.opensMinute} is null and ${t.closesMinute} is null)`,
+    ),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -3301,4 +3370,6 @@ export const TENANT_TABLES = [
   'pay_run_imports',
   'pay_run_results',
   'subscriptions',
+  'storefronts',
+  'storefront_hours',
 ] as const;
