@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { JOB_ROLE_TONES } from './labour';
+import { rotaLeaveSchema } from './leave';
 import { uuidSchema } from './schemas';
 
 /*
@@ -93,6 +94,8 @@ export const rotaWeekSchema = z.object({
     }),
   ),
   shifts: z.array(rotaShiftSchema),
+  /** Leave approved or waiting this week, per person and day (slice 6). */
+  leave: z.array(rotaLeaveSchema),
   totals: z.object({
     plannedSeconds: z.number().int(),
     overtimeSeconds: z.number().int(),

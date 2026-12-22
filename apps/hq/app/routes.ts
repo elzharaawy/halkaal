@@ -12,6 +12,8 @@ export default [
     route('timesheets', 'routes/timesheets.tsx'),
     route('timesheets/export', 'routes/timesheets-export.ts'),
     route('timesheets/:membershipId', 'routes/timesheet.tsx'),
+    route('leave', 'routes/leave.tsx'),
+    route('leave/preview', 'routes/leave-preview.ts'),
     route('locations/:locationId/labour', 'routes/location-labour.tsx'),
     route('devices', 'routes/devices.tsx'),
     route('devices/relay', 'routes/devices-relay.tsx'),

@@ -206,3 +206,17 @@ export async function purgeRota(locationId: string, since: Date) {
     ]);
   });
 }
+
+/** Leave a test asked for and balance adjustments it made for one person (only ones made since it started). */
+export async function purgeLeave(membershipId: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(`delete from leave_requests where membership_id = $1 and created_at >= $2`, [
+      membershipId,
+      since,
+    ]);
+    await q(`delete from leave_adjustments where membership_id = $1 and created_at >= $2`, [
+      membershipId,
+      since,
+    ]);
+  });
+}

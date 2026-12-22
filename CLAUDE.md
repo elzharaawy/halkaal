@@ -458,6 +458,12 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   published shifts in the clock state's `week` ("My week" on the terminal; on a Relay from the snapshot's `staff[].rota`).
   Timesheets carry `rotaSeconds`. HQ `/rota` (design `rota-week`). The labour % target is per location
   (`labour_settings.labour_target_ppm`, default 30%, set on `/locations/:id/labour`).
+- Slice 6 (`routes/leave.ts`, `@tably/labour` `leave.ts`: `leaveBalance`): `leave_policies` (per business; `pto` / `sick` /
+  `unpaid`, kept by `tably` (accrual per hour worked, yearly grant, cap, carry-over), the payroll `provider` (balance as
+  reported, `leave_adjustments` kind `reported`) or `none`), `leave_adjustments` (insert-only), `leave_requests` (forward-only
+  status, trigger: `OWN_TIME` unless owner, `TIMESHEET_LOCKED`). Policies and balances need `payroll:run`; `time:approve`
+  decides. Approving opens the person's rota shifts on those days (409 `ON_LEAVE` to plan one there); the rota week carries
+  `leave`. `leaveSecondsBetween` gives approved leave hours by kind for the pay run. HQ `/leave`.
 
 ## Currency, tax and the chart of accounts
 
@@ -625,5 +631,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Storefront ordering, phase 6 beyond slice 5 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Storefront ordering, phase 6 beyond slice 6 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

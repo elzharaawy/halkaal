@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { createDb } from '../src/db';
 import { seedDemoFloor } from '../src/seed/seed-floor';
 import { seedDemoLabour } from '../src/seed/seed-labour';
+import { seedDemoLeave } from '../src/seed/seed-leave';
 import { seedDemoMenu } from '../src/seed/seed-menu';
 import { seedDemoStock } from '../src/seed/seed-stock';
 import {
@@ -70,6 +71,10 @@ const labourCreated = await seedDemoLabour(db, {
     },
   ],
 });
+const leaveCreated = await seedDemoLeave(db, {
+  orgId: DEMO_SEED_IDS.org,
+  businessId: DEMO_SEED_IDS.business,
+});
 await pool.end();
 
 console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High St
@@ -78,5 +83,6 @@ console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High S
   Device token:  ${deviceToken} (terminal), ${kdsToken} (kitchen display)
   Menu:          ${menuResult === 'created' ? 'demo menu created' : menuResult === 'updated' ? 'demo menu moved to US dollars' : 'demo menu already up to date'}
   Staff pay:     ${labourCreated ? '5 job roles, rates for Marco and Ana, New York labour rules' : 'already has job roles (left as is)'}
+  Leave:         ${leaveCreated ? 'paid time off, sick and unpaid leave policies' : 'already has leave policies (left as is)'}
   Stock:         ${stockCreated ? 'demo stock catalogue and 7 suppliers created' : 'already has stock or suppliers (left as is)'}
   Floor plan:    ${floorCreated ? '13 demo tables created' : 'already has tables (left as is)'}`);

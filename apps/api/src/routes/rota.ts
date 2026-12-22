@@ -36,6 +36,7 @@ import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import { nameOf } from '../finance/bank';
 import { assertVenue } from '../head-office';
+import { rotaLeave } from '../labour/leave';
 import { loadSalesSummary } from '../reports/sales';
 
 const { jobRoles, labourSettings, locations, memberships, rotaShifts, staffRates, users } = schema;
@@ -360,6 +361,11 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
         (x) => x.membershipId === input.membershipId,
       );
       if (!person) throw conflict('That person cannot work at this location', 'NOT_HERE');
+      const away = (await rotaLeave(tx, p.businessId, [input.membershipId], day, day)).find(
+        (l) => l.status === 'approved',
+      );
+      if (away)
+        throw conflict(`${person.name} is on leave that day (${away.policyName})`, 'ON_LEAVE');
       if (
         input.jobRoleId &&
         person.jobRoleIds.length &&
@@ -452,6 +458,13 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
             .map((r) => ({ id: r.id, name: r.name, tone: r.tone as JobRoleTone })),
           people: personRows,
           shifts,
+          leave: await rotaLeave(
+            tx,
+            p.businessId,
+            personRows.map((x) => x.membershipId),
+            week.start,
+            week.end,
+          ),
           totals: {
             plannedSeconds: cost.plannedSeconds,
             overtimeSeconds: cost.overtimeSeconds,

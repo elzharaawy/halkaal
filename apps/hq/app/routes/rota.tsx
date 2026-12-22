@@ -325,6 +325,8 @@ export default function RotaPage({ loaderData }: Route.ComponentProps) {
   const note = [copy.data, publish.data].find((d) => d);
   const cell = (day: string, membershipId: string | null) =>
     rota.shifts.filter((s) => s.tradingDay === day && s.membershipId === membershipId);
+  const leaveOn = (day: string, membershipId: string) =>
+    rota.leave.filter((l) => l.tradingDay === day && l.membershipId === membershipId);
   const grid = 'grid grid-cols-[minmax(176px,1.4fr)_repeat(7,minmax(96px,1fr))]';
   return (
     <>
@@ -456,6 +458,20 @@ export default function RotaPage({ loaderData }: Route.ComponentProps) {
             </div>
             {rota.days.map((d) => (
               <div role="cell" key={d} className="grid content-start gap-0.5 p-0.5">
+                {leaveOn(d, p.membershipId).map((l) => (
+                  <span
+                    key={l.policyName}
+                    className={cn(
+                      'rounded-md px-1 py-0.5 text-caption font-medium',
+                      l.status === 'approved'
+                        ? 'bg-info-soft text-info'
+                        : 'border border-dashed text-muted-foreground',
+                    )}
+                  >
+                    {l.policyName}
+                    {l.status === 'pending' ? ' � asked' : ''}
+                  </span>
+                ))}
                 {cell(d, p.membershipId).map((s) => (
                   <ShiftChip
                     key={s.id}
@@ -528,8 +544,10 @@ export default function RotaPage({ loaderData }: Route.ComponentProps) {
       ) : null}
       <p className="text-body-sm text-muted-foreground">
         Select a day to add a shift, a shift to change it. Staff see the week on the terminal once
-        it is published; a change after that shows as a draft until you publish again. Costs are
-        totals: each person&apos;s rate is not shown here.
+        it is published; a change after that shows as a draft until you publish again. Leave shows
+        on the days it covers (a dashed one is still waiting for approval); nobody can be put on the
+        rota on a day of approved leave. Costs are totals: each person&apos;s rate is not shown
+        here.
       </p>
     </>
   );

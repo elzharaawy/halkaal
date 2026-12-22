@@ -273,7 +273,7 @@ role get all three. Staff see only their own shifts, time and leave.
    - HQ `/rota` (design `rota-week`): week grid by person and day with job role colours, open shifts row, previous /
      next week, Copy last week, Publish, tiles (planned hours, labour cost, forecast sales, labour %). A day or a shift
      opens the shift dialog (person or open, job role, day, times; an end before the start is the next day). Not built:
-     drag to move or resize (later), leave on the rota (slice 6), a per-location labour target. e2e `rota.spec.ts`.
+     drag to move or resize (later). Leave on the rota came with slice 6, the per-location target after slice 5. e2e `rota.spec.ts`.
      **After slice 5: two gaps closed** (migrations 0076 / 0077):
    - _Rates from rota totals._ A planner could work a person's rate out of a total that covers only them, or out of how
      a total moves when a shift is added or removed. So only `payroll:run` gets the cost at people's own rates
@@ -293,6 +293,34 @@ role get all three. Staff see only their own shifts, time and leave.
      `LABOUR_TARGET_PPM` 30%), set under the location's labour rules ("Labour cost target (% of sales)"; left out of a
      PUT = unchanged); the rota's `targetPpm` is the location's.
 6. **Leave**: policies, requests, approval, balances, shown on the rota; time off feeds the pay run as hours by type.
+   **As built** (migrations 0079 / 0080, `routes/leave.ts`, maths in `@tably/labour` `leave.ts`, schemas in `@tably/domain`
+   `leave.ts`):
+   - `leave_policies` per business: kind `pto` / `sick` / `unpaid`, `tracked_by` `tably` / `provider` / `none` (unpaid has
+     no balance; paid leave is kept by Tably or by the payroll provider). Tably-kept: accrual per hour worked
+     (`accrual_ppm`, 33 333 = 1 h per 30 h), a yearly grant, a cap (no accrual or grant above it) and a carry-over limit
+     into a new calendar year. `leaveBalance(rule, events, asOf)` works it out from clocked time, grants, approved leave
+     and adjustments, exactly (BigInt), year by year; property tests in `leave.test.ts`. Provider-kept (sick leave the law
+     requires): the balance is what the provider last reported (`leave_adjustments` kind `reported`), shown "from Gusto".
+     Kind and tracking are fixed once made (409 `POLICY_KIND_FIXED`); policies are archived, not deleted. Policies and
+     adjustments need `payroll:run`. `seedDemoLeave`: Paid time off (1 h / 30 h, cap 80 h, carry 40 h), Sick leave
+     (provider), Unpaid leave.
+   - `leave_requests` (tenant table, location level): days, hours (part days are fine: the hours are typed, the dialog
+     suggests the rota shifts' hours from `GET /locations/:id/leave-preview`), note, status pending to approved / rejected /
+     cancelled and approved to cancelled; nothing else changes (trigger). Staff ask for themselves; `staff:manage` or
+     `time:approve` ask for anyone. Overlapping leave is 409 `LEAVE_OVERLAPS`, more than a Tably-kept balance 409
+     `NOT_ENOUGH_LEAVE` (pending requests count), at most `MAX_LEAVE_DAYS` (60). Requests of one person queue on an advisory
+     lock. `time:approve` approves or rejects (a reason); **nobody approves their own leave** (403 `OWN_TIME`), owners may
+     (`self_approved`, shown); nothing changes in a locked pay period (409 `TIMESHEET_LOCKED`). The trigger backs both up.
+   - **On the rota**: approving takes the person off their shifts on those days: shifts with a job role become open shifts,
+     ones without are removed (the answer says how many). The rota week carries `leave` (pending and approved) and HQ shows
+     it on the person's days (dashed while waiting); planning a shift on a day of approved leave is 409 `ON_LEAVE`.
+   - For the pay run: `leaveSecondsBetween` (`apps/api/src/labour/leave.ts`) gives each person's approved leave hours by
+     kind in a period (spread evenly over the leave's days).
+   - HQ `/leave` (design `leave`): Waiting for approval (Reject / Approve, clashes, balance after), Approved leave (cancel),
+     Balances (Tably-kept left, taken this year, sick from the provider), Request leave dialog with the rota clash warning,
+     and for payroll the policies (edit) and Adjust a balance. e2e `leave.spec.ts`.
+   - Not built: asking for leave on the terminal (HQ only for now); cancelling approved leave does not put the person back
+     on the shifts it opened (they are open shifts by then, maybe taken); leave in the Relay snapshot.
 7. **Pay runs and the books**: `PayrollExport` (first provider, §13), `PayrollResults` import with a mapping step,
    comparison with Tably's estimates, `payrollEntry` posting, accrual with auto-reversal, the new accounts, tips sent
    to payroll closing 2200.

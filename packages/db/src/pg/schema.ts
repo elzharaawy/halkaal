@@ -2862,6 +2862,142 @@ export const rotaShifts = pgTable(
   ],
 );
 
+/**
+ * Leave policies (phase 6 slice 6), per business: paid time off Tably keeps (`tracked_by = 'tably'`: a yearly grant,
+ * accrual on hours worked, a cap, a carry-over limit), sick leave the payroll provider keeps (`'provider'`: balances as
+ * it last reported them), unpaid leave (`'none'`). Archived, never deleted.
+ */
+export const leavePolicies = pgTable(
+  'leave_policies',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    /** pto, sick or unpaid: how the pay run reports the hours. */
+    kind: text('kind').notNull(),
+    trackedBy: text('tracked_by').notNull(),
+    /** Seconds earned per second worked, in ppm (1 h per 30 h = 33 333). */
+    accrualPpm: integer('accrual_ppm').notNull().default(0),
+    yearlyGrantSeconds: integer('yearly_grant_seconds').notNull().default(0),
+    capSeconds: integer('cap_seconds'),
+    carryOverSeconds: integer('carry_over_seconds'),
+    isActive: boolean('is_active').notNull().default(true),
+    updatedByName: text('updated_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('leave_policies_id_org_unique').on(t.id, t.orgId),
+    businessFk('leave_policies_business_fk', t),
+    uniqueIndex('leave_policies_business_name_unique').on(t.businessId, sql`lower(${t.name})`),
+    check('leave_policies_kind_check', sql`${t.kind} in ('pto', 'sick', 'unpaid')`),
+    check(
+      'leave_policies_tracked_check',
+      sql`${t.trackedBy} in ('tably', 'provider', 'none') and ((${t.kind} = 'unpaid') = (${t.trackedBy} = 'none'))`,
+    ),
+    check(
+      'leave_policies_numbers_check',
+      sql`${t.accrualPpm} between 0 and 1000000 and ${t.yearlyGrantSeconds} >= 0 and coalesce(${t.capSeconds}, 0) >= 0 and coalesce(${t.carryOverSeconds}, 0) >= 0`,
+    ),
+  ],
+);
+
+/**
+ * Changes to a leave balance (insert-only): `adjust` adds or takes seconds from a Tably-kept balance (an opening
+ * balance, a correction); `reported` is the balance the payroll provider reported for a policy it keeps, on a day.
+ */
+export const leaveAdjustments = pgTable(
+  'leave_adjustments',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    policyId: uuid('policy_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    kind: text('kind').notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    seconds: integer('seconds').notNull(),
+    reason: text('reason').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('leave_adjustments_business_fk', t),
+    foreignKey({
+      name: 'leave_adjustments_policy_fk',
+      columns: [t.policyId, t.orgId],
+      foreignColumns: [leavePolicies.id, leavePolicies.orgId],
+    }),
+    foreignKey({
+      name: 'leave_adjustments_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('leave_adjustments_kind_check', sql`${t.kind} in ('adjust', 'reported')`),
+    check('leave_adjustments_reported_check', sql`${t.kind} = 'adjust' or ${t.seconds} >= 0`),
+    check('leave_adjustments_reason_check', sql`length(trim(${t.reason})) > 0`),
+    index('leave_adjustments_person_idx').on(t.membershipId, t.policyId),
+  ],
+);
+
+/**
+ * Leave requests: a person, a policy, days and the hours they take; pending, then approved, rejected or cancelled
+ * (forward only, a trigger). Approving takes the person off their rota shifts in those days. Nobody approves their own
+ * (owners may, `self_approved`).
+ */
+export const leaveRequests = pgTable(
+  'leave_requests',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** Where it was asked for and is approved: an approver needs this location. */
+    locationId: uuid('location_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    policyId: uuid('policy_id').notNull(),
+    startsOn: date('starts_on', { mode: 'string' }).notNull(),
+    endsOn: date('ends_on', { mode: 'string' }).notNull(),
+    seconds: integer('seconds').notNull(),
+    note: text('note'),
+    status: text('status').notNull().default('pending'),
+    requestedByMembershipId: uuid('requested_by_membership_id').notNull(),
+    requestedByName: text('requested_by_name').notNull(),
+    decidedByMembershipId: uuid('decided_by_membership_id'),
+    decidedByName: text('decided_by_name'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: text('reject_reason'),
+    selfApproved: boolean('self_approved').notNull().default(false),
+    /** Rota shifts the approval opened up (they had the person on them). */
+    openedShifts: integer('opened_shifts').notNull().default(0),
+    cancelledByName: text('cancelled_by_name'),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('leave_requests_business_fk', t),
+    locationFk('leave_requests_location_fk', t),
+    foreignKey({
+      name: 'leave_requests_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'leave_requests_policy_fk',
+      columns: [t.policyId, t.orgId],
+      foreignColumns: [leavePolicies.id, leavePolicies.orgId],
+    }),
+    check('leave_requests_days_check', sql`${t.endsOn} >= ${t.startsOn}`),
+    check('leave_requests_seconds_check', sql`${t.seconds} > 0`),
+    check(
+      'leave_requests_status_check',
+      sql`${t.status} in ('pending', 'approved', 'rejected', 'cancelled')`,
+    ),
+    index('leave_requests_person_idx').on(t.membershipId, t.startsOn),
+    index('leave_requests_location_idx').on(t.locationId, t.status),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2939,4 +3075,7 @@ export const TENANT_TABLES = [
   'time_entry_changes',
   'timesheet_approvals',
   'rota_shifts',
+  'leave_policies',
+  'leave_adjustments',
+  'leave_requests',
 ] as const;

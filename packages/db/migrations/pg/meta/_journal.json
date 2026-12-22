@@ -554,6 +554,20 @@
       "when": 1797940641838,
       "tag": "0078_labour_target",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797941907004,
+      "tag": "0079_leave",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797941927416,
+      "tag": "0080_leave_rules",
+      "breakpoints": true
     }
   ]
 }

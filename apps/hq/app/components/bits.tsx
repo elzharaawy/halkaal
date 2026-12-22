@@ -183,6 +183,13 @@ export function StaffTabs() {
       label: 'Timesheets',
       show: ['time:approve', 'payroll:run', 'staff:manage'].some((p) => permissions.includes(p)),
     },
+    {
+      to: '/leave',
+      label: 'Leave',
+      show: ['staff:schedule', 'time:approve', 'payroll:run', 'staff:manage'].some((p) =>
+        permissions.includes(p),
+      ),
+    },
   ].filter((t) => t.show);
   return tabs.length > 1 ? <Tabs label="Staff sections" tabs={tabs} /> : null;
 }
