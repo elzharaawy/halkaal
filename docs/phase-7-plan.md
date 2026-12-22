@@ -1,6 +1,7 @@
 # Phase 7 plan: subscriptions and the online storefront
 
-Status: **proposed** (2026-12-22). The questions in §14 need answers before slice 1; each has a recommendation.
+Status: **approved** (2026-12-22): the answers to the seventeen questions in §14 are written into the plan (all as
+recommended, with additions to 2, 5 and 6).
 
 Same shape as `docs/phase-5-plan.md` and `docs/phase-6-plan.md`: one main decision, the rules in pure packages, the
 books, then slices that are each one commit with all checks green and `pnpm test:e2e:fresh` passing. Terms and
@@ -21,9 +22,15 @@ Two things a restaurant group needs before Tably can be sold and before guests c
 
 ## 2. The main decision: Tably never touches card data, and the restaurant is the merchant
 
-- **A payment processor holds every card** (Stripe first, §14.2). Guests type card details only into the processor's
-  hosted fields or page; Tably's servers, logs and database never see a card number, so Tably stays in the lightest PCI
-  scope (SAQ A). Tably stores the processor's ids (payment, refund, payout, connected account) and amounts, nothing more.
+- **A payment processor holds every card** (Stripe first, **test mode only**, §14.2). Guests type card details only into
+  the processor's hosted fields or page; Tably's servers, logs and database never see a card number, so Tably stays in
+  the lightest PCI scope (SAQ A). Tably stores the processor's ids (payment, refund, payout, connected account) and
+  amounts, nothing more.
+- **Behind a `PaymentProcessor` interface.** Everything in Tably talks to the interface; only the Stripe adapter
+  (`apps/api/src/billing/stripe.ts`) imports Stripe's SDK, and a lint rule and a test keep it so, so a processor for a
+  country Stripe does not serve is a new adapter, not a rewrite. A **fake processor** (same interface, its own signed
+  webhooks and a small hosted test page) runs development, the tests and e2e, so nothing needs a Stripe key to build or
+  test.
 - **Two separate relationships with the processor**, never mixed:
   1. **Tably bills organisations** for subscriptions from Tably's own processor account (customers = organisations).
      That money is Tably's revenue and never appears in a tenant's books.
@@ -232,15 +239,22 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
 
 ## 13. Slices (each its own commit, all checks green)
 
-0. **Designs and decisions**: answers to §14 written in; boards in `docs/design/07 storefront/`, entries in
+0. **Designs and decisions** (done, 2026-12-22): answers to §14 written in; boards in `docs/design/07 storefront/`, entries in
    `docs/design-map.md`.
-1. **Plans and entitlements** (no billing yet): `plans` (seeded), `subscriptions`, `@tably/domain` `plans.ts`,
-   `requireFeature(feature)` in the API on the routes that make locations, Relays, storefronts and pay runs; HQ Settings >
-   Plan (read-only); the seed puts the demo organisation on a trial of the top plan. Tests: each feature refused without
-   its entitlement, the location limit, grace rules.
-2. **Subscription billing**: the processor's checkout and customer portal from HQ (`billing:manage`), the webhook route
-   (signature, `processor_events`, status machine), invoices list, past-due banner and e-mails through `Mailer`, grace
-   and read-only rules. Tests with recorded webhook payloads, replays and out-of-order events.
+1. **Plans and entitlements** (no billing yet): `plans` (global, seeded with placeholder prices, `plans:set-price`, the
+   production start check), `subscriptions` (one per organisation; migration gives existing organisations a 30-day Pro
+   trial, the seed new ones), `@tably/domain` `plans.ts` (`PLAN_FEATURES`, location limits, `accessOf(subscription, now)`:
+   full / grace / read-only, `entitled`), `requireFeature(feature)` in the API on the routes that make locations, pair
+   Relays, start stock items and first counts, and send pay runs (storefronts join in slice 3); `GET /plans`, `GET
+/me/subscription`; HQ Settings > Plan & billing (read-only). Tests: each feature refused without its entitlement, the
+   location limit, trial and grace rules, the production check.
+2. **Subscription billing**: the `PaymentProcessor` interface, the fake processor and the Stripe adapter (test keys only);
+   the processor's checkout and customer portal from HQ (`billing:manage`, owners), the webhook route (raw body,
+   signature, 5-minute window, `processor_events` once per event id, the subscription re-read from the processor so
+   out-of-order events cannot go backwards), invoices list, past-due and read-only banners, e-mails to owners through
+   `Mailer` when a subscription goes past due or is cancelled, and the read-only guard with its exceptions (§14.6).
+   Tests against the fake processor (signatures, replays, out of order, every status, the guard and its exceptions) and
+   the Stripe adapter's webhook check and mapping with Stripe's own test signatures (no network).
 3. **Storefront settings and the public menu**: `storefronts`, `storefront_hours`, `menu_items.online`, HQ Storefront page;
    the public plugin (`public_storefront_by_slug`, rate limits, projections, 404 rule), `GET /public/storefronts/:slug`
    and its menu; `apps/storefront` renders the location page (SSR, CSP and headers, short caching). Tests: projection
@@ -265,7 +279,9 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
 
 Slices 1-2 (selling Tably) and 3-8 (the storefront) are independent and can swap; 7 needs 6.
 
-## 14. Open questions and recommendations
+## 14. Questions and the answers (2026-12-22)
+
+All seventeen are answered **as recommended**; the additions to 2, 5 and 6 are written under them.
 
 1. **What does "subscriptions" cover?** Restaurants paying Tably for plans, or also guests subscribing to a restaurant
    (memberships, meal plans, gift cards)? **Recommendation:** restaurants paying Tably only in phase 7; guest memberships
@@ -273,6 +289,13 @@ Slices 1-2 (selling Tably) and 3-8 (the storefront) are independent and can swap
 2. **Which payment processor?** **Recommendation:** Stripe, for both relationships: Connect for guest payments into each
    business's own account and Billing for Tably's subscriptions. It offers hosted card fields (SAQ A), signed webhooks,
    idempotency keys and a test mode. Keep it behind a small `PaymentProcessor` interface so Square or Adyen can follow.
+   **Answer:** as recommended, and: **test mode only** (the API refuses a live key: `STRIPE_SECRET_KEY` must be a
+   `sk_test_` / `rk_test_` key, `STRIPE_PUBLISHABLE_KEY` a `pk_test_` one); **no secret key in the code or in git**
+   (environment only; `.env.example` names the variables with empty values); **nothing outside the Stripe adapter
+   depends on Stripe** (lint rule `no-restricted-imports` for `stripe` everywhere else, plus a test that scans the
+   sources), so a processor for a country Stripe does not serve can be added as another adapter. What cannot be tested
+   without a real Stripe test key is built and tested against the fake processor, and the keys to create are listed in
+   `apps/api/README.md` > Payment processor.
 3. **Which kind of connected account?** The restaurant's own full account (it signs up with the processor and sees its
    own dashboard) or one Tably onboards and manages. **Recommendation:** the restaurant's own full account: the restaurant
    is clearly the merchant of record, owns disputes and payouts, and Tably carries the least liability and support load.
@@ -281,10 +304,21 @@ Slices 1-2 (selling Tably) and 3-8 (the storefront) are independent and can swap
 5. **Plans and prices?** **Recommendation:** two plans priced per location per month: **Core** (POS, KDS, menu, reports,
    finance) and **Pro** (adds the Relay, inventory, payroll and the storefront); a 30-day trial of Pro without a card. The
    actual prices are a business decision for the owner of Tably, not for this plan.
+   **Answer:** as recommended, and: **the prices are not decided.** They are settings in the global `plans` table, seeded
+   with an obvious placeholder (**$999.99** per location per month, `price_is_placeholder = true`), shown in HQ as "Price
+   not set". Tably's operator sets a real price with `pnpm --filter @tably/api plans:set-price <plan> <dollars>` (as the
+   schema owner; it clears the placeholder flag and records who and when); the app cannot change them. **Going live is
+   blocked until every plan has a real price:** the API refuses to start with `NODE_ENV=production` while any plan is a
+   placeholder, and checkout refuses a placeholder price there too (409 `PRICES_NOT_SET`).
 6. **What happens when a subscription is not paid?** **Recommendation:** never stop a venue mid-service. Past due: a
    banner and e-mails for 14 days; then HQ becomes read-only for changes outside the POS and the storefront is paused;
    the POS, KDS and Relay keep taking orders and payments; nothing is deleted. Cancelled: the same read-only state,
    with an export of the books available.
+   **Answer:** as recommended, and while HQ is read-only **the owner can still pay the bill** (checkout, the card portal
+   and invoices stay open) **and export their data** (every read stays open, including the accountant export and the
+   reports' CSVs), **and staff can still clock in and out** (the clock routes stay open, on the terminal and through the
+   Relay). Read-only refuses other changes from HQ sign-ins with 409 `READ_ONLY`; terminal, KDS and Relay requests are
+   never refused for billing.
 7. **Pickup only, or delivery too?** **Recommendation:** pickup only in phase 7. Own-driver delivery needs zones, fees
    and driver tracking; marketplace delivery (third-party apps) is an integration of its own. Both later.
 8. **Pay at pickup?** **Recommendation:** no, online payment only: unpaid orders are where spam and no-shows come from,

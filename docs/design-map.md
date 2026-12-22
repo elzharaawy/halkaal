@@ -400,3 +400,21 @@ Boards (HTML in `source/`, PNG at 2x in `screens/`) drawn in slice 0 of `docs/ph
 | `leave`           | Leave requests, balances, Request leave dialog                                                     | HQ `/leave`                                   | built (slice 6). Approved leave listed too (cancel); payroll also gets the policies and Adjust a balance; the location is the sidebar's picker; sick balances read "from Gusto" as the provider reported them                                                             |
 | `pay-run`         | Pay run with Gusto's results and the posting                                                       | HQ `/payroll/:id`                             | built (slice 7). Download Gusto file is off, shown as "Gusto file · needs template" (plain CSV instead); Mark as sent, Import results with a column-mapping step; Leave column added; `/payroll` lists the periods; Reverse pay run and reversed runs (not in the design) |
 | `labour-report`   | Labour cost against sales by job role                                                              | HQ `/reports/labour`                          | built (slice 8). Shared range chips (no This / Last week); cost from all clocked time; tables by location and day added; managers see standard rates and no salaried line                                                                                                 |
+
+## Subscriptions and the storefront (phase 7, `docs/design/07 storefront/`)
+
+Boards (HTML in `source/`, PNG at 2x in `screens/`) drawn in slice 0 of `docs/phase-7-plan.md`. Plan prices on them are
+examples; the real ones are settings Tably fills in before billing goes live.
+
+| Image                 | Screen                                                                     | App / route                      | Status              |
+| --------------------- | -------------------------------------------------------------------------- | -------------------------------- | ------------------- |
+| `plan-billing`        | Plan, trial, locations used, next charge, invoices, what the plan includes | HQ `/settings/plan`              | planned, slices 1-2 |
+| `change-plan`         | Change plan dialog, continue to the processor's page                       | HQ `/settings/plan`              | planned, slice 2    |
+| `billing-read-only`   | HQ read-only after the grace period; Pay the bill and Export data stay     | HQ (every page's banner)         | planned, slice 2    |
+| `storefront-settings` | A location's storefront settings and opening hours                         | HQ `/locations/:id/storefront`   | planned, slice 3    |
+| `payments-account`    | The business's processor account and how the money moves                   | HQ `/settings/payments`          | planned, slice 5    |
+| `store-menu`          | The guest's location page with basket                                      | Storefront `/:location`          | planned, slices 3-4 |
+| `store-checkout`      | Checkout with the processor's card fields                                  | Storefront `/:location/checkout` | planned, slice 6    |
+| `store-status`        | The guest's order status (phone)                                           | Storefront `/orders/:token`      | planned, slice 6    |
+| `online-orders`       | Online orders today                                                        | HQ `/online-orders`              | planned, slice 6    |
+| `kds-online`          | Online tickets on the kitchen display, pause switch                        | KDS                              | planned, slice 6    |
