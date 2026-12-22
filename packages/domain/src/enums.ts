@@ -32,6 +32,7 @@ export const PERMISSIONS = [
   'finance:close',
   'payroll:run',
   'time:approve',
+  'staff:schedule',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 

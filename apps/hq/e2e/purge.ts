@@ -196,3 +196,13 @@ export async function backdateClockIn(entryId: string, hours: number, since: Dat
     );
   });
 }
+
+/** Rota shifts a test planned at a location (only ones made since it started). */
+export async function purgeRota(locationId: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(`delete from rota_shifts where location_id = $1 and created_at >= $2`, [
+      locationId,
+      since,
+    ]);
+  });
+}

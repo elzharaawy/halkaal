@@ -247,8 +247,33 @@ role get all three. Staff see only their own shifts, time and leave.
      `/timesheets/:membershipId` (shifts with breaks, checks, Close for a forgotten clock-in and Correct, each with a
      required reason, and the history of edits with the original times and who made and decided them). A "Timesheets" tab
      next to Staff. The design's Tips column waits for slice 7 (tips go to payroll there). e2e `timesheets.spec.ts`.
-5. **Rotas**: plan the week, copy last week, open shifts, publish; labour cost and % of forecast sales (last year's same
+5. **Rotas** (built): plan the week, copy last week, open shifts, publish; labour cost and % of forecast sales (last year's same
    week or the last four weeks' average); staff see their shifts on the terminal; rota vs actual on the timesheet.
+   As built:
+   - `@tably/labour` `rota.ts`: `plannedSeconds` (span less the unpaid break), `rotaCost` (each person's shifts split
+     like a timesheet, `weekly40`; each shift at its rate; open shifts never count towards anyone's overtime;
+     shifts without a rate reported as `unpriced`, never guessed), `NEAR_OVERTIME_SECONDS` (36 h), `labourPpm`.
+   - Table `rota_shifts` (migrations 0074 / 0075; a plan, so rows change and go): location, person or none (open shift),
+     job role, trading day, start, end, unpaid break minutes, note, `published_at`. A shift changed after publishing
+     shows as a draft until published again; staff see the current version of published shifts.
+   - Permission `staff:schedule` (managers and owners; migration 0075 adds it to existing roles). Those who approve time
+     or run payroll may look (`canEdit: false`). Planners see labour cost totals, never a person's rate.
+   - API `routes/rota.ts`: `GET /locations/:id/rota?week` (the location's workweek; people with a job role here, and
+     anyone on this week's rota; totals, near overtime, unpublished count; forecast = net sales of the same week last
+     year (52 weeks back) from the rollups, else the average of the four weeks before it; labour %, target
+     `LABOUR_TARGET_PPM` 30%), `POST /locations/:id/rota-shifts`, `PUT|DELETE /rota-shifts/:id` (409 `SHIFT_OVERLAPS`
+     with the person's other shifts anywhere in the business, `NOT_THEIR_JOB_ROLE`, `NOT_HERE`, `JOB_ROLE_ARCHIVED`;
+     up to `MAX_ROTA_SHIFT_HOURS` 16), `POST /locations/:id/rota/copy` (into an empty week, 409 `WEEK_NOT_EMPTY` /
+     `NOTHING_TO_COPY`; copies are unpublished), `POST /locations/:id/rota/publish`.
+   - Terminal: the clock state carries `week` (the person's published shifts this workweek, never pay); the clock
+     screen shows "My week" and "Today on the rota". On a Relay the snapshot carries each person's published shifts
+     for this workweek and the next plus `workweekStart`, so it shows offline too (drill in `relay-sync.test.ts`).
+   - Timesheets: `rotaSeconds` per person and in total (published shifts in the period), shown as "Rota" beside the
+     hours worked and in the CSV.
+   - HQ `/rota` (design `rota-week`): week grid by person and day with job role colours, open shifts row, previous /
+     next week, Copy last week, Publish, tiles (planned hours, labour cost, forecast sales, labour %). A day or a shift
+     opens the shift dialog (person or open, job role, day, times; an end before the start is the next day). Not built:
+     drag to move or resize (later), leave on the rota (slice 6), a per-location labour target. e2e `rota.spec.ts`.
 6. **Leave**: policies, requests, approval, balances, shown on the rota; time off feeds the pay run as hours by type.
 7. **Pay runs and the books**: `PayrollExport` (first provider, §13), `PayrollResults` import with a mapping step,
    comparison with Tably's estimates, `payrollEntry` posting, accrual with auto-reversal, the new accounts, tips sent

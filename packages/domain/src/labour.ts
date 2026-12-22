@@ -409,6 +409,17 @@ const timeEntryViewSchema = z.object({
 });
 export type TimeEntryView = z.infer<typeof timeEntryViewSchema>;
 
+/** One of the signed-in person's published rota shifts, as the terminal shows it ("My week", slice 5). Never pay. */
+export const myShiftSchema = z.object({
+  id: uuidSchema,
+  tradingDay: day,
+  startsAt: z.string(),
+  endsAt: z.string(),
+  breakMinutes: z.number().int(),
+  jobRoleName: z.string().nullable(),
+});
+export type MyShift = z.infer<typeof myShiftSchema>;
+
 /** The signed-in person's clock on this terminal: their job roles, the open entry, today's entries. */
 export const clockStateSchema = z.object({
   membershipId: uuidSchema,
@@ -416,6 +427,8 @@ export const clockStateSchema = z.object({
   open: timeEntryViewSchema.nullable(),
   today: z.array(timeEntryViewSchema),
   tradingDay: day,
+  /** Their published shifts this week at this location (slice 5; missing from a Relay copy kept from before it). */
+  week: z.array(myShiftSchema).optional(),
 });
 export type ClockState = z.infer<typeof clockStateSchema>;
 
@@ -560,6 +573,8 @@ export const timesheetRowSchema = z.object({
   name: z.string(),
   shifts: z.number().int(),
   workedSeconds: z.number().int(),
+  /** Planned on the published rota at this location in the period (slice 5). */
+  rotaSeconds: z.number().int(),
   regularSeconds: z.number().int(),
   overtimeSeconds: z.number().int(),
   breakSeconds: z.number().int(),
@@ -594,6 +609,7 @@ export const timesheetsSchema = z.object({
   rows: z.array(timesheetRowSchema),
   totals: z.object({
     workedSeconds: z.number().int(),
+    rotaSeconds: z.number().int(),
     overtimeSeconds: z.number().int(),
     grossMinor: z.number().int().nullable(),
     needsLook: z.number().int(),

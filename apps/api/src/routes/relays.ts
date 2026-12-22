@@ -44,9 +44,11 @@ import {
   relayVersionSchema,
   tradingDay,
   uuidSchema,
+  type MyShift,
   type RelayIdentity,
   type RelaySnapshot,
 } from '@tably/domain';
+import { workweekOf } from '@tably/labour';
 import {
   and,
   asc,
@@ -85,6 +87,7 @@ import { applyContextFor } from '../relay/apply';
 import { applyOrQuarantine, heldCount, replay } from '../relay/quarantine';
 import type { LedgerService } from '../ledger/ledger-service';
 import { policyOf, rolesOf } from './clock';
+import { addDays, publishedShifts, workweekStartOf } from './rota';
 import { loadPosMenu } from './menu';
 
 const {
@@ -597,6 +600,17 @@ export const relayRoutes: FastifyPluginAsyncZod<{
       for (const m of staff)
         jobRolesOf.set(m.membershipId, await rolesOf(tx, loc.businessId, m.membershipId, today));
       const breakPolicy = await policyOf(tx, loc.id);
+      // Published rota shifts, this workweek and the next (phase 6 slice 5): "My week" on the tablet, offline too.
+      const workweekStart = await workweekStartOf(tx, loc.id);
+      const weekStart = workweekOf(today, workweekStart);
+      const rotaOf = new Map<string, MyShift[]>();
+      for (const { membershipId, ...s } of await publishedShifts(
+        tx,
+        loc.id,
+        weekStart,
+        addDays(weekStart, 13),
+      ))
+        rotaOf.set(membershipId, [...(rotaOf.get(membershipId) ?? []), s]);
       return {
         location: {
           id: loc.id,
@@ -630,8 +644,10 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           ...m,
           pinHash: m.pinHash!,
           jobRoles: jobRolesOf.get(m.membershipId) ?? [],
+          rota: rotaOf.get(m.membershipId) ?? [],
         })),
         breakPolicy,
+        workweekStart,
         devices: tablets.map((d) => ({ ...d, kind: d.kind as 'terminal' | 'kds' })),
       };
     });

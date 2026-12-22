@@ -335,7 +335,11 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
             </p>
           ) : null}
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-            <StatTile label="Hours worked" value={hoursLabel(sheets.totals.workedSeconds)} />
+            <StatTile
+              label="Hours worked"
+              value={hoursLabel(sheets.totals.workedSeconds)}
+              detail={`Rota: ${hoursLabel(sheets.totals.rotaSeconds)} h`}
+            />
             <StatTile
               label="Overtime"
               value={`${hoursLabel(sheets.totals.overtimeSeconds)} h`}
@@ -361,6 +365,7 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
               <TableRow>
                 <TableHead>Staff</TableHead>
                 <TableHead className="text-right">Shifts</TableHead>
+                <TableHead className="text-right">Rota</TableHead>
                 <TableHead className="text-right">Regular</TableHead>
                 <TableHead className="text-right">Overtime</TableHead>
                 <TableHead>Breaks</TableHead>
@@ -377,7 +382,7 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
               {sheets.rows.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={sheets.canSeePay ? 8 : 7}
+                    colSpan={sheets.canSeePay ? 9 : 8}
                     className="text-center text-muted-foreground"
                   >
                     Nobody clocked in at {sheets.locationName} in this period.
@@ -398,6 +403,9 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
                       </Link>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{r.shifts}</TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {hoursLabel(r.rotaSeconds)}
+                    </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {hoursLabel(r.regularSeconds)}
                     </TableCell>

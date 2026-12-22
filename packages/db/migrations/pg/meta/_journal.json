@@ -519,6 +519,20 @@
       "when": 1797933550499,
       "tag": "0073_timesheet_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797935656066,
+      "tag": "0074_rota",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797935670704,
+      "tag": "0075_rota_rules",
+      "breakpoints": true
     }
   ]
 }

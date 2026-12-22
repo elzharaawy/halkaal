@@ -8,6 +8,7 @@ export default [
     route('staff', 'routes/staff.tsx'),
     route('staff/job-roles', 'routes/staff-job-roles.tsx'),
     route('staff/:membershipId/pay', 'routes/staff-pay.tsx'),
+    route('rota', 'routes/rota.tsx'),
     route('timesheets', 'routes/timesheets.tsx'),
     route('timesheets/export', 'routes/timesheets-export.ts'),
     route('timesheets/:membershipId', 'routes/timesheet.tsx'),

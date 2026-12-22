@@ -33,6 +33,7 @@ import {
   CHECK_LABEL,
   checks,
   grossEstimate,
+  plannedSeconds,
   roundEntry,
   splitOvertime,
   workedSeconds,
@@ -52,6 +53,7 @@ import { nameOf } from '../finance/bank';
 import type { LedgerService } from '../ledger/ledger-service';
 import { applyContextFor } from '../relay/apply';
 import { replay } from '../relay/quarantine';
+import { publishedShifts } from './rota';
 
 const {
   jobRoles,
@@ -373,6 +375,14 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
     return { settings, entries, people, pay };
   }
 
+  /** Planned (published) seconds per person at the location in the period: the rota beside the time worked. */
+  async function rotaSecondsOf(tx: Tx, place: Place, period: PeriodRow) {
+    const out = new Map<string, number>();
+    for (const r of await publishedShifts(tx, place.id, period.startsOn, period.endsOn))
+      out.set(r.membershipId, (out.get(r.membershipId) ?? 0) + plannedSeconds(r));
+    return out;
+  }
+
   async function rowsOf(
     tx: Tx,
     place: Place,
@@ -404,6 +414,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
         ),
       );
     const names = await namesOf(tx, s.people);
+    const rota = await rotaSecondsOf(tx, place, period);
     return s.people
       .map((mid): TimesheetRow => {
         const mine = s.entries.filter((e) => e.row.membershipId === mid);
@@ -427,6 +438,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
           name: names.get(mid) ?? 'Someone',
           shifts: mine.length,
           workedSeconds: sum((e) => e.worked),
+          rotaSeconds: rota.get(mid) ?? 0,
           regularSeconds: sum((e) => e.split.regularSeconds),
           overtimeSeconds: sum((e) => e.split.overtimeSeconds + e.split.doubleTimeSeconds),
           breakSeconds: sum((e) => e.breakSecs),
@@ -660,7 +672,13 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
             ...base,
             period: null,
             rows: [],
-            totals: { workedSeconds: 0, overtimeSeconds: 0, grossMinor: null, needsLook: 0 },
+            totals: {
+              workedSeconds: 0,
+              rotaSeconds: 0,
+              overtimeSeconds: 0,
+              grossMinor: null,
+              needsLook: 0,
+            },
             pending,
           };
         const s = await sheet(tx, c, place, period);
@@ -674,6 +692,10 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
           rows,
           totals: {
             workedSeconds: rows.reduce((n, r) => n + r.workedSeconds, 0),
+            rotaSeconds: [...(await rotaSecondsOf(tx, place, period)).values()].reduce(
+              (n, x) => n + x,
+              0,
+            ),
             overtimeSeconds: rows.reduce((n, r) => n + r.overtimeSeconds, 0),
             grossMinor: canSeePay(c) && rows.length ? gross : null,
             needsLook: rows.filter((r) => r.status !== 'ready' && r.status !== 'approved').length,

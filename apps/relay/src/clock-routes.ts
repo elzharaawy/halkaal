@@ -7,7 +7,7 @@ import {
   type ClockState,
   type TimeEntryView,
 } from '@tably/domain';
-import { breakSeconds, workedSeconds, type BreakPolicy } from '@tably/labour';
+import { breakSeconds, workedSeconds, workweekOf, type BreakPolicy } from '@tably/labour';
 import { type EventActor, type TimeEntryState, type TimeEvent } from '@tably/pos-core';
 import { and, asc, eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -67,6 +67,17 @@ export function registerClockRoutes(
     return null;
   };
 
+  /** Their published shifts this workweek, from the HQ copy (the cloud sends this week and the next). */
+  const myWeek = (membershipId: string, day: string) => {
+    const start = workweekOf(day, auth.venue().snapshot.workweekStart ?? 1);
+    const end = new Date(Date.parse(`${start}T00:00:00Z`) + 6 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    return (staffOf(membershipId)?.rota ?? []).filter(
+      (s) => s.tradingDay >= start && s.tradingDay <= end,
+    );
+  };
+
   function view(e: TimeEntryState, now: string): TimeEntryView {
     const forLabour = {
       clockedInAt: e.clockedInAt,
@@ -102,6 +113,7 @@ export function registerClockRoutes(
       open: open ? view(open, now) : null,
       today: rows.map((r) => view(r.data as TimeEntryState, now)),
       tradingDay: day,
+      week: myWeek(membershipId, day),
     };
   }
 

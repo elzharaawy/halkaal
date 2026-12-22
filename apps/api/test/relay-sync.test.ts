@@ -2121,6 +2121,53 @@ describe('clock in and out on the Relay (phase 6 slice 3)', () => {
     expect(Math.abs(shown!.workedSeconds - out.today[0]!.workedSeconds)).toBeLessThan(10);
   });
 
+  it("shows the published rota on the Relay's clock, offline too (slice 5)", async () => {
+    const server = await giveRole('Server');
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 5);
+    const token = await staffToken(r);
+    const clockOnRelay = () =>
+      ok<{ tradingDay: string; week?: { id: string; jobRoleName: string | null }[] }>(
+        r.app.inject({
+          method: 'GET',
+          url: '/api/v1/terminal/clock',
+          headers: { ...bearer(token), 'x-device-token': ORG_A.deviceToken },
+        }),
+      );
+    const today = (await clockOnRelay()).tradingDay;
+    const at = (h: number) =>
+      new Date(Date.parse(`${today}T00:00:00Z`) + h * 3_600_000).toISOString();
+    // Planned in HQ (rotas stay in the cloud): one published, one still a draft.
+    const shown = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/rota-shifts`, {
+        membershipId: sam,
+        jobRoleId: server,
+        startsAt: at(15),
+        endsAt: at(20),
+        breakMinutes: 0,
+      }),
+      201,
+    );
+    await ok(cloud('POST', `/locations/${loc}/rota/publish`, { week: today }));
+    await ok(
+      cloud('POST', `/locations/${loc}/rota-shifts`, {
+        membershipId: sam,
+        jobRoleId: server,
+        startsAt: at(21),
+        endsAt: at(23),
+        breakMinutes: 0,
+      }),
+      201,
+    );
+    expect((await r.sync.tick()).cloud).toBe('ok');
+
+    // The internet goes: the tablet still shows the published week from the Relay's HQ copy.
+    net.down = true;
+    const offline = await clockOnRelay();
+    expect(offline.week?.map((s) => [s.id, s.jobRoleName])).toEqual([[shown.id, 'Server']]);
+    expect(JSON.stringify(offline)).not.toContain('rate');
+  });
+
   it('takes over someone clocked in in the cloud, who clocks out on the Relay', async () => {
     const server = await giveRole('Server');
     const terminal = await cloudTerminal();

@@ -449,6 +449,11 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   triggers check it) and nothing changes in an approved period (409 `TIMESHEET_LOCKED`). `time:approve` (managers, owners)
   applies edits at once; `staff:manage` alone makes pending ones. Closing an entry replays the person's held Relay clock
   events (`released`). HQ `/timesheets`, `/timesheets/:membershipId` (Close / Correct with a required reason, edit history).
+- Slice 5 (`routes/rota.ts`, `@tably/labour` `rota.ts`: `rotaCost`, `labourPpm`): `rota_shifts` (a plan: rows change and go;
+  person or open shift, job role, times, unpaid break, `published_at`). `staff:schedule` (managers, owners) plans; planners see
+  cost totals, never rates. Forecast = same week last year from the rollups, else the last four weeks' average. Staff see
+  published shifts in the clock state's `week` ("My week" on the terminal; on a Relay from the snapshot's `staff[].rota`).
+  Timesheets carry `rotaSeconds`. HQ `/rota` (design `rota-week`).
 
 ## Currency, tax and the chart of accounts
 
@@ -616,5 +621,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Storefront ordering, phase 6 beyond slice 4 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Storefront ordering, phase 6 beyond slice 5 (`docs/phase-6-plan.md`). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

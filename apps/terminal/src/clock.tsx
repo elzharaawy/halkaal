@@ -1,5 +1,11 @@
-import { durationLabel, type ClockState, type TimeEntryView } from '@tably/domain';
-import { Button, Card, cn } from '@tably/ui';
+import {
+  durationLabel,
+  rotaHours,
+  type ClockState,
+  type MyShift,
+  type TimeEntryView,
+} from '@tably/domain';
+import { Button, Card, cn, StatusPill } from '@tably/ui';
 import { ArrowLeft, Clock, Coffee } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError } from './api';
@@ -8,6 +14,22 @@ import { TopBar, type Staff } from './shell';
 
 const timeOf = (iso: string) =>
   new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+const clock24 = (iso: string) =>
+  new Date(iso).toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+const span = (s: MyShift) => `${clock24(s.startsAt)} – ${clock24(s.endsAt)}`;
+const dayName = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', {
+    weekday: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+const shiftSeconds = (s: MyShift) =>
+  Math.max(0, (Date.parse(s.endsAt) - Date.parse(s.startsAt)) / 1000 - s.breakMinutes * 60);
 
 /** Worked so far, counted on from the last answer while the person is clocked in and not on a break. */
 function useLiveSeconds(entry: TimeEntryView | null, at: number) {
@@ -69,6 +91,8 @@ export function ClockScreen({ me, onDone }: { me: Staff; onDone: () => void }) {
   const open = state?.open ?? null;
   const worked = useLiveSeconds(open, at);
   const first = me.displayName.split(' ')[0];
+  const week = state?.week ?? [];
+  const todays = week.filter((s) => s.tradingDay === state?.tradingDay);
 
   return (
     <>
@@ -98,6 +122,18 @@ export function ClockScreen({ me, onDone }: { me: Staff; onDone: () => void }) {
           {error ? (
             <p role="alert" className="rounded-md bg-danger-soft px-1.5 py-1 text-danger">
               {error}
+            </p>
+          ) : null}
+          {state && !open && todays.length ? (
+            <p className="text-body-lg text-muted-foreground">
+              Today on the rota:{' '}
+              {todays.map((s, i) => (
+                <span key={s.id} className="font-semibold text-foreground">
+                  {i ? ', ' : ''}
+                  {span(s)}
+                  {s.jobRoleName ? ` · ${s.jobRoleName}` : ''}
+                </span>
+              ))}
             </p>
           ) : null}
           {state && !open ? (
@@ -182,7 +218,36 @@ export function ClockScreen({ me, onDone }: { me: Staff; onDone: () => void }) {
           ) : null}
         </Card>
         <Card className="flex flex-col gap-1.5 p-3">
-          <h2 className="text-title-sm font-semibold">Today</h2>
+          <h2 className="text-title-sm font-semibold">My week</h2>
+          {state && week.length === 0 ? (
+            <p className="text-body-lg text-muted-foreground">
+              No shifts published for you this week.
+            </p>
+          ) : null}
+          <ul aria-label="My week" className="grid">
+            {week.map((s) => (
+              <li
+                key={s.id}
+                className="grid grid-cols-[5rem_1fr_auto] items-center gap-1 border-b py-1 text-body-lg last:border-0"
+              >
+                <span className="font-semibold">{dayName(s.tradingDay)}</span>
+                <span className="tabular-nums">{span(s)}</span>
+                <span className="flex items-center gap-1 text-muted-foreground">
+                  {s.jobRoleName}
+                  {s.tradingDay === state?.tradingDay ? (
+                    <StatusPill tone="info">Today</StatusPill>
+                  ) : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {week.length ? (
+            <p className="text-body text-muted-foreground">
+              {rotaHours(week.reduce((n, s) => n + shiftSeconds(s), 0))} hours planned. Ask your
+              manager to change a shift.
+            </p>
+          ) : null}
+          <h2 className="mt-1 text-title-sm font-semibold">Today</h2>
           {state && state.today.length === 0 ? (
             <p className="text-body-lg text-muted-foreground">Nothing clocked today yet.</p>
           ) : null}

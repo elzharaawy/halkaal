@@ -69,6 +69,7 @@ export function timesheetRows(t: Timesheets): string[][] {
       const row = [
         r.name,
         String(r.shifts),
+        hoursLabel(r.rotaSeconds),
         hoursLabel(r.regularSeconds),
         hoursLabel(r.overtimeSeconds),
         hoursLabel(r.breakSeconds),

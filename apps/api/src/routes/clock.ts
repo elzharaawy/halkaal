@@ -12,7 +12,14 @@ import {
   type OnNow,
   type TimeEntryView,
 } from '@tably/domain';
-import { breakSeconds, CHECK_LABEL, checks, workedSeconds, type BreakPolicy } from '@tably/labour';
+import {
+  breakSeconds,
+  CHECK_LABEL,
+  checks,
+  workedSeconds,
+  workweekOf,
+  type BreakPolicy,
+} from '@tably/labour';
 import { and, asc, desc, eq, inArray, isNull, lt } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -22,6 +29,7 @@ import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import { assertVenue } from '../head-office';
 import { assertNotRelayOwned } from '../relay/owned';
+import { addDays, publishedShifts, workweekStartOf } from './rota';
 import { lockedFrom } from './timesheets';
 
 const {
@@ -181,12 +189,17 @@ export const clockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       .orderBy(asc(timeEntries.clockedInAt));
     const views = await entryViews(tx, today, policy);
     const [openView] = open ? await entryViews(tx, [open], policy) : [];
+    const weekStart = workweekOf(place.today, await workweekStartOf(tx, locationId));
+    const week = await publishedShifts(tx, locationId, weekStart, addDays(weekStart, 6), [
+      membershipId,
+    ]);
     return {
       membershipId,
       jobRoles: await rolesOf(tx, place.businessId, membershipId, place.today),
       open: openView?.view ?? null,
       today: views.map((v) => v.view),
       tradingDay: place.today,
+      week: week.map(({ membershipId: _, ...s }) => s),
     };
   }
 

@@ -92,6 +92,7 @@ const NAV = [
   { to: '/finance/accounts', label: 'Finance', icon: Landmark, permission: 'finance:view' },
   { to: '/staff', label: 'Staff', icon: Users, permission: 'staff:manage' },
   // Managers who approve time and payroll reach the staff section through its timesheets.
+  { to: '/rota', label: 'Staff', icon: Users, permission: 'staff:schedule' },
   { to: '/timesheets', label: 'Staff', icon: Users, permission: 'time:approve' },
   { to: '/timesheets', label: 'Staff', icon: Users, permission: 'payroll:run' },
   { to: '/devices', label: 'Devices', icon: Tablet, permission: 'devices:manage' },
@@ -212,7 +213,7 @@ function OrganisationSwitcher({
 }
 
 const SETTINGS_PATHS = ['/settings', '/locations'];
-const STAFF_PATHS = ['/staff', '/timesheets'];
+const STAFF_PATHS = ['/staff', '/rota', '/timesheets'];
 
 export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const { me, locations, currentLocationId, organisations } = loaderData;
@@ -240,7 +241,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
         ? SETTINGS_PATHS.some((p) => pathname.startsWith(p))
         : to.startsWith('/finance/')
           ? pathname.startsWith('/finance')
-          : to === '/staff' || to === '/timesheets'
+          : STAFF_PATHS.includes(to)
             ? STAFF_PATHS.some((p) => pathname.startsWith(p))
             : pathname.startsWith(to);
   return (

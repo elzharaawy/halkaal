@@ -174,6 +174,11 @@ export function StaffTabs() {
   const tabs = [
     { to: '/staff', label: 'Staff', end: true, show: permissions.includes('staff:manage') },
     {
+      to: '/rota',
+      label: 'Rota',
+      show: ['staff:schedule', 'time:approve', 'payroll:run'].some((p) => permissions.includes(p)),
+    },
+    {
       to: '/timesheets',
       label: 'Timesheets',
       show: ['time:approve', 'payroll:run', 'staff:manage'].some((p) => permissions.includes(p)),

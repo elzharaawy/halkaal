@@ -2801,6 +2801,58 @@ export const timesheetApprovals = pgTable(
   ],
 );
 
+/**
+ * The rota (phase 6 slice 5): planned shifts per location. Not the cash drawer's `shifts`. A planning tool, so rows
+ * change and go; `published_at` says staff may see it (a change after it shows as changed until published again).
+ */
+export const rotaShifts = pgTable(
+  'rota_shifts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    /** Null: an open shift. */
+    membershipId: uuid('membership_id'),
+    jobRoleId: uuid('job_role_id'),
+    /** The trading day the shift starts in. */
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
+    breakMinutes: integer('break_minutes').notNull().default(0),
+    note: text('note'),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('rota_shifts_business_fk', t),
+    locationFk('rota_shifts_location_fk', t),
+    foreignKey({
+      name: 'rota_shifts_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'rota_shifts_job_role_fk',
+      columns: [t.jobRoleId, t.orgId],
+      foreignColumns: [jobRoles.id, jobRoles.orgId],
+    }),
+    index('rota_shifts_location_day_idx').on(t.locationId, t.tradingDay),
+    index('rota_shifts_person_day_idx').on(t.membershipId, t.tradingDay),
+    check('rota_shifts_times_check', sql`${t.endsAt} > ${t.startsAt}`),
+    check(
+      'rota_shifts_break_check',
+      sql`${t.breakMinutes} >= 0 and ${t.breakMinutes} * interval '1 minute' < ${t.endsAt} - ${t.startsAt}`,
+    ),
+    check(
+      'rota_shifts_who_check',
+      sql`${t.membershipId} is not null or ${t.jobRoleId} is not null`,
+    ),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2877,4 +2929,5 @@ export const TENANT_TABLES = [
   'pay_periods',
   'time_entry_changes',
   'timesheet_approvals',
+  'rota_shifts',
 ] as const;

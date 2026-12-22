@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { posMenuSchema } from './menu-schemas';
+import { myShiftSchema } from './labour';
 import { diningTableSchema } from './order-schemas';
 import { pinSchema, uuidSchema } from './schemas';
 
@@ -246,8 +247,12 @@ export const relaySnapshotSchema = z.object({
       jobRoles: z
         .array(z.object({ id: uuidSchema, name: z.string(), isDefault: z.boolean() }))
         .optional(),
+      /** Their published rota shifts here, this workweek and the next (phase 6 slice 5; never pay). */
+      rota: z.array(myShiftSchema).optional(),
     }),
   ),
+  /** The location's workweek start, 0 = Sunday (for "My week"; missing before phase 6 slice 5: Monday). */
+  workweekStart: z.number().int().min(0).max(6).optional(),
   /** The location's automatic unpaid break for time worked (labour settings; missing before phase 6 slice 3). */
   breakPolicy: z
     .object({
