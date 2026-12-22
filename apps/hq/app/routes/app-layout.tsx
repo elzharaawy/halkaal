@@ -22,6 +22,7 @@ import {
   Moon,
   Package,
   Settings2,
+  ShoppingBag,
   Sun,
   Tablet,
   Truck,
@@ -88,6 +89,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
 const NAV = [
   { to: '/', label: 'Operations', icon: LayoutDashboard, permission: null },
+  { to: '/online-orders', label: 'Online orders', icon: ShoppingBag, permission: 'pos:use' },
   { to: '/menu', label: 'Menus', icon: Utensils, permission: 'menu:manage' },
   { to: '/inventory', label: 'Inventory', icon: Package, permission: 'inventory:view' },
   { to: '/purchasing', label: 'Purchasing', icon: Truck, permission: 'inventory:view' },

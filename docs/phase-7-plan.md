@@ -338,6 +338,23 @@ accepted it in time) → paid at the till like any order. The steps below are th
    Tests: a double click or retry never makes two orders, the price is always the server's, an unpaid, rejected or
    expired order posts no sale, a status page cannot be guessed. **Postponed** (§0): `online_payments`, the payment
    webhook and `onlineSaleEntry` (online card payments).
+   **Built (2026-12-23), pay at pickup.** `online_orders` (tenant table; lines and totals as priced at checkout never change,
+   the status moves forward from `pending` once, no DELETE: triggers). Checkout (`POST /public/storefronts/:slug/orders`)
+   takes an idempotency key per checkout from the browser: the same key and request answer the same order and token
+   (200), the same key with another request is 409 `IDEMPOTENCY_KEY_REUSED`; checkouts of a location queue on an advisory
+   lock, so the slot capacity (online orders now fill slots) and the cap of 2 open orders per phone number (normalised,
+   409 `TOO_MANY_OPEN_ORDERS`) cannot be raced past; 10 checkouts per 10 minutes per guest and storefront, the status page
+   60 a minute per guest. The status token is an HMAC of the order id under a key from the server's secret (256 bits); only
+   its SHA-256 is stored, found through `public_online_order_by_token()`. Staff (`pos:use`, location scope) accept (a
+   takeaway order with the checkout's lines and prices, its note naming the guest and pickup time, sent to the kitchen),
+   reject with a reason the guest sees, or let it expire after 10 minutes (BullMQ `online-order-expiry` every minute through
+   `online_order_expiry_targets(now)`, and on every read). Pause: `storefronts.paused_until` (15 / 30 / 60 minutes), 409
+   `ORDERING_PAUSED`. A Relay location takes no online orders until slice 7 (its storefront shows ordering closed; this
+   replaces slice 4's "while its Relay is online"). HQ `/online-orders` (design `online-orders` with pay-at-pickup tiles);
+   the storefront's checkout is inside "Your order" (no separate checkout page, as there are no card fields) and the status
+   page is `/:slug/orders/:token` (no-store, no referrer, noindex, updates itself every 10 s). **Not built:** the terminal
+   and KDS marks for online orders and the pause switch on them (`kds-online`; HQ has the switch), e-mail to the guest,
+   the retention job (slice 9).
 7. **Relay locations**: `GET /relay/online-orders`, the Relay's pull, live order and printing, acknowledgement, the
    pre-paid tender so the cloud does not post twice, "paused while offline" on the storefront; drills in
    `relay-sync.test.ts` (cut the line after payment, before the pull; replay; Relay replaced).

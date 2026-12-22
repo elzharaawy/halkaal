@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const OWNER = {
   email: 'owner@harbour.test',
@@ -6,8 +6,31 @@ const OWNER = {
 };
 const STOREFRONT = `http://localhost:${process.env.E2E_STOREFRONT_PORT ?? 4174}`;
 const SLUG = 'nonnas-camden-e2e';
+const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 
-// Phase 7 slice 3: set up the demo location's storefront in HQ, publish it, see the guest page with its menu and
+/** One item into the basket and through checkout (pay at pickup); answers the status page's address. */
+async function placeOrder(page: Page, name: string): Promise<string> {
+  await page.goto(`${STOREFRONT}/${SLUG}`);
+  await page.getByTestId('menu-item').first().getByRole('button').click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: /^Add to order/ })
+    .click();
+  await expect(page.getByTestId('total')).toHaveText(/^\$\d+\.\d{2}$/);
+  await page.getByRole('button', { name: 'Checkout' }).click();
+  const form = page.getByRole('form', { name: 'Checkout' });
+  await form.getByLabel('First name').fill(name);
+  // A new number each run, so the cap on open orders per phone never bites on a reused database.
+  await form.getByLabel('Phone').fill(`(212) 555-${String(Date.now() % 10_000).padStart(4, '0')}`);
+  await form.getByRole('button', { name: /^Place order/ }).dblclick();
+  await expect(page).toHaveURL(new RegExp(`/${SLUG}/orders/[A-Za-z0-9_-]{43}$`));
+  await expect(page.getByTestId('order-status')).toHaveText(
+    'Waiting for the restaurant to confirm your order.',
+  );
+  return page.url();
+}
+
+// Phase 7 slices 3-6: set up the demo location's storefront in HQ, publish it, see the guest page with its menu and
 // security headers, unpublish it again (it is left unpublished).
 test('storefront: set up, publish, the guest page with its menu and headers, unpublish', async ({
   page,
@@ -107,7 +130,7 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   await expect(page.getByTestId('tax')).toHaveText(/^\$\d+\.\d{2}$/);
   await expect(page.getByTestId('total')).toHaveText(/^\$\d+\.\d{2}$/);
   await expect(page.getByRole('combobox')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Checkout' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Checkout' })).toBeEnabled();
   await page.reload();
   await expect(page.getByTestId('basket-line')).toHaveCount(1);
   await page.getByRole('button', { name: /^One fewer/ }).click();
@@ -115,6 +138,63 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   await expect(page.getByTestId('basket-line')).toHaveCount(0);
   await expect(page.getByText('Choose something from the menu.')).toBeVisible();
   expect(csp).toEqual([]);
+
+  // Slice 6, pay at pickup: checkout with a name and phone (a double click places one order), the guest's status page,
+  // staff reject one and accept another in HQ, the till takes the payment.
+  const runName = `E2E Guest ${Date.now() % 100_000}`;
+  const rejectUrl = await placeOrder(page, `${runName} A`);
+  await expect(page.getByTestId('basket-line')).toHaveCount(0);
+  const statusPage = await page.reload();
+  expect(statusPage!.headers()['cache-control']).toBe('no-store');
+  expect(statusPage!.headers()['referrer-policy']).toBe('no-referrer');
+  expect(statusPage!.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
+  const acceptUrl = await placeOrder(page, `${runName} B`);
+  expect(csp).toEqual([]);
+
+  await page.goto('/online-orders');
+  await expect(page.getByRole('heading', { name: 'Online orders' })).toBeVisible();
+  const rowA = page.getByTestId('online-order').filter({ hasText: `${runName} A` });
+  const rowB = page.getByTestId('online-order').filter({ hasText: `${runName} B` });
+  await expect(rowA).toHaveCount(1);
+  await expect(rowB).toHaveCount(1);
+  await expect(rowA).toContainText('Waiting');
+  await rowA.getByRole('button', { name: /^Reject/ }).click();
+  await page.getByRole('dialog').getByLabel('Reason').fill('Kitchen closing early tonight');
+  await page.getByRole('dialog').getByRole('button', { name: 'Reject order' }).click();
+  await expect(rowA).toContainText('Rejected');
+  await rowB.getByRole('button', { name: /^Accept/ }).click();
+  await expect(rowB).toContainText('Accepted');
+  await expect(rowB).toContainText(/#\d+/);
+
+  await page.goto(rejectUrl);
+  await expect(page.getByTestId('order-status')).toHaveText(
+    'The restaurant could not take your order.',
+  );
+  await expect(page.getByText('“Kitchen closing early tonight”')).toBeVisible();
+  await page.goto(acceptUrl);
+  await expect(page.getByTestId('order-status')).toHaveText(/^Order #\d+ is in the kitchen\.$/);
+
+  // Paid at the till like any order (here through the API, as the terminal does): the page says so.
+  const login = await (await page.request.post(`${API}/auth/login`, { data: OWNER })).json();
+  const auth = { authorization: `Bearer ${login.accessToken}` };
+  const { locations } = await (
+    await page.request.get(`${API}/locations`, { headers: auth })
+  ).json();
+  const camden = locations.find((l: { name: string }) => l.name === 'Camden High St');
+  const online = await (
+    await page.request.get(`${API}/locations/${camden.id}/online-orders`, { headers: auth })
+  ).json();
+  const accepted = online.orders.find((o: { guestName: string }) => o.guestName === `${runName} B`);
+  const paid = await page.request.post(`${API}/orders/${accepted.orderId}/payments`, {
+    headers: auth,
+    data: { method: 'card', amountMinor: accepted.totalMinor, reference: 'E2E1' },
+  });
+  expect(paid.status()).toBe(201);
+  await page.reload();
+  await expect(page.getByTestId('order-status')).toHaveText(/^Order #\d+ is paid\. Enjoy!$/);
+  // The status page of an unknown order is a plain 404.
+  const noOrder = await page.goto(`${STOREFRONT}/${SLUG}/orders/${'A'.repeat(43)}`);
+  expect(noOrder?.status()).toBe(404);
 
   // Unpublished again: the guest page is gone, like an unknown address.
   await page.goto('/locations');

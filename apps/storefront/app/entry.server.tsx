@@ -25,7 +25,9 @@ export default function handleRequest(
   for (const [name, value] of Object.entries(
     securityHeaders(nonce, { dev: process.env.NODE_ENV !== 'production' }),
   ))
-    responseHeaders.set(name, value);
+    // A route may ask for a stricter referrer policy (the order status page sends none, its address is a secret).
+    if (!(name === 'Referrer-Policy' && responseHeaders.has(name)))
+      responseHeaders.set(name, value);
   if (request.method.toUpperCase() === 'HEAD')
     return new Response(null, { status: responseStatusCode, headers: responseHeaders });
 

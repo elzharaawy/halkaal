@@ -2,11 +2,15 @@ import { schema } from '@tably/db/pg';
 import {
   entitled,
   errorResponseSchema,
+  newId,
+  normalizePhone,
+  onlineCheckoutResultSchema,
+  onlineCheckoutSchema,
   publicMenuSchema,
+  publicOnlineOrderSchema,
   publicStorefrontSchema,
   quoteRequestSchema,
   quoteSchema,
-  RELAY_OFFLINE_AFTER_MS,
   SLUG_PATTERN,
   type PosMenu,
   type PublicMenu,
@@ -20,9 +24,24 @@ import { z } from 'zod';
 import { loadSubscription } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError } from '../errors';
+import {
+  assertPhoneRoom,
+  checkoutHash,
+  expireDue,
+  expiresAtFor,
+  lockLocationCheckout,
+  openOrdersForPhone,
+  publicView,
+  snapshotLines,
+  statusToken,
+  TOKEN_PATTERN,
+  tokenHash,
+  withTaken,
+} from '../online/online-orders';
 import { loadPosMenu } from './menu';
 
-const { storefronts, storefrontHours, locations, businesses, menuItems, devices } = schema;
+const { storefronts, storefrontHours, locations, businesses, menuItems, devices, onlineOrders } =
+  schema;
 
 /** The resolved tenant of a published storefront. */
 export interface PublicTenant {
@@ -118,7 +137,7 @@ async function publicStorefront(tx: Tx, t: PublicTenant): Promise<PublicStorefro
     currency: row.currency,
     pickupLeadMinutes: row.sf.pickupLeadMinutes,
     tipsEnabled: row.sf.tipsEnabled,
-    orderingOpen: await orderingOpen(tx, t),
+    orderingOpen: (await closedReason(tx, t)) === null,
     weekly: weekly.map((h) => ({
       weekday: h.weekday!,
       opensMinute: h.opensMinute!,
@@ -176,12 +195,17 @@ export async function publicMenu(tx: Tx, t: PublicTenant): Promise<PublicMenu> {
 }
 
 /**
- * Whether the location takes online orders now. A Relay location only while its Relay is seen (§9): the kitchen
- * must get the order. A cloud location always.
+ * Why online ordering is closed right now, or null when it is open. Pay at pickup runs on cloud locations only (slice
+ * 6): a Relay location's orders must reach its Relay (slice 7), so its storefront takes none yet. The pause switch
+ * closes it for a while.
  */
-async function orderingOpen(tx: Tx, t: PublicTenant, now = Date.now()): Promise<boolean> {
+async function closedReason(
+  tx: Tx,
+  t: PublicTenant,
+  now = new Date(),
+): Promise<null | 'relay' | 'paused'> {
   const [relay] = await tx
-    .select({ lastSeenAt: devices.lastSeenAt })
+    .select({ id: devices.id })
     .from(devices)
     .where(
       and(
@@ -191,12 +215,27 @@ async function orderingOpen(tx: Tx, t: PublicTenant, now = Date.now()): Promise<
       ),
     )
     .limit(1);
-  return (
-    !relay || (!!relay.lastSeenAt && now - relay.lastSeenAt.getTime() <= RELAY_OFFLINE_AFTER_MS)
-  );
+  if (relay) return 'relay';
+  const [sf] = await tx
+    .select({ pausedUntil: storefronts.pausedUntil })
+    .from(storefronts)
+    .where(eq(storefronts.id, t.storefrontId));
+  if (sf?.pausedUntil && sf.pausedUntil > now) return 'paused';
+  return null;
 }
 
-/** Pickup rules of a storefront. Orders already in each slot join with online orders (slice 6). */
+function assertOpen(reason: null | 'relay' | 'paused') {
+  if (reason === 'relay')
+    throw new AppError(409, 'LOCATION_OFFLINE', 'This restaurant does not take online orders yet');
+  if (reason === 'paused')
+    throw new AppError(
+      409,
+      'ORDERING_PAUSED',
+      'The restaurant has paused online orders for a little while: try again soon',
+    );
+}
+
+/** Pickup rules of a storefront (the slots online orders fill join in `withTaken`). */
 async function pickupRules(tx: Tx, t: PublicTenant, store: PublicStorefront): Promise<PickupRules> {
   const [sf] = await tx
     .select({ capacity: storefronts.slotCapacity })
@@ -208,7 +247,6 @@ async function pickupRules(tx: Tx, t: PublicTenant, store: PublicStorefront): Pr
     timezone: store.timezone,
     leadMinutes: store.pickupLeadMinutes,
     slotCapacity: sf?.capacity ?? 1,
-    taken: new Map(),
   };
 }
 
@@ -219,7 +257,10 @@ const cached = (reply: FastifyReply) => reply.header('cache-control', CACHE_PUBL
  * resolved from the address. Every answer carries `nosniff` and a referrer policy; anything not marked cacheable is
  * `no-store`, errors included.
  */
-export const publicRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const publicRoutes: FastifyPluginAsyncZod<{ db: Db; tokenSecret: string }> = async (
+  app,
+  { db, tokenSecret },
+) => {
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'strict-origin-when-cross-origin');
@@ -278,19 +319,15 @@ export const publicRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
     },
     async (req) =>
       resolveStorefront(db, req.params.slug, async (tx, t) => {
-        if (!(await orderingOpen(tx, t)))
-          throw new AppError(
-            409,
-            'LOCATION_OFFLINE',
-            'Online ordering is paused at this restaurant right now',
-          );
+        assertOpen(await closedReason(tx, t));
         const store = await publicStorefront(tx, t);
+        const now = new Date();
         return quoteOnlineOrder({
           menu: await onlineMenu(tx, t),
           lines: req.body.lines,
-          pickup: await pickupRules(tx, t, store),
+          pickup: await withTaken(tx, t.locationId, await pickupRules(tx, t, store), now),
           pickupAt: req.body.pickupAt ?? null,
-          now: new Date(),
+          now,
         });
       }),
   );
@@ -311,6 +348,167 @@ export const publicRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
       const out = await resolveStorefront(db, req.params.slug, publicMenu);
       cached(reply);
       return out;
+    },
+  );
+
+  app.post(
+    '/public/storefronts/:slug/orders',
+    {
+      // Checkout makes an order staff must look at: limited per guest and storefront, much harder than quotes.
+      config: {
+        rateLimit: {
+          max: 10,
+          timeWindow: '10 minutes',
+          keyGenerator: (req: { ip: string; params: unknown }) =>
+            `checkout|${req.ip}|${String((req.params as { slug?: string }).slug ?? '').toLowerCase()}`,
+        },
+      },
+      bodyLimit: 32 * 1024,
+      schema: {
+        tags: ['public'],
+        summary:
+          'Check out a basket, pay at pickup: priced again by the server, waits for the restaurant to accept it',
+        params: slugParam,
+        body: onlineCheckoutSchema,
+        response: {
+          200: onlineCheckoutResultSchema,
+          201: onlineCheckoutResultSchema,
+          400: errorResponseSchema,
+          409: errorResponseSchema,
+          ...errors,
+        },
+      },
+    },
+    async (req, reply) => {
+      const body = req.body;
+      const phone = normalizePhone(body.phone)!;
+      const hash = checkoutHash(body, phone);
+      const out = await resolveStorefront(db, req.params.slug, async (tx, t) => {
+        await lockLocationCheckout(tx, t.locationId);
+        // The same checkout again (a double click, a retry after a lost answer): the same order, never a second.
+        const [again] = await tx
+          .select()
+          .from(onlineOrders)
+          .where(
+            and(
+              eq(onlineOrders.storefrontId, t.storefrontId),
+              eq(onlineOrders.idempotencyKey, body.idempotencyKey),
+            ),
+          );
+        if (again) {
+          if (again.requestHash !== hash)
+            throw new AppError(
+              409,
+              'IDEMPOTENCY_KEY_REUSED',
+              'This checkout was already sent with a different order',
+            );
+          return {
+            created: false,
+            result: {
+              token: statusToken(tokenSecret, again.id),
+              order: await publicView(tx, again),
+            },
+          };
+        }
+        assertOpen(await closedReason(tx, t));
+        const now = new Date();
+        await expireDue(tx, now, t.locationId);
+        assertPhoneRoom(await openOrdersForPhone(tx, t.locationId, phone));
+        const store = await publicStorefront(tx, t);
+        const menu = await onlineMenu(tx, t);
+        const quote = quoteOnlineOrder({
+          menu,
+          lines: body.lines,
+          pickup: await withTaken(tx, t.locationId, await pickupRules(tx, t, store), now),
+          pickupAt: body.pickupAt,
+          now,
+        });
+        if (quote.problems.length > 0)
+          throw new AppError(
+            409,
+            'BASKET_CHANGED',
+            'Some items in your order changed: check your order again',
+            { problems: quote.problems },
+          );
+        if (quote.pickupMoved || !quote.pickupAt)
+          throw new AppError(
+            409,
+            'SLOT_TAKEN',
+            'That pickup time is no longer available: choose another',
+          );
+        const lines = await snapshotLines(tx, menu, body.lines);
+        const id = newId();
+        const [row] = await tx
+          .insert(onlineOrders)
+          .values({
+            id,
+            orgId: t.orgId,
+            businessId: t.businessId,
+            locationId: t.locationId,
+            storefrontId: t.storefrontId,
+            idempotencyKey: body.idempotencyKey,
+            requestHash: hash,
+            statusTokenHash: tokenHash(statusToken(tokenSecret, id)),
+            guestName: body.name.trim(),
+            guestPhone: phone,
+            note: body.note?.trim() || null,
+            pickupAt: new Date(quote.pickupAt),
+            lines,
+            subtotalMinor: quote.subtotalMinor,
+            taxMinor: quote.taxMinor,
+            totalMinor: quote.totalMinor,
+            currency: store.currency,
+            expiresAt: expiresAtFor(now),
+          })
+          .returning();
+        return {
+          created: true,
+          result: { token: statusToken(tokenSecret, id), order: await publicView(tx, row!) },
+        };
+      });
+      return reply.code(out.created ? 201 : 200).send(out.result);
+    },
+  );
+
+  app.get(
+    '/public/online-orders/:token',
+    {
+      config: {
+        rateLimit: {
+          max: 60,
+          timeWindow: '1 minute',
+          keyGenerator: (req: { ip: string }) => `status|${req.ip}`,
+        },
+      },
+      schema: {
+        tags: ['public'],
+        summary: "A guest's online order, from the status page's secret address",
+        params: z.object({ token: z.string().max(64) }),
+        response: { 200: publicOnlineOrderSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const notFound = () => new AppError(404, 'NOT_FOUND', 'No such order');
+      if (!TOKEN_PATTERN.test(req.params.token)) throw notFound();
+      const found = await db.execute<{ org_id: string; online_order_id: string }>(
+        sql`select org_id, online_order_id from public_online_order_by_token(${tokenHash(req.params.token)})`,
+      );
+      const hit = found.rows[0];
+      if (!hit) throw notFound();
+      return withTenant(db, hit.org_id, async (tx) => {
+        const now = new Date();
+        const [row] = await tx
+          .select()
+          .from(onlineOrders)
+          .where(eq(onlineOrders.id, hit.online_order_id));
+        if (!row) throw notFound();
+        if (row.status === 'pending' && row.expiresAt <= now) {
+          await expireDue(tx, now, row.locationId);
+          const [fresh] = await tx.select().from(onlineOrders).where(eq(onlineOrders.id, row.id));
+          return publicView(tx, fresh!);
+        }
+        return publicView(tx, row);
+      });
     },
   );
 };

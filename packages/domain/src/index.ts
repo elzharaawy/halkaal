@@ -35,3 +35,4 @@ export * from './labour-report';
 export * from './plans';
 export * from './storefront';
 export * from './storefront-quote';
+export * from './online-orders';

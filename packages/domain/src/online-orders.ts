@@ -1,0 +1,149 @@
+import { z } from 'zod';
+import { uuidSchema } from './schemas';
+import { cartLineSchema, MAX_BASKET_LINES } from './storefront-quote';
+
+/**
+ * Online orders, pay at pickup (phase 7 slice 6, plan §0). The guest checks out with a name and phone number; staff
+ * accept the order (it becomes a takeaway POS order, sent to the kitchen) or reject it; one nobody accepts in time
+ * expires. Payment is taken at the till like any order.
+ */
+
+export const ONLINE_ORDER_STATUSES = ['pending', 'accepted', 'rejected', 'expired'] as const;
+export type OnlineOrderStatus = (typeof ONLINE_ORDER_STATUSES)[number];
+
+/** Staff have this long to accept an order before it expires. */
+export const ONLINE_ORDER_ACCEPT_MINUTES = 10;
+/** At most this many open online orders (waiting, or accepted and not yet paid) per phone number and location. */
+export const MAX_OPEN_ORDERS_PER_PHONE = 2;
+/** The pause switch: minutes to pause online orders for. */
+export const ONLINE_PAUSE_CHOICES = [15, 30, 60] as const;
+export const MAX_GUEST_NAME = 60;
+export const MAX_ORDER_NOTE = 200;
+export const MAX_REJECT_REASON = 200;
+
+/**
+ * A phone number as stored and compared: `+` and digits. Ten digits are a US number (+1 added); otherwise an
+ * international number with its `+` (8 to 15 digits). Spaces, dots, dashes and brackets are ignored. Null when it is
+ * not a phone number.
+ */
+export function normalizePhone(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!/^\+?[\d\s().-]+$/.test(trimmed)) return null;
+  const digits = trimmed.replace(/\D/g, '');
+  if (trimmed.startsWith('+'))
+    return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : null;
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  return null;
+}
+
+/** "(212) 555-0100" for a US number, else the stored form. */
+export function phoneLabel(phone: string): string {
+  const us = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(phone);
+  return us ? `(${us[1]}) ${us[2]}-${us[3]}` : phone;
+}
+
+export const onlineCheckoutSchema = z.strictObject({
+  /** Made by the browser once per checkout: a retry or a double click with it gives back the same order. */
+  idempotencyKey: uuidSchema,
+  lines: z.array(cartLineSchema).min(1).max(MAX_BASKET_LINES),
+  /** A slot from the last quote (`startsAt`). */
+  pickupAt: z.iso.datetime({ offset: true }),
+  name: z.string().trim().min(1).max(MAX_GUEST_NAME),
+  phone: z
+    .string()
+    .max(30)
+    .refine((p) => normalizePhone(p) !== null, 'Type a phone number like (212) 555-0100'),
+  note: z.string().trim().max(MAX_ORDER_NOTE).nullish(),
+});
+export type OnlineCheckout = z.infer<typeof onlineCheckoutSchema>;
+
+const publicLineSchema = z.strictObject({
+  name: z.string(),
+  quantity: z.number().int(),
+  modifiers: z.array(z.string()),
+  note: z.string().nullable(),
+  grossMinor: z.number().int(),
+});
+
+/** What the guest's status page shows: nothing of the business but its storefront's public name and phone. */
+export const publicOnlineOrderSchema = z.strictObject({
+  status: z.enum(ONLINE_ORDER_STATUSES),
+  /** The POS order number once accepted. */
+  number: z.number().int().nullable(),
+  /** Paid at the till. */
+  paid: z.boolean(),
+  guestName: z.string(),
+  pickupAt: z.string(),
+  expiresAt: z.string(),
+  createdAt: z.string(),
+  rejectReason: z.string().nullable(),
+  lines: z.array(publicLineSchema),
+  subtotalMinor: z.number().int(),
+  taxMinor: z.number().int(),
+  totalMinor: z.number().int(),
+  storefront: z.strictObject({
+    slug: z.string(),
+    name: z.string(),
+    locationName: z.string(),
+    phone: z.string().nullable(),
+    timezone: z.string(),
+  }),
+});
+export type PublicOnlineOrder = z.infer<typeof publicOnlineOrderSchema>;
+
+export const onlineCheckoutResultSchema = z.strictObject({
+  /** The status page's secret: shown once to this guest, only its hash is stored. */
+  token: z.string(),
+  order: publicOnlineOrderSchema,
+});
+export type OnlineCheckoutResult = z.infer<typeof onlineCheckoutResultSchema>;
+
+/** The keys a public online order may have (tests compare answers against these). */
+export const PUBLIC_ONLINE_ORDER_KEYS = Object.keys(publicOnlineOrderSchema.shape);
+
+/** An online order as staff see it (HQ, terminal). */
+export const onlineOrderSchema = z.object({
+  id: uuidSchema,
+  status: z.enum(ONLINE_ORDER_STATUSES),
+  orderId: uuidSchema.nullable(),
+  number: z.number().int().nullable(),
+  paid: z.boolean(),
+  guestName: z.string(),
+  guestPhone: z.string(),
+  note: z.string().nullable(),
+  pickupAt: z.string(),
+  expiresAt: z.string(),
+  createdAt: z.string(),
+  decidedAt: z.string().nullable(),
+  decidedByName: z.string().nullable(),
+  rejectReason: z.string().nullable(),
+  lines: z.array(publicLineSchema),
+  subtotalMinor: z.number().int(),
+  taxMinor: z.number().int(),
+  totalMinor: z.number().int(),
+});
+export type OnlineOrder = z.infer<typeof onlineOrderSchema>;
+
+export const onlineOrdersListSchema = z.object({
+  orders: z.array(onlineOrderSchema),
+  /** Online orders are paused until then (null: taking orders). */
+  pausedUntil: z.string().nullable(),
+  /** The location has a published storefront. */
+  storefront: z.boolean(),
+});
+export type OnlineOrdersList = z.infer<typeof onlineOrdersListSchema>;
+
+export const rejectOnlineOrderSchema = z.object({
+  reason: z.string().trim().min(1).max(MAX_REJECT_REASON),
+});
+export const onlinePauseSchema = z.object({
+  /** 0 resumes. */
+  minutes: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60)]),
+});
+
+/** A status label for staff and guests. */
+export function onlineStatusLabel(o: Pick<OnlineOrder, 'status' | 'paid'>): string {
+  if (o.status === 'accepted') return o.paid ? 'Paid' : 'Accepted';
+  return { pending: 'Waiting', rejected: 'Rejected', expired: 'Expired' }[o.status];
+}

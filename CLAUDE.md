@@ -86,8 +86,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `memberships`. Before the tenant is known (login, device lookup) use the `SECURITY DEFINER` functions
   `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads (plus
   `stock_reconcile_targets()`, ids only, for the hourly stock check, `sales_rollup_targets()`, ids and days, for the
-  rollup job, `report_schedule_targets()`, ids of the schedules due, and `public_storefront_by_slug()`, the ids of a
-  published storefront, for the public API).
+  rollup job, `report_schedule_targets()`, ids of the schedules due, `public_storefront_by_slug()`, the ids of a
+  published storefront, for the public API, `public_online_order_by_token()`, an online order's ids from its status token's
+  hash, and `online_order_expiry_targets(now)`, org ids, for the expiry job).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -543,7 +544,20 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   storefront; `no-store`); a Relay location whose Relay is unseen for 2 min answers 409 `LOCATION_OFFLINE` and its public
   storefront has `orderingOpen: false`. `TRUST_PROXY` (Fastify `trustProxy`) lets public rate limits count guests behind
   the storefront and a load balancer. Storefront: item dialog, basket in `localStorage` per storefront (`lib/basket.ts`,
-  `useBasket`), "Your order" priced through the page's action (server to API). Checkout stays disabled until slice 6.
+  `useBasket`), "Your order" priced through the page's action (server to API).
+- Slice 6, **pay at pickup** (`routes/public.ts`, `routes/online-orders.ts`, `apps/api/src/online/online-orders.ts`,
+  `@tably/domain` `online-orders.ts`): `online_orders` (tenant table; lines and totals never change, status moves forward
+  from `pending` once to accepted / rejected / expired, no DELETE: triggers). `POST /public/storefronts/:slug/orders`
+  (name, phone, slot, `idempotencyKey`; same key + same request = same order and token, 200; other request 409
+  `IDEMPOTENCY_KEY_REUSED`; checkouts per location queue on `lockLocationCheckout`; online orders fill slots
+  (`withTaken`); `MAX_OPEN_ORDERS_PER_PHONE` 2, 409 `TOO_MANY_OPEN_ORDERS`; 10 per 10 min per guest). Status page `GET
+/public/online-orders/:token`: the token is `statusToken` (HMAC of the id under `JWT_SECRET`), only `tokenHash` is stored.
+  Staff (`pos:use`, location): `GET /locations/:id/online-orders`, `POST /online-orders/:id/accept` (`makePosOrder`: takeaway
+  order with the checkout's lines, sent to the kitchen), `/reject` (reason), `POST /locations/:id/online-pause`
+  (`storefronts.paused_until`, 409 `ORDERING_PAUSED`). Expiry after `ONLINE_ORDER_ACCEPT_MINUTES` (10): BullMQ
+  `online-order-expiry` + on every read. **The till takes payment**: nothing posts until the POS order is paid. A Relay
+  location takes no online orders until slice 7 (`closedReason`). HQ `/online-orders`; storefront checkout in "Your
+  order", status page `/:slug/orders/:token` (no-store, `Referrer-Policy: no-referrer`).
 
 ## Currency, tax and the chart of accounts
 
@@ -711,5 +725,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Phase 7 (`docs/phase-7-plan.md`): slices 1-4 are built; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Phase 7 (`docs/phase-7-plan.md`): slices 1-4 and 6 (pay at pickup) are built, 5 is postponed; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

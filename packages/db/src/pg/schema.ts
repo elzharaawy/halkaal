@@ -3239,6 +3239,8 @@ export const storefronts = pgTable(
     slotCapacity: integer('slot_capacity').notNull().default(10),
     tipsEnabled: boolean('tips_enabled').notNull().default(false),
     contactPhone: text('contact_phone'),
+    /** Online orders paused until then (the pause switch; slice 6). */
+    pausedUntil: timestamp('paused_until', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -3282,6 +3284,104 @@ export const storefrontHours = pgTable(
         and ${t.closesMinute} between 1 and 2880 and ${t.closesMinute} > ${t.opensMinute}
         and ${t.closesMinute} - ${t.opensMinute} <= 1440)
         or (${t.closedOn} is not null and ${t.weekday} is null and ${t.opensMinute} is null and ${t.closesMinute} is null)`,
+    ),
+  ],
+);
+
+/** A line of an online order as priced at checkout (the server's prices; internal fields never reach a guest). */
+export interface OnlineOrderLineSnapshot {
+  menuItemId: string;
+  name: string;
+  quantity: number;
+  unitPriceMinor: number;
+  taxRatePpm: number;
+  revenueAccountId: string | null;
+  stationId: string | null;
+  note: string | null;
+  modifiers: { optionId: string; groupName: string; name: string; priceDeltaMinor: number }[];
+  netMinor: number;
+  taxMinor: number;
+  grossMinor: number;
+}
+
+/**
+ * Online orders, pay at pickup (phase 7 slice 6, plan §0): checked out on the storefront, waiting for staff to accept
+ * (a takeaway POS order is made, `order_id`) or reject them, or expiring. Lines and totals are the server's prices at
+ * checkout and never change; the status only moves forward from `pending` (trigger).
+ */
+export const onlineOrders = pgTable(
+  'online_orders',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    storefrontId: uuid('storefront_id').notNull(),
+    status: text('status').notNull().default('pending'),
+    /** The browser's key for one checkout: a retry or double click gives the same order. */
+    idempotencyKey: uuid('idempotency_key').notNull(),
+    /** SHA-256 of the checkout request, so the same key with another basket is refused. */
+    requestHash: text('request_hash').notNull(),
+    /** SHA-256 of the guest's status token (the token itself is never stored). */
+    statusTokenHash: text('status_token_hash').notNull(),
+    guestName: text('guest_name').notNull(),
+    /** Normalised (+15551234567). */
+    guestPhone: text('guest_phone').notNull(),
+    note: text('note'),
+    pickupAt: timestamp('pickup_at', { withTimezone: true }).notNull(),
+    lines: jsonb('lines').$type<OnlineOrderLineSnapshot[]>().notNull(),
+    subtotalMinor: minor('subtotal_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    orderId: uuid('order_id'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decidedByMembershipId: uuid('decided_by_membership_id'),
+    decidedByName: text('decided_by_name'),
+    rejectReason: text('reject_reason'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('online_orders_id_org_unique').on(t.id, t.orgId),
+    uniqueIndex('online_orders_idempotency_unique').on(t.storefrontId, t.idempotencyKey),
+    uniqueIndex('online_orders_token_unique').on(t.statusTokenHash),
+    uniqueIndex('online_orders_order_unique').on(t.orderId),
+    index('online_orders_location_idx').on(t.locationId, t.createdAt),
+    index('online_orders_phone_idx').on(t.locationId, t.guestPhone),
+    index('online_orders_pending_idx')
+      .on(t.expiresAt)
+      .where(sql`${t.status} = 'pending'`),
+    locationFk('online_orders_location_fk', t),
+    businessFk('online_orders_business_fk', t),
+    foreignKey({
+      name: 'online_orders_storefront_fk',
+      columns: [t.storefrontId, t.orgId],
+      foreignColumns: [storefronts.id, storefronts.orgId],
+    }),
+    foreignKey({
+      name: 'online_orders_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'online_orders_decided_by_fk',
+      columns: [t.decidedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'online_orders_status_check',
+      sql`${t.status} in ('pending', 'accepted', 'rejected', 'expired')`,
+    ),
+    check(
+      'online_orders_shape',
+      sql`(${t.status} = 'accepted') = (${t.orderId} is not null)
+        and (${t.status} = 'rejected') = (${t.rejectReason} is not null)
+        and (${t.status} = 'pending') = (${t.decidedAt} is null)`,
+    ),
+    check(
+      'online_orders_totals_check',
+      sql`${t.subtotalMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} = ${t.subtotalMinor} + ${t.taxMinor}`,
     ),
   ],
 );
@@ -3373,4 +3473,5 @@ export const TENANT_TABLES = [
   'subscriptions',
   'storefronts',
   'storefront_hours',
+  'online_orders',
 ] as const;

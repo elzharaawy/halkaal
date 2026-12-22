@@ -3,6 +3,7 @@ import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Db } from './db';
 import type { LedgerService } from './ledger/ledger-service';
+import { expireEveryOrg } from './online/online-orders';
 import { rollStaleDays } from './reports/rollup-job';
 import { reconcileEveryBusiness } from './stock/reconcile-job';
 
@@ -12,6 +13,7 @@ export const QUEUE_NAMES = {
   stockReconcile: 'stock-reconcile',
   salesRollup: 'sales-rollup',
   reportSchedule: 'report-schedule',
+  onlineExpiry: 'online-order-expiry',
 } as const;
 
 /** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
@@ -22,6 +24,9 @@ export const SALES_ROLLUP_EVERY_MS = 5 * 60 * 1000;
 
 /** How often scheduled reports that are due go out (phase 5 slice 8): times are to the quarter hour in HQ. */
 export const REPORT_SCHEDULE_EVERY_MS = 60 * 1000;
+
+/** How often online orders nobody accepted in time are expired (phase 7 slice 6; reads also expire them). */
+export const ONLINE_EXPIRY_EVERY_MS = 60 * 1000;
 
 export interface LedgerPostingJob {
   orgId: string;
@@ -40,6 +45,7 @@ export interface Queues {
   stockReconcile: Queue;
   salesRollup: Queue;
   reportSchedule: Queue;
+  onlineExpiry: Queue;
   close(): Promise<void>;
 }
 
@@ -86,6 +92,11 @@ export function startQueues(
     .upsertJobScheduler('every-min', { every: REPORT_SCHEDULE_EVERY_MS }, { name: 'send' })
     .catch(() => undefined);
 
+  const onlineExpiry = new Queue(QUEUE_NAMES.onlineExpiry, { connection });
+  void onlineExpiry
+    .upsertJobScheduler('every-min', { every: ONLINE_EXPIRY_EVERY_MS }, { name: 'expire' })
+    .catch(() => undefined);
+
   const workers = [
     new Worker<LedgerPostingJob>(
       QUEUE_NAMES.ledgerPosting,
@@ -125,6 +136,7 @@ export function startQueues(
       },
       { connection },
     ),
+    new Worker(QUEUE_NAMES.onlineExpiry, async () => expireEveryOrg(db), { connection }),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -138,6 +150,7 @@ export function startQueues(
   stockReconcile.on('error', onError);
   salesRollup.on('error', onError);
   reportSchedule.on('error', onError);
+  onlineExpiry.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -151,6 +164,7 @@ export function startQueues(
     stockReconcile,
     salesRollup,
     reportSchedule,
+    onlineExpiry,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
@@ -159,6 +173,7 @@ export function startQueues(
         stockReconcile.close(),
         salesRollup.close(),
         reportSchedule.close(),
+        onlineExpiry.close(),
       ]);
     },
   };

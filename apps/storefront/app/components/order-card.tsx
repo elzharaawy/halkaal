@@ -7,12 +7,14 @@ import {
 } from '@tably/domain';
 import { Button, Card, CardContent, CardHeader, CardTitle } from '@tably/ui';
 import { Minus, Plus } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { useFetcher } from 'react-router';
+import { useEffect, useRef, useState } from 'react';
+import { useFetcher, useNavigate } from 'react-router';
 import { estimateLine, setQuantity, type BasketLine } from '../lib/basket';
 import { localNow } from '../lib/hours';
 
 type QuoteAnswer = { quote: Quote; error?: undefined } | { quote?: undefined; error: string };
+type CheckoutAnswer =
+  { placed: { token: string }; error?: undefined } | { placed?: undefined; error: string };
 
 function slotLabel(store: PublicStorefront, slot: Quote['slots'][number]) {
   const today = localNow(store.timezone).date;
@@ -21,7 +23,8 @@ function slotLabel(store: PublicStorefront, slot: Quote['slots'][number]) {
 
 /**
  * "Your order" (design `store-menu`): the basket, priced by the server whenever it changes (a quote: tax per line,
- * totals, pickup slots). Checkout arrives with online payments (slice 6).
+ * totals, pickup slots), then checkout with a name and phone number (pay at pickup, plan §0; design `store-checkout`
+ * without the card fields). The server prices the order again; the browser only sends ids and quantities.
  */
 export function OrderCard({
   store,
@@ -52,6 +55,38 @@ export function OrderCard({
   const problemAt = new Map(current?.problems.map((p) => [p.index, p.message]));
   const estimate = lines.reduce((s, l) => s + (estimateLine(menu, l) ?? 0), 0);
   const busy = fetcher.state !== 'idle';
+
+  // Checkout: one idempotency key per order as sent, so a double click or a retry gives the same order, and a changed
+  // order gets a new key.
+  const [checkingOut, setCheckingOut] = useState(false);
+  const placing = useFetcher<CheckoutAnswer>();
+  const sent = useRef<{ key: string; body: string } | null>(null);
+  const navigate = useNavigate();
+  const placed = placing.data?.placed;
+  useEffect(() => {
+    if (!placed) return;
+    update(() => []);
+    void navigate(`/${store.slug}/orders/${placed.token}`);
+  }, [placed, navigate, store.slug, update]);
+  const placeOrder = (form: HTMLFormElement) => {
+    const f = new FormData(form);
+    const details = {
+      lines,
+      pickupAt: current?.pickupAt,
+      name: String(f.get('name') ?? ''),
+      phone: String(f.get('phone') ?? ''),
+      note: String(f.get('note') ?? '') || null,
+    };
+    const body = JSON.stringify(details);
+    if (!sent.current || sent.current.body !== body)
+      sent.current = { key: crypto.randomUUID(), body };
+    void placing.submit(
+      JSON.stringify({ intent: 'checkout', idempotencyKey: sent.current.key, ...details }),
+      { method: 'post', encType: 'application/json' },
+    );
+  };
+  const canCheckout =
+    store.orderingOpen && !!current && current.problems.length === 0 && !!current.pickupAt;
 
   return (
     <Card className="sticky top-3">
@@ -166,12 +201,76 @@ export function OrderCard({
             ) : null}
           </label>
         ) : null}
-        <Button type="button" size="lg" disabled aria-describedby="checkout-soon">
-          {busy ? 'Updating…' : 'Checkout'}
-        </Button>
-        <p id="checkout-soon" className="text-body-sm text-muted-foreground">
-          Paying online opens soon. Prices are before tax; tax is added at checkout.
-        </p>
+        {checkingOut && canCheckout ? (
+          <form
+            className="grid gap-1.5 border-t border-border pt-1.5"
+            aria-label="Checkout"
+            onSubmit={(e) => {
+              e.preventDefault();
+              placeOrder(e.currentTarget);
+            }}
+          >
+            <label className="grid gap-0.5">
+              <span className="font-medium">First name</span>
+              <input
+                name="name"
+                required
+                maxLength={60}
+                autoComplete="given-name"
+                className="h-5 rounded-md border border-border bg-surface px-1.5"
+              />
+            </label>
+            <label className="grid gap-0.5">
+              <span className="font-medium">Phone</span>
+              <input
+                name="phone"
+                required
+                type="tel"
+                maxLength={30}
+                autoComplete="tel"
+                placeholder="(212) 555-0100"
+                className="h-5 rounded-md border border-border bg-surface px-1.5"
+              />
+            </label>
+            <label className="grid gap-0.5">
+              <span className="font-medium">Note for the kitchen</span>
+              <input
+                name="note"
+                maxLength={200}
+                placeholder="Optional"
+                className="h-5 rounded-md border border-border bg-surface px-1.5"
+              />
+            </label>
+            {placing.data?.error ? (
+              <p role="alert" className="text-body-sm text-danger">
+                {placing.data.error}
+              </p>
+            ) : null}
+            <Button type="submit" size="lg" disabled={placing.state !== 'idle' || busy || !!placed}>
+              {placing.state !== 'idle' || placed
+                ? 'Placing your order…'
+                : `Place order · ${formatMinor(current.totalMinor)}`}
+            </Button>
+            <p className="text-body-sm text-muted-foreground">
+              You pay when you pick it up. The restaurant confirms your order before it starts
+              cooking.
+            </p>
+          </form>
+        ) : (
+          <>
+            <Button
+              type="button"
+              size="lg"
+              disabled={!canCheckout || busy}
+              onClick={() => setCheckingOut(true)}
+            >
+              {busy ? 'Updating…' : 'Checkout'}
+            </Button>
+            <p className="text-body-sm text-muted-foreground">
+              Pay at pickup. Prices are before tax; tax is added at checkout.
+            </p>
+          </>
+        )}
       </CardContent>
     </Card>
   );

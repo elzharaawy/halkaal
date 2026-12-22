@@ -635,7 +635,7 @@ describe('quotes (slice 4)', () => {
     expect(res.body).not.toContain(hidden.name);
   });
 
-  it('is refused while a Relay location is out of reach, and for unknown storefronts', async () => {
+  it('is refused at a Relay location (until slice 7), and for unknown storefronts', async () => {
     const { items } = await demo();
     const body = { lines: [{ menuItemId: items[0].id, quantity: 1 }] };
     const [relay] = await owners.db
@@ -656,9 +656,16 @@ describe('quotes (slice 4)', () => {
     expect(off.body).not.toContain('Back office Relay');
     expect((await pub('alpha-camden')).json().orderingOpen).toBe(false);
 
+    // Online now: still closed, as a Relay location's orders must reach its Relay (slice 7); revoked, it is open.
     await owners.db
       .update(schema.devices)
       .set({ lastSeenAt: new Date() })
+      .where(eq(schema.devices.id, relay!.id));
+    expect((await quote('alpha-camden', body)).statusCode).toBe(409);
+    expect((await pub('alpha-camden')).json().orderingOpen).toBe(false);
+    await owners.db
+      .update(schema.devices)
+      .set({ revokedAt: new Date() })
       .where(eq(schema.devices.id, relay!.id));
     expect((await quote('alpha-camden', body)).statusCode).toBe(200);
     expect((await pub('alpha-camden')).json().orderingOpen).toBe(true);

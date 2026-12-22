@@ -1,4 +1,4 @@
-import { formatMinor, type PublicMenu, type Quote } from '@tably/domain';
+import { formatMinor, type OnlineCheckoutResult, type PublicMenu, type Quote } from '@tably/domain';
 import { Modal } from '@tably/ui';
 import { useState } from 'react';
 import { data } from 'react-router';
@@ -23,18 +23,41 @@ export async function loader({ params }: Route.LoaderArgs) {
 }
 
 /**
- * Prices the basket: the browser posts it here and this server asks the API (the browser never talks to the API).
- * Never cached. The guest's address is passed on so the API's rate limit counts guests (when it trusts this server).
+ * Prices the basket, or places the order (`intent: 'checkout'`): the browser posts here and this server asks the API
+ * (the browser never talks to the API). Never cached. The guest's address is passed on so the API's rate limits count
+ * guests (when it trusts this server).
  */
 export async function action({ request, params }: Route.ActionArgs) {
-  const body: unknown = await request.json().catch(() => null);
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const forwarded = request.headers.get('x-forwarded-for');
-  const res = await publicApi<Quote>(`/storefronts/${encodeURIComponent(params.slug)}/quotes`, {
+  const fwd: Record<string, string> = forwarded ? { 'x-forwarded-for': forwarded } : {};
+  const headers = { 'Cache-Control': 'no-store' };
+  const slug = encodeURIComponent(params.slug);
+  if (body?.intent === 'checkout') {
+    const { intent: _intent, ...order } = body;
+    const res = await publicApi<OnlineCheckoutResult>(`/storefronts/${slug}/orders`, {
+      method: 'POST',
+      body: JSON.stringify(order),
+      headers: fwd,
+    });
+    if (res.data) return data({ placed: { token: res.data.token } }, { headers });
+    return data(
+      {
+        error:
+          res.status === 409 || res.status === 400
+            ? (res.error ?? 'Your order could not be placed')
+            : res.status === 429
+              ? 'Too many orders from here: wait a few minutes'
+              : 'Your order could not be placed right now: try again',
+      },
+      { status: res.status === 404 ? 404 : 200, headers },
+    );
+  }
+  const res = await publicApi<Quote>(`/storefronts/${slug}/quotes`, {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: forwarded ? { 'x-forwarded-for': forwarded } : {},
+    headers: fwd,
   });
-  const headers = { 'Cache-Control': 'no-store' };
   if (res.data) return data({ quote: res.data }, { headers });
   return data(
     {
