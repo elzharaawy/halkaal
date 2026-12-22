@@ -48,7 +48,10 @@ export const STATUS_PILL: Record<
   },
   missed_break: { tone: 'warning', label: () => 'Missed break' },
   ready: { tone: 'success', label: () => 'Ready' },
-  approved: { tone: 'success', label: () => 'Approved' },
+  approved: {
+    tone: 'success',
+    label: (r) => (r.approved?.selfApproved ? 'Self-approved (owner)' : 'Approved'),
+  },
 };
 
 /** Timesheets as CSV rows (header first): what the page's table shows. */

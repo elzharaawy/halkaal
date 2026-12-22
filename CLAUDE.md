@@ -447,11 +447,14 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   `time_entry_changes` (close / correct, `before` / `after` snapshots, reason, who asked and decided; pending → applied /
   rejected once), `timesheet_approvals`. Time rows change only inside an applied edit (the route sets `app.time_change`, the
   triggers check it) and nothing changes in an approved period (409 `TIMESHEET_LOCKED`). `time:approve` (managers, owners)
-  applies edits at once; `staff:manage` alone makes pending ones. Closing an entry replays the person's held Relay clock
+  applies edits at once; `staff:manage` alone makes pending ones. **Nobody approves their own hours** (same user): their
+  edit waits for another approver, approving it or their timesheet is 403 `OWN_TIME`; owners may, recorded as
+  `self_approved` and shown on the timesheet (triggers back it up). Closing an entry replays the person's held Relay clock
   events (`released`). HQ `/timesheets`, `/timesheets/:membershipId` (Close / Correct with a required reason, edit history).
 - Slice 5 (`routes/rota.ts`, `@tably/labour` `rota.ts`: `rotaCost`, `labourPpm`): `rota_shifts` (a plan: rows change and go;
-  person or open shift, job role, times, unpaid break, `published_at`). `staff:schedule` (managers, owners) plans; planners see
-  cost totals, never rates. Forecast = same week last year from the rollups, else the last four weeks' average. Staff see
+  person or open shift, job role, times, unpaid break, `published_at`). `staff:schedule` (managers, owners) plans. Costs are
+  at people's own rates only for `payroll:run` (`costBasis: 'pay_rates'`); everyone else gets every shift at its job
+  role's standard rate (`standard_rates`), so no total or change in one gives a person's rate away. Forecast = same week last year from the rollups, else the last four weeks' average. Staff see
   published shifts in the clock state's `week` ("My week" on the terminal; on a Relay from the snapshot's `staff[].rota`).
   Timesheets carry `rotaSeconds`. HQ `/rota` (design `rota-week`).
 

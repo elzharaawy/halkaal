@@ -2742,8 +2742,12 @@ export const timeEntryChanges = pgTable(
     requestedByMembershipId: uuid('requested_by_membership_id').notNull(),
     requestedByName: text('requested_by_name').notNull(),
     decidedByName: text('decided_by_name'),
+    /** Who applied or rejected it (null on edits decided before this was recorded). */
+    decidedByMembershipId: uuid('decided_by_membership_id'),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
     rejectReason: text('reject_reason'),
+    /** An owner applied an edit of their own hours (nobody else may; a trigger checks it). */
+    selfApproved: boolean('self_approved').notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -2783,6 +2787,8 @@ export const timesheetApprovals = pgTable(
     overtimeSeconds: integer('overtime_seconds').notNull(),
     approvedByMembershipId: uuid('approved_by_membership_id').notNull(),
     approvedByName: text('approved_by_name').notNull(),
+    /** An owner approved their own timesheet (nobody else may; a trigger checks it). */
+    selfApproved: boolean('self_approved').notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [

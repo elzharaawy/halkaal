@@ -4,7 +4,7 @@ import { uuidSchema } from './schemas';
 
 /*
  * Rotas (phase 6 slice 5, docs/phase-6-plan.md): the planned week per location. A planned shift is `rota_shifts`, not
- * the cash drawer's `shifts`. Planners see labour cost totals, never a person's rate.
+ * the cash drawer's `shifts`. Planners see labour cost totals at job roles' standard rates, never a person's rate.
  */
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
@@ -71,6 +71,7 @@ export const rotaShiftSchema = z.object({
 export type RotaShift = z.infer<typeof rotaShiftSchema>;
 
 export const FORECAST_BASES = ['last_year', 'four_weeks'] as const;
+export const COST_BASES = ['pay_rates', 'standard_rates'] as const;
 
 export const rotaWeekSchema = z.object({
   locationId: uuidSchema,
@@ -100,6 +101,11 @@ export const rotaWeekSchema = z.object({
     costMinor: z.number().int(),
     /** Shifts with no rate, left out of the cost. */
     unpriced: z.number().int(),
+    /**
+     * `pay_rates`: people's own rates (payroll:run only). `standard_rates`: each job role's standard rate for everyone,
+     * so a planner cannot work out a person's rate from a total or from how it moves.
+     */
+    costBasis: z.enum(COST_BASES),
     nearOvertime: z.number().int(),
     /** Shifts not yet published, or changed since. */
     unpublished: z.number().int(),

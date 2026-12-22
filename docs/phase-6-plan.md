@@ -274,6 +274,21 @@ role get all three. Staff see only their own shifts, time and leave.
      next week, Copy last week, Publish, tiles (planned hours, labour cost, forecast sales, labour %). A day or a shift
      opens the shift dialog (person or open, job role, day, times; an end before the start is the next day). Not built:
      drag to move or resize (later), leave on the rota (slice 6), a per-location labour target. e2e `rota.spec.ts`.
+     **After slice 5: two gaps closed** (migrations 0076 / 0077):
+   - _Rates from rota totals._ A planner could work a person's rate out of a total that covers only them, or out of how
+     a total moves when a shift is added or removed. So only `payroll:run` gets the cost at people's own rates
+     (`totals.costBasis = 'pay_rates'`); everyone else gets it at each **job role's standard (default) rate** for every
+     shift, theirs or open (`standard_rates`), overtime at 1.5x that rate. A person's own rate never enters a number a
+     planner sees, however the shifts are arranged. What a planner can still work out is a role's standard rate, a
+     planning figure and not anyone's pay; a role without one is unpriced. Labour % uses the same cost. HQ says which
+     rates the tile used. Test: `rota.test.ts` > "costs the rota at job roles' standard rates ...".
+   - _Approving one's own hours._ Nobody applies an edit of their own time or approves their own timesheet: their edit
+     waits (pending) for another person with `time:approve`, and approving it or their timesheet is 403 `OWN_TIME`.
+     "Own" means the same user (a user may have several memberships). **Owners** may, and it is recorded:
+     `time_entry_changes.self_approved` / `timesheet_approvals.self_approved`, shown on the timesheet ("Self-approved
+     (owner)", "Self-approved by the owner" on the edit). Edits now record `decided_by_membership_id`. Triggers back it
+     up (`OWN_TIME`; a flag only for an owner's own). Rejecting one's own waiting edit is allowed (it withdraws it). HQ
+     leaves one's own timesheet out of Approve N and shows who must decide.
 6. **Leave**: policies, requests, approval, balances, shown on the rota; time off feeds the pay run as hours by type.
 7. **Pay runs and the books**: `PayrollExport` (first provider, §13), `PayrollResults` import with a mapping step,
    comparison with Tably's estimates, `payrollEntry` posting, accrual with auto-reversal, the new accounts, tips sent

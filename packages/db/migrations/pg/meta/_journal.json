@@ -533,6 +533,20 @@
       "when": 1797935670704,
       "tag": "0075_rota_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797938362856,
+      "tag": "0076_self_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1797938398472,
+      "tag": "0077_self_approval_rules",
+      "breakpoints": true
     }
   ]
 }

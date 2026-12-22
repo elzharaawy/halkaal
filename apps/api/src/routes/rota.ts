@@ -103,7 +103,8 @@ export async function publishedShifts(
 
 /**
  * Rotas (phase 6 slice 5): the planned week per location. `staff:schedule` plans (managers and owners); those who approve
- * time or run payroll may look. Planners see labour cost totals, never a person's rate.
+ * time or run payroll may look. Only `payroll:run` sees costs at people's own pay rates; everyone else sees them at the
+ * job roles' standard rates, so no total or change in a total gives a person's rate away.
  */
 export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
   const has = (c: AccessClaims, p: string) => c.perms.includes(p);
@@ -224,10 +225,21 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
       .orderBy(asc(rotaShifts.startsAt), asc(rotaShifts.id));
   }
 
-  /** Each shift's rate: the person's rate for the job role on the day, else the role's default (open shifts too). */
-  async function plannedOf(tx: Tx, p: Place, rows: ShiftRow[]): Promise<PlannedShift[]> {
+  /**
+   * Each shift's rate. With pay rates (`payroll:run`): the person's rate for the job role on the day, else the role's
+   * default (open shifts too). Without: the job role's standard (default) rate for everyone, so no total, and no
+   * difference between two totals, ever depends on a person's own rate.
+   */
+  async function plannedOf(
+    tx: Tx,
+    p: Place,
+    rows: ShiftRow[],
+    payRates: boolean,
+  ): Promise<PlannedShift[]> {
     const roles = new Map((await rolesOfBusiness(tx, p.businessId)).map((r) => [r.id, r]));
-    const people = [...new Set(rows.map((r) => r.membershipId).filter((x): x is string => !!x))];
+    const people = payRates
+      ? [...new Set(rows.map((r) => r.membershipId).filter((x): x is string => !!x))]
+      : [];
     const rates = people.length
       ? (
           await tx
@@ -263,13 +275,14 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
   }
 
   async function dtos(tx: Tx, p: Place, rows: ShiftRow[]): Promise<RotaShift[]> {
+    // Only overtime comes from the cost here, which does not depend on the rates.
     const roles = new Map((await rolesOfBusiness(tx, p.businessId)).map((r) => [r.id, r]));
     const names = await namesOf(
       tx,
       rows.map((r) => r.membershipId).filter((x): x is string => !!x),
     );
     const cost = rotaCost(
-      await plannedOf(tx, p, rows),
+      await plannedOf(tx, p, rows, false),
       'weekly40',
       await workweekStartOf(tx, p.id),
     );
@@ -387,8 +400,9 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
         const thisWeek = (await weekOf(tx, p)).start;
         const rows = await shiftsOf(tx, p.id, week.start, week.end);
         const shifts = await dtos(tx, p, rows);
+        const payRates = has(c, 'payroll:run');
         const cost = rotaCost(
-          await plannedOf(tx, p, rows),
+          await plannedOf(tx, p, rows, payRates),
           'weekly40',
           await workweekStartOf(tx, p.id),
         );
@@ -434,6 +448,7 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
             overtimeSeconds: cost.overtimeSeconds,
             costMinor: cost.costMinor,
             unpriced: cost.unpriced,
+            costBasis: payRates ? ('pay_rates' as const) : ('standard_rates' as const),
             nearOvertime: personRows.filter((x) => x.nearOvertime).length,
             unpublished: shifts.filter((s) => !s.publishedAt || s.changedSincePublish).length,
           },

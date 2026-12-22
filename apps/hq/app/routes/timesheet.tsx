@@ -110,7 +110,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   const { change, released } = result.data;
   const parts = [
     change.status === 'pending'
-      ? 'Saved: the edit waits for a manager who approves time.'
+      ? 'Saved: the edit waits for a manager who approves time (never the person whose hours they are).'
       : 'Saved.',
   ];
   if (released.replayed)
@@ -354,6 +354,11 @@ function ChangeHistory({ changes, timezone }: { changes: TimeChange[]; timezone:
             {c.decidedByName && c.decidedByName !== c.requestedByName
               ? ` ${c.status === 'rejected' ? 'Rejected' : 'Approved'} by ${c.decidedByName}${c.rejectReason ? `: “${c.rejectReason}”` : ''}.`
               : ''}
+            {c.selfApproved ? (
+              <StatusPill tone="warning" className="ml-0.5">
+                Self-approved by the owner
+              </StatusPill>
+            ) : null}
           </li>
         );
       })}

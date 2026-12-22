@@ -161,6 +161,19 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
   };
   const approveTime = app.requirePermission('time:approve');
   const payroll = app.requirePermission('payroll:run');
+  /** Owners may approve their own hours (recorded as self-approved); everyone else needs another approver. */
+  const isOwner = (c: AccessClaims) => c.role === 'owner';
+  const ownTimeRefused = () =>
+    forbidden('Another approver must approve your own hours', 'OWN_TIME');
+
+  /** The signed-in person's memberships in this organisation (one user may hold several). */
+  async function mineOf(tx: Tx, c: AccessClaims) {
+    const rows = await tx
+      .select({ id: memberships.id })
+      .from(memberships)
+      .where(eq(memberships.userId, c.sub));
+    return new Set(rows.map((r) => r.id));
+  }
 
   async function placeOf(tx: Tx, c: AccessClaims, locationId: string): Promise<Place> {
     const [place] = await tx.select().from(locations).where(eq(locations.id, locationId));
@@ -257,6 +270,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
         decidedByName: r.decidedByName,
         decidedAt: iso(r.decidedAt),
         rejectReason: r.rejectReason,
+        selfApproved: r.selfApproved,
         createdAt: r.createdAt.toISOString(),
       };
     });
@@ -388,6 +402,8 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
     place: Place,
     period: PeriodRow,
     s: Awaited<ReturnType<typeof sheet>>,
+    /** The viewer's own memberships. */
+    me: Set<string>,
   ): Promise<TimesheetRow[]> {
     const pending = s.entries.length
       ? await tx
@@ -452,9 +468,11 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
                 byName: approval.approvedByName,
                 at: approval.createdAt.toISOString(),
                 workedSeconds: approval.workedSeconds,
+                selfApproved: approval.selfApproved,
               }
             : null,
           status,
+          isYou: me.has(mid),
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -658,6 +676,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
           overtimeRule: settings.rule,
           canSeePay: canSeePay(c),
           canApprove: canApprove(c),
+          canApproveOwn: canApprove(c) && isOwner(c),
         };
         const pendingRows = await tx
           .select()
@@ -682,7 +701,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
             pending,
           };
         const s = await sheet(tx, c, place, period);
-        const rows = await rowsOf(tx, place, period, s);
+        const rows = await rowsOf(tx, place, period, s, await mineOf(tx, c));
         const gross = rows.every((r) => r.grossMinor !== null)
           ? rows.reduce((n, r) => n + (r.grossMinor ?? 0), 0)
           : null;
@@ -737,6 +756,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
             and(eq(staffRates.businessId, place.businessId), eq(staffRates.membershipId, mid)),
           );
         const jobRoleIds = [...new Set(rateRows.map((r) => r.jobRoleId))];
+        const mine = await mineOf(tx, c);
         const base = {
           locationId: place.id,
           timezone: place.timezone,
@@ -749,10 +769,12 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
             .sort((a, b) => a.name.localeCompare(b.name)),
           canSeePay: canSeePay(c),
           canApprove: canApprove(c),
+          canApproveOwn: canApprove(c) && isOwner(c),
+          isYou: mine.has(mid),
         };
         if (!period) return { ...base, period: null, row: null, entries: [] };
         const s = await sheet(tx, c, place, period, mid);
-        const [row] = await rowsOf(tx, place, period, s);
+        const [row] = await rowsOf(tx, place, period, s, mine);
         const changeRows = s.entries.length
           ? await tx
               .select()
@@ -818,13 +840,14 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
         if (period.status !== 'open')
           throw conflict('This pay period is already approved', 'TIMESHEET_LOCKED');
         const s = await sheet(tx, c, place, period);
-        const rows = await rowsOf(tx, place, period, s);
+        const rows = await rowsOf(tx, place, period, s, await mineOf(tx, c));
         const byName = await nameOf(tx, c.sub);
         let approved = 0;
         for (const mid of req.body.membershipIds) {
           const row = rows.find((r) => r.membershipId === mid);
           if (!row) throw conflict('That person has no time here in this period', 'NO_TIME');
           if (row.status === 'approved') continue;
+          if (row.isYou && !isOwner(c)) throw ownTimeRefused();
           if (row.status === 'open_entry' || row.status === 'edit_waiting')
             throw conflict(
               `${row.name}: ${row.status === 'open_entry' ? 'still clocked in' : 'an edit is waiting'}`,
@@ -839,6 +862,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
             overtimeSeconds: row.overtimeSeconds,
             approvedByMembershipId: c.mid,
             approvedByName: byName,
+            selfApproved: row.isYou,
           });
           approved += 1;
         }
@@ -1032,7 +1056,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
       schema: {
         tags: ['staff'],
         summary:
-          'Close a forgotten clock-in or correct a time entry, with a reason; applied at once with time:approve, else waits for a manager',
+          "Close a forgotten clock-in or correct a time entry, with a reason; applied at once with time:approve (not for one's own hours, except an owner's, recorded), else waits for a manager",
         security: bearer,
         params: z.object({ id: uuidSchema }),
         body: timeChangeInputSchema,
@@ -1060,7 +1084,9 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
             );
           if (waiting) throw conflict('An edit of this entry is already waiting', 'EDIT_WAITING');
           const byName = await nameOf(tx, c.sub);
-          const apply = canApprove(c);
+          // Someone's own hours wait for another approver; an owner's apply at once and say so.
+          const own = (await mineOf(tx, c)).has(entry.membershipId);
+          const apply = canApprove(c) && (!own || isOwner(c));
           const [change] = await tx
             .insert(timeEntryChanges)
             .values({
@@ -1076,7 +1102,9 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
               requestedByMembershipId: c.mid,
               requestedByName: byName,
               decidedByName: apply ? byName : null,
+              decidedByMembershipId: apply ? c.mid : null,
               decidedAt: apply ? new Date() : null,
+              selfApproved: apply && own,
             })
             .returning();
           let released = { replayed: 0, stillHeld: 0 };
@@ -1100,7 +1128,8 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
       preHandler: approveTime,
       schema: {
         tags: ['staff'],
-        summary: 'Approve an edit waiting (time:approve): it is applied as it was asked for',
+        summary:
+          'Approve an edit waiting (time:approve, never of your own hours unless an owner): applied as asked for',
         security: bearer,
         params: z.object({ id: uuidSchema }),
         response: { 200: timeChangeResultSchema, ...errors },
@@ -1122,11 +1151,19 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
           // The entry moved on since the edit was asked for (the clock, or another edit): ask again.
           if (!sameSnapshot(before, change.before as TimeSnapshot))
             throw conflict('The entry changed since this edit was asked for', 'STALE_EDIT');
+          const own = (await mineOf(tx, c)).has(entry.membershipId);
+          if (own && !isOwner(c)) throw ownTimeRefused();
           await checkAfter(tx, entry, change.after as TimeSnapshot);
           const byName = await nameOf(tx, c.sub);
           const [decided] = await tx
             .update(timeEntryChanges)
-            .set({ status: 'applied', decidedByName: byName, decidedAt: new Date() })
+            .set({
+              status: 'applied',
+              decidedByName: byName,
+              decidedByMembershipId: c.mid,
+              decidedAt: new Date(),
+              selfApproved: own,
+            })
             .where(eq(timeEntryChanges.id, change.id))
             .returning();
           await applyChange(tx, decided!, entry, place);
@@ -1169,6 +1206,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
           .set({
             status: 'rejected',
             decidedByName: await nameOf(tx, c.sub),
+            decidedByMembershipId: c.mid,
             decidedAt: new Date(),
             rejectReason: req.body.reason,
           })

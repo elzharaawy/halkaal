@@ -546,6 +546,8 @@ export const timeChangeSchema = z.object({
   decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
   rejectReason: z.string().nullable(),
+  /** An owner applied an edit of their own hours (nobody else may). */
+  selfApproved: z.boolean(),
   createdAt: z.string(),
 });
 export type TimeChange = z.infer<typeof timeChangeSchema>;
@@ -586,9 +588,17 @@ export const timesheetRowSchema = z.object({
   openEntries: z.number().int(),
   pendingEdits: z.number().int(),
   approved: z
-    .object({ byName: z.string(), at: z.string(), workedSeconds: z.number().int() })
+    .object({
+      byName: z.string(),
+      at: z.string(),
+      workedSeconds: z.number().int(),
+      /** An owner approved their own timesheet (nobody else may). */
+      selfApproved: z.boolean(),
+    })
     .nullable(),
   status: z.enum(TIMESHEET_STATUSES),
+  /** The signed-in person's own timesheet: another approver approves it (owners may, and it is recorded). */
+  isYou: z.boolean(),
 });
 export type TimesheetRow = z.infer<typeof timesheetRowSchema>;
 
@@ -606,6 +616,8 @@ export const timesheetsSchema = z.object({
   overtimeRule: z.string(),
   canSeePay: z.boolean(),
   canApprove: z.boolean(),
+  /** Owners may approve their own hours (recorded as self-approved); nobody else may. */
+  canApproveOwn: z.boolean(),
   rows: z.array(timesheetRowSchema),
   totals: z.object({
     workedSeconds: z.number().int(),
@@ -641,6 +653,9 @@ export const personTimesheetSchema = z.object({
   jobRoles: z.array(z.object({ id: uuidSchema, name: z.string() })),
   canSeePay: z.boolean(),
   canApprove: z.boolean(),
+  canApproveOwn: z.boolean(),
+  /** The signed-in person's own timesheet. */
+  isYou: z.boolean(),
   row: timesheetRowSchema.nullable(),
   entries: z.array(timesheetEntrySchema),
 });

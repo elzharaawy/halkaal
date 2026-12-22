@@ -158,11 +158,16 @@ test('build a menu item with a modifier group, then see it on the POS menu', asy
   await page.getByRole('button', { name: 'Add item' }).click();
   await page.getByLabel('Name', { exact: true }).fill(item);
   await page.getByLabel('Price ($, before tax)').fill('abc');
-  await page.getByRole('button', { name: 'Add item' }).last().click();
+  // The panel's own button: while the page reloads after a save it reads "Saving…", and a page-wide "Add item" would
+  // then match the header's button instead (the second save never went out).
+  const save = page
+    .getByRole('region', { name: 'New item' })
+    .getByRole('button', { name: 'Add item' });
+  await save.click();
   await expect(page.getByRole('alert')).toHaveText('Enter a price like 12.50');
   await page.getByLabel('Price ($, before tax)').fill('21.50');
   await page.getByLabel(group).check();
-  await page.getByRole('button', { name: 'Add item' }).last().click();
+  await save.click();
   // The new item appears as a card in its category; the edit panel closes.
   const card = page.getByRole('button', { name: new RegExp(item) });
   await expect(card).toContainText('$21.50');

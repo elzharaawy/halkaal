@@ -306,6 +306,55 @@ describe('rota (phase 6 slice 5)', () => {
     expect([403, 404]).toContain(r.statusCode);
   });
 
+  it("costs the rota at job roles' standard rates for planners without payroll:run, so no rate can be worked out", async () => {
+    // Sam earns $20.00 as a server; the role's standard rate is $16.00.
+    const server = await role('Server', 1_600, 2_000);
+    await ok(
+      api('POST', '/staff', owner, {
+        displayName: 'Mia',
+        roleKey: 'manager',
+        locationId: loc,
+        email: 'mia@alpha.test',
+        password: 'member-password-1',
+      }),
+      201,
+    );
+    const mia = await loginAs(ctx.app, 'mia@alpha.test', 'member-password-1');
+    const sams = (body: Record<string, unknown>) =>
+      plan({ membershipId: sam, jobRoleId: server, ...body }, mia);
+    // One person's shift alone: the total covers only Sam.
+    await ok(sams({ startsAt: at(MON, 16), endsAt: at(MON, 24) }), 201);
+    const theirs = await week(MON, mia);
+    expect(theirs.totals).toMatchObject({ costMinor: 12_800, costBasis: 'standard_rates' });
+    // Payroll sees the cost at Sam's own rate.
+    expect((await week(MON, owner)).totals).toMatchObject({
+      costMinor: 16_000,
+      costBasis: 'pay_rates',
+    });
+    // Adding a shift moves the planner's total by the standard rate, not Sam's: 4 h at $16.00.
+    const more = await ok(
+      sams({ startsAt: at(addDays(MON, 1), 16), endsAt: at(addDays(MON, 1), 20) }),
+      201,
+    );
+    const after = await week(MON, mia);
+    expect(after.totals.costMinor - theirs.totals.costMinor).toBe(6_400);
+    // Overtime too: 40 more hours put Sam into overtime, at 1.5x the standard rate.
+    for (const d of [2, 3, 4, 5])
+      await ok(sams({ startsAt: at(addDays(MON, d), 14), endsAt: at(addDays(MON, d), 24) }), 201);
+    const ot = await week(MON, mia);
+    expect(ot.totals.overtimeSeconds).toBe(12 * H);
+    expect(ot.totals.costMinor).toBe(1_600 * 40 + 2_400 * 12);
+    // Removing the shift again gives the standard rate back, never Sam's.
+    await ok(api('DELETE', `/rota-shifts/${more.id}`, mia), 204);
+    expect(ot.totals.costMinor - (await week(MON, mia)).totals.costMinor).toBe(2_400 * 4);
+    // Nothing in what the planner gets mentions a rate, nor gives Sam's.
+    const body = JSON.stringify(await week(MON, mia));
+    expect(body).not.toContain('rateMinor');
+    expect(body).not.toContain('2000');
+    // Labour % is worked out from the same standard-rate cost.
+    expect(ot.labourPpm).toBeNull();
+  });
+
   it("shows staff their published shifts on the terminal's clock, and the rota beside the timesheet", async () => {
     const server = await role('Server', 1_600, 2_000);
     const staff = await staffToken();

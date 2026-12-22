@@ -180,10 +180,13 @@ function EditWaiting({
   change,
   timezone,
   canApprove,
+  own,
 }: {
   change: TimeChange;
   timezone: string;
   canApprove: boolean;
+  /** An edit of the signed-in person's own hours, which another approver decides. */
+  own: boolean;
 }) {
   const approve = useFetcher<typeof action>();
   return (
@@ -193,7 +196,11 @@ function EditWaiting({
     >
       <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 py-1.5">
         <h2 className="text-title-sm font-semibold">{change.personName} · edit waiting</h2>
-        {canApprove ? (
+        {canApprove && own ? (
+          <p className="text-body-sm text-muted-foreground">
+            Your own hours: another approver decides
+          </p>
+        ) : canApprove ? (
           <div className="flex gap-1">
             <RejectEdit change={change} />
             <approve.Form method="post">
@@ -240,7 +247,13 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
   const approve = useFetcher<typeof action>({ key: 'approve-timesheets' });
   const closePeriod = useFetcher<typeof action>({ key: 'approve-period' });
   const period = sheets.period;
-  const ready = sheets.rows.filter((r) => r.status === 'ready');
+  // Nobody approves their own timesheet: another approver does (an owner may, and it shows as self-approved).
+  const ready = sheets.rows.filter(
+    (r) => r.status === 'ready' && (!r.isYou || sheets.canApproveOwn),
+  );
+  const ownWaiting = sheets.rows.some(
+    (r) => r.status === 'ready' && r.isYou && !sheets.canApproveOwn,
+  );
   const open = period?.status === 'open';
   const allApproved = sheets.rows.length > 0 && sheets.rows.every((r) => r.status === 'approved');
   const query = period ? `?period=${period.id}` : '';
@@ -311,6 +324,11 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
       <FormError
         message={closePeriod.data && !closePeriod.data.ok ? closePeriod.data.error : null}
       />
+      {ownWaiting && sheets.canApprove ? (
+        <p role="note" className="text-body-sm text-muted-foreground">
+          Your own timesheet is not in Approve: another manager who approves time approves it.
+        </p>
+      ) : null}
       {sheets.warnings.map((w) => (
         <p
           key={w}
@@ -457,6 +475,10 @@ export default function TimesheetsPage({ loaderData }: Route.ComponentProps) {
           change={c}
           timezone={sheets.timezone}
           canApprove={sheets.canApprove}
+          own={
+            !sheets.canApproveOwn &&
+            sheets.rows.some((r) => r.isYou && r.membershipId === c.membershipId)
+          }
         />
       ))}
       <p className="text-body-sm text-muted-foreground">

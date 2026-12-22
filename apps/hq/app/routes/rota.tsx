@@ -402,7 +402,9 @@ export default function RotaPage({ loaderData }: Route.ComponentProps) {
           detail={
             rota.totals.unpriced
               ? `${rota.totals.unpriced} shift${rota.totals.unpriced === 1 ? '' : 's'} without a pay rate left out`
-              : 'Pay rates and overtime, before payroll taxes'
+              : rota.totals.costBasis === 'pay_rates'
+                ? 'Pay rates and overtime, before payroll taxes'
+                : 'At job roles’ standard rates, with overtime'
           }
         />
         <StatTile

@@ -77,6 +77,7 @@ async function shift(
   startUtcHour: number,
   hours: number | null,
   jobRoleId: string | null,
+  membershipId = sam,
 ) {
   const inAt = new Date(`${day}T${String(startUtcHour).padStart(2, '0')}:00:00Z`);
   const [row] = await owners.db
@@ -85,7 +86,7 @@ async function shift(
       orgId: ORG_A.ids.org,
       businessId: biz,
       locationId: loc,
-      membershipId: sam,
+      membershipId,
       jobRoleId,
       tradingDay: day,
       clockedInAt: inAt,
@@ -464,5 +465,130 @@ describe('timesheets', () => {
       ),
       /decided once/,
     );
+  });
+
+  it("are never approved by the person whose hours they are, except an owner's, which is recorded", async () => {
+    const manager = async (displayName: string, email: string) => {
+      const m = await ok(
+        api('POST', '/staff', owner, {
+          displayName,
+          roleKey: 'manager',
+          locationId: loc,
+          email,
+          password: 'member-password-1',
+        }),
+        201,
+      );
+      return {
+        id: m.membershipId as string,
+        token: await loginAs(ctx.app, email, 'member-password-1'),
+      };
+    };
+    const mia = await manager('Mia', 'mia@alpha.test');
+    const leo = await manager('Leo', 'leo@alpha.test');
+    const p = await period();
+
+    // Mia forgot to clock out. Her own edit waits, even though she approves time.
+    const hers = await shift('2026-12-18', 14, null, null, mia.id);
+    const asked = await ok(
+      api('POST', `/time-entries/${hers.id}/changes`, mia.token, {
+        kind: 'close',
+        clockedOutAt: '2026-12-18T19:00:00.000Z',
+        reason: 'I forgot to clock out',
+      }),
+      201,
+    );
+    expect(asked.change).toMatchObject({ status: 'pending', selfApproved: false });
+    await fails(
+      api('POST', `/time-entry-changes/${asked.change.id}/approve`, mia.token),
+      403,
+      'OWN_TIME',
+    );
+    const applied = await ok(
+      api('POST', `/time-entry-changes/${asked.change.id}/approve`, leo.token),
+    );
+    expect(applied.change).toMatchObject({
+      status: 'applied',
+      decidedByName: 'Leo',
+      selfApproved: false,
+    });
+
+    // Nor does she approve her own timesheet; Leo does.
+    const seen = await ok(api('GET', `/locations/${loc}/timesheets?periodId=${p.id}`, mia.token));
+    expect(seen.canApproveOwn).toBe(false);
+    expect(
+      seen.rows.find((r: { membershipId: string }) => r.membershipId === mia.id),
+    ).toMatchObject(
+      { isYou: true, status: 'ready' }, // 5 hours: no break needed
+    );
+    await fails(
+      api('POST', `/locations/${loc}/timesheets/approve`, mia.token, {
+        periodId: p.id,
+        membershipIds: [mia.id],
+      }),
+      403,
+      'OWN_TIME',
+    );
+    expect(
+      await ok(
+        api('POST', `/locations/${loc}/timesheets/approve`, leo.token, {
+          periodId: p.id,
+          membershipIds: [mia.id],
+        }),
+      ),
+    ).toEqual({ approved: 1 });
+
+    // An owner may do both for themselves: applied at once and approved, each marked self-approved on the timesheet.
+    const own = await shift('2026-12-19', 14, null, null, ORG_A.ids.ownerMembership);
+    const self = await ok(
+      api('POST', `/time-entries/${own.id}/changes`, owner, {
+        kind: 'close',
+        clockedOutAt: '2026-12-19T20:00:00.000Z',
+        reason: 'Closed my own shift',
+      }),
+      201,
+    );
+    expect(self.change).toMatchObject({ status: 'applied', selfApproved: true });
+    await ok(
+      api('POST', `/locations/${loc}/timesheets/approve`, owner, {
+        periodId: p.id,
+        membershipIds: [ORG_A.ids.ownerMembership],
+      }),
+    );
+    const sheet = await ok(
+      api(
+        'GET',
+        `/locations/${loc}/timesheets/${ORG_A.ids.ownerMembership}?periodId=${p.id}`,
+        owner,
+      ),
+    );
+    expect(sheet).toMatchObject({ isYou: true, canApproveOwn: true });
+    expect(sheet.row.approved).toMatchObject({ byName: ORG_A.ownerName, selfApproved: true });
+    expect(sheet.entries[0].changes[0]).toMatchObject({ selfApproved: true });
+    // Leo sees it too.
+    const all = await ok(api('GET', `/locations/${loc}/timesheets?periodId=${p.id}`, leo.token));
+    expect(
+      all.rows.find((r: { membershipId: string }) => r.membershipId === ORG_A.ids.ownerMembership)
+        .approved,
+    ).toMatchObject({ selfApproved: true });
+
+    // The database refuses it too: a manager approving themselves, flagged or not.
+    for (const selfApproved of [false, true])
+      await expectPgError(
+        withTenant(app.db, ORG_A.ids.org, (tx) =>
+          tx.insert(schema.timesheetApprovals).values({
+            orgId: ORG_A.ids.org,
+            payPeriodId: p.id,
+            locationId: loc,
+            membershipId: leo.id,
+            workedSeconds: 0,
+            overtimeSeconds: 0,
+            approvedByMembershipId: leo.id,
+            approvedByName: 'Leo',
+            selfApproved,
+          }),
+        ),
+        /OWN_TIME/,
+      );
   });
 });
