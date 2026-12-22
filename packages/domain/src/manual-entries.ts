@@ -107,6 +107,8 @@ export const manualEntrySchema = z.object({
   canDecide: z.boolean(),
   /** May they edit, submit or withdraw it (finance:manage, while a draft or waiting)? */
   canEdit: z.boolean(),
+  /** The last locked day of the business: an entry dated on or before it cannot post (null = every period open). */
+  lockedThrough: day.nullable(),
 });
 export type ManualEntry = z.infer<typeof manualEntrySchema>;
 

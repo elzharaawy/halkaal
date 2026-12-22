@@ -11,6 +11,7 @@ export const QUEUE_NAMES = {
   sync: 'sync',
   stockReconcile: 'stock-reconcile',
   salesRollup: 'sales-rollup',
+  reportSchedule: 'report-schedule',
 } as const;
 
 /** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
@@ -18,6 +19,9 @@ export const STOCK_RECONCILE_EVERY_MS = 60 * 60 * 1000;
 
 /** How often days with new sales or refunds get their rollup rebuilt (phase 5 slice 2). */
 export const SALES_ROLLUP_EVERY_MS = 5 * 60 * 1000;
+
+/** How often scheduled reports that are due go out (phase 5 slice 8): times are to the quarter hour in HQ. */
+export const REPORT_SCHEDULE_EVERY_MS = 60 * 1000;
 
 export interface LedgerPostingJob {
   orgId: string;
@@ -35,6 +39,7 @@ export interface Queues {
   sync: Queue<SyncJob>;
   stockReconcile: Queue;
   salesRollup: Queue;
+  reportSchedule: Queue;
   close(): Promise<void>;
 }
 
@@ -44,7 +49,15 @@ export interface Queues {
  */
 export function startQueues(
   redisUrl: string,
-  { ledger, db }: { ledger: LedgerService; db: Db },
+  {
+    ledger,
+    db,
+    sendReports,
+  }: {
+    ledger: LedgerService;
+    db: Db;
+    sendReports: () => Promise<{ sent: number; problems: number }>;
+  },
   log: FastifyBaseLogger,
 ): Queues {
   const url = new URL(redisUrl);
@@ -66,6 +79,11 @@ export function startQueues(
   const salesRollup = new Queue(QUEUE_NAMES.salesRollup, { connection });
   void salesRollup
     .upsertJobScheduler('every-5-min', { every: SALES_ROLLUP_EVERY_MS }, { name: 'roll' })
+    .catch(() => undefined);
+
+  const reportSchedule = new Queue(QUEUE_NAMES.reportSchedule, { connection });
+  void reportSchedule
+    .upsertJobScheduler('every-min', { every: REPORT_SCHEDULE_EVERY_MS }, { name: 'send' })
     .catch(() => undefined);
 
   const workers = [
@@ -98,6 +116,15 @@ export function startQueues(
       { connection },
     ),
     new Worker(QUEUE_NAMES.salesRollup, async () => rollStaleDays(db), { connection }),
+    new Worker(
+      QUEUE_NAMES.reportSchedule,
+      async () => {
+        const result = await sendReports();
+        if (result.problems > 0) log.warn(result, 'some scheduled reports did not reach everyone');
+        return result;
+      },
+      { connection },
+    ),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -110,6 +137,7 @@ export function startQueues(
   sync.on('error', onError);
   stockReconcile.on('error', onError);
   salesRollup.on('error', onError);
+  reportSchedule.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -122,6 +150,7 @@ export function startQueues(
     sync,
     stockReconcile,
     salesRollup,
+    reportSchedule,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
@@ -129,6 +158,7 @@ export function startQueues(
         sync.close(),
         stockReconcile.close(),
         salesRollup.close(),
+        reportSchedule.close(),
       ]);
     },
   };

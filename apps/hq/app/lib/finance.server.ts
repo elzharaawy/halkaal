@@ -7,6 +7,8 @@ import {
   type Location,
   type TrialBalanceReport,
   type BalanceSheetReport,
+  type JournalExport,
+  type MonthEnd,
   type ProfitLoss,
   type SalesTaxReport,
 } from '@tably/domain';
@@ -135,15 +137,27 @@ export async function loadBalanceSheet(request: Request, context: Ctx) {
   return { ...f, report, asOf, compareTo };
 }
 
-/** Sales tax of a month (`/finance/sales-tax?month=2026-11`), by default the month before this one: the one due. */
-export async function loadSalesTax(request: Request, context: Ctx) {
+/** The month asked for (`?month=2026-11`), by default the one before this: the one due, or to be closed. */
+const monthOf = (query: URLSearchParams, today: string) => {
+  const raw = query.get('month');
+  return raw && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw) ? raw : addMonths(today.slice(0, 7), -1);
+};
+
+async function loadMonth<T>(request: Request, context: Ctx, path: string) {
   const f = await financeQuery(request, context);
-  const raw = f.query.get('month');
-  const month =
-    raw && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw) ? raw : addMonths(f.today.slice(0, 7), -1);
-  const report = await apiOrThrow<SalesTaxReport>(
-    context,
-    `/businesses/${f.businessId}/sales-tax?month=${month}`,
-  );
-  return { report };
+  const month = monthOf(f.query, f.today);
+  const report = await apiOrThrow<T>(context, `/businesses/${f.businessId}/${path}?month=${month}`);
+  return { report, today: f.today };
 }
+
+/** Sales tax of a month (`/finance/sales-tax`). */
+export const loadSalesTax = (request: Request, context: Ctx) =>
+  loadMonth<SalesTaxReport>(request, context, 'sales-tax');
+
+/** The month end (`/finance/close`). */
+export const loadMonthEnd = (request: Request, context: Ctx) =>
+  loadMonth<MonthEnd>(request, context, 'month-end');
+
+/** Every journal line of a month, for the accountant's files. */
+export const loadJournalExport = (request: Request, context: Ctx) =>
+  loadMonth<JournalExport>(request, context, 'journal-export');

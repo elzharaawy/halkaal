@@ -1,6 +1,6 @@
 import { Card, cn, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@tably/ui';
 import { Link } from 'react-router';
-import { statementAmount, type StatementExtra, type StatementLine } from '../lib/statements';
+import { statementAmount, type StatementExtra, type StatementLine } from '@tably/domain';
 
 /** An amount on a statement: right-aligned figures, a negative in parentheses in the danger colour. */
 function StatementCell({ minor }: { minor: number }) {

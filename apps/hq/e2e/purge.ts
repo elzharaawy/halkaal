@@ -122,3 +122,23 @@ export async function purgeCatalogue(names: { items?: string[]; suppliers?: stri
     await q(`delete from suppliers where name = any($1)`, [suppliers]);
   });
 }
+
+/** Remove the month locks made since a test started (a lock is otherwise only ever unlocked, never deleted). */
+export async function purgePeriodLocks(lockedByName: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(`delete from accounting_periods where locked_by_name = $1 and locked_at >= $2`, [
+      lockedByName,
+      since,
+    ]);
+  });
+}
+
+/** Remove the report schedules made since a test started, so a failed test leaves nothing that would be sent. */
+export async function purgeSchedules(createdByName: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(`delete from report_schedules where created_by_name = $1 and created_at >= $2`, [
+      createdByName,
+      since,
+    ]);
+  });
+}

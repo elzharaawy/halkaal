@@ -27,6 +27,11 @@ import { financeRoutes } from './routes/finance';
 import { manualEntryRoutes } from './routes/manual-entries';
 import { statementRoutes } from './routes/statements';
 import { bankRoutes } from './routes/bank';
+import { monthEndRoutes } from './routes/month-end';
+import { reportScheduleRoutes } from './routes/report-schedules';
+import { LogMailer, ResendMailer, type Mailer } from './mail';
+import type { AccessClaims } from './auth/claims';
+import { sendDueReports, type FetchAs } from './reports/schedules';
 import { authRoutes } from './routes/auth';
 import { deviceRoutes } from './routes/devices';
 import { locationRoutes } from './routes/locations';
@@ -53,6 +58,9 @@ export interface AppServices {
   db: Db;
   ledger: LedgerService;
   queues: Queues | null;
+  mailer: Mailer;
+  /** Send the scheduled reports that are due (the queue does this every minute). */
+  sendReports: (now?: Date) => Promise<{ sent: number; problems: number }>;
 }
 
 export async function buildApp(config: Config) {
@@ -73,8 +81,28 @@ export async function buildApp(config: Config) {
   const health = new HealthChecker(db, config.REDIS_URL);
   const ledger = new LedgerService(db);
   const queues = config.QUEUES_ENABLED
-    ? startQueues(config.REDIS_URL, { ledger, db }, app.log)
+    ? startQueues(
+        config.REDIS_URL,
+        { ledger, db, sendReports: (now?: Date) => sendReports(now) },
+        app.log,
+      )
     : null;
+  const mailer = config.RESEND_API_KEY
+    ? new ResendMailer(config.RESEND_API_KEY, config.MAIL_FROM!)
+    : new LogMailer(app.log);
+  /** A report through its own route, with one person's own rights: 4xx = they may not see it. */
+  const fetchAs: FetchAs = async <T>(claims: AccessClaims, path: string) => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `${API_PREFIX}${path}`,
+      headers: { authorization: `Bearer ${app.jwt.sign(claims, { expiresIn: 60 })}` },
+    });
+    if (res.statusCode === 200) return res.json<T>();
+    if (res.statusCode === 403 || res.statusCode === 404) return null;
+    throw new Error(`The report answered ${res.statusCode}`);
+  };
+  const sendReports = (now?: Date) =>
+    sendDueReports(db, { mailer, fetchAs, hqUrl: config.HQ_URL }, now);
 
   app.setErrorHandler((error: FastifyError, req, reply) => {
     if (hasZodFastifySchemaValidationErrors(error)) {
@@ -155,6 +183,8 @@ export async function buildApp(config: Config) {
       await api.register(manualEntryRoutes, { db, ledger });
       await api.register(statementRoutes, { db });
       await api.register(bankRoutes, { db, ledger });
+      await api.register(monthEndRoutes, { db });
+      await api.register(reportScheduleRoutes, { db });
       await api.register(orderRoutes, { db, ledger, auth });
       await api.register(kitchenRoutes, { db });
       await api.register(shiftRoutes, { db, auth, ledger });
@@ -174,7 +204,7 @@ export async function buildApp(config: Config) {
     await pool.end();
   });
 
-  const services: AppServices = { db, ledger, queues };
+  const services: AppServices = { db, ledger, queues, mailer, sendReports };
   return { app, services };
 }
 

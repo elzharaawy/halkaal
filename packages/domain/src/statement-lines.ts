@@ -1,4 +1,5 @@
-import type { BalanceSheetReport, ProfitLoss, StatementSectionDto } from '@tably/domain';
+import { csvAmount } from './report-csv';
+import type { BalanceSheetReport, ProfitLoss, StatementSectionDto } from './statements';
 
 /**
  * Display helpers for the profit and loss and the balance sheet (designs `Finance – Profit & loss`, `Finance –
@@ -115,8 +116,6 @@ export function percentOfSales(minor: number, revenueMinor: number): string | nu
   return minor < 0 ? `(${share})` : share;
 }
 
-const plain = (v: number) => (v / 100).toFixed(2);
-
 /** CSV rows of a statement: the line, a column per period / location, and the extras given (change, %). */
 export function statementCsv(
   lines: readonly StatementLine[],
@@ -128,7 +127,7 @@ export function statementCsv(
     ...lines.map((l) =>
       l.kind === 'heading'
         ? [l.label.toUpperCase(), ...columns.map(() => ''), ...extras.map(() => '')]
-        : [l.label, ...l.values.map(plain), ...extras.map((e) => e.value(l))],
+        : [l.label, ...l.values.map(csvAmount), ...extras.map((e) => e.value(l))],
     ),
   ];
 }
@@ -143,7 +142,7 @@ export function profitLossExtras(p: ProfitLoss): StatementExtra[] {
       label: 'Change',
       value: (l) => {
         const c = change(l);
-        return c === null ? '' : plain(c);
+        return c === null ? '' : csvAmount(c);
       },
       minor: change,
     });
@@ -152,7 +151,7 @@ export function profitLossExtras(p: ProfitLoss): StatementExtra[] {
   const revenue = p.revenueMinor[base] ?? 0;
   extras.push({
     label: '% of sales',
-    // Costs are negative on the statement but read as a plain share of sales; a loss keeps its sign.
+    // Costs are negative on the statement but read as a csvAmount share of sales; a loss keeps its sign.
     value: (l) => {
       const v = l.values[base];
       if (v === undefined) return '';

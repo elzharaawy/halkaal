@@ -52,6 +52,7 @@ export default [
     route('finance/bank/match', 'routes/finance-bank-match.tsx'),
     route('finance/sales-tax', 'routes/finance-sales-tax.tsx'),
     route('finance/tips', 'routes/finance-tips.tsx'),
+    route('finance/close', 'routes/finance-close.tsx'),
     route('finance/export/:report', 'routes/finance-export.ts'),
     route('reports/inventory', 'routes/reports-inventory.tsx'),
     route('reports/inventory/export', 'routes/reports-inventory-export.ts'),

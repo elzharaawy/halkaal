@@ -297,7 +297,7 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
      `/finance/manual/:id` (design `manual-entry`: status, who typed it, the over-$500 banner, lines, description, rules,
      Reject with a reason / Approve and post, Withdraw, Edit draft), "New journal" and the requests not posted yet on
      `/finance/journal`, Reverse (date and reason) on `/finance/journal/:id` for manual entries. The period rule shows "No
-     closed periods yet" until slice 8.
+     closed periods yet" until slice 8 (now whether the entry's day is open).
 6. **Statements** (built): P&L (design; consolidated, by location, comparisons, % of sales, export) and balance sheet as of
    any date. Invariants 4 and 5 as property tests on generated ledgers.
    As built:
@@ -354,10 +354,35 @@ sales-tax?month=`, `DELETE /bank-statements/:id` (the newest only), `GET /locati
      on a Relay cannot pay from HQ.
    - HQ `/finance/bank`, `/finance/bank/match`, `/finance/sales-tax` (CSV), `/finance/tips` (`MoneyTabs`), reached from the
      "Bank, tax & tips" tab. e2e `bank.spec.ts` trades at a location of its own and removes it.
-8. **Period close and exports**: `accounting_periods`, lock trigger (invariant 6), the late-event rule of §8,
+8. **Period close and exports** (built): `accounting_periods`, lock trigger (invariant 6), the late-event rule of §8,
    "Posted after close" on the month-end report, accountant export (**QuickBooks Online** journal import file first, plus
    a plain journal CSV for any other software; Xero later), scheduled e-mails of any report (`report_schedules`, a
    BullMQ repeatable job, members only as recipients, sent through `Mailer` / Resend; CSV attached and a link to HQ).
+   As built:
+   - `accounting_periods` (migrations 0066 / 0067): one row per lock of a month (who, when, the warnings still open);
+     unlocking fills `unlocked_*` once, so the rows are the audit. A lock covers every earlier day. Only a month that is
+     over at every location can be locked, only the newest lock can be unlocked. Both need `finance:close` for the whole
+     business (decision 7; decision 4 said organisation-wide). Owners and the bookkeeper role have it.
+   - Posting: `openDayFor` (`ledger/periods.ts`), called by every `LedgerService.postInTx`. In a locked month, what the POS,
+     the Relay and their stock post (`order`, `refund`, `cash_movement`, `shift_close`, `shift_takings`, `stock_sale`,
+     `stock_shortfall`) moves to the first open day with `journal_entries.late_of` and "(late, for ...)" in the description;
+     anything a person dated is refused (409 `PERIOD_LOCKED`). The trigger `journal_entries_period_open` holds the same line
+     in the database (invariant 6). Postings share an advisory lock per business until they commit and locking takes it
+     exclusively, so a month never closes under an entry on its way in.
+   - Reports follow the books: a late sale is in the sales summary of the day it **posted** (as built in slice 1), not of the
+     day it happened as §8 says; the month end lists it under both months.
+   - API `routes/month-end.ts`: `GET /businesses/:id/month-end?month=` (checklist, late entries, the month in short, locks),
+     `POST /businesses/:id/period-locks`, `POST /period-locks/:id/unlock`, `GET /businesses/:id/journal-export?month=`.
+   - Exports (`@tably/domain` `accountant-export.ts`): **QuickBooks Online** journals, one per day and location with a net line
+     per account (a month of single sales would be thousands), split into files of 1 000 rows that never cut a journal;
+     and a plain CSV of every line. Not tried against a real QuickBooks company yet.
+   - `report_schedules`: daily, weekly or monthly on the location's clock (`nextRun`, summer time included), covering a day, 7
+     days or a month. The BullMQ job `report-schedule` (every minute) claims a schedule before it sends, so none goes out
+     twice. Each recipient's CSV is fetched through the API's own route with that person's rights (decision 8). HQ and
+     the mail build the same CSV (`report-csv.ts`, `statement-lines.ts` moved to `@tably/domain`).
+   - `mail.ts`: `Mailer`, `ResendMailer` with `RESEND_API_KEY` + `MAIL_FROM`, else `LogMailer` (nothing is sent). Links use `HQ_URL`.
+   - HQ `/finance/close` (design `month-end`) and the hub's Schedule dialog and Scheduled panel. Not built: schedules "after
+     each count", and a P&L by location by e-mail.
 
 Slices 1 to 3 are useful to an owner on their own; 4 to 8 are the bookkeeper's. 7 and 8 can swap.
 

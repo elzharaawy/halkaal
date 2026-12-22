@@ -99,6 +99,7 @@ export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
   const fetcher = useFetcher<typeof action>();
   const busy = fetcher.state !== 'idle';
   const balanced = m.debitMinor === m.creditMinor && m.debitMinor > 0;
+  const periodOpen = m.status === 'posted' || !m.lockedThrough || m.entryDate > m.lockedThrough;
   const systemUsed = m.lines.some((l) => l.isSystem);
   return (
     <div className="grid gap-3">
@@ -252,8 +253,10 @@ export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
               <Rule label="System accounts (inventory, tips, clearing)" ok={!systemUsed}>
                 {systemUsed ? 'Used' : 'Not used'}
               </Rule>
-              <Rule label="Period" ok>
-                No closed periods yet
+              <Rule label="Period" ok={periodOpen}>
+                {m.status === 'posted' || !m.lockedThrough
+                  ? 'Open'
+                  : `${periodOpen ? 'Open, l' : 'L'}ocked up to ${day(m.lockedThrough)}`}
               </Rule>
               <Rule
                 label={`Second approver over ${formatMoney(MANUAL_ENTRY_APPROVAL_MINOR)}`}

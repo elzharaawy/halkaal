@@ -1,6 +1,5 @@
 import {
-  formatRate,
-  type SalesTaxReport,
+  csvAmount,
   ACCOUNT_TYPE_LABEL,
   journalSourceLabel,
   type GeneralLedger,
@@ -107,12 +106,10 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
   }
 }
 
-const plain = (v: number) => (v / 100).toFixed(2);
-
 export function ledgerRows(gl: GeneralLedger): string[][] {
   return [
     ['Date', 'Entry', 'Source', 'Description', 'Location', 'Debit', 'Credit', 'Balance'],
-    ['', '', '', 'Opening balance', '', '', '', plain(gl.openingMinor)],
+    ['', '', '', 'Opening balance', '', '', '', csvAmount(gl.openingMinor)],
     ...[...gl.rows]
       .reverse()
       .map((r) => [
@@ -121,9 +118,9 @@ export function ledgerRows(gl: GeneralLedger): string[][] {
         journalSourceLabel(r.sourceType),
         r.memo ? `${r.description} · ${r.memo}` : r.description,
         r.locationName ?? '',
-        r.debitMinor ? plain(r.debitMinor) : '',
-        r.creditMinor ? plain(r.creditMinor) : '',
-        plain(r.balanceMinor),
+        r.debitMinor ? csvAmount(r.debitMinor) : '',
+        r.creditMinor ? csvAmount(r.creditMinor) : '',
+        csvAmount(r.balanceMinor),
       ]),
     [
       '',
@@ -131,9 +128,9 @@ export function ledgerRows(gl: GeneralLedger): string[][] {
       '',
       'Closing balance',
       '',
-      plain(gl.debitMinor),
-      plain(gl.creditMinor),
-      plain(gl.closingMinor),
+      csvAmount(gl.debitMinor),
+      csvAmount(gl.creditMinor),
+      csvAmount(gl.closingMinor),
     ],
   ];
 }
@@ -145,10 +142,10 @@ export function trialBalanceRows(tb: TrialBalanceReport): string[][] {
       r.code,
       r.name,
       ACCOUNT_TYPE_LABEL[r.type],
-      r.debitMinor ? plain(r.debitMinor) : '',
-      r.creditMinor ? plain(r.creditMinor) : '',
+      r.debitMinor ? csvAmount(r.debitMinor) : '',
+      r.creditMinor ? csvAmount(r.creditMinor) : '',
     ]),
-    ['', 'Total', '', plain(tb.totalDebitMinor), plain(tb.totalCreditMinor)],
+    ['', 'Total', '', csvAmount(tb.totalDebitMinor), csvAmount(tb.totalCreditMinor)],
   ];
 }
 
@@ -161,28 +158,7 @@ export function journalRows(j: JournalList): string[][] {
       journalSourceLabel(e.sourceType),
       e.description,
       e.locationName ?? '',
-      plain(e.totalMinor),
+      csvAmount(e.totalMinor),
     ]),
-  ];
-}
-
-export function salesTaxRows(r: SalesTaxReport): string[][] {
-  const row = (x: {
-    taxableMinor: number;
-    collectedMinor: number;
-    refundedMinor: number;
-    netTaxMinor: number;
-  }) => [
-    plain(x.taxableMinor),
-    plain(x.collectedMinor),
-    plain(-x.refundedMinor || 0),
-    plain(x.netTaxMinor),
-  ];
-  return [
-    ['Rate', 'Location', 'Taxable sales', 'Tax collected', 'Refunded', 'Net tax'],
-    ...r.rows.map((x) => [`${x.name} ${formatRate(x.ratePpm)}`, x.locationName, ...row(x)]),
-    ['Total', '', ...row(r)],
-    ['Paid', '', '', '', '', plain(r.paidMinor)],
-    ['Due', '', '', '', '', plain(r.dueMinor)],
   ];
 }

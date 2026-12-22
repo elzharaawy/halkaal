@@ -2,7 +2,7 @@ import { FinanceBar } from '../components/finance-bar';
 import { QuerySelect } from '../components/sales-report-bar';
 import { StatementTable } from '../components/statement-table';
 import { loadProfitLoss } from '../lib/finance.server';
-import { profitLossExtras, profitLossLines } from '../lib/statements';
+import { profitLossExtras, profitLossLines } from '@tably/domain';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/finance-profit-loss';
 

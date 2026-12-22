@@ -1,12 +1,9 @@
-import {
-  addDays,
-  type MenuClass,
-  type SalesItemsReport,
-  type SalesReport,
-  type SalesStaffReport,
-} from '@tably/domain';
+import { addDays, type MenuClass, type SalesItemsReport, type SalesReport } from '@tably/domain';
 import { formatMoney } from './money';
+
 import { day, money } from './reports';
+
+export { CLASS_LABEL, csvOf, itemRows, salesRows, staffRows } from '@tably/domain';
 
 /** Range chips of the sales reports (design `05 finance/sales-summary`). */
 export const SALES_RANGES = [
@@ -79,53 +76,9 @@ export function categoryRows(report: SalesReport) {
   }));
 }
 
-const plain = (minor: number) => (minor / 100).toFixed(2);
-
-/** The CSV of the summary: one row per day, then categories, then the totals and the books. */
-export function salesRows(report: SalesReport): string[][] {
-  const s = report.current;
-  const rows: string[][] = [
-    ['Sales summary', report.from, report.to, report.locations.map((l) => l.name).join(' + ')],
-    [],
-    ['Day', 'Orders', 'Net sales'],
-    ...s.byDay.map((d) => [d.day, String(d.orders), plain(d.netMinor)]),
-    [],
-    ['Category', 'Orders', 'Units', 'Net', 'Tax', 'Gross'],
-    ...s.byCategory.map((c) => [
-      c.name,
-      String(c.orders),
-      String(c.units),
-      plain(c.netMinor),
-      plain(c.taxMinor),
-      plain(c.grossMinor),
-    ]),
-    [],
-    ['Orders', String(s.totals.orders)],
-    ['Covers', String(s.totals.covers)],
-    ['Net sales before refunds', plain(s.totals.netSalesMinor)],
-    ['Refunds (net)', plain(-s.totals.refunds.netMinor)],
-    ['Net sales', plain(s.netMinor)],
-    ['Sales tax', plain(s.taxMinor)],
-    ['Tips', plain(s.tipsMinor)],
-    ...s.totals.payments.map((p) => [`Paid by ${p.method}`, plain(p.amountMinor)]),
-    ['Books: net sales', plain(report.ledger.netMinor)],
-    ['Books: sales tax', plain(report.ledger.taxMinor)],
-    ['Books: tips', plain(report.ledger.tipsMinor)],
-  ];
-  return rows;
-}
-
 /** Tile and table money: "$1,234.56", negatives with a real minus. */
 export const salesMoney = (v: number) => (v < 0 ? money(v) : formatMoney(v));
 
-/** Menu engineering classes as shown (design `sales-by-item`). */
-export const CLASS_LABEL: Record<MenuClass, string> = {
-  star: 'Star',
-  plowhorse: 'Plowhorse',
-  puzzle: 'Puzzle',
-  dog: 'Dog',
-  no_recipe: 'No recipe',
-};
 export const CLASS_TONE: Record<MenuClass, 'success' | 'info' | 'warning' | 'danger' | 'neutral'> =
   {
     star: 'success',
@@ -149,55 +102,3 @@ export const marginPct = (i: SalesItemsReport['items'][number]) =>
   i.marginEachMinor === null || i.units <= 0 || i.netMinor <= 0
     ? null
     : `${((i.marginEachMinor * i.units * 100) / i.netMinor).toFixed(1)}%`;
-
-/** The CSV of sales by item. */
-export function itemRows(report: SalesItemsReport): string[][] {
-  return [
-    ['Menu item', 'Category', 'Sold', 'Net', 'Tax', 'Mix %', 'Cost each', 'Margin each', 'Class'],
-    ...report.items.map((i) => [
-      i.name,
-      i.categoryName,
-      String(i.units),
-      plain(i.netMinor),
-      plain(i.taxMinor),
-      (i.mixPpm / 10_000).toFixed(1),
-      i.costEachMinor === null ? '' : plain(i.costEachMinor),
-      i.marginEachMinor === null ? '' : plain(i.marginEachMinor),
-      CLASS_LABEL[i.class],
-    ]),
-  ];
-}
-
-/** The CSV of sales by staff. */
-export function staffRows(report: SalesStaffReport): string[][] {
-  return [
-    [
-      'Staff',
-      'Orders',
-      'Covers',
-      'Net sales',
-      'Average order',
-      'Tips',
-      'Voids',
-      'Refunds',
-      'Refunded',
-    ],
-    ...report.staff.map((x) => [
-      x.name,
-      String(x.orders),
-      String(x.covers),
-      plain(x.netMinor),
-      x.orders ? plain(Math.round(x.netMinor / x.orders)) : '',
-      plain(x.tipsMinor),
-      String(x.voids),
-      String(x.refunds),
-      plain(x.refundedMinor),
-    ]),
-  ];
-}
-
-/** Rows as a CSV file body (UTF-8 with a BOM, for spreadsheets). */
-export const csvOf = (rows: string[][]) =>
-  `\uFEFF${rows
-    .map((row) => row.map((v) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)).join(','))
-    .join('\r\n')}\r\n`;

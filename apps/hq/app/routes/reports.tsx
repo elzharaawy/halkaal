@@ -1,22 +1,74 @@
-import { REPORTS, reportKeySchema, type ReportKey } from '@tably/domain';
-import { Card, CardContent, CardHeader, CardTitle, cn } from '@tably/ui';
+import {
+  REPORTS,
+  reportKeySchema,
+  type Location,
+  type ReportKey,
+  type ReportSchedules,
+} from '@tably/domain';
+import { Button, cn } from '@tably/ui';
 import { Activity, Bell, ChartColumn, ChevronRight, Landmark, Package, Star } from 'lucide-react';
 import { Link, useFetcher } from 'react-router';
 import { fail, PageHeader, usePermissions, type ActionResult } from '../components/bits';
-import { api } from '../lib/api.server';
+import { ScheduleDialog, ScheduledPanel } from '../components/report-schedules';
+import { api, apiOrThrow } from '../lib/api.server';
+import { send, text } from '../lib/bank.server';
+import { readLocationId } from '../lib/session.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/reports';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Reports · Tably HQ' }];
 export const handle: PageHandle = { section: 'Reports', title: 'Reports' };
 
-export async function loader({ context }: Route.LoaderArgs) {
-  const res = await api<{ keys: ReportKey[] }>(context, '/me/report-favourites');
-  return { favourites: res.ok ? res.data.keys : [] };
+export async function loader({ request, context }: Route.LoaderArgs) {
+  const [res, { locations }, saved] = await Promise.all([
+    api<{ keys: ReportKey[] }>(context, '/me/report-favourites'),
+    apiOrThrow<{ locations: Location[] }>(context, '/locations'),
+    readLocationId(request),
+  ]);
+  // Schedules belong to the business of the selected location.
+  const anchor = locations.find((l) => l.id === saved) ?? locations[0];
+  const schedules = anchor
+    ? await api<ReportSchedules>(context, `/businesses/${anchor.businessId}/report-schedules`)
+    : null;
+  return {
+    favourites: res.ok ? res.data.keys : [],
+    scheduling:
+      anchor && schedules?.ok
+        ? {
+            ...schedules.data,
+            businessId: anchor.businessId,
+            locations: locations
+              .filter((l) => l.businessId === anchor.businessId && l.kind === 'venue')
+              .map((l) => ({ id: l.id, name: l.name })),
+          }
+        : null,
+  };
 }
 
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
   const form = await request.formData();
+  const intent = form.getAll('intent').at(-1);
+  if (intent === 'schedule' || intent === 'unschedule') {
+    const id = text(form, 'id');
+    if (id && !/^[0-9a-f-]{36}$/.test(id)) return fail('Something went wrong');
+    if (intent === 'unschedule')
+      return send(context, `/report-schedules/${id}`, undefined, 'DELETE');
+    const membershipIds = form.getAll('membershipId').map(String);
+    if (membershipIds.length === 0) return fail('Choose who gets it');
+    const cadence = text(form, 'cadence');
+    const body = {
+      reportKey: text(form, 'reportKey'),
+      locationId: text(form, 'locationId') || null,
+      cadence,
+      weekday: cadence === 'weekly' ? Number(text(form, 'weekday')) : null,
+      minuteOfDay: Number(text(form, 'minuteOfDay')),
+      covers: text(form, 'covers'),
+      membershipIds,
+    };
+    return id
+      ? send(context, `/report-schedules/${id}`, body, 'PUT')
+      : send(context, `/businesses/${text(form, 'businessId')}/report-schedules`, body);
+  }
   const key = reportKeySchema.safeParse(form.get('key'));
   if (!key.success) return fail('Unknown report');
   const on = form.get('intent') === 'star';
@@ -96,7 +148,18 @@ export default function ReportsHub({ loaderData }: Route.ComponentProps) {
   );
   return (
     <div className="grid gap-3">
-      <PageHeader description="Sales and operations are near real-time; finance follows the books." />
+      <PageHeader
+        description="Sales and operations are near real-time; finance follows the books."
+        actions={
+          loaderData.scheduling && loaderData.scheduling.people.length > 0 ? (
+            <ScheduleDialog data={loaderData.scheduling}>
+              <Button variant="outline">
+                <Bell aria-hidden /> Schedule
+              </Button>
+            </ScheduleDialog>
+          ) : undefined
+        }
+      />
       <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="grid gap-2.5">
           {favourites.length ? (
@@ -130,24 +193,7 @@ export default function ReportsHub({ loaderData }: Route.ComponentProps) {
             </section>
           ))}
         </div>
-        <Card>
-          <CardHeader>
-            <CardTitle>Scheduled</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-1.5">
-            <div className="flex items-start gap-1.5">
-              <span className="grid size-4 shrink-0 place-items-center rounded-md bg-muted">
-                <Bell className="size-2" aria-hidden />
-              </span>
-              <p className="text-body text-muted-foreground">
-                No scheduled reports yet. Emailing reports on a schedule comes in a later release.
-              </p>
-            </div>
-            <p className="border-t pt-1.5 text-body-sm text-muted-foreground">
-              Each person will get the reports their own role may see, as a CSV with a link to HQ.
-            </p>
-          </CardContent>
-        </Card>
+        {loaderData.scheduling ? <ScheduledPanel data={loaderData.scheduling} /> : null}
       </div>
     </div>
   );

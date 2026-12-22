@@ -366,6 +366,8 @@ export const journalEntries = pgTable(
     businessId: uuid('business_id').notNull(),
     locationId: uuid('location_id'),
     entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    /** The day it happened, when that month was already locked and it posted on the first open day instead. */
+    lateOf: date('late_of', { mode: 'string' }),
     description: text('description').notNull(),
     currency: text('currency').notNull().default('USD'),
     sourceType: text('source_type'),
@@ -402,6 +404,10 @@ export const journalEntries = pgTable(
         sql`${t.sourceType} IS NOT NULL AND ${t.sourceId} IS NOT NULL AND ${t.reversesEntryId} IS NULL`,
       ),
     index('journal_entries_business_date_idx').on(t.businessId, t.entryDate),
+    index('journal_entries_late_idx')
+      .on(t.businessId, t.lateOf)
+      .where(sql`${t.lateOf} is not null`),
+    check('journal_entries_late_before', sql`${t.lateOf} < ${t.entryDate}`),
     unique('journal_entries_business_no_unique').on(t.businessId, t.entryNo),
   ],
 );
@@ -2358,6 +2364,82 @@ export const bankStatementLines = pgTable(
   ],
 );
 
+// ─── Month end and scheduled reports (phase 5 slice 8) ─────────────────────
+
+/**
+ * A locked month: nothing posts on or before its last day (trigger on journal_entries). One row per lock; unlocking
+ * fills unlocked_* once, so the rows are the record of who locked and unlocked what. Never deleted.
+ */
+export const accountingPeriods = pgTable(
+  'accounting_periods',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** "2026-11" */
+    month: text('month').notNull(),
+    lockedAt: timestamp('locked_at', { withTimezone: true }).notNull().defaultNow(),
+    lockedByName: text('locked_by_name').notNull(),
+    /** What the checklist still warned about when it was locked. */
+    warnings: jsonb('warnings')
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    unlockedAt: timestamp('unlocked_at', { withTimezone: true }),
+    unlockedByName: text('unlocked_by_name'),
+    unlockReason: text('unlock_reason'),
+  },
+  (t) => [
+    businessFk('accounting_periods_business_fk', t),
+    check('accounting_periods_month_check', sql`${t.month} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+    uniqueIndex('accounting_periods_locked_unique')
+      .on(t.businessId, t.month)
+      .where(sql`${t.unlockedAt} is null`),
+  ],
+);
+
+/** A report e-mailed to members on a clock. Each gets it only if their own role may see it. */
+export const reportSchedules = pgTable(
+  'report_schedules',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** One location's report; null = every location the recipient may see. */
+    locationId: uuid('location_id'),
+    reportKey: text('report_key').notNull(),
+    cadence: text('cadence').notNull(),
+    weekday: integer('weekday'),
+    /** Minutes after midnight on the location's clock. */
+    minuteOfDay: integer('minute_of_day').notNull(),
+    covers: text('covers').notNull(),
+    membershipIds: uuid('membership_ids').array().notNull(),
+    createdByMembershipId: uuid('created_by_membership_id').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull(),
+    lastSentAt: timestamp('last_sent_at', { withTimezone: true }),
+    lastProblem: text('last_problem'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('report_schedules_business_fk', t),
+    locationFk('report_schedules_location_fk', t),
+    foreignKey({
+      name: 'report_schedules_created_by_fk',
+      columns: [t.createdByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'report_schedules_cadence_check',
+      sql`(${t.cadence} = 'weekly' and ${t.weekday} between 0 and 6) or (${t.cadence} in ('daily', 'monthly') and ${t.weekday} is null)`,
+    ),
+    check('report_schedules_minute_check', sql`${t.minuteOfDay} between 0 and 1439`),
+    index('report_schedules_due_idx').on(t.nextRunAt),
+    index('report_schedules_business_idx').on(t.businessId),
+  ],
+);
+
 export const TENANT_TABLES = [
   'businesses',
   'locations',
@@ -2422,4 +2504,6 @@ export const TENANT_TABLES = [
   'tip_payouts',
   'bank_statements',
   'bank_statement_lines',
+  'accounting_periods',
+  'report_schedules',
 ] as const;

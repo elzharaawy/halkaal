@@ -31,6 +31,12 @@ const envSchema = z.object({
    * `pnpm --filter @tably/relay release`). Unset: Relays are told there is no update.
    */
   RELAY_UPDATES_DIR: z.string().optional(),
+  /** Scheduled reports are e-mailed through Resend. Without a key nothing is sent: the mail is only logged. */
+  RESEND_API_KEY: z.string().min(1).optional(),
+  /** The sender, on a domain verified at Resend: `Tably <reports@example.com>`. Required with a key. */
+  MAIL_FROM: z.string().min(1).optional(),
+  /** Where HQ is reached, for the links in e-mails. */
+  HQ_URL: z.string().url().default('http://localhost:5173'),
 });
 
 export type Config = z.infer<typeof envSchema> & {
@@ -47,6 +53,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
     throw new Error(`Invalid API environment:\n${issues}`);
   }
+  if (parsed.data.RESEND_API_KEY && !parsed.data.MAIL_FROM)
+    throw new Error('Invalid API environment:\n  MAIL_FROM: required when RESEND_API_KEY is set');
   return {
     ...parsed.data,
     accessTokenTtlSeconds: 15 * 60,

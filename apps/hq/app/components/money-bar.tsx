@@ -21,6 +21,7 @@ export const MONEY_TABS = [
   { label: 'Match statement', to: '/finance/bank/match' },
   { label: 'Sales tax', to: '/finance/sales-tax' },
   { label: 'Tips', to: '/finance/tips' },
+  { label: 'Month end', to: '/finance/close' },
 ] as const;
 
 export function MoneyTabs({ tab }: { tab: (typeof MONEY_TABS)[number]['label'] }) {

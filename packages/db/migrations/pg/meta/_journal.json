@@ -463,6 +463,20 @@
       "when": 1797883552651,
       "tag": "0065_bank_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1797885707122,
+      "tag": "0066_month_end",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797885715370,
+      "tag": "0067_month_end_rules",
+      "breakpoints": true
     }
   ]
 }

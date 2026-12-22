@@ -29,6 +29,7 @@ import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
+import { lockedThrough } from '../ledger/periods';
 
 const { accounts, journalEntries, locations, manualEntryRequests, users } = schema;
 
@@ -253,6 +254,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
         c.perms.includes('finance:approve') &&
         c.sub !== row.requestedByUserId,
       canEdit: open && c.perms.includes('finance:manage'),
+      lockedThrough: await lockedThrough(tx, row.businessId),
     };
   }
 

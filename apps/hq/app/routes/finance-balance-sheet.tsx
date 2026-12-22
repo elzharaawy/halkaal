@@ -6,7 +6,7 @@ import { FinanceBar } from '../components/finance-bar';
 import { selectClass } from '../components/po-form';
 import { StatementTable } from '../components/statement-table';
 import { loadBalanceSheet } from '../lib/finance.server';
-import { balanceSheetLines } from '../lib/statements';
+import { balanceSheetLines } from '@tably/domain';
 import { formatMoney } from '../lib/money';
 import { day } from '../lib/reports';
 import type { PageHandle } from './app-layout';

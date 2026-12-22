@@ -84,8 +84,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Global tables** (no RLS): `users`, `sessions`, `relay_pairing_requests` (a Relay before it belongs to anyone). A person can belong to several organisations through
   `memberships`. Before the tenant is known (login, device lookup) use the `SECURITY DEFINER` functions
   `auth_user_memberships` / `auth_device_by_token_hash`: they are the only cross-tenant reads (plus
-  `stock_reconcile_targets()`, ids only, for the hourly stock check, and `sales_rollup_targets()`, ids and days, for the
-  rollup job).
+  `stock_reconcile_targets()`, ids only, for the hourly stock check, `sales_rollup_targets()`, ids and days, for the
+  rollup job, and `report_schedule_targets()`, ids of the schedules due).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -376,8 +376,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Operations reports** (slice 3, `routes/operations-reports.ts`, maths in `@tably/domain` `operations-reports.ts`):
   `GET /businesses/:id/kitchen-times|covers|voids-refunds`, on demand from tickets, orders, voided lines and refunds
   (each by its own trading day). HQ `/reports/operations`, `/kitchen`, `/voids`, CSV at `/reports/operations/export/:report`.
-- **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only** (and `finance:approve`, slice 5); owners and the
-  **bookkeeper** role (all three + `reports:read`; only `finance:manage` may grant it). `accounts.report_group`, `accounts.is_system`
+- **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only** (and `finance:approve`, slice 5; `finance:close`, slice 8); owners and the
+  **bookkeeper** role (all four + `reports:read`; only `finance:manage` may grant it). `accounts.report_group`, `accounts.is_system`
   (`SYSTEM_ACCOUNT_CODES` 1010, 1020, 1200-1220, 2200: no rename, archive or manual lines); starter-chart codes are never
   archived (Tably posts to them by code); archive needs a zero balance and no category / open order using it. A trigger
   keeps code, type and system accounts; `tably_app` cannot DELETE accounts. API: `/businesses/:id/accounts|journal|
@@ -409,6 +409,14 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   reversed, `undone_*` set once). 409 `MORE_THAN_HELD`. Everything queues on `lockBank`. Tips are owed to who took the payment
   (`earnedTips`), paid from the open drawer (`payFromDrawer`, `drawer.ts`) or the bank. Statements are matched by ticking lines
   of 1100. HQ `/finance/bank`, `/bank/match`, `/sales-tax`, `/tips` (`components/money-bar.tsx`).
+- **Month end** (slice 8, `routes/month-end.ts`): `accounting_periods`, one row per month lock (never deleted, unlocked once with a
+  reason; `finance:close`). Every posting goes through `openDayFor` (`ledger/periods.ts`): in a locked month POS, Relay and their
+  stock entries (`POSTS_LATE`) move to the first open day with `late_of`; anything a person dated is 409 `PERIOD_LOCKED`; a
+  trigger backs it up. **A new posting that can arrive late must be added to `POSTS_LATE`.** Exports for QuickBooks Online and
+  plain CSV (`accountant-export.ts`). HQ `/finance/close`.
+- **Scheduled reports** (slice 8): `report_schedules`, BullMQ `report-schedule` every minute (`reports/schedules.ts`); each person's
+  CSV comes from the API's own route with their rights. A new report on the hub needs a case in `rowsFor`, its CSV rows in
+  `@tably/domain` `report-csv.ts`. Mail goes through `Mailer` (`mail.ts`): Resend with `RESEND_API_KEY` + `MAIL_FROM`, else only logged.
 - **Head office**: `locations.kind` `venue` / `head_office` (one per business, fixed once made) carries overheads only. A route
   that starts tables, orders, drawers, devices or stock at a location calls `assertVenue` (`head-office.ts`, 409
   `HEAD_OFFICE`).
@@ -583,5 +591,5 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 
 ## Not built yet (phase 1+)
 
-Finance and reports beyond slice 7 of `docs/phase-5-plan.md`, storefront ordering.
+Storefront ordering. Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

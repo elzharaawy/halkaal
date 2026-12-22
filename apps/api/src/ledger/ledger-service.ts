@@ -10,6 +10,7 @@ import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
+import { openDayFor } from './periods';
 
 const { accounts, journalEntries, journalLines } = schema;
 
@@ -53,8 +54,12 @@ export class LedgerService {
     return withTenant(this.db, orgId, (tx) => this.postInTx(tx, draft));
   }
 
-  /** For callers already inside withTenant (e.g. a sale that posts its entry atomically). */
-  async postInTx(tx: Tx, draft: JournalEntryDraft): Promise<PostedJournalEntry> {
+  /**
+   * For callers already inside withTenant (e.g. a sale that posts its entry atomically). A day in a locked month moves
+   * to the first open one for what the POS and the Relay post, and is refused for anything a person dated (`periods.ts`).
+   */
+  async postInTx(tx: Tx, asked: JournalEntryDraft): Promise<PostedJournalEntry> {
+    const { draft, lateOf } = await openDayFor(tx, asked);
     const entry = post(draft, await this.loadChart(tx, draft.businessId));
     await tx.insert(journalEntries).values({
       id: entry.id,
@@ -62,6 +67,7 @@ export class LedgerService {
       businessId: entry.businessId,
       locationId: entry.locationId,
       entryDate: entry.entryDate,
+      lateOf,
       description: entry.description,
       currency: entry.currency,
       sourceType: entry.sourceType,

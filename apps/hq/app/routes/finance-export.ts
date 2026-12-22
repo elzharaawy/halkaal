@@ -1,10 +1,11 @@
 import { csvOf } from '../lib/sales-report';
-import { journalRows, ledgerRows, salesTaxRows, trialBalanceRows } from '../lib/finance';
+import { journalRows, ledgerRows, trialBalanceRows } from '../lib/finance';
 import {
   loadBalanceSheet,
   loadJournal,
   loadLedger,
   loadProfitLoss,
+  loadJournalExport,
   loadSalesTax,
   loadTrialBalance,
 } from '../lib/finance.server';
@@ -12,8 +13,11 @@ import {
   balanceSheetLines,
   profitLossExtras,
   profitLossLines,
+  salesTaxRows,
+  journalLineRows,
+  quickBooksFiles,
   statementCsv,
-} from '../lib/statements';
+} from '@tably/domain';
 import type { Route } from './+types/finance-export';
 
 const csv = (rows: string[][], name: string) =>
@@ -26,7 +30,8 @@ const csv = (rows: string[][], name: string) =>
 
 /**
  * The finance pages as CSV, with the page's own query
- * (`/finance/export/journal|ledger|trial-balance|profit-loss|balance-sheet|sales-tax`).
+ * (`/finance/export/journal|ledger|trial-balance|profit-loss|balance-sheet|sales-tax|
+ * month-journal|quickbooks`).
  */
 export async function loader({ request, params, context }: Route.LoaderArgs) {
   switch (params.report) {
@@ -79,6 +84,22 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     case 'sales-tax': {
       const { report } = await loadSalesTax(request, context);
       return csv(salesTaxRows(report), `sales-tax-${report.month}`);
+    }
+    case 'month-journal': {
+      const { report } = await loadJournalExport(request, context);
+      return csv(journalLineRows(report.lines), `journal-lines-${report.month}`);
+    }
+    case 'quickbooks': {
+      // QuickBooks Online takes 1 000 rows a file: a long month comes in parts (`?part=2`).
+      const { report } = await loadJournalExport(request, context);
+      const files = quickBooksFiles(report.lines, report.currency);
+      const part = Number(new URL(request.url).searchParams.get('part') ?? '1');
+      const file = files[part - 1];
+      if (!file) throw new Response('Not found', { status: 404 });
+      return csv(
+        file,
+        `quickbooks-${report.month}${files.length > 1 ? `-part-${part}-of-${files.length}` : ''}`,
+      );
     }
     default:
       throw new Response('Not found', { status: 404 });

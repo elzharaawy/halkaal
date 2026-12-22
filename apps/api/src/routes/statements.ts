@@ -14,21 +14,16 @@ import {
   type ProfitLoss,
   type StatementColumn,
 } from '@tably/domain';
-import {
-  balanceSheet,
-  fiscalYearStart,
-  profitAndLoss,
-  type AccountMovement,
-  type StatementAccount,
-} from '@tably/ledger';
-import { asc, eq, gte, lte, sql } from 'drizzle-orm';
+import { balanceSheet, fiscalYearStart, profitAndLoss, type AccountMovement } from '@tably/ledger';
+import { asc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { and2, assertBusinessWide } from '../authz';
+import { assertBusinessWide } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
+import { movements, statementAccounts, type Span } from '../finance/statements';
 
-const { accounts, businesses, journalEntries, journalLines, locations } = schema;
+const { businesses, locations } = schema;
 
 const errors = {
   400: errorResponseSchema,
@@ -38,43 +33,6 @@ const errors = {
 };
 const bearer = [{ bearerAuth: [] }];
 const businessParam = z.object({ businessId: uuidSchema });
-
-interface Span {
-  from: string | null;
-  to: string;
-  /** undefined = every entry; null = entries of the whole business only (no location). */
-  locationId?: string | null;
-}
-
-/** Each account's debits and credits over a span of the journal. */
-async function movements(tx: Tx, businessId: string, span: Span): Promise<AccountMovement[]> {
-  const rows = await tx
-    .select({
-      accountId: journalLines.accountId,
-      debit: sql<string>`coalesce(sum(${journalLines.debitMinor}), 0)`,
-      credit: sql<string>`coalesce(sum(${journalLines.creditMinor}), 0)`,
-    })
-    .from(journalLines)
-    .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
-    .where(
-      and2(
-        eq(journalEntries.businessId, businessId),
-        span.from ? gte(journalEntries.entryDate, span.from) : undefined,
-        lte(journalEntries.entryDate, span.to),
-        span.locationId === undefined
-          ? undefined
-          : span.locationId === null
-            ? sql`${journalEntries.locationId} is null`
-            : eq(journalEntries.locationId, span.locationId),
-      ),
-    )
-    .groupBy(journalLines.accountId);
-  return rows.map((r) => ({
-    accountId: r.accountId,
-    debitMinor: Number(r.debit),
-    creditMinor: Number(r.credit),
-  }));
-}
 
 /**
  * The profit and loss and the balance sheet (phase 5 slice 6), both read from the journal: `finance:view`,
@@ -90,23 +48,16 @@ export const statementRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
       .from(businesses)
       .where(eq(businesses.id, businessId));
     if (!biz) throw notFound('Business not found');
-    const chart = await tx.select().from(accounts).where(eq(accounts.businessId, businessId));
-    const statementAccounts: StatementAccount[] = chart.map((a) => ({
-      id: a.id,
-      businessId: a.businessId,
-      code: a.code,
-      name: a.name,
-      type: a.type,
-      currency: a.currency as StatementAccount['currency'],
-      isActive: a.isActive,
-      reportGroup: a.reportGroup,
-    }));
     const places = await tx
       .select({ id: locations.id, name: locations.name })
       .from(locations)
       .where(eq(locations.businessId, businessId))
       .orderBy(asc(locations.name));
-    return { fiscalYearStartMonth: biz.fiscalYearStartMonth, accounts: statementAccounts, places };
+    return {
+      fiscalYearStartMonth: biz.fiscalYearStartMonth,
+      accounts: await statementAccounts(tx, businessId),
+      places,
+    };
   }
 
   app.get(

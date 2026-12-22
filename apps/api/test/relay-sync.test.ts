@@ -675,6 +675,33 @@ describe('relay up-sync', () => {
     expect((await journal()).entries).toHaveLength(3);
   });
 
+  it('posts what arrives for a locked month on its first open day, linked to its own day', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const pos = await staffOn(r);
+    const orderId = await trade(pos);
+    const m = money(r);
+    const shift = await m.openShift('2026-11-30T17:00:00Z');
+    const paid = await m.pay(orderId, '2026-11-30T20:00:00Z', shift.id);
+    await m.close(shift, '2026-11-30T22:00:00Z', 10_000 + paid, 10_000 + paid);
+    // November is locked before the Relay gets through.
+    await ok(
+      cloud('POST', `/businesses/${ORG_A.ids.business}/period-locks`, { month: '2026-11' }),
+      201,
+    );
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const books = await journal();
+    expect(
+      books.entries.map((e) => [e.sourceType, e.entryDate, e.lateOf, books.debitOf(e.id)]),
+    ).toEqual([
+      ['order', '2026-12-01', '2026-11-30', paid],
+      ['shift_takings', '2026-12-01', '2026-11-30', paid],
+    ]);
+    // The sale itself keeps the time it happened.
+    const [payment] = await owners.db.select().from(schema.payments);
+    expect(payment!.createdAt).toEqual(new Date('2026-11-30T20:00:00Z'));
+  });
+
   it('posts the ledger on the trading day each event happened, not the day it synced', async () => {
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
     const r = await pairedRelay(net, 50);
