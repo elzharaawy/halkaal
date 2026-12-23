@@ -72,6 +72,8 @@ const envSchema = z.object({
   MAIL_FROM: z.string().min(1).optional(),
   /** Where HQ is reached, for the links in e-mails and the processor's return pages. */
   HQ_URL: z.string().url().default('http://localhost:5173'),
+  /** The guest storefront's address (slice 9): links in guests' e-mails to their order's status page. */
+  STOREFRONT_URL: z.string().url().default('http://localhost:5174'),
   /** Where browsers reach this API (the fake processor's pages). Default http://localhost:<API_PORT>. */
   API_PUBLIC_URL: z.string().url().optional(),
   /**

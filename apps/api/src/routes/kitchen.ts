@@ -19,6 +19,7 @@ import { assertNotRelayOwned } from '../relay/owned';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER, type DeviceContext } from '../plugins/auth';
+import { type GuestMail } from '../online/guest-mail';
 
 const {
   businesses,
@@ -137,7 +138,10 @@ async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTicket[]> 
  * device token; there is no staff sign-in on the kitchen screen. Everything is scoped to the
  * device's location.
  */
-export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMail }> = async (
+  app,
+  { db, guestMail },
+) => {
   /** preHandler: a paired kitchen display (terminals cannot bump tickets). */
   const requireKds = async (req: FastifyRequest) => {
     await app.requireDevice(req);
@@ -256,7 +260,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     },
     async (req) => {
       const d = req.device!;
-      return withTenant(db, d.orgId, async (tx) => {
+      const out = await withTenant(db, d.orgId, async (tx) => {
         await assertNotRelayOwned(tx, d.locationId);
         const ticket = await lockTicket(tx, d, req.params.id);
         const [updated] =
@@ -269,6 +273,9 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
                 .returning();
         return (await loadTickets(tx, [updated!]))[0]!;
       });
+      // After the commit: the last ticket of an online order done = the guest's "ready" e-mail (in the background).
+      guestMail?.kick(d.orgId);
+      return out;
     },
   );
 

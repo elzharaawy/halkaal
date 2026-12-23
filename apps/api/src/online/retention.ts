@@ -43,6 +43,7 @@ export async function anonymiseGuests(tx: Tx, before: Date, now = new Date()): P
       .set({
         guestName: ANONYMOUS_GUEST,
         guestPhone: '',
+        guestEmail: null,
         note: null,
         lines: row.lines.map((l) => ({ ...l, note: null })),
         requestHash: '',

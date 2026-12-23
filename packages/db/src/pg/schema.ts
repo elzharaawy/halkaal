@@ -3369,6 +3369,11 @@ export const onlineOrders = pgTable(
     guestName: text('guest_name').notNull(),
     /** Normalised (+15551234567). */
     guestPhone: text('guest_phone').notNull(),
+    /**
+     * Optional (slice 9): the guest asked to be e-mailed when the order is accepted and when it is ready. Lower case.
+     * Cleared with the other guest details after 90 days.
+     */
+    guestEmail: text('guest_email'),
     note: text('note'),
     pickupAt: timestamp('pickup_at', { withTimezone: true }).notNull(),
     lines: jsonb('lines').$type<OnlineOrderLineSnapshot[]>().notNull(),
@@ -3447,11 +3452,45 @@ export const onlineOrders = pgTable(
     check(
       'online_orders_anonymised_check',
       sql`${t.anonymisedAt} is null or (${t.guestName} = 'Guest' and ${t.guestPhone} = '' and ${t.note} is null
-        and ${t.status} <> 'pending')`,
+        and ${t.guestEmail} is null and ${t.status} <> 'pending')`,
     ),
+    check('online_orders_email_check', sql`length(${t.guestEmail}) <= 254`),
     index('online_orders_retention_idx')
       .on(t.createdAt)
       .where(sql`${t.anonymisedAt} is null`),
+  ],
+);
+
+/**
+ * The e-mails a guest asked for (slice 9): one row per online order and kind (`accepted`, `ready`), claimed before the
+ * send so a guest never gets one twice; `status` moves once from `sending` to `sent` or `failed` (trigger). Holds no
+ * address: that stays on the online order, which forgets it after 90 days.
+ */
+export const onlineOrderMails = pgTable(
+  'online_order_mails',
+  {
+    id: id(),
+    orgId: orgId(),
+    onlineOrderId: uuid('online_order_id').notNull(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('sending'),
+    /** Why a send failed (the provider's status only; never the address or the message). */
+    error: text('error'),
+    createdAt: createdAt(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('online_order_mails_unique').on(t.onlineOrderId, t.kind),
+    foreignKey({
+      name: 'online_order_mails_online_order_fk',
+      columns: [t.onlineOrderId, t.orgId],
+      foreignColumns: [onlineOrders.id, onlineOrders.orgId],
+    }),
+    check('online_order_mails_kind_check', sql`${t.kind} in ('accepted', 'ready')`),
+    check(
+      'online_order_mails_status_check',
+      sql`${t.status} in ('sending', 'sent', 'failed') and (${t.status} = 'sending') = (${t.finishedAt} is null)`,
+    ),
   ],
 );
 
@@ -3544,4 +3583,5 @@ export const TENANT_TABLES = [
   'storefront_hours',
   'online_orders',
   'subscription_changes',
+  'online_order_mails',
 ] as const;

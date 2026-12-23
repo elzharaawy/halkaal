@@ -452,6 +452,10 @@ accepted it in time) → paid at the till like any order. The steps below are th
    and (production) HSTS to static files too. HQ's signed-in answers are `private, no-store` (`requireSignIn`).
    **Load test (done):** `pnpm --filter @tably/api load:test` on its own `tably_load` database; numbers and the first
    bottleneck (the API's single thread, about 17 statements per menu answer) in `docs/load-test.md`.
+   **Guest e-mail (built):** an optional address at checkout with `GUEST_EMAIL_CONSENT` (two e-mails about this order,
+   no marketing, deleted after 90 days); "accepted" and "ready" (every kitchen ticket done) from `online/guest-mail.ts`,
+   claimed in `online_order_mails` before sending and sent outside any transaction (a failure is recorded, never
+   retried, and never touches the order); the retention job clears the address with the other guest details.
    Original list: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
    a dependency and header audit, load test of the public menu, runbooks for key rotation and a
    processor outage, `CLAUDE.md` and README.

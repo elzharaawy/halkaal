@@ -16,6 +16,7 @@ export const QUEUE_NAMES = {
   reportSchedule: 'report-schedule',
   onlineExpiry: 'online-order-expiry',
   guestRetention: 'online-guest-retention',
+  guestMail: 'online-guest-mail',
 } as const;
 
 /** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
@@ -32,6 +33,9 @@ export const ONLINE_EXPIRY_EVERY_MS = 60 * 1000;
 
 /** How often guests' details older than 90 days are replaced on online orders (phase 7, plan §12). */
 export const GUEST_RETENTION_EVERY_MS = 60 * 60 * 1000;
+
+/** How often guests' "accepted" and "ready" e-mails are looked for (slice 9; cloud routes also kick a run). */
+export const GUEST_MAIL_EVERY_MS = 30 * 1000;
 
 export interface LedgerPostingJob {
   orgId: string;
@@ -52,6 +56,7 @@ export interface Queues {
   reportSchedule: Queue;
   onlineExpiry: Queue;
   guestRetention: Queue;
+  guestMail: Queue;
   close(): Promise<void>;
 }
 
@@ -65,10 +70,12 @@ export function startQueues(
     ledger,
     db,
     sendReports,
+    mailGuests,
   }: {
     ledger: LedgerService;
     db: Db;
     sendReports: () => Promise<{ sent: number; problems: number }>;
+    mailGuests: () => Promise<{ sent: number; failed: number }>;
   },
   log: FastifyBaseLogger,
 ): Queues {
@@ -105,6 +112,11 @@ export function startQueues(
   const guestRetention = new Queue(QUEUE_NAMES.guestRetention, { connection });
   void guestRetention
     .upsertJobScheduler('hourly', { every: GUEST_RETENTION_EVERY_MS }, { name: 'anonymise' })
+    .catch(() => undefined);
+
+  const guestMail = new Queue(QUEUE_NAMES.guestMail, { connection });
+  void guestMail
+    .upsertJobScheduler('every-30-s', { every: GUEST_MAIL_EVERY_MS }, { name: 'mail' })
     .catch(() => undefined);
 
   const workers = [
@@ -148,6 +160,7 @@ export function startQueues(
     ),
     new Worker(QUEUE_NAMES.onlineExpiry, async () => expireEveryOrg(db), { connection }),
     new Worker(QUEUE_NAMES.guestRetention, async () => anonymiseEveryOrg(db), { connection }),
+    new Worker(QUEUE_NAMES.guestMail, async () => mailGuests(), { connection }),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -163,6 +176,7 @@ export function startQueues(
   reportSchedule.on('error', onError);
   onlineExpiry.on('error', onError);
   guestRetention.on('error', onError);
+  guestMail.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -178,6 +192,7 @@ export function startQueues(
     reportSchedule,
     onlineExpiry,
     guestRetention,
+    guestMail,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
@@ -188,6 +203,7 @@ export function startQueues(
         reportSchedule.close(),
         onlineExpiry.close(),
         guestRetention.close(),
+        guestMail.close(),
       ]);
     },
   };

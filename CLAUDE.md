@@ -90,7 +90,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   rollup job, `report_schedule_targets()`, ids of the schedules due, `public_storefront_by_slug()`, the ids of a
   published storefront, for the public API, `public_online_order_by_token()`, an online order's ids from its status token's
   hash, `online_order_expiry_targets(now)`, org ids, for the expiry job, and `online_guest_retention_targets(before)`, org ids, for the
-  guest data retention job).
+  guest data retention job, and `online_guest_mail_targets(since)`, org ids, for guests' e-mails).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -607,6 +607,13 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   the fake or a missing secret turns online checkout off (`closedReason: 'unavailable'`, 503 `CHECKOUT_UNAVAILABLE`); a
   repeated checkout skips the check. Limits: 2 open orders and 6 a day per phone and location (429
   `TOO_MANY_ORDERS_FOR_PHONE`), 10 checkouts / 10 min per address. Tests pass `buildApp(config, { human })`.
+- **Guest e-mail** (slice 9, `online/guest-mail.ts`): optional `email` at checkout (`GUEST_EMAIL_CONSENT` beside it),
+  `online_orders.guest_email` (lower case, never changes, cleared after 90 days). Two mails only, "accepted" and "ready"
+  (every kitchen ticket of the POS order done), found from the database: claimed in `online_order_mails` (unique per
+  order and kind; `sending` → `sent` / `failed` once; never deleted) in their own transaction, sent outside it, so a
+  mail failure never touches an order and nobody gets one twice. The accept and bump routes `kick` a run after commit;
+  BullMQ `online-guest-mail` (30 s, `online_guest_mail_targets()`) catches Relay orders. Links use `STOREFRONT_URL` and
+  `tokenOf`. `LogMailer` logs a masked address (`maskAddress`), never the text.
 - **Caching** (slice 9 audit): every API answer is `no-store` + `nosniff` unless its route sets `Cache-Control` (only the
   public storefront and menu: `public, max-age=60`); errors always `no-store`. Storefront pages carry a CSP nonce, so they
   are `private` at most; the status page, quotes and checkout `no-store`. HQ's signed-in answers are `private, no-store`.

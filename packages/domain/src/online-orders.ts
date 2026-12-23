@@ -37,9 +37,17 @@ export const MAX_ORDERS_PER_PHONE_PER_DAY = 6;
 export const GUEST_DATA_RETENTION_DAYS = 90;
 /** What the storefront tells a guest about their details (checkout and the order page). */
 export const GUEST_PRIVACY_NOTICE =
-  `Your name, phone number and notes are used only for this order: the restaurant sees them to prepare and hand it ` +
+  `Your name, phone number, e-mail address and notes are used only for this order: the restaurant sees them to prepare and hand it ` +
   `over. They are deleted ${GUEST_DATA_RETENTION_DAYS} days after you order; the order's amounts are kept for the ` +
   `restaurant's accounts.`;
+/**
+ * The consent wording next to the optional e-mail field at checkout (slice 9): what the guest agrees to by typing an
+ * address. Nothing else is ever sent to it.
+ */
+export const GUEST_EMAIL_CONSENT =
+  `Optional. If you add your e-mail, we send you two e-mails about this order only: when the restaurant accepts it ` +
+  `and when it is ready. No marketing. The address is deleted ${GUEST_DATA_RETENTION_DAYS} days after you order.`;
+export const MAX_GUEST_EMAIL = 254;
 /** What an online order shows for the guest once their details are gone. */
 export const ANONYMOUS_GUEST = 'Guest';
 /** The POS order's note once the guest's details are gone (it named the guest, their phone and note). */
@@ -84,6 +92,13 @@ export const onlineCheckoutSchema = z.strictObject({
     .max(30)
     .refine((p) => normalizePhone(p) !== null, 'Type a phone number like (212) 555-0100'),
   note: z.string().trim().max(MAX_ORDER_NOTE).nullish(),
+  /** Optional (slice 9): e-mail me when it is accepted and when it is ready (`GUEST_EMAIL_CONSENT`). */
+  email: z
+    .string()
+    .trim()
+    .max(MAX_GUEST_EMAIL)
+    .pipe(z.email('Type an e-mail address like name@example.com'))
+    .nullish(),
   /** The storefront's "are you a person" token (Cloudflare Turnstile; `FAKE_HUMAN_TOKEN` in development and tests). */
   humanToken: z.string().min(1).max(2048).optional(),
 });

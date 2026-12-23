@@ -35,6 +35,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
+import { type LogMailer } from '../src/mail';
 import { expireEveryOrg } from '../src/online/online-orders';
 import { anonymiseEveryOrg } from '../src/online/retention';
 import { reconcileStock } from '../src/stock/levels';
@@ -2741,7 +2742,7 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
   }
 
   /** A guest's order of two burgers; its online order id and status token. */
-  async function placeOrder(digits: string) {
+  async function placeOrder(digits: string, email?: string) {
     const q = await guest('POST', `/public/storefronts/${SLUG}/quotes`, {
       lines: [{ menuItemId: burger, quantity: 2 }],
     });
@@ -2754,6 +2755,7 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
       name: 'Lucia',
       phone: `(212) 555-${digits}`,
       note: 'Ring the bell',
+      ...(email ? { email } : {}),
     });
     expect(res.statusCode, res.body).toBe(201);
     const [row] = await owners.db
@@ -3012,6 +3014,27 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     expect((await guest('GET', `/public/online-orders/${token}`)).json().status).toBe(
       'not_collected',
     );
+  });
+
+  it('e-mails the guest once a Relay accepts, with the number once its order has synced (slice 9)', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0146', 'relay.guest@example.test');
+    const pos = await staffOn(r);
+    const mailer = ctx.services.mailer as LogMailer;
+    const before = mailer.sent.length;
+    const accepted = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    // The Relay's claim reached the cloud; its order syncs first, then the job finds the mail.
+    await r.sync.tick();
+    await r.sync.tick();
+    expect(await ctx.services.guestMail.everyOrg()).toEqual({ sent: 1, failed: 0 });
+    const sent = mailer.sent.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe('relay.guest@example.test');
+    expect(sent[0]!.text).toContain(`#${accepted.json().order.orderNumber}`);
+    expect(await ctx.services.guestMail.everyOrg()).toEqual({ sent: 0, failed: 0 });
   });
 
   it('refuses a Relay replaying an old claim with another order id: no second order (slice 9)', async () => {

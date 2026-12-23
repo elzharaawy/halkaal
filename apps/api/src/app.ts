@@ -42,6 +42,7 @@ import { assertPricesSet } from './billing/plans';
 import { FakeProcessor } from './billing/fake';
 import type { PaymentProcessor } from './billing/processor';
 import { createProcessor } from './billing/processors';
+import { GuestMail } from './online/guest-mail';
 import { createHumanCheck } from './online/human-check';
 import { readOnlyGuard } from './billing/read-only';
 import { fakeProcessorRoutes } from './routes/fake-processor';
@@ -78,6 +79,8 @@ export interface AppServices {
   ledger: LedgerService;
   queues: Queues | null;
   mailer: Mailer;
+  /** Guests' "accepted" and "ready" e-mails (slice 9). */
+  guestMail: GuestMail;
   /** Who bills Tably's subscriptions (the fake one outside production). */
   /** Null when Tably runs without a payment processor (plan §0). */
   processor: PaymentProcessor | null;
@@ -142,13 +145,25 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
   const queues = config.QUEUES_ENABLED
     ? startQueues(
         config.REDIS_URL,
-        { ledger, db, sendReports: (now?: Date) => sendReports(now) },
+        {
+          ledger,
+          db,
+          sendReports: (now?: Date) => sendReports(now),
+          mailGuests: () => guestMail.everyOrg(),
+        },
         app.log,
       )
     : null;
   const mailer = config.RESEND_API_KEY
     ? new ResendMailer(config.RESEND_API_KEY, config.MAIL_FROM!)
     : new LogMailer(app.log);
+  const guestMail = new GuestMail({
+    db,
+    mailer,
+    statusKeys: config.STATUS_LINK_KEYS,
+    storefrontUrl: config.STOREFRONT_URL,
+    log: app.log,
+  });
   /** A report through its own route, with one person's own rights: 4xx = they may not see it. */
   const fetchAs: FetchAs = async <T>(claims: AccessClaims, path: string) => {
     const res = await app.inject({
@@ -267,7 +282,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(payrollRoutes, { db, ledger });
       await api.register(labourReportRoutes, { db });
       await api.register(storefrontRoutes, { db });
-      await api.register(onlineOrderRoutes, { db, ledger, auth });
+      await api.register(onlineOrderRoutes, { db, ledger, auth, guestMail });
       await api.register(publicRoutes, {
         db,
         statusKeys: config.STATUS_LINK_KEYS,
@@ -296,7 +311,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
         };
       }
       await api.register(orderRoutes, { db, ledger, auth });
-      await api.register(kitchenRoutes, { db });
+      await api.register(kitchenRoutes, { db, guestMail });
       await api.register(shiftRoutes, { db, auth, ledger });
       await api.register(relayRoutes, {
         db,
@@ -317,7 +332,15 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
     await pool.end();
   });
 
-  const services: AppServices = { db, ledger, queues, mailer, processor, sendReports };
+  const services: AppServices = {
+    db,
+    ledger,
+    queues,
+    mailer,
+    guestMail,
+    processor,
+    sendReports,
+  };
   return { app, services };
 }
 

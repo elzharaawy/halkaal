@@ -63,8 +63,19 @@ export class LogMailer implements Mailer {
     this.sent.push(m);
     if (this.sent.length > 100) this.sent.shift();
     this.log?.info(
-      { to: m.to, subject: m.subject, attachments: m.attachments?.map((a) => a.filename) },
+      // The address only masked (a guest's is personal data); never the text (it may hold a status link).
+      {
+        to: maskAddress(m.to),
+        subject: m.subject,
+        attachments: m.attachments?.map((a) => a.filename),
+      },
       'mail not sent (no RESEND_API_KEY): logged instead',
     );
   }
+}
+
+/** "lucia@example.com" → "l***@example.com", for logs. */
+export function maskAddress(address: string): string {
+  const at = address.lastIndexOf('@');
+  return at > 0 ? `${address[0]}***${address.slice(at)}` : '***';
 }

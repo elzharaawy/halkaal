@@ -24,6 +24,7 @@ import { makePosOrder, onlineList, setPause, staffViews } from '../online/online
 import type { LedgerService } from '../ledger/ledger-service';
 import { assertNotRelayOwned } from '../relay/owned';
 import { wasteOrder } from '../stock/waste';
+import { type GuestMail } from '../online/guest-mail';
 import { loadOrders } from './orders';
 
 const { onlineOrders, locations, memberships, users, orders, orderLines, payments } = schema;
@@ -45,7 +46,8 @@ export const onlineOrderRoutes: FastifyPluginAsyncZod<{
   db: Db;
   ledger: LedgerService;
   auth: AuthService;
-}> = async (app, { db, ledger, auth }) => {
+  guestMail?: GuestMail;
+}> = async (app, { db, ledger, auth, guestMail }) => {
   const authorise = makeAuthorise(auth);
   const usePos = async (req: FastifyRequest) => {
     await app.requireAuth(req);
@@ -111,8 +113,8 @@ export const onlineOrderRoutes: FastifyPluginAsyncZod<{
         },
       },
     },
-    async (req) =>
-      withTenant(db, req.user.org, async (tx) => {
+    async (req) => {
+      const out = await withTenant(db, req.user.org, async (tx) => {
         const row = await lockOnline(tx, req, req.params.id);
         if (row.status === 'accepted' && row.orderId) {
           // Accepted already (by someone else, or a retry): the same order.
@@ -150,7 +152,11 @@ export const onlineOrderRoutes: FastifyPluginAsyncZod<{
           onlineOrder: (await staffViews(tx, [updated!]))[0]!,
           order: (await loadOrders(tx, [order!]))[0]!,
         };
-      }),
+      });
+      // After the commit: the guest's "accepted" e-mail, in the background (it never fails this request).
+      guestMail?.kick(req.user.org);
+      return out;
+    },
   );
 
   app.post(

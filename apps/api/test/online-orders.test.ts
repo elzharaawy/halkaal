@@ -11,6 +11,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, logSerializers } from '../src/app';
 import { loadConfig } from '../src/config';
 import { createDb } from '../src/db';
+import { type LogMailer, maskAddress } from '../src/mail';
+import { GuestMail } from '../src/online/guest-mail';
 import {
   createHumanCheck,
   FakeHumanCheck,
@@ -1155,6 +1157,191 @@ describe('status links have their own keys (slice 9)', () => {
     expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: `${K1},${K1}` })).toThrow(/twice/);
     expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: 'short' })).toThrow(/32 characters/);
     expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: '' })).toThrow(/STATUS_LINK_KEYS/);
+  });
+});
+
+describe('guest e-mail (slice 9)', () => {
+  const mails = () => (ctx.services.mailer as LogMailer).sent;
+  const mailRows = () =>
+    owners.db
+      .select()
+      .from(schema.onlineOrderMails)
+      .where(eq(schema.onlineOrderMails.orgId, ORG_A.ids.org));
+  async function kitchen() {
+    const code = (
+      await api('POST', '/devices/pairing-codes', owner, {
+        locationId: loc,
+        kind: 'kds',
+        name: 'Mail screen',
+      })
+    ).json().code as string;
+    const token = (
+      await ctx.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } })
+    ).json().deviceToken as string;
+    return (method: 'GET' | 'POST', url: string) =>
+      ctx.app.inject({ method, url: `/api/v1${url}`, headers: { 'x-device-token': token } });
+  }
+
+  it('sends "accepted" and then "ready" once each, only to a guest who gave an address', async () => {
+    const before = mails().length;
+    const pickupAt = await firstSlot();
+    const withMail = await checkout(
+      checkoutBody({ pickupAt, phone: '(212) 555-0171', email: ' Lucia@Example.TEST ' }),
+    );
+    expect(withMail.statusCode, withMail.body).toBe(201);
+    const token = withMail.json().token as string;
+    const without = await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0172' }));
+    expect(without.statusCode).toBe(201);
+    // The address is kept in lower case, and never shown on the public status page.
+    const rows = await onlineRows();
+    const mine = rows.find((r) => r.guestPhone === '+12125550171')!;
+    expect(mine.guestEmail).toBe('lucia@example.test');
+    expect(rows.find((r) => r.guestPhone === '+12125550172')!.guestEmail).toBeNull();
+    expect((await status(token)).body).not.toContain('example.test');
+
+    for (const r of rows)
+      expect((await api('POST', `/online-orders/${r.id}/accept`, staff)).statusCode).toBe(200);
+    await ctx.services.guestMail.idle();
+    const sent = mails().slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe('lucia@example.test');
+    expect(sent[0]!.subject).toBe('Alpha Bistro accepted your order');
+    const [pos] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, (await onlineRows()).find((r) => r.id === mine.id)!.orderId!));
+    expect(sent[0]!.text).toContain(`#${pos!.orderNumber}`);
+    expect(sent[0]!.text).toContain(`http://localhost:5174/${SLUG}/orders/${token}`);
+    expect(sent[0]!.text).toContain('deleted 90 days after you order');
+    expect(sent[0]!.idempotencyKey).toBe(`online-order-${mine.id}-accepted`);
+
+    // Nothing again from the job; "ready" only once every ticket of the order is done.
+    expect(await ctx.services.guestMail.everyOrg()).toEqual({ sent: 0, failed: 0 });
+    const kds = await kitchen();
+    const board = (await kds('GET', '/kds/board')).json().tickets as {
+      id: string;
+      orderId: string;
+    }[];
+    const ours = board.filter((t) => t.orderId === pos!.id);
+    expect(ours.length).toBeGreaterThan(0);
+    for (const [i, t] of ours.entries()) {
+      expect((await kds('POST', `/kds/tickets/${t.id}/bump`)).statusCode).toBe(200);
+      await ctx.services.guestMail.idle();
+      const ready = mails()
+        .slice(before)
+        .filter((m) => m.subject.includes('is ready'));
+      expect(ready).toHaveLength(i === ours.length - 1 ? 1 : 0);
+    }
+    const ready = mails()
+      .slice(before)
+      .find((m) => m.subject.includes('is ready'))!;
+    expect(ready.subject).toBe('Your order from Alpha Bistro is ready');
+    expect(ready.to).toBe('lucia@example.test');
+    expect(await ctx.services.guestMail.everyOrg()).toEqual({ sent: 0, failed: 0 });
+    expect(mails().slice(before)).toHaveLength(2);
+    expect((await mailRows()).map((m) => [m.kind, m.status]).sort()).toEqual([
+      ['accepted', 'sent'],
+      ['ready', 'sent'],
+    ]);
+    // The development mailer logs only a masked address.
+    expect(maskAddress('lucia@example.test')).toBe('l***@example.test');
+  });
+
+  it('a mail failure never affects the order, and is not sent twice', async () => {
+    const pickupAt = await firstSlot();
+    const placed = await checkout(
+      checkoutBody({ pickupAt, phone: '(212) 555-0173', email: 'guest@example.test' }),
+    );
+    expect(placed.statusCode).toBe(201);
+    const [row] = await onlineRows();
+    let tries = 0;
+    const broken = new GuestMail({
+      db: runtime.db,
+      mailer: {
+        send: () => {
+          tries += 1;
+          return Promise.reject(new Error('The mail service answered 500'));
+        },
+      },
+      statusKeys: [process.env.STATUS_LINK_KEYS!.split(',')[0]!],
+      storefrontUrl: 'https://order.example.test',
+    });
+    // Accepted through the route, whose own mailer works: claimed and sent. The broken one finds nothing to send.
+    const accepted = await api('POST', `/online-orders/${row!.id}/accept`, staff);
+    expect(accepted.statusCode).toBe(200);
+    await ctx.services.guestMail.idle();
+    expect(await broken.everyOrg()).toEqual({ sent: 0, failed: 0 });
+
+    // A second order mailed only through the broken mailer: the failure is recorded, the order stands, no retry.
+    const second = await checkout(
+      checkoutBody({ pickupAt, phone: '(212) 555-0174', email: 'other@example.test' }),
+    );
+    const secondId = (await onlineRows()).find((r) => r.guestPhone === '+12125550174')!.id;
+    // Accepted without the route's kick, as a Relay's claim is (its POS order has not synced yet).
+    await owners.db
+      .update(schema.onlineOrders)
+      .set({
+        status: 'accepted',
+        relayOrderId: newId(),
+        decidedAt: new Date(),
+        decidedByName: 'Relay',
+      })
+      .where(eq(schema.onlineOrders.id, secondId));
+    expect(second.statusCode).toBe(201);
+    broken.kick(ORG_A.ids.org);
+    await broken.idle();
+    expect(tries).toBe(1);
+    expect(await broken.everyOrg()).toEqual({ sent: 0, failed: 0 });
+    expect(tries).toBe(1);
+    const failed = (await mailRows()).find((m) => m.onlineOrderId === secondId)!;
+    expect(failed).toMatchObject({
+      kind: 'accepted',
+      status: 'failed',
+      error: 'The mail service answered 500',
+    });
+    expect((await onlineRows()).find((r) => r.id === secondId)!.status).toBe('accepted');
+    // The status link of the first order still works, its POS order is open.
+    const firstPos = (await onlineRows()).find((r) => r.id === row!.id)!.orderId!;
+    const [pos] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, firstPos));
+    expect(pos!.status).toBe('open');
+  });
+
+  it('refuses a bad address, counts the address in the repeated-checkout check, and forgets it after 90 days', async () => {
+    const pickupAt = await firstSlot();
+    const bad = await checkout(checkoutBody({ pickupAt, email: 'not an address' }));
+    expect(bad.statusCode).toBe(400);
+    const body = checkoutBody({ pickupAt, phone: '(212) 555-0175', email: 'keep@example.test' });
+    expect((await checkout(body)).statusCode).toBe(201);
+    const other = await checkout({ ...body, email: 'changed@example.test' });
+    expect(other.statusCode).toBe(409);
+    expect(other.json().error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    const [row] = await onlineRows();
+    await api('POST', `/online-orders/${row!.id}/accept`, staff);
+    await ctx.services.guestMail.idle();
+    await anonymiseEveryOrg(owners.db, new Date(Date.now() + 91 * 86_400_000));
+    const [gone] = await onlineRows();
+    expect(gone!.guestEmail).toBeNull();
+    expect(gone!.anonymisedAt).not.toBeNull();
+    // The address can't be changed or put back by anyone else either.
+    await expect(
+      runtime.db.transaction(async (tx) => {
+        await tx.execute(sql`select set_config('app.org_id', ${ORG_A.ids.org}, true)`);
+        await tx
+          .update(schema.onlineOrders)
+          .set({ guestEmail: 'back@example.test' })
+          .where(eq(schema.onlineOrders.id, row!.id));
+      }),
+    ).rejects.toThrow();
+    // Mails sent are never deleted.
+    await expect(
+      runtime.db.transaction(async (tx) => {
+        await tx.execute(sql`select set_config('app.org_id', ${ORG_A.ids.org}, true)`);
+        await tx.delete(schema.onlineOrderMails);
+      }),
+    ).rejects.toThrow();
   });
 });
 

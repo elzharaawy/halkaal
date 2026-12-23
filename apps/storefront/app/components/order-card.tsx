@@ -1,4 +1,5 @@
 import {
+  GUEST_EMAIL_CONSENT,
   GUEST_PRIVACY_NOTICE,
   formatMinor,
   minuteLabel,
@@ -82,6 +83,7 @@ export function OrderCard({
       name: String(f.get('name') ?? ''),
       phone: String(f.get('phone') ?? ''),
       note: String(f.get('note') ?? '') || null,
+      email: String(f.get('email') ?? '').trim() || null,
     };
     const body = JSON.stringify(details);
     if (!sent.current || sent.current.body !== body)
@@ -247,6 +249,21 @@ export function OrderCard({
                 placeholder="(212) 555-0100"
                 className="h-5 rounded-md border border-border bg-surface px-1.5"
               />
+            </label>
+            <label className="grid gap-0.5">
+              <span className="font-medium">E-mail</span>
+              <input
+                name="email"
+                type="email"
+                maxLength={254}
+                autoComplete="email"
+                placeholder="Optional"
+                aria-describedby="email-consent"
+                className="h-5 rounded-md border border-border bg-surface px-1.5"
+              />
+              <span id="email-consent" className="text-body-sm text-muted-foreground">
+                {GUEST_EMAIL_CONSENT}
+              </span>
             </label>
             <label className="grid gap-0.5">
               <span className="font-medium">Note for the kitchen</span>

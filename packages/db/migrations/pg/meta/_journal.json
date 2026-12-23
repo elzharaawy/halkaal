@@ -715,6 +715,20 @@
       "when": 1797981986050,
       "tag": "0101_online_orders_retention_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1798027887692,
+      "tag": "0102_online_guest_email",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798027891382,
+      "tag": "0103_online_guest_email_rules",
+      "breakpoints": true
     }
   ]
 }

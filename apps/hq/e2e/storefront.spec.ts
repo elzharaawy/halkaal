@@ -29,6 +29,9 @@ async function placeOrder(page: Page, name: string): Promise<string> {
   const form = page.getByRole('form', { name: 'Checkout' });
   // The guest is told what happens to their details, before ordering and on the order page.
   await expect(form.getByTestId('privacy-notice')).toContainText('deleted 90 days after you order');
+  // The optional e-mail says what it is for (slice 9): two e-mails about this order, deleted after 90 days.
+  await expect(form.getByText(/No marketing\. The address is deleted 90 days/)).toBeVisible();
+  await form.getByLabel('E-mail').fill('e2e.guest@example.test');
   await form.getByLabel('First name').fill(name);
   // A new number each run, so the cap on open orders per phone never bites on a reused database.
   await form.getByLabel('Phone').fill(`(212) 555-${String(Date.now() % 10_000).padStart(4, '0')}`);

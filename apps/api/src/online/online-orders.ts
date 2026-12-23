@@ -72,9 +72,15 @@ export function checkoutHash(body: OnlineCheckout, phone: string): string {
       name: body.name.trim(),
       phone,
       note: body.note?.trim() || null,
+      // Only when given, so checkouts without one hash as they did before e-mail existed.
+      ...(guestEmailOf(body) ? { email: guestEmailOf(body) } : {}),
     }),
   );
 }
+
+/** The address a guest gave, lower case, or null. */
+export const guestEmailOf = (body: OnlineCheckout): string | null =>
+  body.email?.trim().toLowerCase() || null;
 
 /** One checkout at a time per location, so the per-phone cap and slot capacity cannot be raced past. */
 export async function lockLocationCheckout(tx: Tx, locationId: string) {
