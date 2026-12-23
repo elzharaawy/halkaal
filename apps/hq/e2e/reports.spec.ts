@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openPage } from './nav';
 
 const OWNER = {
   email: 'owner@harbour.test',
@@ -16,7 +17,7 @@ async function signIn(page: Page) {
 // Phase 5 slice 1: the reports hub (with a favourite, removed again) and the sales summary of the demo location.
 test('reports: star the sales summary on the hub, open it, export it', async ({ page }) => {
   await signIn(page);
-  await page.getByRole('link', { name: 'Reports' }).click();
+  await openPage(page, 'Reports', 'Reports');
   await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible();
   const star = page.getByRole('button', { name: /Sales summary .*favourites/ });
   const wasOn = (await star.getAttribute('aria-pressed')) === 'true';
@@ -33,7 +34,7 @@ test('reports: star the sales summary on the hub, open it, export it', async ({ 
       .first()
       .click();
     await expect(page.getByRole('heading', { name: 'Sales summary' })).toBeVisible();
-    await page.getByRole('link', { name: 'Last 7 days' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Last 7 days' }).click();
     await expect(page).toHaveURL(/range=7d/);
     await expect(page.getByText('Net sales', { exact: true })).toBeVisible();
     await expect(page.getByText('Net sales per day')).toBeVisible();
@@ -41,35 +42,38 @@ test('reports: star the sales summary on the hub, open it, export it', async ({ 
     await expect(page.getByText('Matches the books for these days')).toBeVisible();
 
     // slice 2: by item (menu engineering) and by staff, from the daily rollups
-    await page.getByRole('link', { name: 'By item' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'By item' }).click();
     await expect(page.getByRole('heading', { name: 'Sales by item' })).toBeVisible();
     await expect(page).toHaveURL(/items\?.*range=7d/);
     await expect(page.getByText('Menu engineering')).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Cost each' })).toBeVisible();
-    await page.getByRole('link', { name: 'By staff' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'By staff' }).click();
     await expect(page.getByRole('heading', { name: 'Sales by staff' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Average order' })).toBeVisible();
     const people = await page.request.get('/reports/sales/staff/export?range=7d');
     expect(await people.text()).toContain('Staff,Orders,Covers');
     const items = await page.request.get('/reports/sales/items/export?range=7d');
     expect(await items.text()).toContain('Menu item,Category,Sold');
-    await page.getByRole('link', { name: 'Summary' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Summary' }).click();
     await expect(page.getByRole('heading', { name: 'Sales summary' })).toBeVisible();
 
-    await page.getByRole('link', { name: 'Custom…' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Custom…' }).click();
     await expect(page.getByLabel('From')).toBeVisible();
 
     // slice 3: the operations reports, from the hub
     await page.goto('/reports');
-    await page.getByRole('link', { name: /^Kitchen times/ }).click();
+    await page
+      .getByRole('main')
+      .getByRole('link', { name: /^Kitchen times/ })
+      .click();
     await expect(page.getByRole('heading', { name: 'Kitchen times' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: '90th pct' })).toBeVisible();
-    await page.getByRole('link', { name: 'Voids & refunds' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Voids & refunds' }).click();
     await expect(page.getByRole('heading', { name: 'Voids & refunds' })).toBeVisible();
-    await page.getByRole('link', { name: 'Voids', exact: true }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Voids', exact: true }).click();
     await expect(page).toHaveURL(/kind=void/);
     await expect(page.getByText('Approved by a manager')).toBeVisible();
-    await page.getByRole('link', { name: 'Covers & table turns' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Covers & table turns' }).click();
     await expect(page.getByRole('heading', { name: 'Covers & table turns' })).toBeVisible();
     await expect(page.getByText('Turns per table / day')).toBeVisible();
     for (const r of ['covers', 'kitchen-times', 'voids-refunds']) {

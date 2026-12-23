@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openPage } from './nav';
 
 const OWNER = {
   email: 'owner@harbour.test',
@@ -17,13 +18,16 @@ async function signIn(page: Page) {
 // business. It changes nothing: the one form it sends is refused.
 test('finance: chart of accounts, journal, general ledger and trial balance', async ({ page }) => {
   await signIn(page);
-  await page.getByRole('link', { name: 'Finance' }).click();
+  await openPage(page, 'Finance', 'Chart of accounts', 'Books');
   await expect(page.getByRole('heading', { name: 'Chart of accounts' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Assets', exact: true })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Expenses', exact: true })).toBeVisible();
 
   // A system account: locked, with its latest postings and a link to its ledger.
-  await page.getByRole('link', { name: /^1010 Card clearing/ }).click();
+  await page
+    .getByRole('main')
+    .getByRole('link', { name: /^1010 Card clearing/ })
+    .click();
   await expect(page.getByRole('heading', { name: /1010 · Card clearing/ })).toBeVisible();
   await expect(
     page.getByText(/cannot be renamed, archived or used in a manual entry/),
@@ -41,28 +45,34 @@ test('finance: chart of accounts, journal, general ledger and trial balance', as
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   // General ledger of the account chosen above.
-  await page.getByRole('link', { name: 'General ledger', exact: true }).last().click();
+  await page
+    .getByRole('main')
+    .getByRole('link', { name: 'General ledger', exact: true })
+    .last()
+    .click();
   await expect(page.getByRole('heading', { name: 'General ledger' })).toBeVisible();
-  await expect(page.getByLabel('Account')).toHaveValue(/.+/);
+  await expect(page.getByRole('main').getByLabel('Account')).toHaveValue(/.+/);
   await expect(page.getByText('Opening balance').first()).toBeVisible();
-  await page.getByRole('link', { name: 'This year' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'This year' }).click();
   await expect(page).toHaveURL(/range=year/);
-  await expect(page.getByRole('link', { name: 'This year' })).toHaveAttribute(
+  await expect(page.getByRole('main').getByRole('link', { name: 'This year' })).toHaveAttribute(
     'aria-current',
     'true',
   );
-  await expect(page.getByRole('link', { name: 'This month' })).not.toHaveAttribute('aria-current');
+  await expect(
+    page.getByRole('main').getByRole('link', { name: 'This month' }),
+  ).not.toHaveAttribute('aria-current');
   await expect(page.getByText('normal balance debit')).toBeVisible();
   const gl = await page.request.get(`/finance/export/ledger${new URL(page.url()).search}`);
   expect(await gl.text()).toContain('Date,Entry,Source,Description');
 
   // The journal: every entry of the year, searchable, each with its detail.
-  await page.getByRole('link', { name: 'Journal', exact: true }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Journal', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Journal' })).toBeVisible();
   await expect(page).toHaveURL(/range=year/);
   await expect(page.getByText(/ · \d+ entr(y|ies)$/)).toBeVisible();
   // A freshly seeded database (CI) has posted nothing yet; the dev database has entries from earlier runs.
-  const refs = page.getByRole('link', { name: /^JE-\d{6}$/ });
+  const refs = page.getByRole('main').getByRole('link', { name: /^JE-\d{6}$/ });
   if ((await refs.count()) === 0) {
     await expect(page.getByText('No entries on these days.')).toBeVisible();
   } else {
@@ -70,14 +80,14 @@ test('finance: chart of accounts, journal, general ledger and trial balance', as
     await page.getByLabel('Search entries').fill(ref);
     await page.getByLabel('Search entries').press('Enter');
     await expect(page.getByText(/1 entry matching/)).toBeVisible();
-    await page.getByRole('link', { name: ref }).click();
+    await page.getByRole('main').getByRole('link', { name: ref }).click();
     await expect(page.getByRole('heading', { name: ref })).toBeVisible();
     await expect(page.getByText(/Balanced: debits equal credits/)).toBeVisible();
-    await page.getByRole('link', { name: 'Journal', exact: true }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Journal', exact: true }).click();
   }
 
   // The trial balance: every posted entry balances.
-  await page.getByRole('link', { name: 'Trial balance' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Trial balance' }).click();
   await expect(page.getByRole('heading', { name: 'Trial balance' })).toBeVisible();
   await expect(page.getByText('Balanced: debits = credits')).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Total', exact: true })).toBeVisible();
@@ -91,7 +101,7 @@ test('finance: manual journal, reversal and the second approver', async ({ page 
   await signIn(page);
   const journal = async (description: string, amount: string) => {
     await page.goto('/finance/journal');
-    await page.getByRole('link', { name: 'New journal' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'New journal' }).click();
     await expect(page.getByRole('heading', { name: 'New journal' })).toBeVisible();
     await page.getByLabel('Reference').fill(description);
     await page
@@ -111,7 +121,7 @@ test('finance: manual journal, reversal and the second approver', async ({ page 
   await journal('E2E accrual small', '120.00');
   await page.getByRole('button', { name: 'Post journal' }).click();
   await expect(page.getByRole('heading', { name: /^JE-\d{6}$/ })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Manual entry' })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('link', { name: 'Manual entry' })).toBeVisible();
   await page.getByRole('button', { name: 'Reverse' }).click();
   const dialog = page.getByRole('dialog', { name: /^Reverse JE-/ });
   await dialog.getByLabel('Reason').fill('E2E clean up');
@@ -125,8 +135,10 @@ test('finance: manual journal, reversal and the second approver', async ({ page 
   await expect(page.getByText(/must approve it before it posts/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Approve and post' })).toHaveCount(0);
   await page.goto('/finance/journal');
-  await expect(page.getByRole('link', { name: 'E2E accrual large' })).toBeVisible();
-  await page.getByRole('link', { name: 'E2E accrual large' }).click();
+  await expect(
+    page.getByRole('main').getByRole('link', { name: 'E2E accrual large' }),
+  ).toBeVisible();
+  await page.getByRole('main').getByRole('link', { name: 'E2E accrual large' }).click();
   await page.getByRole('button', { name: 'Withdraw' }).click();
   await expect(page.getByText('Withdrawn', { exact: true })).toBeVisible();
 });
@@ -135,7 +147,7 @@ test('finance: manual journal, reversal and the second approver', async ({ page 
 test('finance: profit and loss and balance sheet', async ({ page }) => {
   await signIn(page);
   await page.goto('/finance/journal');
-  await page.getByRole('link', { name: 'Profit & loss' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Profit & loss' }).click();
   await expect(page.getByRole('heading', { name: 'Profit & loss' })).toBeVisible();
   const table = page.getByRole('table');
   await expect(table.getByRole('cell', { name: 'Revenue', exact: true })).toBeVisible();
@@ -149,7 +161,7 @@ test('finance: profit and loss and balance sheet', async ({ page }) => {
   await expect(table.getByRole('columnheader', { name: 'Total' })).toBeVisible();
   await expect(table.getByRole('columnheader', { name: 'Change' })).toHaveCount(0);
 
-  await page.getByRole('link', { name: 'Balance sheet' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Balance sheet' }).click();
   await expect(page.getByRole('heading', { name: 'Balance sheet' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Total liabilities & equity' })).toBeVisible();
   await expect(page.getByText(/^Assets equal liabilities plus equity/)).toBeVisible();

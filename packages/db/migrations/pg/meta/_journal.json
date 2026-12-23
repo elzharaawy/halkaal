@@ -729,6 +729,20 @@
       "when": 1798027891382,
       "tag": "0103_online_guest_email_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798053503507,
+      "tag": "0104_page_favourites",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1798053510260,
+      "tag": "0105_page_favourites_rls",
+      "breakpoints": true
     }
   ]
 }

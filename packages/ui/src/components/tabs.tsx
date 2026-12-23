@@ -2,18 +2,27 @@ import { Slot } from 'radix-ui';
 import * as React from 'react';
 import { cn } from '../lib/cn';
 
-/** Underline tabs for page sections (design: "Tabs"). Items are usually router links. */
+/** Underline tabs for page sections (design: "Tabs"). Items are usually router links. They scroll sideways on a phone. */
 export function TabNav({
   className,
   label,
   ...props
 }: React.HTMLAttributes<HTMLElement> & { label: string }) {
-  return <nav aria-label={label} className={cn('flex gap-3 border-b', className)} {...props} />;
+  return (
+    <nav
+      aria-label={label}
+      className={cn(
+        'flex gap-3 border-b max-lg:overflow-x-auto max-lg:overflow-y-hidden max-lg:[&>*]:mb-0',
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 /** Tab link classes, for router links that report their own active state. */
 export const tabNavItemClass =
-  '-mb-px flex h-5 items-center border-b-2 border-transparent text-body-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
+  '-mb-px flex h-5 shrink-0 items-center whitespace-nowrap border-b-2 border-transparent text-body-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 export const tabNavItemActiveClass = 'border-primary font-medium text-primary';
 
 export interface TabNavItemProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {

@@ -15,7 +15,7 @@ test('plan & billing: the Pro trial, its locations and prices not set yet', asyn
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 
   await page.goto('/settings');
-  await page.getByRole('link', { name: 'Plan & billing' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Plan & billing' }).click();
   await expect(page.getByRole('heading', { name: 'Plan & billing' })).toBeVisible();
   // Trialing on a fresh database; active once billing.spec has paid through the fake processor.
   await expect(page.getByText(/^(Trialing|Active)$/)).toBeVisible();

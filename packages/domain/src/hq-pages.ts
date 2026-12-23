@@ -1,0 +1,344 @@
+import { z } from 'zod';
+import { type Permission } from './enums';
+import { type Feature } from './plans';
+
+/**
+ * Every page of HQ a person can open from the sidebar, with who may open it. The sidebar shows only these, HQ's server
+ * refuses the address to anyone else (`requirePageAccess`), and an API test asks each page's own data as every role, so
+ * the three cannot drift. Detail pages (`/inventory/:id`) are not listed: the API guards their data.
+ */
+export interface HqPage {
+  /** Kept in `page_favourites`: never rename one. */
+  key: string;
+  label: string;
+  /** `:locationId` is filled with the venue HQ is on. */
+  path: string;
+  /** Any one of these opens the page; empty = everyone signed in to HQ. */
+  permissions: readonly Permission[];
+  /** Also needs access to the whole business: someone limited to one location is refused. */
+  businessWide?: boolean;
+  /** What the plan must include to use it; without it the sidebar shows a lock that leads to the plan page. */
+  feature?: Feature;
+}
+
+export const HQ_PAGES = [
+  // Operations
+  { key: 'overview', label: 'Overview', path: '/', permissions: [] },
+  {
+    key: 'online-orders',
+    label: 'Online orders',
+    path: '/online-orders',
+    permissions: ['pos:use'],
+    feature: 'storefront',
+  },
+  // Menus
+  {
+    key: 'menu-items',
+    label: 'Menu builder',
+    path: '/menu',
+    permissions: ['menu:manage'],
+    businessWide: true,
+  },
+  {
+    key: 'menu-modifiers',
+    label: 'Modifiers',
+    path: '/menu/modifiers',
+    permissions: ['menu:manage'],
+    businessWide: true,
+  },
+  {
+    key: 'menu-setup',
+    label: 'Categories & tax',
+    path: '/menu/setup',
+    permissions: ['menu:manage'],
+    businessWide: true,
+  },
+  // Inventory
+  {
+    key: 'stock-items',
+    label: 'Stock items',
+    path: '/inventory',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'stock-counts',
+    label: 'Counts',
+    path: '/inventory/counts',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'stock-waste',
+    label: 'Waste',
+    path: '/inventory/waste',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'stock-attention',
+    label: 'Needs attention',
+    path: '/inventory/attention',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  // Purchasing
+  {
+    key: 'purchase-orders',
+    label: 'Purchase orders',
+    path: '/purchasing',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'suppliers',
+    label: 'Suppliers',
+    path: '/purchasing/suppliers',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'supplier-bills',
+    label: 'Bills',
+    path: '/purchasing/bills',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  // Reports
+  {
+    key: 'reports',
+    label: 'Reports',
+    path: '/reports',
+    permissions: ['reports:read', 'inventory:view'],
+  },
+  {
+    key: 'report-sales',
+    label: 'Sales summary',
+    path: '/reports/sales',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-sales-items',
+    label: 'Sales by item',
+    path: '/reports/sales/items',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-sales-staff',
+    label: 'Sales by staff',
+    path: '/reports/sales/staff',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-covers',
+    label: 'Covers & table turns',
+    path: '/reports/operations',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-kitchen',
+    label: 'Kitchen times',
+    path: '/reports/operations/kitchen',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-voids',
+    label: 'Voids & refunds',
+    path: '/reports/operations/voids',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-inventory',
+    label: 'Inventory reports',
+    path: '/reports/inventory',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'report-labour',
+    label: 'Labour',
+    path: '/reports/labour',
+    permissions: ['reports:read'],
+  },
+  // Finance
+  {
+    key: 'accounts',
+    label: 'Chart of accounts',
+    path: '/finance/accounts',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'journal',
+    label: 'Journal',
+    path: '/finance/journal',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'general-ledger',
+    label: 'General ledger',
+    path: '/finance/ledger',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'trial-balance',
+    label: 'Trial balance',
+    path: '/finance/trial-balance',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'profit-loss',
+    label: 'Profit & loss',
+    path: '/finance/profit-loss',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'balance-sheet',
+    label: 'Balance sheet',
+    path: '/finance/balance-sheet',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'bank',
+    label: 'Bank & payouts',
+    path: '/finance/bank',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'bank-match',
+    label: 'Match statement',
+    path: '/finance/bank/match',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'sales-tax',
+    label: 'Sales tax',
+    path: '/finance/sales-tax',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'tips',
+    label: 'Tips',
+    path: '/finance/tips',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  {
+    key: 'month-end',
+    label: 'Month end',
+    path: '/finance/close',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
+  // Staff
+  { key: 'staff', label: 'Staff', path: '/staff', permissions: ['staff:manage'] },
+  {
+    key: 'job-roles',
+    label: 'Job roles',
+    path: '/staff/job-roles',
+    permissions: ['staff:manage', 'location:manage', 'payroll:run'],
+  },
+  {
+    key: 'rota',
+    label: 'Rota',
+    path: '/rota',
+    permissions: ['staff:schedule', 'time:approve', 'payroll:run'],
+  },
+  {
+    key: 'timesheets',
+    label: 'Timesheets',
+    path: '/timesheets',
+    permissions: ['time:approve', 'payroll:run', 'staff:manage'],
+  },
+  // Everyone sees their own leave; the API adds other people's only for those who decide it.
+  { key: 'leave', label: 'Leave', path: '/leave', permissions: [] },
+  {
+    key: 'payroll',
+    label: 'Payroll',
+    path: '/payroll',
+    permissions: ['payroll:run'],
+    businessWide: true,
+    feature: 'payroll',
+  },
+  // Devices. Sync and updates carry no lock: a Relay already paired keeps working whatever the plan.
+  { key: 'devices', label: 'Devices', path: '/devices', permissions: ['devices:manage'] },
+  {
+    key: 'relay-sync',
+    label: 'Relay sync',
+    path: '/devices/sync',
+    permissions: ['devices:manage'],
+  },
+  {
+    key: 'relay-updates',
+    label: 'Relay updates',
+    path: '/devices/updates',
+    permissions: ['devices:manage'],
+  },
+  {
+    key: 'relay-pair',
+    label: 'Pair a Relay',
+    path: '/devices/relay',
+    permissions: ['devices:manage'],
+    feature: 'relay',
+  },
+  // Settings
+  {
+    key: 'settings',
+    label: 'Taxes & currency',
+    path: '/settings',
+    permissions: ['business:manage'],
+    businessWide: true,
+  },
+  { key: 'locations', label: 'Locations', path: '/locations', permissions: ['location:manage'] },
+  {
+    key: 'storefront',
+    label: 'Storefront',
+    path: '/locations/:locationId/storefront',
+    permissions: ['storefront:manage'],
+    businessWide: true,
+    feature: 'storefront',
+  },
+  {
+    key: 'labour-rules',
+    label: 'Labour rules',
+    path: '/locations/:locationId/labour',
+    permissions: ['location:manage', 'payroll:run'],
+  },
+  { key: 'plan', label: 'Plan & billing', path: '/settings/plan', permissions: [] },
+] as const satisfies readonly HqPage[];
+
+export type HqPageKey = (typeof HQ_PAGES)[number]['key'];
+export const HQ_PAGE_KEYS = HQ_PAGES.map((p) => p.key) as [HqPageKey, ...HqPageKey[]];
+export const hqPageKeySchema = z.enum(HQ_PAGE_KEYS);
+export const hqPage = (key: HqPageKey): HqPage => HQ_PAGES.find((p) => p.key === key)!;
+
+/** What decides which pages someone may open: their role's permissions and whether they are limited to one location. */
+export interface PageViewer {
+  permissions: readonly string[];
+  locationId: string | null;
+}
+
+export const canOpenPage = (page: HqPage, who: PageViewer): boolean =>
+  (page.permissions.length === 0 || page.permissions.some((p) => who.permissions.includes(p))) &&
+  !(page.businessWide && who.locationId !== null);
+
+export const pageFavouritesSchema = z.object({ keys: z.array(hqPageKeySchema) });
+
+/**
+ * The live counts beside sidebar pages, for one location or everywhere the person may look; null = not theirs to see.
+ * `offlineDevices` leaves out tablets at a location with a Relay: they talk to it, so the cloud cannot tell.
+ */
+export const navCountsSchema = z.object({
+  lowStock: z.number().int().nullable(),
+  ordersToReview: z.number().int().nullable(),
+  offlineDevices: z.number().int().nullable(),
+});
+export type NavCounts = z.infer<typeof navCountsSchema>;

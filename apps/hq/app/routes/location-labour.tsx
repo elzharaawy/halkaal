@@ -319,11 +319,14 @@ export default function LocationLabourPage({ loaderData }: Route.ComponentProps)
       <PageHeader
         description="Overtime, breaks and minimum wage at this location. Payroll taxes and the final pay are the payroll provider's."
         actions={
-          <Button asChild variant="outline">
-            <Link to="/locations">
-              <ArrowLeft aria-hidden /> Locations
-            </Link>
-          </Button>
+          // Payroll reads these rules without managing locations.
+          canEdit ? (
+            <Button asChild variant="outline">
+              <Link to="/locations">
+                <ArrowLeft aria-hidden /> Locations
+              </Link>
+            </Button>
+          ) : undefined
         }
       />
       {[s.warning, s.payRuleWarning].filter(Boolean).map((w) => (

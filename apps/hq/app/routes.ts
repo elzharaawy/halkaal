@@ -76,6 +76,8 @@ export default [
     route('settings/plan', 'routes/settings-plan.tsx'),
     route('switch', 'routes/switch.tsx'),
     route('relay-status', 'routes/relay-status.ts'),
+    route('nav-counts', 'routes/nav-counts.ts'),
+    route('page-favourites', 'routes/page-favourites.ts'),
     route('logout', 'routes/logout.tsx'),
   ]),
 ] satisfies RouteConfig;

@@ -37,3 +37,4 @@ export * from './storefront';
 export * from './privacy';
 export * from './storefront-quote';
 export * from './online-orders';
+export * from './hq-pages';

@@ -45,7 +45,7 @@ test('pair a Relay: steps, the 6-character code, the network check', async ({ pa
 
   await signIn(page);
   await page.goto('/devices');
-  await page.getByRole('link', { name: 'Pair a Relay' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Pair a Relay' }).click();
   await expect(page.getByRole('list', { name: 'Steps' })).toContainText('Choose location');
   await page.getByRole('button', { name: 'Next' }).click();
   await page.getByRole('button', { name: 'The Relay shows a code' }).click();
@@ -72,7 +72,7 @@ test('pair a Relay: steps, the 6-character code, the network check', async ({ pa
   const paired = await poll();
   expect(paired).toMatchObject({ status: 'paired', relay: { name: 'Relay' } });
 
-  await page.getByRole('link', { name: 'Done' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Done' }).click();
   const row = page.getByRole('row', { name: /Relay Venue service/ }).first();
   await expect(row).toContainText('Relay');
   // It has not checked in yet, so the header pill says its location is offline.
@@ -98,7 +98,7 @@ test('Relay sync: changes the cloud could not apply are listed under Devices', a
 test('Relay updates: versions per location, pilots, pause and resume', async ({ page }) => {
   await signIn(page);
   await page.goto('/devices');
-  await page.getByRole('link', { name: 'Relay updates' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Relay updates' }).click();
   await expect(page.getByRole('heading', { name: 'Relay updates' })).toBeVisible();
   const row = page.getByRole('row', { name: /Camden High St/ });
   await expect(row).toBeVisible();

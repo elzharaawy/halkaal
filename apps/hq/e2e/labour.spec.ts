@@ -31,7 +31,7 @@ test('staff: job roles, pay rates and labour rules', async ({ page }) => {
       .getByRole('row')
       .filter({ hasText: 'Marco Rossi' });
     await expect(marco).toContainText('Server $12.50 / h');
-    await page.getByRole('link', { name: 'Job roles' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Job roles' }).click();
     await expect(page.getByRole('heading', { name: 'Job roles' })).toBeVisible();
     await page.getByRole('button', { name: 'Add job role' }).click();
     const add = page.getByRole('dialog', { name: 'Add job role' });

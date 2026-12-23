@@ -1,0 +1,330 @@
+import { schema } from '@tably/db/pg';
+import { canOpenPage, HQ_PAGES, type HqPageKey, type NavCounts } from '@tably/domain';
+import { eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '../src/db';
+import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase } from './helpers';
+
+// HQ's sidebar: the page list decides what each role sees, and this checks the server agrees. Every page's own data is
+// asked for as every role: a page the sidebar hides must be refused (403), a page it shows must answer. Then the live
+// counts and the starred pages.
+
+let ctx: Awaited<ReturnType<typeof createTestApp>>;
+let owner: string;
+let otherLocation: string;
+const owners = createDb(process.env.DATABASE_OWNER_URL!);
+const { org, business: biz, location: loc } = ORG_A.ids;
+const PASSWORD = 'member-password-1';
+
+const get = (token: string, url: string) =>
+  ctx.app.inject({ url: `/api/v1${url}`, headers: bearer(token) });
+
+/** The people HQ is drawn for: every role, and a manager limited to one location. */
+const PEOPLE = [
+  { name: 'manager', roleKey: 'manager', locationId: null },
+  { name: 'location manager', roleKey: 'manager', locationId: loc },
+  { name: 'staff', roleKey: 'staff', locationId: null },
+  { name: 'bookkeeper', roleKey: 'bookkeeper', locationId: null },
+  { name: 'payroll admin', roleKey: 'payroll_admin', locationId: null },
+] as const;
+const tokens: Record<string, string> = {};
+
+beforeAll(async () => {
+  ctx = await createTestApp();
+  await resetDatabase();
+  owner = tokens.owner = await loginAs(ctx.app, ORG_A.ownerEmail);
+  const made = await ctx.app.inject({
+    method: 'POST',
+    url: '/api/v1/locations',
+    headers: bearer(owner),
+    payload: { businessId: biz, name: 'Second Venue', timezone: 'America/New_York' },
+  });
+  expect(made.statusCode, made.body).toBe(201);
+  otherLocation = made.json().id;
+  for (const p of PEOPLE) {
+    const email = `${p.name.replace(' ', '-')}@alpha.test`;
+    const res = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/staff',
+      headers: bearer(owner),
+      payload: {
+        displayName: p.name,
+        roleKey: p.roleKey,
+        email,
+        password: PASSWORD,
+        ...(p.locationId ? { locationId: p.locationId } : {}),
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    tokens[p.name] = await loginAs(ctx.app, email, PASSWORD);
+  }
+});
+afterAll(async () => {
+  await ctx.app.close();
+  await owners.pool.end();
+});
+
+const days = 'from=2026-12-01&to=2026-12-07';
+/** What each page's loader asks the API for. Null: the page shows nothing the API keeps from a signed-in member. */
+const DATA: Record<HqPageKey, string[] | null> = {
+  overview: null,
+  'online-orders': [`/locations/${loc}/online-orders`],
+  'menu-items': [`/businesses/${biz}/menu`],
+  'menu-modifiers': [`/businesses/${biz}/menu`],
+  'menu-setup': [`/businesses/${biz}/menu`],
+  'stock-items': [
+    `/businesses/${biz}/stock-items`,
+    `/businesses/${biz}/suppliers`,
+    `/locations/${loc}/stock-levels`,
+    `/locations/${loc}/stock-reconciliation`,
+  ],
+  'stock-counts': [`/businesses/${biz}/stock-items`, `/locations/${loc}/stock-counts`],
+  'stock-waste': [`/locations/${loc}/stock-waste`],
+  'stock-attention': [`/locations/${loc}/stock-attention`, `/locations/${loc}/deduction-runs`],
+  'purchase-orders': [`/locations/${loc}/purchase-orders`, `/locations/${loc}/supplier-bills`],
+  suppliers: [`/businesses/${biz}/suppliers`, `/businesses/${biz}/supplier-balances`],
+  'supplier-bills': [`/locations/${loc}/supplier-bills`],
+  reports: null,
+  'report-sales': [`/businesses/${biz}/sales-summary?${days}`],
+  'report-sales-items': [`/businesses/${biz}/sales-items?${days}`],
+  'report-sales-staff': [`/businesses/${biz}/sales-staff?${days}`],
+  'report-covers': [`/businesses/${biz}/covers?${days}`],
+  'report-kitchen': [`/businesses/${biz}/kitchen-times?${days}`],
+  'report-voids': [`/businesses/${biz}/voids-refunds?${days}`],
+  'report-inventory': [`/locations/${loc}/inventory-report?range=7d`],
+  'report-labour': [`/businesses/${biz}/labour-report?${days}`],
+  accounts: [`/businesses/${biz}/accounts`],
+  journal: [`/businesses/${biz}/journal?${days}`, `/businesses/${biz}/manual-entries`],
+  'general-ledger': [`/businesses/${biz}/accounts`],
+  'trial-balance': [`/businesses/${biz}/trial-balance?asOf=2026-12-07`],
+  'profit-loss': [`/businesses/${biz}/profit-loss?${days}`],
+  'balance-sheet': [`/businesses/${biz}/balance-sheet?asOf=2026-12-07`],
+  bank: [`/businesses/${biz}/bank`],
+  'bank-match': [`/businesses/${biz}/bank-match`],
+  'sales-tax': [`/businesses/${biz}/sales-tax?month=2026-11`],
+  tips: [`/locations/${loc}/tips`],
+  'month-end': [`/businesses/${biz}/month-end?month=2026-11`],
+  staff: ['/staff'],
+  'job-roles': [`/businesses/${biz}/job-roles`],
+  rota: [`/locations/${loc}/rota`],
+  timesheets: [`/locations/${loc}/timesheets`],
+  leave: null,
+  payroll: [`/businesses/${biz}/payroll`],
+  devices: ['/devices', '/sync-quarantine'],
+  'relay-sync': ['/sync-quarantine', '/audit-log'],
+  'relay-updates': ['/relay-rollout'],
+  'relay-pair': ['/devices', `/locations/${loc}/relay`],
+  settings: null,
+  locations: null,
+  storefront: [`/locations/${loc}/storefront`],
+  'labour-rules': [`/locations/${loc}/labour-settings`],
+  plan: null,
+};
+
+describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
+  for (const name of ['owner', ...PEOPLE.map((p) => p.name)])
+    it(`as ${name}`, async () => {
+      const token = tokens[name]!;
+      const { membership } = (await get(token, '/me')).json();
+      const wrong: string[] = [];
+      let shown = 0;
+      for (const page of HQ_PAGES) {
+        const open = canOpenPage(page, membership);
+        if (open) shown++;
+        const statuses: number[] = [];
+        for (const url of DATA[page.key] ?? []) statuses.push((await get(token, url)).statusCode);
+        const agrees = open
+          ? statuses.every((s) => s === 200)
+          : statuses.length === 0 || statuses.includes(403);
+        if (!agrees) wrong.push(`${page.key}: ${open ? 'shown' : 'hidden'}, API ${statuses}`);
+      }
+      expect(wrong).toEqual([]);
+      expect(shown).toBeGreaterThan(2);
+      if (name === 'owner') expect(shown).toBe(HQ_PAGES.length);
+    });
+
+  it('settings and locations: anyone may read the names HQ needs, only their managers may change them', async () => {
+    for (const [name, token] of Object.entries(tokens)) {
+      const { membership } = (await get(token, '/me')).json();
+      const change = (method: 'PATCH' | 'POST', url: string) =>
+        ctx.app.inject({ method, url: `/api/v1${url}`, headers: bearer(token), payload: {} });
+      const page = (key: HqPageKey) =>
+        canOpenPage(
+          HQ_PAGES.find((p) => p.key === key)!,
+          membership,
+        );
+      // An empty body: 400 once past the permission check, so nothing changes.
+      if (!page('settings'))
+        expect((await change('PATCH', `/businesses/${biz}`)).statusCode, name).toBe(403);
+      if (!page('locations'))
+        expect((await change('PATCH', `/locations/${loc}`)).statusCode, name).toBe(403);
+    }
+  });
+});
+
+describe('live counts', () => {
+  const counts = async (token: string, locationId?: string) => {
+    const res = await get(token, `/me/nav-counts${locationId ? `?locationId=${locationId}` : ''}`);
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json() as NavCounts;
+  };
+
+  it('counts stock below par, orders waiting and silent devices, per location and in all', async () => {
+    const { db } = owners;
+    await db.delete(schema.devices).where(eq(schema.devices.orgId, org));
+    expect(await counts(owner)).toEqual({ lowStock: 0, ordersToReview: 0, offlineDevices: 0 });
+
+    // Stock: below par, at par, no par, archived.
+    const item = (name: string, parMilli: number | null, isActive = true) => ({
+      id: randomUUID(),
+      orgId: org,
+      businessId: biz,
+      name,
+      category: 'food' as const,
+      baseUnit: 'g' as const,
+      parMilli,
+      isActive,
+    });
+    const items = [
+      item('Low', 1000),
+      item('At par', 500),
+      item('No par', null),
+      item('Archived', 9000, false),
+    ];
+    await db.insert(schema.stockItems).values(items);
+    for (const locationId of [loc, otherLocation])
+      await db.insert(schema.stockLevels).values(
+        items.map((i) => ({
+          orgId: org,
+          businessId: biz,
+          locationId,
+          stockItemId: i.id,
+          qtyMilli: 500,
+          valueMinor: 0,
+        })),
+      );
+
+    // Devices: online, silent, never seen, revoked; at the other venue a silent tablet behind a Relay that answers.
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    const device = (
+      name: string,
+      locationId: string,
+      kind: string,
+      lastSeenAt: Date | null,
+      revokedAt: Date | null = null,
+    ) => ({
+      orgId: org,
+      businessId: biz,
+      locationId,
+      name,
+      kind,
+      tokenHash: randomUUID(),
+      lastSeenAt,
+      revokedAt,
+      ...(kind === 'relay' ? { publicKey: 'test-key' } : {}),
+    });
+    await db
+      .insert(schema.devices)
+      .values([
+        device('Online', loc, 'terminal', ago(0)),
+        device('Silent', loc, 'terminal', ago(10)),
+        device('Never seen', loc, 'kds', null),
+        device('Revoked', loc, 'terminal', ago(10), ago(5)),
+        device('Behind the Relay', otherLocation, 'terminal', ago(600)),
+        device('The Relay', otherLocation, 'relay', ago(0)),
+      ]);
+
+    // Online orders: one waiting, one past its time.
+    const [sf] = await db
+      .insert(schema.storefronts)
+      .values({
+        orgId: org,
+        businessId: biz,
+        locationId: loc,
+        slug: 'nav-counts',
+        displayName: 'Nav',
+      })
+      .returning();
+    const order = (expiresAt: Date) => ({
+      orgId: org,
+      businessId: biz,
+      locationId: loc,
+      storefrontId: sf!.id,
+      idempotencyKey: randomUUID(),
+      requestHash: 'x',
+      statusTokenHash: randomUUID(),
+      guestName: 'Gia',
+      guestPhone: '+15551234567',
+      pickupAt: ago(-60),
+      lines: [],
+      subtotalMinor: 0,
+      taxMinor: 0,
+      totalMinor: 0,
+      expiresAt,
+    });
+    await db.insert(schema.onlineOrders).values([order(ago(-5)), order(ago(1))]);
+
+    expect(await counts(owner, loc)).toEqual({
+      lowStock: 1,
+      ordersToReview: 1,
+      offlineDevices: 1,
+    });
+    expect(await counts(owner, otherLocation)).toEqual({
+      lowStock: 1,
+      ordersToReview: 0,
+      offlineDevices: 0,
+    });
+    expect(await counts(owner)).toEqual({ lowStock: 2, ordersToReview: 1, offlineDevices: 1 });
+
+    // The Relay itself going silent does count.
+    await db
+      .update(schema.devices)
+      .set({ lastSeenAt: ago(10) })
+      .where(eq(schema.devices.name, 'The Relay'));
+    expect((await counts(owner, otherLocation)).offlineDevices).toBe(1);
+  });
+
+  it('counts only what the person may see', async () => {
+    expect(await counts(tokens.bookkeeper!)).toEqual({
+      lowStock: null,
+      ordersToReview: null,
+      offlineDevices: null,
+    });
+    expect(await counts(tokens.staff!)).toEqual({
+      lowStock: null,
+      ordersToReview: 1,
+      offlineDevices: null,
+    });
+    // Someone of one location gets that location's, and is refused another's.
+    expect(await counts(tokens['location manager']!)).toEqual({
+      lowStock: 1,
+      ordersToReview: 1,
+      offlineDevices: 1,
+    });
+    const url = (id: string) => `/me/nav-counts?locationId=${id}`;
+    expect((await get(tokens['location manager']!, url(otherLocation))).statusCode).toBe(403);
+    expect((await get(owner, url(ORG_B.ids.location))).statusCode).toBe(404);
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    expect(await counts(other)).toMatchObject({ lowStock: 0, ordersToReview: 0 });
+  });
+});
+
+describe('starred pages', () => {
+  const star = (token: string, method: 'PUT' | 'DELETE', key: string) =>
+    ctx.app.inject({ method, url: `/api/v1/me/page-favourites/${key}`, headers: bearer(token) });
+  const starred = async (token: string) => (await get(token, '/me/page-favourites')).json().keys;
+
+  it('are kept per person, once each, and only known pages', async () => {
+    expect((await star(owner, 'PUT', 'journal')).statusCode).toBe(204);
+    expect((await star(owner, 'PUT', 'rota')).statusCode).toBe(204);
+    expect((await star(owner, 'PUT', 'journal')).statusCode).toBe(204);
+    expect(await starred(owner)).toEqual(['journal', 'rota']);
+    expect(await starred(tokens.manager!)).toEqual([]);
+    expect((await star(owner, 'PUT', 'not-a-page')).statusCode).toBe(400);
+    expect((await star(tokens.manager!, 'DELETE', 'journal')).statusCode).toBe(204);
+    expect(await starred(owner)).toEqual(['journal', 'rota']);
+    expect((await star(owner, 'DELETE', 'journal')).statusCode).toBe(204);
+    expect(await starred(owner)).toEqual(['rota']);
+  });
+});

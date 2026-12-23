@@ -1,4 +1,10 @@
-import type { Location, RelayLocationStatus, SubscriptionView } from '@tably/domain';
+import type {
+  HqPageKey,
+  Location,
+  NavCounts,
+  RelayLocationStatus,
+  SubscriptionView,
+} from '@tably/domain';
 import {
   Avatar,
   BrandMark,
@@ -8,44 +14,33 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Sheet,
+  SheetContent,
+  SheetTrigger,
   Sidebar,
   SidebarFooter,
   SidebarHeader,
-  SidebarItem,
-  SidebarNav,
 } from '@tably/ui';
-import {
-  ChartColumn,
-  Landmark,
-  LayoutDashboard,
-  LogOut,
-  Moon,
-  Package,
-  Settings2,
-  ShoppingBag,
-  Sun,
-  Tablet,
-  Truck,
-  Users,
-  Utensils,
-} from 'lucide-react';
+import { LogOut, Menu, Moon, Sun } from 'lucide-react';
 import { useState } from 'react';
 import {
   Form,
   isRouteErrorResponse,
-  Link,
   Outlet,
   useFetcher,
   useLocation,
   useMatches,
 } from 'react-router';
+import { AppNav, useNavCounts } from '../components/app-nav';
 import { BillingBanner } from '../components/billing-banner';
 import { RelayCard, SyncPill, useRelayStatus } from '../components/relay-status';
 import { api, apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
+import { navFor } from '../lib/nav';
+import { requirePageAccess } from '../lib/page-access.server';
 import { readLocationId } from '../lib/session.server';
 import type { Route } from './+types/app-layout';
 
-export const middleware: Route.MiddlewareFunction[] = [requireSignIn];
+export const middleware: Route.MiddlewareFunction[] = [requireSignIn, requirePageAccess];
 
 interface Me {
   user: { id: string; displayName: string; email: string | null };
@@ -59,14 +54,17 @@ interface Me {
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const [me, locs, saved, relays, subscription] = await Promise.all([
+  const saved = await readLocationId(request);
+  const [me, locs, relays, subscription, counts, favourites] = await Promise.all([
     apiOrThrow<Me>(context, '/me'),
     apiOrThrow<{ locations: Location[] }>(context, '/locations'),
-    readLocationId(request),
     // The Relay card and the synced pill are extras: the page works without them.
     api<{ relays: RelayLocationStatus[] }>(context, '/relays/status'),
     // The billing banner (phase 7): an extra as well.
     api<SubscriptionView>(context, '/me/subscription'),
+    // The sidebar's counts and starred pages: extras too.
+    api<NavCounts>(context, '/me/nav-counts', { query: { locationId: saved } }),
+    api<{ keys: HqPageKey[] }>(context, '/me/page-favourites'),
   ]);
   const locations = locs.locations;
   // A location-scoped user always works in their own location.
@@ -84,28 +82,10 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     // Rendered on the server and the client alike, so "12s ago" does not differ at hydration.
     relayStatus: { relays: relays.ok ? relays.data.relays : [], now: Date.now() },
     subscription: subscription.ok ? subscription.data : null,
+    counts: counts.ok ? counts.data : null,
+    favourites: favourites.ok ? favourites.data.keys : [],
   };
 }
-
-const NAV = [
-  { to: '/', label: 'Operations', icon: LayoutDashboard, permission: null },
-  { to: '/online-orders', label: 'Online orders', icon: ShoppingBag, permission: 'pos:use' },
-  { to: '/menu', label: 'Menus', icon: Utensils, permission: 'menu:manage' },
-  { to: '/inventory', label: 'Inventory', icon: Package, permission: 'inventory:view' },
-  { to: '/purchasing', label: 'Purchasing', icon: Truck, permission: 'inventory:view' },
-  { to: '/reports', label: 'Reports', icon: ChartColumn, permission: 'reports:read' },
-  { to: '/reports/inventory', label: 'Reports', icon: ChartColumn, permission: 'inventory:view' },
-  { to: '/finance/accounts', label: 'Finance', icon: Landmark, permission: 'finance:view' },
-  { to: '/staff', label: 'Staff', icon: Users, permission: 'staff:manage' },
-  // Managers who approve time and payroll reach the staff section through its timesheets.
-  { to: '/rota', label: 'Staff', icon: Users, permission: 'staff:schedule' },
-  { to: '/timesheets', label: 'Staff', icon: Users, permission: 'time:approve' },
-  { to: '/timesheets', label: 'Staff', icon: Users, permission: 'payroll:run' },
-  { to: '/devices', label: 'Devices', icon: Tablet, permission: 'devices:manage' },
-  // Locations is a Settings tab in the design; either permission opens the Settings section.
-  { to: '/settings', label: 'Settings', icon: Settings2, permission: 'business:manage' },
-  { to: '/locations', label: 'Settings', icon: Settings2, permission: 'location:manage' },
-] as const;
 
 /** Page breadcrumb and title for the top bar. Every page route exports one as `handle`. */
 export interface PageHandle {
@@ -218,92 +198,106 @@ function OrganisationSwitcher({
   );
 }
 
-const SETTINGS_PATHS = ['/settings', '/locations'];
-const STAFF_PATHS = ['/staff', '/rota', '/timesheets', '/leave', '/payroll'];
-
 export default function AppLayout({ loaderData }: Route.ComponentProps) {
-  const { me, locations, currentLocationId, organisations, subscription } = loaderData;
+  const { me, locations, currentLocationId, organisations, subscription, favourites } = loaderData;
   const relayStatus = useRelayStatus(loaderData.relayStatus);
+  const counts = useNavCounts(loaderData.counts);
   const relayHere = relayStatus.relays.find((r) => r.locationId === currentLocationId);
-  const { pathname } = useLocation();
+  // The mobile menu, open until the next page: `visit` changes with every navigation.
+  const { key: visit } = useLocation();
+  const [menuAt, setMenuAt] = useState<string | null>(null);
   const match = useMatches().findLast((m) => (m.handle as PageHandle | undefined)?.title);
   const handle = match?.handle as PageHandle | undefined;
   const page = handle
     ? { ...handle, title: handle.titleFrom?.(match?.loaderData) ?? handle.title }
     : undefined;
   const perms = me.membership.permissions;
-  // One entry per label: Settings opens whichever settings tab the user may see.
-  const allowed = NAV.filter(
-    (n, i) =>
-      (n.permission === null || perms.includes(n.permission)) &&
-      !NAV.slice(0, i).some(
-        (m) => m.label === n.label && (m.permission === null || perms.includes(m.permission)),
-      ),
+  // Pages about one venue open the selected one, or the first while HQ shows all of them (or the head office).
+  const venues = locations.filter((l) => l.kind === 'venue');
+  const venue = venues.find((l) => l.id === currentLocationId) ?? venues[0];
+  const modules = navFor({
+    viewer: me.membership,
+    features: subscription?.plan.features ?? null,
+    venueId: venue?.id ?? null,
+    counts,
+  });
+
+  /** The sidebar's content: the same on the left of a wide screen and in the menu of a narrow one. */
+  const sidebar = (desktop: boolean) => (
+    <>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-1 px-2 pb-1">
+        <OrganisationSwitcher organisations={organisations} orgId={me.organisation.id} />
+        <LocationSwitcher
+          locations={locations}
+          currentLocationId={currentLocationId}
+          orgName={me.organisation.name}
+        />
+      </div>
+      <AppNav modules={modules} favourites={favourites} shortcut={desktop} />
+      <SidebarFooter className="border-t">
+        {relayHere ? (
+          <RelayCard
+            relay={relayHere}
+            now={relayStatus.now}
+            linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
+          />
+        ) : null}
+        <div className="flex items-center gap-1">
+          <Avatar name={me.user.displayName} />
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="truncate font-medium">{me.user.displayName}</div>
+            <div className="truncate text-caption capitalize text-muted-foreground">
+              {me.membership.role.replace('_', ' ')}
+            </div>
+          </div>
+          <Form method="post" action="/logout">
+            <Button variant="ghost" size="icon" type="submit" aria-label="Sign out">
+              <LogOut className="text-muted-foreground" />
+            </Button>
+          </Form>
+        </div>
+      </SidebarFooter>
+    </>
   );
-  const isActive = (to: string) =>
-    to === '/'
-      ? pathname === '/'
-      : SETTINGS_PATHS.includes(to)
-        ? SETTINGS_PATHS.some((p) => pathname.startsWith(p))
-        : to.startsWith('/finance/')
-          ? pathname.startsWith('/finance')
-          : STAFF_PATHS.includes(to)
-            ? STAFF_PATHS.some((p) => pathname.startsWith(p))
-            : pathname.startsWith(to);
+
   return (
     <div className="flex h-dvh bg-background">
-      <Sidebar>
+      <Sidebar className="max-lg:hidden">
         <SidebarHeader>
           <BrandMark />
           <span className="text-title-sm font-bold">Tably</span>
           <span className="text-caption font-semibold text-muted-foreground">HQ</span>
         </SidebarHeader>
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-1 px-2 pb-1">
-          <OrganisationSwitcher organisations={organisations} orgId={me.organisation.id} />
-          <LocationSwitcher
-            locations={locations}
-            currentLocationId={currentLocationId}
-            orgName={me.organisation.name}
-          />
-        </div>
-        <SidebarNav>
-          {allowed.map((n) => (
-            <SidebarItem key={n.to} asChild active={isActive(n.to)}>
-              <Link to={n.to}>
-                <n.icon aria-hidden />
-                <span className="truncate">{n.label}</span>
-              </Link>
-            </SidebarItem>
-          ))}
-        </SidebarNav>
-        <SidebarFooter>
-          {relayHere ? (
-            <RelayCard
-              relay={relayHere}
-              now={relayStatus.now}
-              linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
-            />
-          ) : null}
-          <div className="flex items-center gap-1">
-            <Avatar name={me.user.displayName} />
-            <div className="min-w-0 flex-1 leading-tight">
-              <div className="truncate font-medium">{me.user.displayName}</div>
-              <div className="truncate text-caption capitalize text-muted-foreground">
-                {me.membership.role}
-              </div>
-            </div>
-            <Form method="post" action="/logout">
-              <Button variant="ghost" size="icon" type="submit" aria-label="Sign out">
-                <LogOut className="text-muted-foreground" />
-              </Button>
-            </Form>
-          </div>
-        </SidebarFooter>
+        {sidebar(true)}
       </Sidebar>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface px-4">
-          <div className="min-w-0 leading-tight">
+        <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface px-4 max-lg:px-2">
+          <Sheet open={menuAt === visit} onOpenChange={(open) => setMenuAt(open ? visit : null)}>
+            <SheetTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Open the menu"
+                className="size-6 lg:hidden [&_svg]:size-2.5"
+              >
+                <Menu />
+              </Button>
+            </SheetTrigger>
+            <SheetContent
+              side="left"
+              title="Tably HQ"
+              // The panel, not the search box inside it: that would bring up a phone's keyboard.
+              onOpenAutoFocus={(e) => {
+                e.preventDefault();
+                (e.currentTarget as HTMLElement).focus();
+              }}
+              className="w-[min(88%,320px)] gap-1.5 px-0 pb-0 pt-2 [&>div:first-child]:pl-3"
+            >
+              <div className="flex h-full flex-col">{sidebar(false)}</div>
+            </SheetContent>
+          </Sheet>
+          <div className="min-w-0 flex-1 leading-tight">
             {page ? (
               <>
                 <div className="text-body-sm text-muted-foreground">{page.section}</div>
@@ -312,16 +306,19 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
             ) : null}
           </div>
           <div className="flex items-center gap-1.5">
-            <SyncPill
-              relays={relayStatus.relays}
-              linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
-            />
+            {/* A phone has no room for it; the menu's Relay card says the same. */}
+            <div className="max-sm:hidden">
+              <SyncPill
+                relays={relayStatus.relays}
+                linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
+              />
+            </div>
             <ThemeToggle />
             <Avatar name={me.user.displayName} tone="primary" title={me.user.displayName} />
           </div>
         </header>
         {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}
-        <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 [&>*]:shrink-0">
+        <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 max-sm:p-2 [&>*]:shrink-0">
           {subscription ? (
             <BillingBanner
               subscription={subscription}

@@ -9,7 +9,7 @@ import {
   StatusPill,
 } from '@tably/ui';
 import { Link } from 'react-router';
-import { PageHeader } from '../components/bits';
+import { PageHeader, usePermissions } from '../components/bits';
 import { api } from '../lib/api.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/overview';
@@ -33,10 +33,11 @@ export async function loader({ context }: Route.LoaderArgs) {
 }
 
 export default function Overview({ loaderData }: Route.ComponentProps) {
+  const perms = usePermissions();
   const stats = [
-    { label: 'Locations', value: loaderData.locations, to: '/locations' },
-    { label: 'Active staff', value: loaderData.staff, to: '/staff' },
-    { label: 'Paired devices', value: loaderData.devices, to: '/devices' },
+    { label: 'Locations', value: loaderData.locations, to: '/locations', needs: 'location:manage' },
+    { label: 'Active staff', value: loaderData.staff, to: '/staff', needs: 'staff:manage' },
+    { label: 'Paired devices', value: loaderData.devices, to: '/devices', needs: 'devices:manage' },
   ];
   return (
     <>
@@ -48,9 +49,11 @@ export default function Overview({ loaderData }: Route.ComponentProps) {
             label={s.label}
             value={s.value ?? '–'}
             detail={
-              <Link to={s.to} className="font-medium text-primary hover:underline">
-                Manage
-              </Link>
+              perms.includes(s.needs) ? (
+                <Link to={s.to} className="font-medium text-primary hover:underline">
+                  Manage
+                </Link>
+              ) : undefined
             }
           />
         ))}

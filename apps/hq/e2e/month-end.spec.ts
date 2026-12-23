@@ -23,7 +23,7 @@ test('finance: lock last month, refuse an entry in it, unlock it', async ({ page
   await signIn(page);
   try {
     await page.goto('/finance/bank');
-    await page.getByRole('link', { name: 'Month end' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Month end' }).click();
     await expect(page.getByRole('heading', { name: /^Month end: / })).toBeVisible();
     await expect(
       page.getByRole('list', { name: 'Checklist' }).getByText('Trial balance is balanced'),

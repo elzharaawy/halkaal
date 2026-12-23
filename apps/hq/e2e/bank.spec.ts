@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { e2eMenu } from './menu';
 import { purgeLocations } from './purge';
+import { openPage } from './nav';
 
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 const OWNER = {
@@ -66,8 +67,8 @@ test('finance: card payout, deposit, bank match, tips and sales tax', async ({ p
     await page.getByLabel('Password').fill(OWNER.password);
     await page.getByRole('button', { name: 'Sign in' }).click();
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
-    await page.getByRole('link', { name: 'Finance' }).click();
-    await page.getByRole('link', { name: 'Bank, tax & tips' }).click();
+    await openPage(page, 'Finance', 'Chart of accounts', 'Books');
+    await page.getByRole('main').getByRole('link', { name: 'Bank, tax & tips' }).click();
     await expect(page.getByRole('heading', { name: 'Bank & payouts' })).toBeVisible();
 
     // The card payout: the open days and what they hold are filled in; fees of $1.00.
@@ -116,7 +117,7 @@ test('finance: card payout, deposit, bank match, tips and sales tax', async ({ p
     await expect(row).toContainText('Undone by Olivia Harbour: Typed for a test');
 
     // The bank statement: the lines tick up to the balance typed. Nothing is saved.
-    await page.getByRole('link', { name: 'Match statement' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Match statement' }).click();
     await expect(page.getByRole('heading', { name: 'Match statement' })).toBeVisible();
     await page.getByLabel('Closing balance').fill('123456.78');
     await expect(page.getByRole('status')).toContainText('still missing');
@@ -127,7 +128,7 @@ test('finance: card payout, deposit, bank match, tips and sales tax', async ({ p
       .check();
 
     // Tips: the owner took the card payment, so the tip is owed to them. The drawer is closed: pay by transfer.
-    await page.getByRole('link', { name: 'Tips', exact: true }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Tips', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Tips' })).toBeVisible();
     await page.locator('#tips-location').selectOption({ label: place.name });
     const people = page.getByRole('table', { name: 'Tips per person' });
@@ -145,7 +146,7 @@ test('finance: card payout, deposit, bank match, tips and sales tax', async ({ p
     await expect(page.getByRole('button', { name: 'Pay out tips' })).toBeDisabled();
 
     // Sales tax of this month: per rate and location, agreeing with the books.
-    await page.getByRole('link', { name: 'Sales tax', exact: true }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Sales tax', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Sales tax' })).toBeVisible();
     await page.getByRole('combobox', { name: 'Month' }).selectOption({ index: 0 });
     const rates = page.getByRole('table', { name: 'Tax per rate' });

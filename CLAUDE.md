@@ -139,6 +139,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   tokens ~60s before expiry. Concurrent requests share one refresh: the API treats a reused refresh token as theft.
 - Loaders/actions call the API with `api()` / `apiOrThrow()`. The selected location is a plain cookie
   (`tably_location`) set by the `/switch` action.
+- **Sidebar and page access**: `HQ_PAGES` (`@tably/domain` `hq-pages.ts`: address, permissions (any of), `businessWide`, plan
+  `feature`) is the one list behind the sidebar, the page guard (`requirePageAccess`, `lib/page-access.server.ts`) and
+  `apps/api/test/hq-shell.test.ts` (a hidden page's API must answer 403, a shown one 200, per role). **A new page**: add it
+  there and to `NAV` in `lib/nav.ts` (one module open at a time, at most 3 levels, search `KEYWORDS`). A page outside the
+  plan shows a lock and links to `/settings/plan`; its own address still opens. Live counts: `GET /me/nav-counts`
+  (`routes/hq-shell.ts`; low stock, online orders waiting, devices silent for 2 min; tablets behind an active Relay are not
+  counted), polled through `/nav-counts`. Favourites: `page_favourites`, per membership. In e2e, move with `openPage`
+  (`e2e/nav.ts`) and scope in-page links to `getByRole('main')`. What Rayso has and Tably lacks: `docs/sidebar-gap-list.md`.
 - Dialog forms use `useFetcher` + `useDialogState` (closes on success, no setState-in-effect).
 - e2e (`pnpm test:e2e`) starts the real API and HQ; it needs `pnpm db:up && pnpm db:migrate && pnpm db:seed`.
   `e2e/inventory.spec.ts` makes its own locations, items and suppliers and **removes them again, with their stock, bills and

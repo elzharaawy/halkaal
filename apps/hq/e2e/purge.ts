@@ -8,7 +8,7 @@ import pg from 'pg';
  * transaction. It only ever deletes rows tied to the ids and names a test passes in, and it refuses to run against
  * anything but a local database.
  */
-function ownerUrl(): string {
+export function ownerUrl(): string {
   if (!process.env.DATABASE_OWNER_URL && existsSync('../../.env'))
     process.loadEnvFile('../../.env');
   const url = process.env.DATABASE_OWNER_URL;

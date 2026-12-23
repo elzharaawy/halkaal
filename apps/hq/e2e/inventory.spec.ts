@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { purgeCatalogue, purgeLocations } from './purge';
+import { openPage } from './nav';
 
 const OWNER = {
   email: 'owner@harbour.test',
@@ -23,7 +24,7 @@ test('catalogue: add a stock item, buy it from a new supplier (removed afterward
   const supplier = unique('E2E Mill');
   try {
     await signIn(page);
-    await page.getByRole('link', { name: 'Inventory' }).click();
+    await openPage(page, 'Inventory', 'Stock items');
     await expect(page.getByRole('heading', { name: 'Stock items' })).toBeVisible();
 
     // a new item with its first purchase unit; the reorder level is typed in kilograms
@@ -48,14 +49,14 @@ test('catalogue: add a stock item, buy it from a new supplier (removed afterward
     await expect(page.getByRole('row', { name: /Sack 50 lb/ })).toContainText('22.68 kg');
 
     // a supplier that sells it
-    await page.getByRole('link', { name: 'Purchasing' }).click();
-    await page.getByRole('link', { name: 'Suppliers' }).click();
+    await openPage(page, 'Purchasing', 'Purchase orders');
+    await page.getByRole('main').getByRole('link', { name: 'Suppliers' }).click();
     await expect(page).toHaveURL(/\/purchasing\/suppliers/);
     await page.getByRole('button', { name: 'New supplier' }).click();
     await page.getByRole('dialog').getByLabel('Name').fill(supplier);
     await page.getByRole('dialog').getByLabel('Pay within (days)').fill('30');
     await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
-    await page.getByRole('link', { name: supplier }).click();
+    await page.getByRole('main').getByRole('link', { name: supplier }).click();
     await expect(page.getByText('Net 30 days')).toBeVisible();
 
     await page.getByRole('combobox', { name: 'Sells' }).click();
@@ -67,8 +68,8 @@ test('catalogue: add a stock item, buy it from a new supplier (removed afterward
 
     // and the item's page lists the supplier with the price
     await page.goto('/inventory');
-    await page.getByRole('link', { name: item }).click();
-    await expect(page.getByRole('link', { name: supplier })).toBeVisible();
+    await page.getByRole('main').getByRole('link', { name: item }).click();
+    await expect(page.getByRole('main').getByRole('link', { name: supplier })).toBeVisible();
     await expect(page.getByRole('cell', { name: '$38.00' })).toBeVisible();
   } finally {
     await purgeCatalogue({ items: [item], suppliers: [supplier] });
@@ -118,8 +119,8 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
       page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
       page.getByRole('option', { name, exact: true }).click(),
     ]);
-    await page.getByRole('link', { name: 'Inventory' }).click();
-    await page.getByRole('link', { name: 'Counts' }).click();
+    await openPage(page, 'Inventory', 'Stock items');
+    await page.getByRole('main').getByRole('link', { name: 'Counts' }).click();
     await expect(page.getByText('No counts yet')).toBeVisible();
     await page.getByRole('button', { name: 'Start opening stock count' }).click();
     await expect(page.getByRole('heading', { name: 'Opening stock' })).toBeVisible();
@@ -166,7 +167,7 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(page.getByRole('button', { name: 'Post opening stock' })).toHaveCount(0);
 
     // the stock list shows it, and the item's page has the movement
-    await page.getByRole('link', { name: 'Stock items' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Stock items' }).click();
     const row = page.getByRole('row', { name: new RegExp(firstLabel) });
     await expect(row).toContainText('1.8 kg');
     await expect(row).toContainText('$18.40');
@@ -180,13 +181,13 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(page.getByRole('button', { name: /opening stock count/ })).toHaveCount(0);
 
     // inventory is live: nothing sold yet, so nothing needs attention
-    await page.getByRole('link', { name: 'Needs attention' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Needs attention' }).click();
     await expect(page.getByText('Every item sold has a recipe.')).toBeVisible();
     await expect(page.getByText('Nothing failed.')).toBeVisible();
     await expect(page.getByText('Nothing is below zero.')).toBeVisible();
 
     // waste: half a kilo of the counted item spoiled costs 0.5 / 1.8 of $33.12 = $9.20
-    await page.getByRole('link', { name: 'Waste' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Waste' }).click();
     await expect(page.getByText('No waste logged in the last 30 days.')).toBeVisible();
     await page.getByRole('button', { name: 'Log waste' }).click();
     const dialog = page.getByRole('dialog', { name: 'Log waste' });
@@ -208,7 +209,7 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
 
     // regular count (blind): 1.3 kg are expected, 1.2 kg are on the shelf; the rest counts as zero.
     // 100 g short at $23.92 / 1.3 kg = $1.84, under the tolerance, so no manager is needed.
-    await page.getByRole('link', { name: 'Counts' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Counts' }).click();
     await page.getByRole('button', { name: 'Start count' }).click();
     await page.getByRole('button', { name: 'Start counting' }).click();
     await expect(page.getByText(/What the system expects is hidden/)).toBeVisible();
@@ -225,18 +226,20 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(diff).toContainText('−$1.84');
     await page.getByRole('button', { name: 'Post count' }).click();
     await expect(page.getByText(/Posted.* on .* by /).first()).toBeVisible();
-    await page.getByRole('link', { name: 'Stock items' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Stock items' }).click();
     const after = page.getByRole('row', { name: new RegExp(firstLabel) });
     await expect(after).toContainText('1.2 kg');
     await expect(after).toContainText('$22.08');
 
     // reports: nothing sold, so the theoretical cost is zero and the $9.20 waste plus the $1.84 count loss are actual
-    await page.getByRole('link', { name: 'Reports' }).click(); // the reports hub (phase 5)
-    await page.getByRole('link', { name: /^Theoretical vs actual/ }).click();
-    await expect(page.getByRole('link', { name: 'Theoretical vs actual' })).toHaveAttribute(
-      'aria-current',
-      'page',
-    );
+    await openPage(page, 'Reports', 'Reports'); // the reports hub (phase 5)
+    await page
+      .getByRole('main')
+      .getByRole('link', { name: /^Theoretical vs actual/ })
+      .click();
+    await expect(
+      page.getByRole('main').getByRole('link', { name: 'Theoretical vs actual' }),
+    ).toHaveAttribute('aria-current', 'page');
     await expect(page.getByText('Theoretical cost of sales')).toBeVisible();
     await expect(page.getByText('$11.04', { exact: true })).toBeVisible();
     await expect(page.getByText('−$11.04', { exact: true }).first()).toBeVisible();
@@ -244,7 +247,7 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(used).toContainText('600 g');
     await expect(used).toContainText('−$11.04');
     await expect(page.getByText('Total waste')).toBeVisible();
-    await page.getByRole('link', { name: 'Stock value' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Stock value' }).click();
     await expect(page.getByRole('row', { name: new RegExp(firstLabel) })).toContainText('$22.08');
     const csv = await page.request.get('/reports/inventory/export?tab=value&range=7d');
     expect(csv.headers()['content-type']).toContain('text/csv');
@@ -301,11 +304,11 @@ test('purchasing: order, receive with a price jump and tax, then pay the bill', 
       page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
       page.getByRole('option', { name, exact: true }).click(),
     ]);
-    await page.getByRole('link', { name: 'Purchasing' }).click();
+    await openPage(page, 'Purchasing', 'Purchase orders');
     await expect(page.getByText('No purchase orders yet')).toBeVisible();
 
     // draft an order for four sacks at the supplier's price
-    await page.getByRole('link', { name: 'New purchase order' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'New purchase order' }).click();
     await page.getByLabel('Supplier', { exact: true }).selectOption({ label: supplier });
     await page.getByRole('button', { name: 'Add line' }).click();
     await expect(page.getByLabel('Stock item')).toHaveValue(stock.id);
@@ -318,7 +321,7 @@ test('purchasing: order, receive with a price jump and tax, then pay the bill', 
     await expect(page.getByText('Sent', { exact: true })).toBeVisible();
 
     // the goods arrive dearer than last time, with tax and delivery on top
-    await page.getByRole('link', { name: 'Receive goods' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Receive goods' }).click();
     await page.getByLabel(`Price of ${item}`).fill('41');
     await expect(page.getByText('+7.9%')).toBeVisible();
     await expect(page.getByText(/1 thing to check/)).toBeVisible();
@@ -329,7 +332,7 @@ test('purchasing: order, receive with a price jump and tax, then pay the bill', 
     await expect(page.getByText('4 of 4')).toBeVisible();
 
     // 4 × $41.00 + $5.00 = $169.00 is owed; pay it from the bank
-    await page.getByRole('link', { name: 'Bills' }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Bills' }).click();
     const row = page.getByRole('row', { name: new RegExp(supplier) });
     await expect(row).toContainText('$169.00');
     await row.getByRole('button', { name: 'Pay' }).click();
@@ -340,7 +343,7 @@ test('purchasing: order, receive with a price jump and tax, then pay the bill', 
     await expect(page.getByRole('row', { name: new RegExp(supplier) })).toContainText('Paid');
 
     // the stock is in: 100 kg worth $169.00
-    await page.getByRole('link', { name: 'Inventory' }).click();
+    await openPage(page, 'Inventory', 'Stock items');
     const stockRow = page.getByRole('row', { name: new RegExp(item) });
     await expect(stockRow).toContainText('100.0 kg');
     await expect(stockRow).toContainText('$169.00');
@@ -387,8 +390,8 @@ test('recipes: a prepared item made from flour, costed at the supplier price', a
 
     await signIn(page);
     await page.goto('/inventory');
-    await page.getByRole('link', { name: dough }).click();
-    await page.getByRole('link', { name: 'Recipe' }).click();
+    await page.getByRole('main').getByRole('link', { name: dough }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Recipe' }).click();
     await expect(page.getByText('No recipe yet')).toBeVisible();
 
     // a batch of 20 balls uses 4 kg of flour with 5% lost

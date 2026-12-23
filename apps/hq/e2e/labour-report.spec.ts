@@ -19,7 +19,7 @@ test('labour report: open it from the hub and export it', async ({ page }) => {
     .first()
     .click();
   await expect(page.getByRole('heading', { name: 'Labour', exact: true })).toBeVisible();
-  await page.getByRole('link', { name: 'Last 7 days' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Last 7 days' }).click();
   await expect(page).toHaveURL(/range=7d/);
   for (const tile of ['Labour cost', 'Labour %', 'Sales per labour hour'])
     await expect(page.getByText(tile, { exact: true }).first()).toBeVisible();

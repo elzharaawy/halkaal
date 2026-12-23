@@ -120,7 +120,11 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   (tablets · kitchen screens · last sync, or what to look at). No printers count until printing exists. The top bar
   shows the pill ("All locations synced", "N Relays offline", "Camden High St needs attention"), linking to
   Relay sync when changes are held. Both poll `/relay-status` (HQ resource route over `GET /relays/status`) every 15 s.
-- Later: global search, notifications bell; nav entries for Inventory, Purchasing, Reports, CRM, HR and Finance (not built, so not shown).
+- The sidebar's structure was rebuilt after a study of another product's menu (`docs/sidebar-gap-list.md`); colours, names and
+  icons stay Tably's. Differences from `Navigation.png`: modules open one at a time (up to 3 levels), page search and
+  favourites on top, live counts, a lock on pages outside the plan, and below 1024px the sidebar is a panel behind a menu
+  button. Pictures of the built sidebar: `docs/design/08 sidebar/` (taken by `e2e/sidebar.spec.ts` with `SIDEBAR_SHOTS`).
+- Later: notifications bell.
 
 **HQ sign-in** (no image): restyled with the shell's brand mark and tokens.
 

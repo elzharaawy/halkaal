@@ -66,6 +66,7 @@ import { recipeRoutes } from './routes/recipes';
 import { stockAttentionRoutes } from './routes/stock-attention';
 import { stockWasteRoutes } from './routes/stock-waste';
 import { stockCorrectionRoutes } from './routes/stock-corrections';
+import { hqShellRoutes } from './routes/hq-shell';
 import { kitchenRoutes } from './routes/kitchen';
 import { shiftRoutes } from './routes/shifts';
 import { caIssuer } from './relay/certificates';
@@ -254,6 +255,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(healthRoutes, { health });
       await api.register(authRoutes, { auth });
       await api.register(meRoutes, { db });
+      await api.register(hqShellRoutes, { db });
       await api.register(locationRoutes, { db });
       await api.register(staffRoutes, { db });
       await api.register(deviceRoutes, { db });

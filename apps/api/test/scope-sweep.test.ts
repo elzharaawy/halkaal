@@ -214,6 +214,9 @@ describe('scope sweep over every documented route (review)', () => {
         'GET /api/v1/businesses',
         'GET /api/v1/locations',
         'GET /api/v1/me/report-favourites',
+        'GET /api/v1/me/page-favourites',
+        // Every count is null without its permission (hq-shell.test.ts).
+        'GET /api/v1/me/nav-counts',
         'GET /api/v1/businesses/{businessId}/report-schedules',
         'GET /api/v1/businesses/{businessId}/leave-policies',
         'GET /api/v1/locations/{locationId}/leave',

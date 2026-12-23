@@ -2225,6 +2225,26 @@ export const reportFavourites = pgTable(
   ],
 );
 
+/** An HQ page someone starred in the sidebar. Per membership; starring again is a no-op. */
+export const pageFavourites = pgTable(
+  'page_favourites',
+  {
+    id: id(),
+    orgId: orgId(),
+    membershipId: uuid('membership_id').notNull(),
+    pageKey: text('page_key').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'page_favourites_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('page_favourites_unique').on(t.membershipId, t.pageKey),
+  ],
+);
+
 /**
  * One location's sales on one trading day (phase 5 slice 2): the day's summary, items and staff, built from the
  * sale and refund entries dated that day. A cache, like stock_levels: always rebuildable. `entries` is how many of
@@ -3550,6 +3570,7 @@ export const TENANT_TABLES = [
   'stock_deduction_runs',
   'stock_reconciliations',
   'report_favourites',
+  'page_favourites',
   'daily_sales_rollups',
   'manual_entry_requests',
   'bank_deposits',

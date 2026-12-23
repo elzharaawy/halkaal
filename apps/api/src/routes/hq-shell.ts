@@ -1,0 +1,201 @@
+import { schema } from '@tably/db/pg';
+import {
+  errorResponseSchema,
+  HQ_PAGE_KEYS,
+  hqPageKeySchema,
+  navCountsSchema,
+  pageFavouritesSchema,
+  RELAY_OFFLINE_AFTER_MS,
+  uuidSchema,
+  type HqPageKey,
+} from '@tably/domain';
+import { and, asc, count, eq, exists, gt, isNull, lt, not, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { and2, assertLocationAccess, locationScope } from '../authz';
+import { withTenant, type Db } from '../db';
+import { notFound } from '../errors';
+
+const { devices, locations, onlineOrders, pageFavourites, stockItems, stockLevels } = schema;
+const bearer = [{ bearerAuth: [] }];
+const errors = {
+  400: errorResponseSchema,
+  401: errorResponseSchema,
+  403: errorResponseSchema,
+  404: errorResponseSchema,
+};
+
+/** What HQ's sidebar needs beside `/me`: the live counts on its pages and the pages someone starred. */
+export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+  app.get(
+    '/me/nav-counts',
+    {
+      preHandler: app.requireUser,
+      schema: {
+        tags: ['hq'],
+        summary:
+          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline (null = no permission)',
+        security: bearer,
+        querystring: z.object({ locationId: uuidSchema.optional() }),
+        response: { 200: navCountsSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const c = req.user;
+        const { locationId } = req.query;
+        if (locationId) {
+          const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
+          if (!loc) throw notFound('Location not found');
+          assertLocationAccess(c, loc);
+        }
+        const where = locationId ? eq(locations.id, locationId) : locationScope(c);
+        const now = new Date();
+        const n = (rows: { n: number }[]) => Number(rows[0]?.n ?? 0);
+
+        // The inventory report's "Low stock": below par where the item is held (each location counts by itself).
+        const lowStock = c.perms.includes('inventory:view')
+          ? n(
+              await tx
+                .select({ n: count() })
+                .from(stockLevels)
+                .innerJoin(stockItems, eq(stockItems.id, stockLevels.stockItemId))
+                .innerJoin(locations, eq(locations.id, stockLevels.locationId))
+                .where(
+                  and2(
+                    where,
+                    eq(stockItems.isActive, true),
+                    gt(stockItems.parMilli, 0),
+                    lt(stockLevels.qtyMilli, stockItems.parMilli),
+                  ),
+                ),
+            )
+          : null;
+
+        const ordersToReview = c.perms.includes('pos:use')
+          ? n(
+              await tx
+                .select({ n: count() })
+                .from(onlineOrders)
+                .innerJoin(locations, eq(locations.id, onlineOrders.locationId))
+                .where(
+                  and2(where, eq(onlineOrders.status, 'pending'), gt(onlineOrders.expiresAt, now)),
+                ),
+            )
+          : null;
+
+        // Paired, seen before and silent now. Tablets at a location with a Relay talk to the Relay, not to the
+        // cloud: only the Relay itself can be called offline there.
+        const relay = alias(devices, 'relay');
+        const hasRelay = exists(
+          tx
+            .select({ id: relay.id })
+            .from(relay)
+            .where(
+              and(
+                eq(relay.locationId, devices.locationId),
+                eq(relay.kind, 'relay'),
+                isNull(relay.revokedAt),
+              ),
+            ),
+        );
+        const offlineDevices = c.perms.includes('devices:manage')
+          ? n(
+              await tx
+                .select({ n: count() })
+                .from(devices)
+                .innerJoin(locations, eq(locations.id, devices.locationId))
+                .where(
+                  and2(
+                    where,
+                    isNull(devices.revokedAt),
+                    lt(devices.lastSeenAt, new Date(now.getTime() - RELAY_OFFLINE_AFTER_MS)),
+                    or(eq(devices.kind, 'relay'), not(hasRelay)),
+                  ),
+                ),
+            )
+          : null;
+        return { lowStock, ordersToReview, offlineDevices };
+      }),
+  );
+
+  app.get(
+    '/me/page-favourites',
+    {
+      preHandler: app.requireUser,
+      schema: {
+        tags: ['hq'],
+        summary: 'The HQ pages I starred in the sidebar, oldest first',
+        security: bearer,
+        response: { 200: pageFavouritesSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const rows = await tx
+          .select({ key: pageFavourites.pageKey })
+          .from(pageFavourites)
+          .where(eq(pageFavourites.membershipId, req.user.mid))
+          .orderBy(asc(pageFavourites.createdAt), asc(pageFavourites.id));
+        const known = new Set<string>(HQ_PAGE_KEYS);
+        return { keys: rows.map((r) => r.key).filter((k): k is HqPageKey => known.has(k)) };
+      }),
+  );
+
+  const params = z.object({ key: hqPageKeySchema });
+
+  app.put(
+    '/me/page-favourites/:key',
+    {
+      preHandler: app.requireUser,
+      // A person's own shortcut, not the business's data: it works while HQ is read-only.
+      config: { readOnlyOk: true },
+      schema: {
+        tags: ['hq'],
+        summary: 'Star an HQ page (starring it again changes nothing)',
+        security: bearer,
+        params,
+        response: { 204: z.null(), ...errors },
+      },
+    },
+    async (req, reply) => {
+      await withTenant(db, req.user.org, (tx) =>
+        tx
+          .insert(pageFavourites)
+          .values({ orgId: req.user.org, membershipId: req.user.mid, pageKey: req.params.key })
+          .onConflictDoNothing(),
+      );
+      return reply.code(204).send(null);
+    },
+  );
+
+  app.delete(
+    '/me/page-favourites/:key',
+    {
+      preHandler: app.requireUser,
+      // A person's own shortcut, not the business's data: it works while HQ is read-only.
+      config: { readOnlyOk: true },
+      schema: {
+        tags: ['hq'],
+        summary: 'Unstar an HQ page',
+        security: bearer,
+        params,
+        response: { 204: z.null(), ...errors },
+      },
+    },
+    async (req, reply) => {
+      await withTenant(db, req.user.org, (tx) =>
+        tx
+          .delete(pageFavourites)
+          .where(
+            and(
+              eq(pageFavourites.membershipId, req.user.mid),
+              eq(pageFavourites.pageKey, req.params.key),
+            ),
+          ),
+      );
+      return reply.code(204).send(null);
+    },
+  );
+};
