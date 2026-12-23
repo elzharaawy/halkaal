@@ -27,6 +27,7 @@ async function inOwnerTransaction(work: (q: pg.Client['query']) => Promise<void>
     // Triggers and foreign keys are off for this transaction: the order of the deletes below is on purpose anyway.
     await client.query('set local session_replication_role = replica');
     await work(client.query.bind(client));
+    await deleteOrphans(client.query.bind(client));
     await client.query('commit');
   } catch (error) {
     await client.query('rollback').catch(() => undefined);
@@ -37,6 +38,36 @@ async function inOwnerTransaction(work: (q: pg.Client['query']) => Promise<void>
 }
 
 type Query = pg.Client['query'];
+
+/**
+ * With foreign keys off, deleting a location's rows leaves the rows below them that have no `location_id` (order lines,
+ * refund lines, ticket items...) pointing at nothing; a backup of such a database cannot be restored. So after the
+ * deletes, rows whose parent is gone are removed too, constraint by constraint, until none is left. They can only be
+ * rows of what was just deleted (or of an earlier purge before this sweep existed): foreign keys forbid them otherwise.
+ */
+async function deleteOrphans(q: Query) {
+  const { rows: fks } = await q<{ child: string; parent: string; cols: string[]; refs: string[] }>(
+    `select c.conrelid::regclass::text as child, c.confrelid::regclass::text as parent,
+       array(select a.attname::text from unnest(c.conkey) with ordinality k(n, i)
+             join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.n order by k.i) as cols,
+       array(select a.attname::text from unnest(c.confkey) with ordinality k(n, i)
+             join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.n order by k.i) as refs
+     from pg_constraint c where c.contype = 'f' and c.connamespace = 'public'::regnamespace`,
+  );
+  for (let pass = 0; pass < 20; pass++) {
+    let removed = 0;
+    for (const fk of fks) {
+      const notNull = fk.cols.map((c) => `x."${c}" is not null`).join(' and ');
+      const match = fk.cols.map((c, i) => `p."${fk.refs[i]}" = x."${c}"`).join(' and ');
+      const res = await q(
+        `delete from ${fk.child} x where ${notNull} and not exists (select 1 from ${fk.parent} p where ${match})`,
+      );
+      removed += res.rowCount ?? 0;
+    }
+    if (removed === 0) return;
+  }
+  throw new Error('e2e purge: rows without their parent kept appearing');
+}
 
 /** Everything at one location (stock, receipts, bills, journal entries, counts, orders ...), then the location. */
 async function deleteLocation(q: Query, locationId: string) {

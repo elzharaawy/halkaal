@@ -60,6 +60,7 @@ pnpm test:e2e:fresh  # the same, like CI: own freshly seeded tably_e2e database 
 pnpm db:generate     # after editing packages/db/src/*/schema.ts: generate migrations
 pnpm db:reset        # wipe the dev database, migrate and re-seed
 pnpm --filter @tably/api load:test [s] [conns]  # public storefront routes on its own tably_load database (docs/load-test.md)
+pnpm --filter @tably/api restore:drill [source] [--keep]  # dump + restore into tably_restore_drill, checks, drops it (docs/runbooks/backup-restore.md)
 ```
 
 Run one package: `pnpm --filter @tably/ledger test`. API integration tests need `pnpm db:up` first; they use
@@ -140,6 +141,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `e2e/inventory.spec.ts` makes its own locations, items and suppliers and **removes them again, with their stock, bills and
   journal entries, even when it fails** (`e2e/purge.ts`: connects as the schema owner, triggers off for its own transaction, only
   ids / `E2E ` names it is given, local databases only; needs `DATABASE_OWNER_URL`, read from `.env` when unset).
+  After its work it deletes rows left without their parent (`deleteOrphans`: FKs are off while it purges).
   `e2e/relay-offline.spec.ts` also builds the terminal and starts a **real Relay** (node + tsx, own SQLite file in a temp
   folder, port 4110), pairs it with the API, stops it mid-order and starts it again; it revokes the Relay at the end.
 - Role permissions are (re)written by the seed (`seedOrganisation` upserts system roles). After adding a permission,
@@ -782,6 +784,11 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - Drizzle wraps Postgres errors as `Failed query: ...`; the real message is in `error.cause`.
 - A transaction is one connection: **never `Promise.all` queries on `tx`**. Outside production `createDb` guards every
   client (`guardSerialQueries`), so an overlapping query rejects with `ParallelQueryError` and tests fail.
+
+## Operations
+
+- Before a real venue: `docs/launch-checklist.md` (done / needs the owner / postponed). Runbooks in `docs/runbooks/`
+  (backup and restore, key rotation, online ordering). Keep them true when a change touches what they describe.
 
 ## Not built yet (phase 1+)
 

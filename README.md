@@ -81,6 +81,18 @@ data left by an earlier run). `pnpm test:e2e:fresh` (`apps/hq/e2e/fresh.mjs`) ru
 It needs `pnpm db:up` and never touches the dev database (`tably`), so it can run next to `pnpm dev`. **Run it
 before every push.**
 
+## Operations: runbooks and the launch gate
+
+- `docs/launch-checklist.md`: what is done, what needs the owner before a real venue, and what is postponed.
+- `docs/runbooks/backup-restore.md`: backups and restoring them. `pnpm --filter @tably/api restore:drill` dumps a
+  database (default `tably_e2e`, only read) and restores it into **`tably_restore_drill`**, checks row counts,
+  migrations, forced row-level security, triggers and the books, then drops the copy (`--keep` keeps it). It refuses
+  the dev database as a target.
+- `docs/runbooks/key-rotation.md`: rotating `JWT_SECRET`, `SESSION_SECRET`, `STATUS_LINK_KEYS` and the others.
+- `docs/runbooks/online-ordering.md`: pausing ordering, the human check, guest mail and guest data.
+- `pnpm --filter @tably/api load:test [s] [conns]`: load test of the public routes on its own `tably_load`
+  database (`docs/load-test.md`).
+
 Work on one package with `pnpm --filter @tably/<name> <script>`, for example `pnpm --filter @tably/ledger test`.
 
 ## Running the relay with the terminal and KDS

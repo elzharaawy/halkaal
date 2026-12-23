@@ -14,7 +14,8 @@
     "relay:ca": "tsx scripts/relay-ca.ts",
     "plans:set-price": "tsx scripts/plans-set-price.ts",
     "subscription:manual": "tsx scripts/subscription-manual.ts",
-    "load:test": "tsx scripts/load-test.ts"
+    "load:test": "tsx scripts/load-test.ts",
+    "restore:drill": "tsx scripts/restore-drill.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
