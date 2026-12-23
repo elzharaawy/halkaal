@@ -746,6 +746,8 @@ describe('status links never reach a log (slice 9)', () => {
       expect(placed.statusCode, placed.body).toBe(201);
       const token = placed.json().token as string;
       expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      // A link one character off (never the real one, whatever its last character).
+      const wrong = token.slice(0, 42) + (token.endsWith('A') ? 'B' : 'A');
       const page = await logged.app.inject({
         method: 'GET',
         url: `/api/v1/public/online-orders/${token}`,
@@ -753,14 +755,14 @@ describe('status links never reach a log (slice 9)', () => {
       expect(page.statusCode).toBe(200);
       const unknown = await logged.app.inject({
         method: 'GET',
-        url: `/api/v1/public/online-orders/${token.slice(0, 42)}A?x=1`,
+        url: `/api/v1/public/online-orders/${wrong}?x=1`,
       });
       expect(unknown.statusCode).toBe(404);
 
       const log = lines.join('');
       expect(log).toContain('/api/v1/public/online-orders/[redacted]');
       expect(log).not.toContain(token);
-      expect(log).not.toContain(token.slice(0, 42));
+      expect(log).not.toContain(wrong);
       // Nor the guest's details (request bodies are never logged).
       expect(log).not.toMatch(/Lucia|\(212\) 555-0181|\+12125550181|Ring the bell/);
       // An error that quotes a status link is logged without it.
