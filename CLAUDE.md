@@ -804,6 +804,9 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   addresses use `127.0.0.1` (Vite `/api` and `/relay` proxy targets, HQ `API_URL`, Relay `RELAY_API_URL`, Playwright's
   proxy env); keep new ones that way. The dev servers still listen on `localhost`, so when `::1` is refused run e2e and
   dev with `NODE_OPTIONS=--dns-result-order=ipv4first` (README > Troubleshooting).
+- **React Router: never `navigate()` from a fetcher's answer while the fetcher is still `loading`** (its `data` is there before
+  the page's refresh after the action is done): the refresh can complete the navigation with the old page's matches, so the
+  address changes and the page does not. Wait for `fetcher.state === 'idle'` (storefront `order-card.tsx`), or redirect.
 - `fast-check` v5 has no default export: `import * as fc from 'fast-check'`.
 - Drizzle wraps Postgres errors as `Failed query: ...`; the real message is in `error.cause`.
 - A transaction is one connection: **never `Promise.all` queries on `tx`**. Outside production `createDb` guards every

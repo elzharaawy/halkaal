@@ -107,7 +107,10 @@ ${act}
     );
     const w = start(v, { TRIAL_STATE: v.trialState, TABLY_RELAY_TRIAL_SECONDS: '3' });
     await vi.waitFor(() => expect(v.runs()).toEqual(['installed', '2.0.0']), { timeout: 15_000 });
-    expect(v.state()).toMatchObject({ version: '2.0.0', state: 'ok', failed: '' });
+    // It logs that it runs just before it reports healthy.
+    await vi.waitFor(() =>
+      expect(v.state()).toMatchObject({ version: '2.0.0', state: 'ok', failed: '' }),
+    );
     // Past the trial time it is still running, not rolled back.
     await new Promise((r) => setTimeout(r, 4_000));
     expect(v.runs()).toEqual(['installed', '2.0.0']);

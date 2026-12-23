@@ -70,11 +70,14 @@ export function OrderCard({
   const navigate = useNavigate();
   const placed = placing.data?.placed;
   const [humanToken, setHumanToken] = useState<string | null>(null);
+  // The answer arrives before the router has refreshed this page after it. Leaving during that refresh can end on the
+  // order's address with this page still shown (an empty basket, no confirmation), so wait until both are done.
+  const settled = placing.state === 'idle' && !busy;
   useEffect(() => {
-    if (!placed) return;
+    if (!placed || !settled) return;
     update(() => []);
     void navigate(`/${store.slug}/orders/${placed.token}`);
-  }, [placed, navigate, store.slug, update]);
+  }, [placed, settled, navigate, store.slug, update]);
   const placeOrder = (form: HTMLFormElement) => {
     const f = new FormData(form);
     const details = {

@@ -21,15 +21,22 @@ function watch(page: Page) {
   page.on('response', (r) => {
     const url = new URL(r.url());
     if (!r.url().startsWith(STOREFRONT)) return;
+    // The page itself too: a full page load where a step within the page was expected explains a lot.
+    if (r.request().isNavigationRequest())
+      return void trail.push(`page ${url.pathname} ${r.status()}`);
     if (r.request().method() !== 'POST' && !url.pathname.endsWith('.data')) return;
     void r
       .text()
       .catch(() => '')
       .then((body) =>
         trail.push(
-          `${r.request().method()} ${url.pathname} ${r.status()} ${body.replace(/\s+/g, ' ').slice(0, 400)}`,
+          `${r.request().method()} ${url.pathname} ${r.status()} ${body.replace(/\s+/g, ' ').slice(0, 160)}`,
         ),
       );
+  });
+  page.on('requestfailed', (r) => {
+    if (r.url().startsWith(STOREFRONT))
+      trail.push(`failed: ${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText}`);
   });
   page.on('pageerror', (e) => trail.push(`page error: ${e.message}`));
 }
@@ -42,7 +49,7 @@ async function explained(page: Page, check: () => Promise<void>) {
       .innerText()
       .catch(() => '');
     throw new Error(
-      `${(error as Error).message}\n--- storefront exchanges (latest last):\n${trail.slice(-12).join('\n')}\n--- page:\n${text.slice(0, 600)}`,
+      `${(error as Error).message}\n--- storefront exchanges (latest last):\n${trail.slice(-12).join('\n')}\n--- page:\n${text.slice(-700)}`,
       { cause: error },
     );
   }
@@ -151,7 +158,8 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   await expect(page.getByLabel('Sunday 2 closes')).toHaveValue('24:00');
   await expect(page.getByLabel('Monday opens')).toHaveValue('00:00');
 
-  const publish = page.getByRole('button', { name: 'Publish' });
+  // Exact: "Unpublish" (a retry finds the page published) must not match.
+  const publish = page.getByRole('button', { name: 'Publish', exact: true });
   if (await publish.isVisible()) await publish.click();
   await expect(page.getByText(`Published at ${STOREFRONT}/${SLUG}`)).toBeVisible();
 
@@ -160,6 +168,7 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   page.on('console', (m) => {
     if (/Content Security Policy/i.test(m.text())) csp.push(m.text());
   });
+  watch(page);
   const res = await page.goto(`${STOREFRONT}/${SLUG}`);
   expect(res?.status()).toBe(200);
   const h = res!.headers();
@@ -187,7 +196,6 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId('basket-line')).toHaveCount(1);
   await expect(page.getByTestId('basket-line')).toContainText('2 ×');
-  watch(page);
   await explained(page, () => expect(page.getByTestId('tax')).toHaveText(/^\$\d+\.\d{2}$/));
   await expect(page.getByTestId('total')).toHaveText(/^\$\d+\.\d{2}$/);
   await expect(page.getByRole('combobox')).toBeVisible();
@@ -203,7 +211,17 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   // Slice 6, pay at pickup: checkout with a name and phone (a double click places one order), the guest's status page,
   // staff reject one and accept another in HQ, the till takes the payment.
   const runName = `E2E Guest ${Date.now() % 100_000}`;
+  // On a slow line the page is still refreshing after the checkout's answer, and the order page's route is not known yet:
+  // the guest must still end on the order page, not on an empty basket under the order's address.
+  const slow = async (glob: string, ms: number) =>
+    page.route(glob, async (route) => {
+      if (route.request().method() === 'GET') await new Promise((r) => setTimeout(r, ms));
+      await route.continue();
+    });
+  await slow(`${STOREFRONT}/${SLUG}.data*`, 300);
+  await slow(`${STOREFRONT}/__manifest*`, 900);
   const rejectUrl = await placeOrder(page, `${runName} A`);
+  await page.unrouteAll({ behavior: 'wait' });
   await expect(page.getByTestId('basket-line')).toHaveCount(0);
   const statusPage = await page.reload();
   expect(statusPage!.headers()['cache-control']).toBe('no-store');
