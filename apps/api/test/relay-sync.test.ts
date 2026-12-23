@@ -11,6 +11,7 @@ import {
   type RelayStatus,
 } from '@tably/domain';
 import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
+import relayPkg from '@tably/relay/package.json' with { type: 'json' };
 import { loadRelayConfig } from '@tably/relay/src/config';
 import { CloudClient, loadPairing } from '@tably/relay/src/cloud';
 import { loadState, orderOf } from '@tably/relay/src/pos-routes';
@@ -62,6 +63,8 @@ let owner: string;
 const owners = createDb(process.env.DATABASE_OWNER_URL!);
 // The Tably CA this cloud signs Relay certificates with (HTTPS on the venue network, plan §12).
 const CA = createRelayCa({ domain: 'venue.tably.test', name: 'Tably Relay Test CA' });
+/** What the Relay under test reports: the version in its package.json. */
+const RELAY_VERSION = relayPkg.version;
 // The cloud's RELAY_UPDATES_DIR: signed Relay releases (automatic updates).
 const UPDATES = mkdtempSync(path.join(tmpdir(), 'tably-relay-releases-'));
 beforeAll(async () => {
@@ -2546,7 +2549,7 @@ describe('automatic Relay updates', () => {
     const { privateKey: key } = generateKeyPairSync('ed25519');
     const { r, updateDir } = await updatingRelay(key);
     await ok(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: true }));
-    expect(r.updates.status.current).toBe('0.1.0');
+    expect(r.updates.status.current).toBe(RELAY_VERSION);
     expect(await r.updates.check()).toBeNull();
     // Older than this Relay: not offered.
     publish('0.0.9', key);
@@ -2620,7 +2623,10 @@ describe('automatic Relay updates', () => {
       pilot: false,
       offered: null,
       state: 'up_to_date',
-      relay: { relayName: 'Back office PC', software: { version: '0.1.0', autoUpdates: true } },
+      relay: {
+        relayName: 'Back office PC',
+        software: { version: RELAY_VERSION, autoUpdates: true },
+      },
     });
 
     // A pilot gets it at once.
