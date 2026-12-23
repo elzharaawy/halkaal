@@ -1,10 +1,22 @@
 import { schema } from '@tably/db/pg';
-import { computeTax, newId, PUBLIC_ONLINE_ORDER_KEYS } from '@tably/domain';
+import {
+  computeTax,
+  FAKE_HUMAN_TOKEN,
+  MAX_ORDERS_PER_PHONE_PER_DAY,
+  newId,
+  PUBLIC_ONLINE_ORDER_KEYS,
+} from '@tably/domain';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, logSerializers } from '../src/app';
 import { loadConfig } from '../src/config';
 import { createDb } from '../src/db';
+import {
+  createHumanCheck,
+  FakeHumanCheck,
+  SITEVERIFY_URL,
+  TurnstileCheck,
+} from '../src/online/human-check';
 import { expireEveryOrg } from '../src/online/online-orders';
 import { anonymiseEveryOrg } from '../src/online/retention';
 import { seedDemoMenu } from '../src/seed/seed-menu';
@@ -113,6 +125,7 @@ async function firstSlot(): Promise<string> {
 function checkoutBody(over: Record<string, unknown> = {}) {
   return {
     idempotencyKey: newId(),
+    humanToken: FAKE_HUMAN_TOKEN,
     lines: [
       { menuItemId: plain.id, quantity: 2, note: 'no onions' },
       { menuItemId: other.id, quantity: 1 },
@@ -774,6 +787,209 @@ describe('status links never reach a log (slice 9)', () => {
     } finally {
       await logged.app.close();
     }
+  });
+});
+
+describe('abuse protection at checkout (slice 9)', () => {
+  const appWith = (human: ReturnType<typeof createHumanCheck>) =>
+    buildApp(loadConfig({ ...process.env, QUEUES_ENABLED: 'false', LOG_LEVEL: 'silent' }), {
+      human,
+    });
+  const placeOn = (a: Awaited<ReturnType<typeof appWith>>, body: object, from = nextIp()) =>
+    a.app.inject({
+      method: 'POST',
+      url: `/api/v1/public/storefronts/${SLUG}/orders`,
+      payload: body,
+      remoteAddress: from,
+    });
+
+  it('needs a passed human check for a new order, but not to repeat one already placed', async () => {
+    const pickupAt = await firstSlot();
+    const missing = await checkout(checkoutBody({ pickupAt, humanToken: undefined }));
+    expect(missing.statusCode).toBe(403);
+    expect(missing.json().error.code).toBe('HUMAN_CHECK_FAILED');
+    const wrong = await checkout(checkoutBody({ pickupAt, humanToken: 'made-up' }));
+    expect(wrong.statusCode).toBe(403);
+    expect(await onlineRows()).toHaveLength(0);
+
+    const body = checkoutBody({ pickupAt });
+    const first = await checkout(body);
+    expect(first.statusCode, first.body).toBe(201);
+    // A retry after a lost answer: the widget's token was spent, the same order comes back.
+    const { humanToken: _spent, ...retry } = body;
+    const again = await checkout(retry);
+    expect(again.statusCode, again.body).toBe(200);
+    expect(again.json().token).toBe(first.json().token);
+    expect(await onlineRows()).toHaveLength(1);
+  });
+
+  it('production refuses online checkout with the fake check or without Turnstile keys', async () => {
+    expect(createHumanCheck({ NODE_ENV: 'production', HUMAN_CHECK: 'fake' }).refusal).toMatch(
+      /fake/,
+    );
+    expect(createHumanCheck({ NODE_ENV: 'production' }).refusal).toMatch(/TURNSTILE_SECRET_KEY/);
+    expect(createHumanCheck({ NODE_ENV: 'production', HUMAN_CHECK: 'turnstile' }).refusal).toMatch(
+      /TURNSTILE_SECRET_KEY/,
+    );
+    const real = createHumanCheck({ NODE_ENV: 'production', TURNSTILE_SECRET_KEY: 'x'.repeat(30) });
+    expect(real.refusal).toBeNull();
+    expect(real.check).toBeInstanceOf(TurnstileCheck);
+    expect(createHumanCheck({ NODE_ENV: 'development' }).check).toBeInstanceOf(FakeHumanCheck);
+
+    const pickupAt = await firstSlot();
+    for (const human of [
+      createHumanCheck({ NODE_ENV: 'production', HUMAN_CHECK: 'fake' }),
+      createHumanCheck({ NODE_ENV: 'production' }),
+    ]) {
+      const off = await appWith(human);
+      try {
+        const store = await off.app.inject({ url: `/api/v1/public/storefronts/${SLUG}` });
+        expect(store.json()).toMatchObject({ orderingOpen: false, closedReason: 'unavailable' });
+        const quote = await off.app.inject({
+          method: 'POST',
+          url: `/api/v1/public/storefronts/${SLUG}/quotes`,
+          payload: { lines: [{ menuItemId: plain.id, quantity: 1 }] },
+        });
+        expect(quote.statusCode).toBe(503);
+        expect(quote.json().error.code).toBe('CHECKOUT_UNAVAILABLE');
+        // Even the fake's own token gets nowhere.
+        const placed = await placeOn(off, checkoutBody({ pickupAt }));
+        expect(placed.statusCode).toBe(503);
+        expect(placed.json().error.code).toBe('CHECKOUT_UNAVAILABLE');
+      } finally {
+        await off.app.close();
+      }
+    }
+    expect(await onlineRows()).toHaveLength(0);
+  });
+
+  it('asks Cloudflare with the secret, the token and the guest address; its trouble is not the guest’s fault', async () => {
+    const calls: { url: string; form: URLSearchParams }[] = [];
+    let answer: () => Response | Promise<Response> = () =>
+      Response.json({ success: true, 'error-codes': [] });
+    const fakeFetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url, form: new URLSearchParams(String(init.body)) });
+      return answer();
+    }) as unknown as typeof fetch;
+    const check = new TurnstileCheck('turnstile-secret', fakeFetch);
+    expect(await check.verify(undefined, '203.0.113.5')).toBe('failed');
+    expect(calls).toHaveLength(0);
+    expect(await check.verify('tok', '203.0.113.5')).toBe('passed');
+    expect(calls[0]!.url).toBe(SITEVERIFY_URL);
+    expect(Object.fromEntries(calls[0]!.form)).toEqual({
+      secret: 'turnstile-secret',
+      response: 'tok',
+      remoteip: '203.0.113.5',
+    });
+    answer = () => Response.json({ success: false, 'error-codes': ['invalid-input-response'] });
+    expect(await check.verify('tok', '203.0.113.5')).toBe('failed');
+    answer = () => Response.json({ success: false, 'error-codes': ['timeout-or-duplicate'] });
+    expect(await check.verify('tok', '203.0.113.5')).toBe('failed');
+    answer = () => Response.json({ success: false, 'error-codes': ['internal-error'] });
+    expect(await check.verify('tok', '203.0.113.5')).toBe('unavailable');
+    answer = () => new Response('oops', { status: 502 });
+    expect(await check.verify('tok', '203.0.113.5')).toBe('unavailable');
+    answer = () => Promise.reject(new Error('network down'));
+    expect(await check.verify('tok', '203.0.113.5')).toBe('unavailable');
+
+    // Through the checkout: Cloudflare down is 503 (try again), a refused token 403; neither makes an order.
+    const turnstile = await appWith({ check, refusal: null });
+    try {
+      const pickupAt = await firstSlot();
+      const down = await placeOn(turnstile, checkoutBody({ pickupAt }), '203.0.113.9');
+      expect(down.statusCode).toBe(503);
+      expect(down.json().error.code).toBe('HUMAN_CHECK_UNAVAILABLE');
+      expect(calls.at(-1)!.form.get('remoteip')).toBe('203.0.113.9');
+      answer = () => Response.json({ success: false, 'error-codes': ['invalid-input-response'] });
+      expect((await placeOn(turnstile, checkoutBody({ pickupAt }))).statusCode).toBe(403);
+      expect(await onlineRows()).toHaveLength(0);
+      answer = () => Response.json({ success: true });
+      expect((await placeOn(turnstile, checkoutBody({ pickupAt }))).statusCode).toBe(201);
+    } finally {
+      await turnstile.app.close();
+    }
+  });
+
+  it('caps one phone number at six orders a day per location, from however many addresses', async () => {
+    const pickupAt = await firstSlot();
+    for (let i = 0; i < MAX_ORDERS_PER_PHONE_PER_DAY; i++) {
+      // Each from a new address, each rejected at once, so the open-orders cap never bites.
+      const res = await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0177' }), nextIp());
+      expect(res.statusCode, res.body).toBe(201);
+      const pending = (await onlineRows()).find((r) => r.status === 'pending')!;
+      await api('POST', `/online-orders/${pending.id}/reject`, owner, { reason: 'Spam' });
+    }
+    const over = await checkout(checkoutBody({ pickupAt, phone: '212-555-0177' }), nextIp());
+    expect(over.statusCode).toBe(429);
+    expect(over.json().error.code).toBe('TOO_MANY_ORDERS_FOR_PHONE');
+    expect((await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0178' }))).statusCode).toBe(
+      201,
+    );
+    // A day later the number may order again (the rows are aged with their guard trigger off, as the owner).
+    await owners.db.transaction(async (tx) => {
+      await tx.execute(sql`set local session_replication_role = replica`);
+      await tx
+        .update(schema.onlineOrders)
+        .set({ createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) })
+        .where(eq(schema.onlineOrders.guestPhone, '+12125550177'));
+    });
+    expect((await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0177' }))).statusCode).toBe(
+      201,
+    );
+  });
+
+  it('refuses oversized and padded baskets, on the quote and at checkout', async () => {
+    const pickupAt = await firstSlot();
+    const many = Array.from({ length: 51 }, () => ({ menuItemId: plain.id, quantity: 1 }));
+    const tooMany = [{ menuItemId: plain.id, quantity: 51 }];
+    for (const url of [
+      `/public/storefronts/${SLUG}/quotes`,
+      `/public/storefronts/${SLUG}/orders`,
+    ]) {
+      const body = (over: object) =>
+        url.endsWith('quotes')
+          ? { lines: [{ menuItemId: plain.id, quantity: 1 }], ...over }
+          : checkoutBody({ pickupAt, ...over });
+      expect((await api('POST', url, null, body({ lines: many }))).statusCode).toBe(400);
+      expect((await api('POST', url, null, body({ lines: tooMany }))).statusCode).toBe(400);
+      expect((await api('POST', url, null, body({ priceMinor: 1 }))).statusCode).toBe(400);
+      expect(
+        (
+          await api(
+            'POST',
+            url,
+            null,
+            body({ lines: [{ menuItemId: plain.id, quantity: 1, priceMinor: 1 }] }),
+          )
+        ).statusCode,
+      ).toBe(400);
+      const padded = await api('POST', url, null, body({ pad: 'x'.repeat(40 * 1024) }));
+      expect(padded.statusCode).toBe(413);
+    }
+    expect(await onlineRows()).toHaveLength(0);
+  });
+
+  it('answers guessed and malformed status links exactly like an unknown one', async () => {
+    const pickupAt = await firstSlot();
+    const placed = await checkout(checkoutBody({ pickupAt }));
+    const token = placed.json().token as string;
+    const unknown = await status(`${token.slice(0, 42)}${token.endsWith('A') ? 'B' : 'A'}`);
+    expect(unknown.statusCode).toBe(404);
+    for (const guess of [
+      'A'.repeat(43),
+      token.slice(0, 42),
+      `${token}A`,
+      token.toLowerCase() === token ? token.toUpperCase() : token.toLowerCase(),
+      '..%2F..%2Fadmin',
+      `${token.slice(0, 40)}%00%00`,
+      "' or 1=1 --",
+    ]) {
+      const res = await status(encodeURIComponent(guess));
+      expect(res.statusCode, guess).toBe(404);
+      expect(res.body, guess).toBe(unknown.body);
+      expect(res.headers['cache-control']).toBe('no-store');
+    }
+    expect((await status(token)).statusCode).toBe(200);
   });
 });
 

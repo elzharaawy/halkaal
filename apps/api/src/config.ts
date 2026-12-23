@@ -85,6 +85,13 @@ const envSchema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_PUBLISHABLE_KEY: z.string().optional(),
+  /**
+   * The check a guest passes before an online order (phase 7 slice 9, `online/human-check.ts`): `turnstile` (the default in
+   * production; needs TURNSTILE_SECRET_KEY) or `fake` (the default elsewhere; refused in production). In production a
+   * missing key or the fake makes online checkout unavailable.
+   */
+  HUMAN_CHECK: z.enum(['turnstile', 'fake']).optional(),
+  TURNSTILE_SECRET_KEY: z.string().min(1).optional(),
   /** The fake processor signs its webhooks with this. */
   FAKE_PROCESSOR_SECRET: z.string().min(16).default('fake-processor-webhook-secret'),
 });

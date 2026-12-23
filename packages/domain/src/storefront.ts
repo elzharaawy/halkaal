@@ -131,7 +131,7 @@ export const publicStorefrontSchema = z
     /** False while ordering is paused or a Relay location's Relay is out of reach (§9): quotes are refused then. */
     orderingOpen: z.boolean(),
     /** Why ordering is closed, for the guest: `paused` (by staff) or `offline` (the restaurant's system is out of reach). */
-    closedReason: z.enum(['paused', 'offline']).nullable(),
+    closedReason: z.enum(['paused', 'offline', 'unavailable']).nullable(),
     weekly: z.array(
       z.strictObject({
         weekday: z.number().int(),

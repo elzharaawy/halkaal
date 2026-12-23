@@ -42,6 +42,7 @@ import { assertPricesSet } from './billing/plans';
 import { FakeProcessor } from './billing/fake';
 import type { PaymentProcessor } from './billing/processor';
 import { createProcessor } from './billing/processors';
+import { createHumanCheck } from './online/human-check';
 import { readOnlyGuard } from './billing/read-only';
 import { fakeProcessorRoutes } from './routes/fake-processor';
 import { rotaRoutes } from './routes/rota';
@@ -113,6 +114,8 @@ export const logSerializers = {
 export interface BuildOptions {
   /** Where the log goes (tests read it); default stdout. */
   logStream?: { write: (line: string) => void };
+  /** The checkout's human check (tests pass their own); default `createHumanCheck(config)`. */
+  human?: ReturnType<typeof createHumanCheck>;
 }
 
 export async function buildApp(config: Config, options: BuildOptions = {}) {
@@ -256,7 +259,11 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(labourReportRoutes, { db });
       await api.register(storefrontRoutes, { db });
       await api.register(onlineOrderRoutes, { db, ledger, auth });
-      await api.register(publicRoutes, { db, statusKeys: config.STATUS_LINK_KEYS });
+      await api.register(publicRoutes, {
+        db,
+        statusKeys: config.STATUS_LINK_KEYS,
+        human: options.human ?? createHumanCheck(config),
+      });
       await api.register(billingRoutes, {
         db,
         processor,

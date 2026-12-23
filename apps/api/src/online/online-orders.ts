@@ -2,6 +2,7 @@ import { schema, type OnlineOrderLineSnapshot } from '@tably/db/pg';
 import {
   computeTax,
   MAX_OPEN_ORDERS_PER_PHONE,
+  MAX_ORDERS_PER_PHONE_PER_DAY,
   minuteLabel,
   ONLINE_ORDER_ACCEPT_MINUTES,
   phoneLabel,
@@ -154,6 +155,32 @@ export function assertPhoneRoom(open: number) {
       409,
       'TOO_MANY_OPEN_ORDERS',
       'This phone number already has orders waiting here: collect those first, or call the restaurant',
+    );
+}
+
+/** Online orders a phone number placed at a location since a time, whatever became of them. */
+export async function ordersForPhoneSince(tx: Tx, locationId: string, phone: string, since: Date) {
+  const [row] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(onlineOrders)
+    .where(
+      and(
+        eq(onlineOrders.locationId, locationId),
+        eq(onlineOrders.guestPhone, phone),
+        gte(onlineOrders.createdAt, since),
+      ),
+    );
+  return row?.n ?? 0;
+}
+
+export const phoneDaySince = (now: Date) => new Date(now.getTime() - 24 * 60 * 60 * 1000);
+
+export function assertPhoneDaily(placed: number) {
+  if (placed >= MAX_ORDERS_PER_PHONE_PER_DAY)
+    throw new AppError(
+      429,
+      'TOO_MANY_ORDERS_FOR_PHONE',
+      'This phone number has placed a lot of orders here today: call the restaurant to order',
     );
 }
 

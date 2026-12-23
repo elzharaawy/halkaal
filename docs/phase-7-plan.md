@@ -424,6 +424,22 @@ accepted it in time) → paid at the till like any order. The steps below are th
    of `STATUS_LINK_KEYS` (newest first, comma-separated, never `JWT_SECRET`, refused at start otherwise), so each is rotated
    alone; a link is found by its stored hash, so links already given (open orders included) keep working through any
    rotation; the older keys only let a repeated checkout answer its link (`tokenOf`; `CHECKOUT_TOO_OLD` once removed).
+   **Abuse protection (built):** a human check at checkout behind `HumanCheck` (`apps/api/src/online/human-check.ts`):
+   `TurnstileCheck` (Cloudflare siteverify with `TURNSTILE_SECRET_KEY`, the token and the guest's address; 5 s timeout;
+   Cloudflare's own trouble is 503 `HUMAN_CHECK_UNAVAILABLE`, a refused token 403 `HUMAN_CHECK_FAILED`) and
+   `FakeHumanCheck` (passes `FAKE_HUMAN_TOKEN`; development and tests). `HUMAN_CHECK` picks one (default turnstile in
+   production, fake elsewhere); **in production the fake, or Turnstile without its secret, turns online checkout off**:
+   the storefront says `closedReason: 'unavailable'`, quotes and checkout answer 503 `CHECKOUT_UNAVAILABLE`. A repeat of a
+   checkout already placed (same idempotency key) skips the check: its token was spent. The storefront shows the widget
+   when `TURNSTILE_SITE_KEY` is set (its CSP then lets `https://challenges.cloudflare.com` in for scripts and frames
+   only) and asks for a fresh token after a refused checkout. Limits reviewed: kept 2 open orders per phone, 10
+   checkouts per 10 min per address and storefront, 30 quotes / min, 60 status page reads / min, 120 public requests /
+   min, 32 KB bodies, 50 lines of at most 50; added **6 orders per phone per location per 24 hours**
+   (`MAX_ORDERS_PER_PHONE_PER_DAY`, 429 `TOO_MANY_ORDERS_FOR_PHONE`) against one number from many addresses. Drills in
+   `online-orders.test.ts` > "abuse protection at checkout" (missing / wrong token, production refusals, the Turnstile
+   adapter against a fake Cloudflare, one phone from many addresses, oversized and padded baskets, guessed and malformed
+   status links) and `relay-sync.test.ts` (a Relay replaying an old claim with another order id). Replayed webhooks and
+   wrong amounts belong to online payments (postponed, §0).
    Original list: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
    a dependency and header audit, load test of the public menu, runbooks for key rotation and a
    processor outage, `CLAUDE.md` and README.

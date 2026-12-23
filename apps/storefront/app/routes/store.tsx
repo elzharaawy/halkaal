@@ -5,7 +5,7 @@ import { data } from 'react-router';
 import { ItemDialog } from '../components/item-dialog';
 import { OrderCard } from '../components/order-card';
 import { addLine, type BasketLine } from '../lib/basket';
-import { loadStorefront, publicApi } from '../lib/api.server';
+import { humanSiteKey, loadStorefront, publicApi } from '../lib/api.server';
 import { todayLabel } from '../lib/hours';
 import { useBasket } from '../lib/use-basket';
 import type { Route } from './+types/store';
@@ -16,7 +16,7 @@ export async function loader({ params }: Route.LoaderArgs) {
   if (!found)
     throw data('No such storefront', { status: 404, headers: { 'Cache-Control': 'no-store' } });
   return data(
-    { ...found, today: todayLabel(found.store) },
+    { ...found, today: todayLabel(found.store), humanSiteKey: humanSiteKey() },
     // The menu and hours are public and may be held briefly by shared caches; nothing guest-specific is on the page.
     { headers: { 'Cache-Control': 'public, max-age=60' } },
   );
@@ -44,10 +44,12 @@ export async function action({ request, params }: Route.ActionArgs) {
     return data(
       {
         error:
-          res.status === 409 || res.status === 400
+          res.status === 409 || res.status === 400 || res.status === 403 || res.status === 503
             ? (res.error ?? 'Your order could not be placed')
             : res.status === 429
-              ? 'Too many orders from here: wait a few minutes'
+              ? res.code === 'TOO_MANY_ORDERS_FOR_PHONE'
+                ? (res.error ?? 'Too many orders from this phone number today')
+                : 'Too many orders from here: wait a few minutes'
               : 'Your order could not be placed right now: try again',
       },
       { status: res.status === 404 ? 404 : 200, headers },
@@ -97,7 +99,7 @@ const anchor = (id: string) => `c-${id}`;
 
 /** The location page (design `store-menu`): menu by category, today's hours. Text is rendered as text, never HTML. */
 export default function Store({ loaderData }: Route.ComponentProps) {
-  const { store, menu, today } = loaderData;
+  const { store, menu, today, humanSiteKey: siteKey } = loaderData;
   const [lines, update] = useBasket(store.slug);
   return (
     <div className="min-h-dvh bg-background text-foreground">
@@ -152,7 +154,13 @@ export default function Store({ loaderData }: Route.ComponentProps) {
           )}
         </main>
         <aside>
-          <OrderCard store={store} menu={menu} lines={lines} update={update} />
+          <OrderCard
+            store={store}
+            menu={menu}
+            lines={lines}
+            update={update}
+            humanSiteKey={siteKey}
+          />
         </aside>
       </div>
     </div>

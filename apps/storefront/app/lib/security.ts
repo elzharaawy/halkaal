@@ -1,12 +1,21 @@
 /**
  * The storefront's security headers (phase 7 §11). Scripts only from this site with the page's nonce (no inline
- * script without it, no eval); the processor's script origin joins in the checkout slice. No framing, no plugins,
+ * script without it, no eval); Cloudflare Turnstile's origin joins
+ * when a site key is set. No framing, no plugins,
  * forms only to this site. The dev server injects its own unsigned scripts, so `dev` leaves the CSP out.
  */
-export function securityHeaders(nonce: string, { dev = false }: { dev?: boolean } = {}) {
+export const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
+
+export function securityHeaders(
+  nonce: string,
+  { dev = false, humanCheck = false }: { dev?: boolean; humanCheck?: boolean } = {},
+) {
+  // Cloudflare Turnstile (slice 9): its script and its frame, only when the storefront has a site key.
+  const turnstile = humanCheck ? ` ${TURNSTILE_ORIGIN}` : '';
   const csp = [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}'`,
+    `script-src 'self' 'nonce-${nonce}'${turnstile}`,
+    ...(humanCheck ? [`frame-src ${TURNSTILE_ORIGIN}`] : []),
     // Inline style attributes (Radix positions popovers with them); no inline script is allowed.
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",

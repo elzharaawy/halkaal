@@ -24,7 +24,10 @@ export default function handleRequest(
 ) {
   const nonce = randomBytes(16).toString('base64');
   for (const [name, value] of Object.entries(
-    securityHeaders(nonce, { dev: process.env.NODE_ENV !== 'production' }),
+    securityHeaders(nonce, {
+      dev: process.env.NODE_ENV !== 'production',
+      humanCheck: Boolean(process.env.TURNSTILE_SITE_KEY),
+    }),
   ))
     // A route may ask for a stricter referrer policy (the order status page sends none, its address is a secret).
     if (!(name === 'Referrer-Policy' && responseHeaders.has(name)))

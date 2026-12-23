@@ -24,6 +24,11 @@ export type OnlineOrderStatus = (typeof ONLINE_ORDER_STATUSES)[number];
 export const ONLINE_ORDER_ACCEPT_MINUTES = 10;
 /** At most this many open online orders (waiting, or accepted and not yet paid) per phone number and location. */
 export const MAX_OPEN_ORDERS_PER_PHONE = 2;
+/**
+ * Online orders one phone number may place at one location in 24 hours, whatever happened to them (slice 9): stops
+ * one number filling the queue from many addresses, each order rejected or expired in turn.
+ */
+export const MAX_ORDERS_PER_PHONE_PER_DAY = 6;
 
 /**
  * Guests' names, phone numbers and notes are kept this many days after the order, then replaced (plan §12, the
@@ -79,8 +84,13 @@ export const onlineCheckoutSchema = z.strictObject({
     .max(30)
     .refine((p) => normalizePhone(p) !== null, 'Type a phone number like (212) 555-0100'),
   note: z.string().trim().max(MAX_ORDER_NOTE).nullish(),
+  /** The storefront's "are you a person" token (Cloudflare Turnstile; `FAKE_HUMAN_TOKEN` in development and tests). */
+  humanToken: z.string().min(1).max(2048).optional(),
 });
 export type OnlineCheckout = z.infer<typeof onlineCheckoutSchema>;
+
+/** What the fake human check passes (development and tests; refused in production). */
+export const FAKE_HUMAN_TOKEN = 'fake-human-passed';
 
 const publicLineSchema = z.strictObject({
   name: z.string(),

@@ -2,6 +2,7 @@ import { schema as sqlite } from '@tably/db/sqlite';
 import { schema } from '@tably/db/pg';
 import {
   computeTax,
+  FAKE_HUMAN_TOKEN,
   newId,
   RELAY_CLOCK_WARN_MS,
   type AuditEntry,
@@ -2747,6 +2748,7 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     expect(q.statusCode, q.body).toBe(200);
     const res = await guest('POST', `/public/storefronts/${SLUG}/orders`, {
       idempotencyKey: newId(),
+      humanToken: FAKE_HUMAN_TOKEN,
       lines: [{ menuItemId: burger, quantity: 2, note: 'no onions' }],
       pickupAt: q.json().pickupAt,
       name: 'Lucia',
@@ -3010,6 +3012,32 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     expect((await guest('GET', `/public/online-orders/${token}`)).json().status).toBe(
       'not_collected',
     );
+  });
+
+  it('refuses a Relay replaying an old claim with another order id: no second order (slice 9)', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0145');
+    const pos = await staffOn(r);
+    const accepted = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const orderId = accepted.json().order.id as string;
+    await r.sync.tick();
+    expect((await onlineRow(id)).relayOrderId).toBe(orderId);
+
+    // A claim comes back half done with a different POS order id (an old copy of the Relay's data, or a forged one).
+    await r.db
+      .update(sqlite.liveOnlineOrders)
+      .set({ status: 'claiming', orderId: newId() })
+      .where(eq(sqlite.liveOnlineOrders.id, id));
+    expect(await r.online.recover()).toBe(0);
+    // The cloud refuses it (ONLINE_ORDER_DECIDED) and keeps the first claim; the replay is dropped and makes nothing.
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toHaveLength(0);
+    expect((await liveOrders(r)).map((o) => o.id)).toEqual([orderId]);
+    await r.sync.tick();
+    expect((await onlineRow(id)).relayOrderId).toBe(orderId);
+    expect((await cloudOrders()).map((o) => o.id)).toEqual([orderId]);
   });
 
   it('forgets the guest after 90 days on the Relay and in the cloud, also from a late Relay event', async () => {

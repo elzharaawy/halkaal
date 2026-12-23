@@ -600,6 +600,12 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   its own server (`apps/storefront/server/main.mjs`, `pnpm start`) whose request log and `handleError` pass everything through
   `redactStatusLinks` (`@tably/domain` `privacy.ts`; `server/redact.mjs` is its plain-JS twin, kept equal by a test). A new
   log of URLs or errors must do the same. Checkout and the order page show `GUEST_PRIVACY_NOTICE`.
+- **Human check at checkout** (slice 9, `online/human-check.ts`): `HumanCheck` with `TurnstileCheck` (Cloudflare Turnstile,
+  `TURNSTILE_SECRET_KEY`; the storefront shows the widget with `TURNSTILE_SITE_KEY` and its CSP then allows
+  `challenges.cloudflare.com`) and `FakeHumanCheck` (`FAKE_HUMAN_TOKEN`, dev and tests; `HUMAN_CHECK` picks). In production
+  the fake or a missing secret turns online checkout off (`closedReason: 'unavailable'`, 503 `CHECKOUT_UNAVAILABLE`); a
+  repeated checkout skips the check. Limits: 2 open orders and 6 a day per phone and location (429
+  `TOO_MANY_ORDERS_FOR_PHONE`), 10 checkouts / 10 min per address. Tests pass `buildApp(config, { human })`.
 
 ## Currency, tax and the chart of accounts
 

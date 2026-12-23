@@ -11,6 +11,7 @@ import { Minus, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useFetcher, useNavigate } from 'react-router';
 import { estimateLine, setQuantity, type BasketLine } from '../lib/basket';
+import { HumanCheck } from './human-check';
 import { localNow } from '../lib/hours';
 
 type QuoteAnswer = { quote: Quote; error?: undefined } | { quote?: undefined; error: string };
@@ -32,11 +33,14 @@ export function OrderCard({
   menu,
   lines,
   update,
+  humanSiteKey,
 }: {
   store: PublicStorefront;
   menu: PublicMenu;
   lines: readonly BasketLine[];
   update: (change: (lines: BasketLine[]) => BasketLine[]) => void;
+  /** Cloudflare Turnstile's site key, or null where the API runs its fake check. */
+  humanSiteKey: string | null;
 }) {
   const fetcher = useFetcher<QuoteAnswer>();
   const [pickupAt, setPickupAt] = useState<string | null>(null);
@@ -64,6 +68,7 @@ export function OrderCard({
   const sent = useRef<{ key: string; body: string } | null>(null);
   const navigate = useNavigate();
   const placed = placing.data?.placed;
+  const [humanToken, setHumanToken] = useState<string | null>(null);
   useEffect(() => {
     if (!placed) return;
     update(() => []);
@@ -81,8 +86,14 @@ export function OrderCard({
     const body = JSON.stringify(details);
     if (!sent.current || sent.current.body !== body)
       sent.current = { key: crypto.randomUUID(), body };
+    // The human check's token is not part of the order: a retry of the same order keeps its key.
     void placing.submit(
-      JSON.stringify({ intent: 'checkout', idempotencyKey: sent.current.key, ...details }),
+      JSON.stringify({
+        intent: 'checkout',
+        idempotencyKey: sent.current.key,
+        ...details,
+        ...(humanToken ? { humanToken } : {}),
+      }),
       { method: 'post', encType: 'application/json' },
     );
   };
@@ -99,7 +110,9 @@ export function OrderCard({
           <p role="status" className="rounded-md bg-warning-soft px-1.5 py-1">
             {store.closedReason === 'offline'
               ? `The restaurant can't receive online orders right now: its system is offline. Try again later${store.phone ? `, or call ${store.phone}` : ''}.`
-              : 'Online ordering is paused at this restaurant right now.'}
+              : store.closedReason === 'unavailable'
+                ? `Online ordering isn't available here right now${store.phone ? `: call ${store.phone} to order` : ''}.`
+                : 'Online ordering is paused at this restaurant right now.'}
           </p>
         ) : null}
         {lines.length === 0 ? (
@@ -244,12 +257,21 @@ export function OrderCard({
                 className="h-5 rounded-md border border-border bg-surface px-1.5"
               />
             </label>
+            <HumanCheck
+              siteKey={humanSiteKey}
+              onToken={setHumanToken}
+              resetKey={placing.data?.error ? placing.data : null}
+            />
             {placing.data?.error ? (
               <p role="alert" className="text-body-sm text-danger">
                 {placing.data.error}
               </p>
             ) : null}
-            <Button type="submit" size="lg" disabled={placing.state !== 'idle' || busy || !!placed}>
+            <Button
+              type="submit"
+              size="lg"
+              disabled={placing.state !== 'idle' || busy || !!placed || !humanToken}
+            >
               {placing.state !== 'idle' || placed
                 ? 'Placing your order…'
                 : `Place order · ${formatMinor(current.totalMinor)}`}
