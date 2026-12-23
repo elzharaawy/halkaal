@@ -9,6 +9,45 @@ const SLUG = 'nonnas-camden-e2e';
 const TERMINAL = `http://localhost:${process.env.E2E_TERMINAL_PORT ?? 5175}/terminal/`;
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 
+/**
+ * What the guest's browser exchanged with the storefront, for failure messages (CI keeps only the message): each POST
+ * and data request, its status and the start of its answer, and errors the page threw.
+ */
+const trail: string[] = [];
+const watched = new WeakSet<Page>();
+function watch(page: Page) {
+  if (watched.has(page)) return;
+  watched.add(page);
+  page.on('response', (r) => {
+    const url = new URL(r.url());
+    if (!r.url().startsWith(STOREFRONT)) return;
+    if (r.request().method() !== 'POST' && !url.pathname.endsWith('.data')) return;
+    void r
+      .text()
+      .catch(() => '')
+      .then((body) =>
+        trail.push(
+          `${r.request().method()} ${url.pathname} ${r.status()} ${body.replace(/\s+/g, ' ').slice(0, 400)}`,
+        ),
+      );
+  });
+  page.on('pageerror', (e) => trail.push(`page error: ${e.message}`));
+}
+async function explained(page: Page, check: () => Promise<void>) {
+  try {
+    await check();
+  } catch (error) {
+    const text = await page
+      .locator('body')
+      .innerText()
+      .catch(() => '');
+    throw new Error(
+      `${(error as Error).message}\n--- storefront exchanges (latest last):\n${trail.slice(-12).join('\n')}\n--- page:\n${text.slice(0, 600)}`,
+      { cause: error },
+    );
+  }
+}
+
 /** One item into the basket and through checkout (pay at pickup); answers the status page's address. */
 async function placeOrder(page: Page, name: string): Promise<string> {
   // Every quote and checkout answer (a checkout's holds the guest's status link) is never cached.
@@ -18,6 +57,7 @@ async function placeOrder(page: Page, name: string): Promise<string> {
       posts.push({ url: r.url(), cache: r.headers()['cache-control'] });
   };
   page.on('response', onResponse);
+  watch(page);
   await page.goto(`${STOREFRONT}/${SLUG}`);
   await page.getByTestId('menu-item').first().getByRole('button').click();
   await page
@@ -37,8 +77,10 @@ async function placeOrder(page: Page, name: string): Promise<string> {
   await form.getByLabel('Phone').fill(`(212) 555-${String(Date.now() % 10_000).padStart(4, '0')}`);
   await form.getByRole('button', { name: /^Place order/ }).dblclick();
   await expect(page).toHaveURL(new RegExp(`/${SLUG}/orders/[A-Za-z0-9_-]{43}$`));
-  await expect(page.getByTestId('order-status')).toHaveText(
-    'Waiting for the restaurant to confirm your order.',
+  await explained(page, () =>
+    expect(page.getByTestId('order-status')).toHaveText(
+      'Waiting for the restaurant to confirm your order.',
+    ),
   );
   await expect(page.getByTestId('privacy-notice')).toContainText('deleted 90 days after you order');
   page.off('response', onResponse);
@@ -145,7 +187,8 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId('basket-line')).toHaveCount(1);
   await expect(page.getByTestId('basket-line')).toContainText('2 ×');
-  await expect(page.getByTestId('tax')).toHaveText(/^\$\d+\.\d{2}$/);
+  watch(page);
+  await explained(page, () => expect(page.getByTestId('tax')).toHaveText(/^\$\d+\.\d{2}$/));
   await expect(page.getByTestId('total')).toHaveText(/^\$\d+\.\d{2}$/);
   await expect(page.getByRole('combobox')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Checkout' })).toBeEnabled();
