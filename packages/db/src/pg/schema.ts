@@ -3392,6 +3392,11 @@ export const onlineOrders = pgTable(
     closedByName: text('closed_by_name'),
     closedApprovedByName: text('closed_approved_by_name'),
     closedReason: text('closed_reason'),
+    /**
+     * When the retention job replaced the guest's details (after 90 days): name 'Guest', phone '', no note, no line
+     * notes, request hash dropped. Nothing else changes (trigger).
+     */
+    anonymisedAt: timestamp('anonymised_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -3439,6 +3444,14 @@ export const onlineOrders = pgTable(
       'online_orders_totals_check',
       sql`${t.subtotalMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} = ${t.subtotalMinor} + ${t.taxMinor}`,
     ),
+    check(
+      'online_orders_anonymised_check',
+      sql`${t.anonymisedAt} is null or (${t.guestName} = 'Guest' and ${t.guestPhone} = '' and ${t.note} is null
+        and ${t.status} <> 'pending')`,
+    ),
+    index('online_orders_retention_idx')
+      .on(t.createdAt)
+      .where(sql`${t.anonymisedAt} is null`),
   ],
 );
 

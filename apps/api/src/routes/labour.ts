@@ -316,6 +316,7 @@ export const labourRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
       name: m.name,
       roleName: m.roleName,
       businessId,
+      today,
       profile: {
         employmentType: (p?.profile.employmentType ??
           'hourly') as StaffPay['profile']['employmentType'],

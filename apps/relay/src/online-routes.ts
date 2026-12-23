@@ -1,5 +1,7 @@
 import { schema } from '@tably/db/sqlite';
 import {
+  ANONYMOUS_GUEST_NOTE,
+  GUEST_DATA_RETENTION_DAYS,
   minuteLabel,
   newId,
   notCollectedSchema,
@@ -21,7 +23,7 @@ import {
   type OrderState,
   type RelayLine,
 } from '@tably/pos-core';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, lt, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, type RelayAuth, type StaffClaims } from './auth';
@@ -512,6 +514,35 @@ export function registerOnlineRoutes(
         made += 1;
       }
       return made;
+    },
+
+    /**
+     * Guest data is kept for `GUEST_DATA_RETENTION_DAYS` (as in the cloud, `online/retention.ts`): after that the order's
+     * note (guest's name, phone and note) and its lines' notes are cleared and the claim row is forgotten. Money,
+     * lines and events are untouched; nothing is emitted (the cloud clears its own copy).
+     */
+    async forgetGuests(now = new Date()): Promise<number> {
+      const before = new Date(now.getTime() - GUEST_DATA_RETENTION_DAYS * 86_400_000);
+      return store.read(async (db) => {
+        const old = await db
+          .select({ id: liveOnlineOrders.id, orderId: liveOnlineOrders.orderId })
+          .from(liveOnlineOrders)
+          .where(lt(liveOnlineOrders.createdAt, before));
+        for (const row of old) {
+          const [live] = await db.select().from(liveOrders).where(eq(liveOrders.id, row.orderId));
+          if (live) {
+            const state = live.data as OrderState;
+            const data: OrderState = {
+              ...state,
+              note: ANONYMOUS_GUEST_NOTE,
+              lines: state.lines.map((l) => ({ ...l, note: null })),
+            };
+            await db.update(liveOrders).set({ data }).where(eq(liveOrders.id, row.orderId));
+          }
+          await db.delete(liveOnlineOrders).where(eq(liveOnlineOrders.id, row.id));
+        }
+        return old.length;
+      });
     },
   };
 }

@@ -24,6 +24,16 @@ export type OnlineOrderStatus = (typeof ONLINE_ORDER_STATUSES)[number];
 export const ONLINE_ORDER_ACCEPT_MINUTES = 10;
 /** At most this many open online orders (waiting, or accepted and not yet paid) per phone number and location. */
 export const MAX_OPEN_ORDERS_PER_PHONE = 2;
+
+/**
+ * Guests' names, phone numbers and notes are kept this many days after the order, then replaced (plan §12, the
+ * retention job): the order, its lines, payments and the books stay as they were.
+ */
+export const GUEST_DATA_RETENTION_DAYS = 90;
+/** What an online order shows for the guest once their details are gone. */
+export const ANONYMOUS_GUEST = 'Guest';
+/** The POS order's note once the guest's details are gone (it named the guest, their phone and note). */
+export const ANONYMOUS_GUEST_NOTE = 'Online order';
 /** The pause switch: minutes to pause online orders for. */
 export const ONLINE_PAUSE_CHOICES = [15, 30, 60] as const;
 export const MAX_GUEST_NAME = 60;

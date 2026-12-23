@@ -223,6 +223,17 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
 - **Personal data.** Only what pickup needs: a first name, a phone number or e-mail for "your order is ready", optional
   notes. Logs redact them. A daily job blanks guest contact details 90 days after collection (§14.10); the order and its
   amounts stay for the books.
+  **Built (2026-12-23).** BullMQ `online-guest-retention` (hourly, `online/retention.ts`, targets from
+  `online_guest_retention_targets(before)`) replaces, 90 days after the order was placed (`GUEST_DATA_RETENTION_DAYS`;
+  pickup is within a day of it), the guest's name with "Guest", the phone with an empty string, the order note and every
+  line note with nothing, and drops the request hash (it was taken over the guest's details), setting
+  `online_orders.anonymised_at`; the POS order's note (it named the guest, phone and note) becomes "Online order" and its
+  lines' notes are cleared. Amounts, lines, payments, stock and journal entries are not touched (test: the books, payments
+  and orders compare equal before and after). A waiting order is skipped (it expires within minutes). The guard trigger
+  allows exactly that change, once, and the check `online_orders_anonymised_check` keeps the shape. A Relay clears its own
+  copy the same way (`forgetGuests`, at start and hourly, online or not: the claim row goes, the live order's note and
+  line notes are cleared, nothing is emitted), and a late Relay event for an order already anonymised in the cloud is
+  scrubbed on apply. Not covered: events held in `sync_quarantine` keep their payload until replayed (rare; slice 9).
 
 ### Online payments
 
@@ -395,7 +406,7 @@ accepted it in time) → paid at the till like any order. The steps below are th
    `onlineRefundEntry`; payouts from webhooks and balance transactions, `onlinePayoutEntry`; the hourly job's 1030
    invariant and processor-vs-books check; disputes on the attention list; online sales in the sales reports by channel.
 9. **Hardening and launch checklist**: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
-   a dependency and header audit, the retention job, load test of the public menu, runbooks for key rotation and a
+   a dependency and header audit, load test of the public menu, runbooks for key rotation and a
    processor outage, `CLAUDE.md` and README.
 
 Slices 1-2 (selling Tably) and 3-8 (the storefront) are independent and can swap; 7 needs 6.

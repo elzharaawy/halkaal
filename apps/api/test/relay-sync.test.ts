@@ -35,6 +35,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
 import { expireEveryOrg } from '../src/online/online-orders';
+import { anonymiseEveryOrg } from '../src/online/retention';
 import { reconcileStock } from '../src/stock/levels';
 import { createRelayCa } from '../src/relay/certificates';
 import {
@@ -2746,10 +2747,11 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     expect(q.statusCode, q.body).toBe(200);
     const res = await guest('POST', `/public/storefronts/${SLUG}/orders`, {
       idempotencyKey: newId(),
-      lines: [{ menuItemId: burger, quantity: 2 }],
+      lines: [{ menuItemId: burger, quantity: 2, note: 'no onions' }],
       pickupAt: q.json().pickupAt,
       name: 'Lucia',
       phone: `(212) 555-${digits}`,
+      note: 'Ring the bell',
     });
     expect(res.statusCode, res.body).toBe(201);
     const [row] = await owners.db
@@ -3008,5 +3010,72 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     expect((await guest('GET', `/public/online-orders/${token}`)).json().status).toBe(
       'not_collected',
     );
+  });
+
+  it('forgets the guest after 90 days on the Relay and in the cloud, also from a late Relay event', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0144');
+    const pos = await staffOn(r);
+    const { order } = await ok<{ order: { id: string; totalMinor: number; note: string } }>(
+      pos('POST', `/online-orders/${id}/accept`, {}),
+    );
+    expect(order.note).toContain('Lucia');
+    await r.sync.tick();
+    await r.sync.tick();
+
+    // 91 days on, the cloud's job runs first: the online order and the POS order lose the guest's details.
+    const later = new Date(Date.now() + 91 * 86_400_000);
+    expect(await anonymiseEveryOrg(owners.db, later)).toEqual({ anonymised: 1 });
+    const cloudNote = async () => {
+      const [o] = await owners.db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, order.id));
+      const lines = await owners.db
+        .select()
+        .from(schema.orderLines)
+        .where(eq(schema.orderLines.orderId, order.id));
+      return { note: o!.note, lineNotes: lines.map((l) => l.note) };
+    };
+    expect(await cloudNote()).toEqual({ note: 'Online order', lineNotes: [null] });
+
+    // The Relay still has them, and pays the order: its event (the whole order) cannot bring them back.
+    const paid = await pos('POST', `/orders/${order.id}/payments`, {
+      method: 'card',
+      amountMinor: order.totalMinor,
+      reference: 'R2',
+    });
+    expect(paid.statusCode, paid.body).toBe(201);
+    await r.sync.tick();
+    expect(await cloudNote()).toEqual({ note: 'Online order', lineNotes: [null] });
+    const [cloudOrder] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(cloudOrder!.status).toBe('paid');
+
+    // The Relay's own sweep: its claim row goes and its copy of the order no longer names the guest.
+    expect(await r.online.forgetGuests(new Date(Date.now() + 89 * 86_400_000))).toBe(0);
+    expect(await r.online.forgetGuests(later)).toBe(1);
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toHaveLength(0);
+    const [live] = await liveOrders(r);
+    const state = live!.data as OrderState;
+    expect(state.note).toBe('Online order');
+    expect(state.lines.map((l) => l.note)).toEqual([null]);
+    expect(state.status).toBe('paid');
+    expect(JSON.stringify(state)).not.toMatch(/Lucia|555|Ring the bell|no onions/);
+    // The sale stands, once.
+    const sales = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(
+        and(
+          eq(schema.journalEntries.sourceType, 'order'),
+          eq(schema.journalEntries.sourceId, order.id),
+        ),
+      );
+    expect(sales).toHaveLength(1);
   });
 });

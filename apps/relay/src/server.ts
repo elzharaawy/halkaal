@@ -254,6 +254,16 @@ export async function buildRelay(
   const printing = new PrintService(store, app.log, opts.printing);
   registerPosRoutes(app, { auth, store, printing });
   online = registerOnlineRoutes(app, { auth, store, printing, link: () => onlineLink });
+  // Guest data of online orders is cleared after 90 days (plan §12), online or not: at start, then every hour.
+  const forgetGuests = () =>
+    online?.forgetGuests().catch((err: unknown) => {
+      app.log.warn({ err }, 'could not clear old guest data');
+      return 0;
+    });
+  void forgetGuests();
+  const forgetTimer = setInterval(() => void forgetGuests(), 60 * 60_000);
+  forgetTimer.unref();
+  app.addHook('onClose', async () => clearInterval(forgetTimer));
   registerKitchenRoutes(app, { auth, store });
   registerDrawerRoutes(app, { auth, store });
   registerClockRoutes(app, { auth, store });
@@ -396,6 +406,8 @@ export async function buildRelay(
     tls,
     printing,
     updates,
+    /** Online orders taken on this Relay (slice 7): `recover()`, `forgetGuests()`. */
+    online: online!,
     /** With HTTPS on: the plain-HTTP server for the console on 127.0.0.1 (main.ts listens on it). */
     consoleServer: consoleServer as http.Server | null,
   };

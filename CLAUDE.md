@@ -88,7 +88,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `stock_reconcile_targets()`, ids only, for the hourly stock check, `sales_rollup_targets()`, ids and days, for the
   rollup job, `report_schedule_targets()`, ids of the schedules due, `public_storefront_by_slug()`, the ids of a
   published storefront, for the public API, `public_online_order_by_token()`, an online order's ids from its status token's
-  hash, and `online_order_expiry_targets(now)`, org ids, for the expiry job).
+  hash, `online_order_expiry_targets(now)`, org ids, for the expiry job, and `online_guest_retention_targets(before)`, org ids, for the
+  guest data retention job).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -581,6 +582,12 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   either). Expired is 409 `ONLINE_ORDER_EXPIRED`. Not collected on the Relay: `order.cancelled` with `notCollected`, the
   cloud logs the waste (`wasteOrderSafely`). The storefront closes (`closedReason: 'offline'`, 409 `LOCATION_OFFLINE`) once
   the Relay is unseen for 2 min. Drills: `relay-sync.test.ts` > "online orders at a Relay location".
+
+- **Guest data retention** (`online/retention.ts`, BullMQ `online-guest-retention` hourly): 90 days after an online order
+  (`GUEST_DATA_RETENTION_DAYS`) its guest name becomes "Guest", phone '', note and line notes null, request hash '',
+  `anonymised_at` set (trigger: exactly that, once); the POS order's note becomes "Online order" and its line notes null
+  (`scrubPosOrders`, also on a late Relay order event). Never amounts, payments, stock or the journal. The Relay clears its
+  copy itself (`online.forgetGuests()`, at start and hourly).
 
 ## Currency, tax and the chart of accounts
 

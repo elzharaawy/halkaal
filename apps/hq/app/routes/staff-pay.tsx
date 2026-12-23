@@ -53,7 +53,8 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     apiOrThrow<StaffPay>(context, `${base}/staff/${params.membershipId}/pay`),
     apiOrThrow<{ jobRoles: JobRole[] }>(context, `${base}/job-roles`),
   ]);
-  return { pay, jobRoles, venues, today: new Date().toISOString().slice(0, 10) };
+  // The API's day (the location's trading day), so a rate starting "today" is the one shown as current.
+  return { pay, jobRoles, venues, today: pay.today };
 }
 
 export async function action({

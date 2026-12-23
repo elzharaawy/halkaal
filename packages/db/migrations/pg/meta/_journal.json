@@ -701,6 +701,20 @@
       "when": 1797979317641,
       "tag": "0099_online_orders_relay_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1797981975679,
+      "tag": "0100_online_orders_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1797981986050,
+      "tag": "0101_online_orders_retention_rules",
+      "breakpoints": true
     }
   ]
 }

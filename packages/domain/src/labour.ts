@@ -216,6 +216,8 @@ export const staffPaySchema = z.object({
   name: z.string(),
   roleName: z.string(),
   businessId: uuidSchema,
+  /** The day `current` is for: the trading day at the person's home location (a new rate's default start). */
+  today: z.string(),
   profile: z.object({
     employmentType: z.enum(EMPLOYMENT_TYPES),
     exempt: z.boolean(),

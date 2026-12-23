@@ -7,12 +7,13 @@ import {
   uuidSchema,
   type RelayEventEnvelope,
 } from '@tably/domain';
-import { and, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postDrawerClose, postRefund, postSale } from '../ledger/postings';
 import { deductForSale } from '../stock/deduct';
 import { wasteOrderSafely } from '../stock/waste';
+import { scrubPosOrders } from '../online/retention';
 import { loadOrders } from '../routes/orders';
 import {
   relayEventSchema,
@@ -253,6 +254,18 @@ async function applyOrderState(
         isNull(onlineOrders.orderId),
       ),
     );
+  // Its guest's details are already gone (retention, 90 days): the Relay's copy may still carry them in the note.
+  const [anonymised] = await tx
+    .select({ id: onlineOrders.id })
+    .from(onlineOrders)
+    .where(
+      and(
+        or(eq(onlineOrders.orderId, s.id), eq(onlineOrders.relayOrderId, s.id)),
+        isNotNull(onlineOrders.anonymisedAt),
+      ),
+    )
+    .limit(1);
+  if (anonymised) await scrubPosOrders(tx, [s.id]);
 }
 
 async function applyTicket(tx: Tx, relay: RelayScope, t: TicketStatePayload) {

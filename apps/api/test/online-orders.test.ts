@@ -4,6 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
 import { expireEveryOrg } from '../src/online/online-orders';
+import { anonymiseEveryOrg } from '../src/online/retention';
 import { seedDemoMenu } from '../src/seed/seed-menu';
 import {
   bearer,
@@ -657,5 +658,158 @@ describe('on the terminal and the kitchen display', () => {
     expect(closed.statusCode).toBe(409);
     expect(closed.json().error.code).toBe('ONLINE_ORDER_PAID');
     expect(await saleEntries(accepted.order.id)).toHaveLength(1);
+  });
+});
+
+describe('guest data retention (90 days)', () => {
+  const DAY = 86_400_000;
+  /** Everything the books and sales are made of, to compare before and after. */
+  async function books() {
+    const org = ORG_A.ids.org;
+    const entries = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.orgId, org))
+      .orderBy(schema.journalEntries.id);
+    const lines = await owners.db
+      .select()
+      .from(schema.journalLines)
+      .where(eq(schema.journalLines.orgId, org))
+      .orderBy(schema.journalLines.id);
+    const pays = await owners.db
+      .select()
+      .from(schema.payments)
+      .where(eq(schema.payments.orgId, org))
+      .orderBy(schema.payments.id);
+    const posOrders = await owners.db
+      .select({
+        id: schema.orders.id,
+        status: schema.orders.status,
+        number: schema.orders.orderNumber,
+        tradingDay: schema.orders.tradingDay,
+      })
+      .from(schema.orders)
+      .where(eq(schema.orders.orgId, org))
+      .orderBy(schema.orders.id);
+    const posLines = await owners.db
+      .select({
+        id: schema.orderLines.id,
+        quantity: schema.orderLines.quantity,
+        unitPriceMinor: schema.orderLines.unitPriceMinor,
+        taxRatePpm: schema.orderLines.taxRatePpm,
+        status: schema.orderLines.status,
+      })
+      .from(schema.orderLines)
+      .where(eq(schema.orderLines.orgId, org))
+      .orderBy(schema.orderLines.id);
+    return JSON.stringify({ entries, lines, pays, posOrders, posLines });
+  }
+
+  it('replaces names, phones and notes after 90 days; sales and the books stay the same', async () => {
+    // A paid order (with a note and a line note), a rejected one and one still waiting.
+    const pickupAt = await firstSlot();
+    const paidRes = await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0161' }));
+    expect(paidRes.statusCode, paidRes.body).toBe(201);
+    const token = paidRes.json().token as string;
+    expect((await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0162' }))).statusCode).toBe(
+      201,
+    );
+    const rows = await onlineRows();
+    const paidId = rows.find((r) => r.guestPhone === '+12125550161')!.id;
+    const rejectedId = rows.find((r) => r.guestPhone === '+12125550162')!.id;
+    const accepted = (await api('POST', `/online-orders/${paidId}/accept`, staff)).json();
+    const orderId = accepted.order.id as string;
+    expect(accepted.order.note).toContain('Lucia');
+    const pay = await api('POST', `/orders/${orderId}/payments`, staff, {
+      method: 'card',
+      amountMinor: accepted.order.totalMinor,
+      reference: 'R9',
+    });
+    expect(pay.statusCode, pay.body).toBe(201);
+    expect(
+      (await api('POST', `/online-orders/${rejectedId}/reject`, staff, { reason: 'Closing early' }))
+        .statusCode,
+    ).toBe(200);
+    expect((await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0163' }))).statusCode).toBe(
+      201,
+    );
+    const before = await books();
+    const rowsBefore = await onlineRows();
+
+    // The database lets the guest's details go, and nothing else with them.
+    await expect(
+      owners.db.execute(
+        sql`update online_orders set anonymised_at = now(), guest_name = 'Guest', guest_phone = '',
+            note = null, request_hash = '',
+            lines = (select jsonb_agg(l - 'note') from jsonb_array_elements(lines) l),
+            total_minor = total_minor + 1, subtotal_minor = subtotal_minor + 1
+            where id = ${paidId}`,
+      ),
+    ).rejects.toThrow();
+    // Not yet: nothing is 90 days old.
+    expect(await anonymiseEveryOrg(runtime.db)).toEqual({ anonymised: 0 });
+    expect(await onlineRows()).toEqual(rowsBefore);
+
+    // 91 days later: the two decided orders lose their guest's details; the waiting one is left alone.
+    const later = new Date(Date.now() + 91 * DAY);
+    expect(await anonymiseEveryOrg(runtime.db, later)).toEqual({ anonymised: 2 });
+    const after = await onlineRows();
+    for (const id of [paidId, rejectedId]) {
+      const was = rowsBefore.find((r) => r.id === id)!;
+      const row = after.find((r) => r.id === id)!;
+      expect(row).toMatchObject({
+        guestName: 'Guest',
+        guestPhone: '',
+        note: null,
+        requestHash: '',
+        status: was.status,
+        totalMinor: was.totalMinor,
+        subtotalMinor: was.subtotalMinor,
+        taxMinor: was.taxMinor,
+        orderId: was.orderId,
+        rejectReason: was.rejectReason,
+      });
+      expect(row.anonymisedAt).toEqual(later);
+      expect(row.lines.every((l) => l.note === null)).toBe(true);
+      expect(row.lines.map((l) => ({ ...l, note: null }))).toEqual(
+        was.lines.map((l) => ({ ...l, note: null })),
+      );
+    }
+    expect(after.find((r) => r.guestPhone === '+12125550163')).toMatchObject({
+      status: 'pending',
+      guestName: 'Lucia',
+      note: 'Ring the bell',
+      anonymisedAt: null,
+    });
+    // The POS order no longer names the guest; its lines keep everything but the guest's notes.
+    const [pos] = await owners.db.select().from(schema.orders).where(eq(schema.orders.id, orderId));
+    expect(pos!.note).toBe('Online order');
+    const posLines = await owners.db
+      .select()
+      .from(schema.orderLines)
+      .where(eq(schema.orderLines.orderId, orderId));
+    expect(posLines.every((l) => l.note === null)).toBe(true);
+    expect(JSON.stringify(after.filter((r) => r.id !== paidId && r.id !== rejectedId))).toContain(
+      '+12125550163',
+    );
+    expect(JSON.stringify(after.filter((r) => r.id === paidId || r.id === rejectedId))).not.toMatch(
+      /Lucia|555|Ring the bell|no onions/,
+    );
+
+    // Sales and the books: the same entries, lines, payments, orders and order lines, to the cent.
+    expect(await books()).toBe(before);
+    // The guest's page still answers, without their name.
+    expect((await status(token)).json()).toMatchObject({
+      status: 'accepted',
+      paid: true,
+      guestName: 'Guest',
+    });
+    // Once: a second run finds nothing.
+    expect(await anonymiseEveryOrg(runtime.db, later)).toEqual({ anonymised: 0 });
+
+    // The database allows only this: once, and nothing but the guest's details.
+    await expect(
+      owners.db.execute(sql`update online_orders set anonymised_at = now() where id = ${paidId}`),
+    ).rejects.toThrow();
   });
 });
