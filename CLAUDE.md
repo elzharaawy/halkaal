@@ -59,6 +59,7 @@ pnpm test:e2e        # Playwright (HQ); first run: pnpm --filter @tably/hq exec 
 pnpm test:e2e:fresh  # the same, like CI: own freshly seeded tably_e2e database and ports (run before every push)
 pnpm db:generate     # after editing packages/db/src/*/schema.ts: generate migrations
 pnpm db:reset        # wipe the dev database, migrate and re-seed
+pnpm --filter @tably/api load:test [s] [conns]  # public storefront routes on its own tably_load database (docs/load-test.md)
 ```
 
 Run one package: `pnpm --filter @tably/ledger test`. API integration tests need `pnpm db:up` first; they use

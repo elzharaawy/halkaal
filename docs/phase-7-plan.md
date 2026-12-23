@@ -450,6 +450,8 @@ accepted it in time) → paid at the till like any order. The steps below are th
    `private, max-age=60` and the root `private, max-age=300` (the guest's browser only, never a shared cache), the
    status page and every quote or checkout answer `no-store`, errors `no-store`; its server adds `nosniff`, frame denial
    and (production) HSTS to static files too. HQ's signed-in answers are `private, no-store` (`requireSignIn`).
+   **Load test (done):** `pnpm --filter @tably/api load:test` on its own `tably_load` database; numbers and the first
+   bottleneck (the API's single thread, about 17 statements per menu answer) in `docs/load-test.md`.
    Original list: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
    a dependency and header audit, load test of the public menu, runbooks for key rotation and a
    processor outage, `CLAUDE.md` and README.
