@@ -20,6 +20,7 @@ import type {
   OnlineOrder,
   OnlineOrdersList,
 } from '@tably/domain';
+import { newId } from '@tably/domain';
 import { createRelayLink } from '@tably/ui';
 
 /**
@@ -98,7 +99,8 @@ export async function request<T>(
   // The tablet's own token goes with every call: a Relay checks it on reads too (plan §12).
   if (as !== 'none') headers['x-device-token'] = deviceToken.get() ?? '';
   // Every change carries a command id: the Relay answers a repeat with the first result (plan §8.8).
-  if (method !== 'GET') headers['x-command-id'] = commandId ?? crypto.randomUUID();
+  // newId, not crypto.randomUUID: that exists only on HTTPS or localhost (a Relay in development is plain HTTP).
+  if (method !== 'GET') headers['x-command-id'] = commandId ?? newId();
   if (occurredAt) headers['x-occurred-at'] = occurredAt;
   const send = () => {
     // The tablet's clock at the moment of sending, fresh on a retry too.

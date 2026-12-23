@@ -1,4 +1,10 @@
-import type { KitchenBoard, KitchenItem, KitchenTicket, PairedDevice } from '@tably/domain';
+import {
+  type KitchenBoard,
+  type KitchenItem,
+  type KitchenTicket,
+  newId,
+  type PairedDevice,
+} from '@tably/domain';
 import { createRelayLink } from '@tably/ui';
 
 /**
@@ -45,7 +51,8 @@ async function request<T>(
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (device) headers['x-device-token'] = deviceToken.get() ?? '';
   // A change carries a command id, so the Relay answers a repeat with the first result (plan §8.8).
-  if (method !== 'GET') headers['x-command-id'] = crypto.randomUUID();
+  // newId, not crypto.randomUUID: that exists only on HTTPS or localhost (a Relay in development is plain HTTP).
+  if (method !== 'GET') headers['x-command-id'] = newId();
   const send = () =>
     fetch(`${BASE}${path}`, {
       method,
