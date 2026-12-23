@@ -760,10 +760,17 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - **Relay as a Windows service** (`apps/relay/service/`): `pnpm --filter @tably/relay installer` (Windows,
   `scripts/installer.mjs`) builds `release/TablyRelaySetup-<version>.exe` with the .NET Framework `csc.exe` and
   `System32\tar.exe` that ship with Windows: `Setup.cs` with the release zip (relay, apps, the building `node.exe`,
-  `TablyRelayService.exe`, `uninstall.exe` = `Setup.cs` without payload) as a resource. It registers `TablyRelay`
+  `TablyRelayService.exe`, `uninstall.exe` = `Setup.cs` without payload) as a resource. The bundled node must be an
+  **LTS** release (the build refuses another; `--node` / `RELAY_NODE_EXE` names it, e.g. Node 24 like CI). It registers `TablyRelay`
   (automatic, `NT SERVICE\TablyRelay`, restart on failure), the firewall rule (Private, bundled node only), data in
-  `C:\ProgramData\Tably\Relay` (ACL: service, SYSTEM, admins) and the Apps & features entry. `/extract <dir>` unpacks
-  without admin (the Windows-only `installer.test.ts`). `RELAY_SIGNTOOL_ARGS` signs every `.exe`. The wrapper exits 1
+  `C:\ProgramData\Tably\Relay` (ACL: service, SYSTEM, admins) and the Apps & features entry. **Rights go on the data
+  folder only, then `icacls <data>\* /reset /T`**: `(OI)(CI)` grants with `/T` after `/inheritance:r` leave files such
+  as `.env` with no rights at all (0.1.0's bug; Node's `loadEnvFile` reports that as ENOENT). Setup writes `.env`
+  (`RELAY_API_URL`) before starting the service, keeps an existing one (unlocking one an old setup locked) and checks the
+  service account can read it; when the Relay does not answer it shows the end of `relay.log`. Under the wrapper the
+  Relay refuses to start without a readable `.env` and says why (`env-file.ts`). `/extract <dir>` unpacks and
+  `/prepare-data <dir> /api-url <url> [/account <name>]` runs the data-folder steps, both without admin (the
+  Windows-only `installer.test.ts`). `RELAY_SIGNTOOL_ARGS` signs every `.exe`. The wrapper exits 1
   when node dies so Windows' recovery restarts it. C# 5 only (no `$""`, `?.`, `=>` members). A release finds its apps
   next to `relay/` (`config.ts`). From Git Bash, `/option` arguments get rewritten as paths: run the setup from
   PowerShell.

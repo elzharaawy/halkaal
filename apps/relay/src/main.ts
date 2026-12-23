@@ -1,14 +1,15 @@
-import { existsSync } from 'node:fs';
 import pkg from '../package.json' with { type: 'json' };
 import { loadRelayConfig } from './config';
+import { loadEnvFile } from './env-file';
 import { buildRelay } from './server';
 import { UPDATE_EXIT_CODE } from './updates';
 
-for (const file of ['.env', '../../.env']) {
-  if (existsSync(file)) {
-    process.loadEnvFile(file);
-    break;
-  }
+// Under the Windows service (its wrapper sets RELAY_UPDATE_DIR) the settings file is required; say plainly in
+// relay.log what is wrong with it instead of a bare ENOENT.
+const settings = loadEnvFile(process.cwd(), { required: Boolean(process.env.RELAY_UPDATE_DIR) });
+if (!settings.ok) {
+  console.error(`Tably Relay cannot start: ${settings.message}`);
+  process.exit(1);
 }
 
 const config = loadRelayConfig();

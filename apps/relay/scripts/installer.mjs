@@ -200,6 +200,12 @@ if (isMain) {
     .reduce((acc, n, i) => (acc !== 0 ? acc : n - (MIN_NODE[i] ?? 0)), 0);
   if (tooOld < 0)
     throw new Error(`Node ${nodeVersion} is too old for the Relay (needs ${MIN_NODE.join('.')}).`);
+  // Venues run the bundled node.exe for years: only a long-term support release (Node 25 was not one).
+  const lts = run(node, ['-p', "process.release.lts || ''"]).trim();
+  if (!lts)
+    throw new Error(
+      `Node ${nodeVersion} is not a long-term support release: give an LTS node.exe with --node or RELAY_NODE_EXE.`,
+    );
 
   // The release folder first (relay\ and apps\), as `pnpm --filter @tably/relay package` makes it.
   run(process.execPath, [path.join(root, 'scripts', 'package.mjs')], { stdio: 'inherit' });
@@ -215,7 +221,7 @@ if (isMain) {
   console.info(
     [
       `Relay installer ready: ${setup}`,
-      `  version ${version}, Node ${nodeVersion}, sha256 ${sha256}`,
+      `  version ${version}, Node ${nodeVersion} (LTS ${lts}), sha256 ${sha256}`,
       signed.length
         ? `  signed: ${signed.join(', ')}`
         : '  not signed (set RELAY_SIGNTOOL_ARGS to sign every .exe)',

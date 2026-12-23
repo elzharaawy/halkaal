@@ -32,6 +32,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
@@ -65,7 +66,7 @@ public static class Setup
         quiet = Array.Exists(args, delegate(string a)
         {
             string s = a.ToLowerInvariant().TrimStart('-', '/');
-            return s == "quiet" || s == "q" || s == "s" || s == "extract";
+            return s == "quiet" || s == "q" || s == "s" || s == "extract" || s == "prepare-data";
         });
         Options o;
         try { o = Options.Parse(args); }
@@ -82,6 +83,15 @@ public static class Setup
             {
                 if (!HasPayload()) throw new InvalidOperationException("This program has no payload to extract.");
                 Extract(o.Extract);
+                return 0;
+            }
+            if (o.PrepareData != null)
+            {
+                // For tests (test/installer.test.ts): only the data-folder steps of an install, which need no service
+                // and so no administrator; the account stands in for NT SERVICE\TablyRelay.
+                if (o.ApiUrl == null) throw new ArgumentException("/prepare-data needs /api-url <url>.");
+                PrepareData(o.PrepareData, o.ApiUrl, o.Port > 0 ? o.Port : 4100, o.ConsolePort > 0 ? o.ConsolePort : 4101,
+                    o.Account ?? WindowsIdentity.GetCurrent().Name);
                 return 0;
             }
             bool uninstall = o.Uninstall || !HasPayload();
@@ -168,27 +178,8 @@ public static class Setup
         Sc("failure " + ServiceName + " reset= 86400 actions= restart/5000/restart/15000/restart/60000");
         Sc("failureflag " + ServiceName + " 1");
 
-        Step("Preparing " + Data);
-        Directory.CreateDirectory(Path.Combine(Data, "data"));
-        Directory.CreateDirectory(Path.Combine(Data, "logs"));
-        string envFile = Path.Combine(Data, ".env");
-        if (!File.Exists(envFile))
-        {
-            File.WriteAllLines(envFile, new[] {
-                "# Tably Relay settings (written by setup; edit and restart the TablyRelay service to change them).",
-                "NODE_ENV=production",
-                "RELAY_API_URL=" + apiUrl,
-                "RELAY_PORT=" + port,
-                "RELAY_CONSOLE_PORT=" + consolePort,
-                "RELAY_DB_PATH=" + Path.Combine(Data, "data\\relay.sqlite").Replace('\\', '/'),
-                "# The address tablets use, if the Relay picks the wrong network card:",
-                "# RELAY_LAN_ADDRESS=192.168.1.20",
-            }, new UTF8Encoding(false));
-        }
-        else Log("    keeping the existing " + envFile);
-        // No inherited access (Users could read it otherwise): the Relay's SQLite file holds PIN hashes.
-        Run("icacls.exe", Quote(Data) + " /inheritance:r /grant:r SYSTEM:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F " +
-            Quote(Account + ":(OI)(CI)M") + " /T /Q");
+        // Before the service starts: it reads RELAY_API_URL from this .env.
+        PrepareData(Data, apiUrl, port, consolePort, Account);
 
         Step("Allowing TCP " + port + " on Private networks");
         Run("netsh.exe", "advfirewall firewall delete rule name=" + Quote(FirewallRule), true);
@@ -218,8 +209,14 @@ public static class Setup
         service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
         string health = WaitForHealth(consolePort, TimeSpan.FromSeconds(60));
         if (health == null)
+        {
+            string relayLog = Path.Combine(Data, "logs\\relay.log");
+            string tail = LogTail(relayLog, 20);
+            Log("The Relay's log ends with:");
+            foreach (var line in tail.Split('\n')) Log("    " + line.TrimEnd('\r'));
             throw new InvalidOperationException("The service started but the Relay does not answer on port " + consolePort +
-                ". See " + Path.Combine(Data, "logs\\relay.log") + ".");
+                ".\n\nThe end of " + relayLog + ":\n" + tail);
+        }
         Log("");
         Log("The Relay is running as the TablyRelay service (starts on boot, restarts after a failure).");
         Log("Console on this PC: http://127.0.0.1:" + consolePort + "/console/");
@@ -454,6 +451,84 @@ public static class Setup
         catch (IOException) { }
     }
 
+    /**
+     * The data folder: data\, logs\ and the settings file .env the service reads at start (RELAY_API_URL), then the
+     * rights: only the service account, SYSTEM and administrators. Existing settings are kept (an upgrade or a repair);
+     * a .env without RELAY_API_URL gets it.
+     *
+     * The rights are set on the folder only and everything in it is reset to inherit them. Granting (OI)(CI) rights with
+     * /T after /inheritance:r, as setups before 0.1.1 did, applies to folders but leaves a file such as .env with no
+     * rights at all: the service could not read it, and Node reports that as ENOENT.
+     */
+    static void PrepareData(string data, string apiUrl, int port, int consolePort, string account)
+    {
+        Step("Preparing " + data);
+        Directory.CreateDirectory(Path.Combine(data, "data"));
+        Directory.CreateDirectory(Path.Combine(data, "logs"));
+        string envFile = Path.Combine(data, ".env");
+        var existing = ReadEnv(envFile);
+        if (!File.Exists(envFile))
+        {
+            Step("Writing the Relay settings to " + envFile + " (Tably cloud " + apiUrl + ")");
+            File.WriteAllLines(envFile, new[] {
+                "# Tably Relay settings (written by setup; edit and restart the TablyRelay service to change them).",
+                "NODE_ENV=production",
+                "RELAY_API_URL=" + apiUrl,
+                "RELAY_PORT=" + port,
+                "RELAY_CONSOLE_PORT=" + consolePort,
+                "RELAY_DB_PATH=" + Path.Combine(data, "data\\relay.sqlite").Replace('\\', '/'),
+                "# The address tablets use, if the Relay picks the wrong network card:",
+                "# RELAY_LAN_ADDRESS=192.168.1.20",
+            }, new UTF8Encoding(false));
+        }
+        else if (Get(existing, "RELAY_API_URL") == null)
+        {
+            Step("Adding the Tably cloud address to " + envFile + " (" + apiUrl + ")");
+            File.AppendAllText(envFile, Environment.NewLine + "RELAY_API_URL=" + apiUrl + Environment.NewLine,
+                new UTF8Encoding(false));
+        }
+        else Step("Keeping the Relay settings in " + envFile + " (Tably cloud " + Get(existing, "RELAY_API_URL") + ")");
+
+        Step("Letting only " + account + ", SYSTEM and administrators into " + data);
+        Run("icacls.exe", Quote(data) + " /inheritance:r /grant:r SYSTEM:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F " +
+            Quote(account + ":(OI)(CI)M") + " /Q");
+        Run("icacls.exe", Quote(Path.Combine(data, "*")) + " /reset /T /C /Q");
+        AssertCanRead(envFile, account);
+    }
+
+    /** The account must be allowed to read the file (and not denied), or the Relay cannot start. */
+    static void AssertCanRead(string file, string account)
+    {
+        var sid = (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
+        bool allowed = false, denied = false;
+        foreach (FileSystemAccessRule rule in File.GetAccessControl(file).GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (!rule.IdentityReference.Equals(sid) || (rule.FileSystemRights & FileSystemRights.ReadData) == 0) continue;
+            if (rule.AccessControlType == AccessControlType.Deny) denied = true;
+            else allowed = true;
+        }
+        if (!allowed || denied)
+            throw new InvalidOperationException(account + " cannot read " + file + ", so the Relay could not start.");
+        Log("    " + account + " can read " + file);
+    }
+
+    /** The last lines of a log the service may still be writing. */
+    static string LogTail(string file, int lines)
+    {
+        if (!File.Exists(file)) return "(" + file + " does not exist: the Relay wrote nothing)";
+        using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            long start = Math.Max(0, stream.Length - 64 * 1024);
+            stream.Seek(start, SeekOrigin.Begin);
+            string text;
+            using (var reader = new StreamReader(stream, Encoding.UTF8)) text = reader.ReadToEnd();
+            var all = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+            int from = Math.Max(0, all.Length - lines);
+            if (all.Length == 0 || (all.Length == 1 && all[0].Length == 0)) return "(the log is empty)";
+            return string.Join("\n", all, from, all.Length - from);
+        }
+    }
+
     static long FolderBytes(string path)
     {
         long n = 0;
@@ -465,7 +540,17 @@ public static class Setup
     {
         var d = new Dictionary<string, string>();
         if (!File.Exists(file)) return d;
-        foreach (var raw in File.ReadAllLines(file))
+        string[] lines;
+        try { lines = File.ReadAllLines(file); }
+        catch (UnauthorizedAccessException)
+        {
+            // Setups before 0.1.1 left .env with no access at all (see PrepareData): let this setup read it again;
+            // PrepareData then gives the folder's rights back to everything in it.
+            Log("    " + file + " cannot be read (left so by an earlier setup): unlocking it");
+            Run("icacls.exe", Quote(file) + " /grant *" + WindowsIdentity.GetCurrent().User.Value + ":(R)");
+            lines = File.ReadAllLines(file);
+        }
+        foreach (var raw in lines)
         {
             string line = raw.Trim();
             int eq = line.IndexOf('=');
@@ -542,7 +627,7 @@ public static class Setup
     sealed class Options
     {
         public bool Quiet, Uninstall, RemoveData, Force;
-        public string ApiUrl, Log, Extract;
+        public string ApiUrl, Log, Extract, PrepareData, Account;
         public int Port, ConsolePort;
 
         public static Options Parse(string[] args)
@@ -561,6 +646,8 @@ public static class Setup
                     case "/api-url": o.ApiUrl = Value(args, ref i); break;
                     case "/log": o.Log = Path.GetFullPath(Value(args, ref i)); break;
                     case "/extract": o.Extract = Value(args, ref i); o.Quiet = true; break;
+                    case "/prepare-data": o.PrepareData = Path.GetFullPath(Value(args, ref i)); o.Quiet = true; break;
+                    case "/account": o.Account = Value(args, ref i); break;
                     case "/port": o.Port = ParsePort(Value(args, ref i)); break;
                     case "/console-port": o.ConsolePort = ParsePort(Value(args, ref i)); break;
                     default: throw new ArgumentException("Unknown option: " + args[i]);
