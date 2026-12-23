@@ -3065,7 +3065,9 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     expect(state.note).toBe('Online order');
     expect(state.lines.map((l) => l.note)).toEqual([null]);
     expect(state.status).toBe('paid');
-    expect(JSON.stringify(state)).not.toMatch(/Lucia|555|Ring the bell|no onions/);
+    expect(JSON.stringify(state)).not.toMatch(
+      /Lucia|\+1212555|\(212\) 555|Ring the bell|no onions/,
+    );
     // The sale stands, once.
     const sales = await owners.db
       .select()
@@ -3077,5 +3079,98 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
         ),
       );
     expect(sales).toHaveLength(1);
+  });
+
+  it('removes the guest from quarantined events after 90 days; they still replay with the same amounts', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0145');
+    const pos = await staffOn(r);
+    const { order } = await ok<{ order: { id: string; totalMinor: number } }>(
+      pos('POST', `/online-orders/${id}/accept`, {}),
+    );
+    await r.sync.tick();
+    // Tips payable is gone from the chart: the payment (with a tip) cannot post and is set aside.
+    const [tips] = await owners.db
+      .delete(schema.accounts)
+      .where(eq(schema.accounts.code, '2200'))
+      .returning();
+    const paid = await pos('POST', `/orders/${order.id}/payments`, {
+      method: 'card',
+      amountMinor: order.totalMinor,
+      tipMinor: 300,
+      reference: 'Q1',
+    });
+    expect(paid.statusCode, paid.body).toBe(201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', held: 1 });
+    const held = () =>
+      owners.db
+        .select()
+        .from(schema.syncQuarantine)
+        .where(eq(schema.syncQuarantine.locationId, loc))
+        .orderBy(asc(schema.syncQuarantine.seq));
+    const before = await held();
+    expect(JSON.stringify(before[0]!.payload)).toMatch(/Lucia/);
+    expect(JSON.stringify(before[0]!.payload)).toMatch(/no onions/);
+
+    // 91 days on: the online order and its quarantined event lose the guest's details, nothing else.
+    expect(await anonymiseEveryOrg(owners.db, new Date(Date.now() + 91 * 86_400_000))).toEqual({
+      anonymised: 1,
+    });
+    const after = await held();
+    const guestless = (p: unknown) => {
+      const copy = structuredClone(p) as { order: { note: unknown; lines: { note: unknown }[] } };
+      copy.order.note = null;
+      for (const l of copy.order.lines) l.note = null;
+      return copy;
+    };
+    expect(after[0]!.payload).not.toEqual(before[0]!.payload);
+    expect(guestless(after[0]!.payload)).toEqual(guestless(before[0]!.payload));
+    expect(JSON.stringify(after[0]!.payload)).not.toMatch(
+      /Lucia|\+1212555|\(212\) 555|Ring the bell|no onions/,
+    );
+    expect((after[0]!.payload as { order: { note: string } }).order.note).toBe('Online order');
+
+    // An event of that order set aside later (held behind the first) keeps no guest details either.
+    const refund = await pos('POST', `/orders/${order.id}/refunds`, {
+      method: 'card',
+      reason: 'Wrong order',
+      approval: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+    });
+    expect(refund.statusCode, refund.body).toBe(201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', held: 2 });
+    const both = await held();
+    expect(both.map((e) => [e.type, e.reasonCode])).toEqual([
+      ['payment.captured', 'LEDGER_NOT_READY'],
+      ['refund.issued', 'HELD_BEHIND'],
+    ]);
+    expect(JSON.stringify(both[1]!.payload)).not.toMatch(
+      /Lucia|\+1212555|\(212\) 555|Ring the bell|no onions/,
+    );
+
+    // Fixed and replayed: the sale and the refund post with their amounts, tip included.
+    await owners.db.insert(schema.accounts).values(tips!);
+    const done = await ok(cloud('POST', `/sync-quarantine/${both[0]!.id}/replay`));
+    expect(done).toEqual({ replayed: 2, stillHeld: 0, error: null });
+    const pays = await owners.db
+      .select()
+      .from(schema.payments)
+      .where(eq(schema.payments.orderId, order.id))
+      .orderBy(asc(schema.payments.createdAt));
+    expect(pays.map((p) => [p.kind, p.amountMinor, p.tipMinor])).toEqual([
+      ['payment', order.totalMinor, 300],
+      ['refund', order.totalMinor, 0],
+    ]);
+    const [cloudOrder] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(cloudOrder!.note).toBe('Online order');
+    const sale = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.sourceId, order.id));
+    expect(sale.map((e) => e.sourceType)).toEqual(['order']);
   });
 });

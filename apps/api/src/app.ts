@@ -3,6 +3,7 @@ import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify, { type FastifyError } from 'fastify';
+import { redactStatusLinks } from '@tably/domain';
 import {
   hasZodFastifySchemaValidationErrors,
   jsonSchemaTransform,
@@ -83,7 +84,38 @@ export interface AppServices {
   sendReports: (now?: Date) => Promise<{ sent: number; problems: number }>;
 }
 
-export async function buildApp(config: Config) {
+/**
+ * What the logs show of a request and an error: never an order's status link (phase 7 slice 9, `redactStatusLinks`),
+ * so a log line or an error report cannot open a guest's order page.
+ */
+export const logSerializers = {
+  req: (req: { method: string; url: string; host: string; ip: string }) => ({
+    method: req.method,
+    url: redactStatusLinks(req.url),
+    hostname: req.host,
+    remoteAddress: req.ip,
+  }),
+  err: (e: {
+    name: string;
+    message: string;
+    stack?: string;
+    code?: string;
+    statusCode?: number;
+  }) => ({
+    type: e.name,
+    message: redactStatusLinks(e.message ?? ''),
+    stack: redactStatusLinks(e.stack ?? ''),
+    code: e.code,
+    statusCode: e.statusCode,
+  }),
+};
+
+export interface BuildOptions {
+  /** Where the log goes (tests read it); default stdout. */
+  logStream?: { write: (line: string) => void };
+}
+
+export async function buildApp(config: Config, options: BuildOptions = {}) {
   const app = Fastify({
     // A union confuses Fastify's overloads (http vs http2); each member is a valid `trustProxy` value.
     trustProxy: config.TRUST_PROXY as boolean,
@@ -93,6 +125,8 @@ export async function buildApp(config: Config) {
         : {
             level: config.LOG_LEVEL,
             redact: ['req.headers.authorization', 'req.headers["x-device-token"]'],
+            serializers: logSerializers,
+            ...(options.logStream ? { stream: options.logStream } : {}),
           },
   }).withTypeProvider<ZodTypeProvider>();
 

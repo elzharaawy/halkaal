@@ -4,7 +4,8 @@ import { createReadableStreamFromReadable } from '@react-router/node';
 import { isbot } from 'isbot';
 import type { RenderToPipeableStreamOptions } from 'react-dom/server';
 import { renderToPipeableStream } from 'react-dom/server';
-import { ServerRouter, type EntryContext } from 'react-router';
+import { redactError } from '@tably/domain';
+import { ServerRouter, type EntryContext, type HandleErrorFunction } from 'react-router';
 import { NonceContext } from './lib/nonce';
 import { securityHeaders } from './lib/security';
 
@@ -69,9 +70,14 @@ export default function handleRequest(
         },
         onError(error: unknown) {
           responseStatusCode = 500;
-          if (shellRendered) console.error(error);
+          if (shellRendered) console.error(redactError(error));
         },
       },
     );
   });
 }
+
+/** Errors React Router reports from loaders and actions: logged without any order status link in them. */
+export const handleError: HandleErrorFunction = (error, { request }) => {
+  if (!request.signal.aborted) console.error(redactError(error));
+};

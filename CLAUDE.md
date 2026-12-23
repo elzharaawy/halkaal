@@ -593,6 +593,11 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   `anonymised_at` set (trigger: exactly that, once); the POS order's note becomes "Online order" and its line notes null
   (`scrubPosOrders`, also on a late Relay order event). Never amounts, payments, stock or the journal. The Relay clears its
   copy itself (`online.forgetGuests()`, at start and hourly).
+  Quarantined Relay events of the order lose them too (`scrubQuarantine`, also for one held later: `scrubHeldEvent`).
+- **Status links are secrets** (slice 9): never log one. The API's logger uses `logSerializers` and the storefront runs on
+  its own server (`apps/storefront/server/main.mjs`, `pnpm start`) whose request log and `handleError` pass everything through
+  `redactStatusLinks` (`@tably/domain` `privacy.ts`; `server/redact.mjs` is its plain-JS twin, kept equal by a test). A new
+  log of URLs or errors must do the same. Checkout and the order page show `GUEST_PRIVACY_NOTICE`.
 
 ## Currency, tax and the chart of accounts
 

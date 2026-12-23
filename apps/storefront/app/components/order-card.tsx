@@ -1,4 +1,5 @@
 import {
+  GUEST_PRIVACY_NOTICE,
   formatMinor,
   minuteLabel,
   type PublicMenu,
@@ -256,6 +257,9 @@ export function OrderCard({
             <p className="text-body-sm text-muted-foreground">
               You pay when you pick it up. The restaurant confirms your order before it starts
               cooking.
+            </p>
+            <p data-testid="privacy-notice" className="text-body-sm text-muted-foreground">
+              {GUEST_PRIVACY_NOTICE}
             </p>
           </form>
         ) : (

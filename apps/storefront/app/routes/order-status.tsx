@@ -1,4 +1,9 @@
-import { formatMinor, minuteLabel, type PublicOnlineOrder } from '@tably/domain';
+import {
+  formatMinor,
+  GUEST_PRIVACY_NOTICE,
+  minuteLabel,
+  type PublicOnlineOrder,
+} from '@tably/domain';
 import { Card, CardContent } from '@tably/ui';
 import { Check, Clock, X } from 'lucide-react';
 import { useEffect } from 'react';
@@ -145,6 +150,9 @@ export default function OrderStatus({ loaderData }: Route.ComponentProps) {
             This page updates by itself. Keep it to follow your order.
           </p>
         ) : null}
+        <p data-testid="privacy-notice" className="text-center text-body-sm text-muted-foreground">
+          {GUEST_PRIVACY_NOTICE}
+        </p>
       </main>
     </div>
   );

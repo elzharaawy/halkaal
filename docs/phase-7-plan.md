@@ -233,7 +233,9 @@ strict-origin-when-cross-origin`. Menu text is rendered as text (no HTML from ow
   allows exactly that change, once, and the check `online_orders_anonymised_check` keeps the shape. A Relay clears its own
   copy the same way (`forgetGuests`, at start and hourly, online or not: the claim row goes, the live order's note and
   line notes are cleared, nothing is emitted), and a late Relay event for an order already anonymised in the cloud is
-  scrubbed on apply. Not covered: events held in `sync_quarantine` keep their payload until replayed (rare; slice 9).
+  scrubbed on apply. Events held in `sync_quarantine` lose the same details (`scrubQuarantine`: the order's note and line
+  notes inside order, payment and refund events; ids, lines, prices, payments and versions stay, so they replay as
+  before), at anonymisation and when held later (slice 9).
 
 ### Online payments
 
@@ -413,7 +415,12 @@ accepted it in time) → paid at the till like any order. The steps below are th
    taken at the till like any refund (terminal Closed bills), so nothing else is left to build here. **Postponed** with
    online payments (§0): refunds through the processor and `onlineRefundEntry`, payouts and `onlinePayoutEntry`, account
    1030 and the processor-vs-books check, disputes.
-9. **Hardening and launch checklist**: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
+9. **Hardening and launch checklist** (in progress, 2026-12-23). **Privacy (built):** status links never reach a log or an
+   error report: `redactStatusLinks` (`@tably/domain` `privacy.ts`, a 43-character token in a path becomes `[redacted]`)
+   in the API's log serializers (`logSerializers`: request URL, error message and stack) and the storefront's own
+   production server (`apps/storefront/server/main.mjs`, replacing `react-router-serve` whose request log printed every
+   address) and its `handleError`; quarantined Relay events lose guest details with their online order (above); checkout
+   and the order page show `GUEST_PRIVACY_NOTICE` (the 90 days). Original list: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
    a dependency and header audit, load test of the public menu, runbooks for key rotation and a
    processor outage, `CLAUDE.md` and README.
 

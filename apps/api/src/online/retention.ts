@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/pg';
 import { ANONYMOUS_GUEST, ANONYMOUS_GUEST_NOTE, GUEST_DATA_RETENTION_DAYS } from '@tably/domain';
-import { and, eq, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { withTenant, type Db, type Tx } from '../db';
 
 const { onlineOrders, orders, orderLines } = schema;
@@ -51,7 +51,10 @@ export async function anonymiseGuests(tx: Tx, before: Date, now = new Date()): P
       .where(eq(onlineOrders.id, row.id));
   }
   const posIds = due.map((r) => r.orderId ?? r.relayOrderId).filter((id): id is string => !!id);
-  if (posIds.length) await scrubPosOrders(tx, posIds);
+  if (posIds.length) {
+    await scrubPosOrders(tx, posIds);
+    await scrubQuarantine(tx, posIds);
+  }
   return due.length;
 }
 
@@ -73,6 +76,50 @@ export async function scrubPosOrders(tx: Tx, orderIds: string[]): Promise<void> 
     .update(orderLines)
     .set({ note: null })
     .where(and(inArray(orderLines.orderId, orderIds), sql`${orderLines.note} is not null`));
+}
+
+/**
+ * Clear the guest's details from Relay events of these orders held in `sync_quarantine` (order, payment and refund events
+ * carry the whole order): the order's note becomes "Online order" and its lines' notes null. Ids, lines, quantities,
+ * prices, payments and versions stay, so each event replays exactly as before. Returns how many rows changed.
+ */
+export async function scrubQuarantine(tx: Tx, orderIds: string[]): Promise<number> {
+  if (orderIds.length === 0) return 0;
+  const res = await tx.execute(sql`
+    update sync_quarantine q
+    set payload = jsonb_set(
+      jsonb_set(q.payload, '{order,note}', to_jsonb(${ANONYMOUS_GUEST_NOTE}::text)),
+      '{order,lines}',
+      (select coalesce(jsonb_agg(jsonb_set(l, '{note}', 'null'::jsonb) order by n), '[]'::jsonb)
+         from jsonb_array_elements(q.payload->'order'->'lines') with ordinality x(l, n))
+    )
+    where q.payload ? 'order'
+      and jsonb_typeof(q.payload->'order'->'lines') = 'array'
+      and q.payload->'order'->>'id' in (${sql.join(
+        orderIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})
+      and (q.payload->'order'->>'note' is distinct from ${ANONYMOUS_GUEST_NOTE}
+        or exists (select 1 from jsonb_array_elements(q.payload->'order'->'lines') l
+                   where l->>'note' is not null))`);
+  return res.rowCount ?? 0;
+}
+
+/** A Relay event just set aside: when its order's online order is already anonymised, it keeps no guest details. */
+export async function scrubHeldEvent(tx: Tx, payload: Record<string, unknown>): Promise<void> {
+  const order = payload.order as { id?: unknown } | undefined;
+  if (typeof order?.id !== 'string') return;
+  const [row] = await tx
+    .select({ id: onlineOrders.id })
+    .from(onlineOrders)
+    .where(
+      and(
+        or(eq(onlineOrders.orderId, order.id), eq(onlineOrders.relayOrderId, order.id)),
+        isNotNull(onlineOrders.anonymisedAt),
+      ),
+    )
+    .limit(1);
+  if (row) await scrubQuarantine(tx, [order.id]);
 }
 
 /** The retention job (BullMQ `online-guest-retention`): every organisation with guest details past 90 days. */

@@ -20,6 +20,8 @@ async function placeOrder(page: Page, name: string): Promise<string> {
   await expect(page.getByTestId('total')).toHaveText(/^\$\d+\.\d{2}$/);
   await page.getByRole('button', { name: 'Checkout' }).click();
   const form = page.getByRole('form', { name: 'Checkout' });
+  // The guest is told what happens to their details, before ordering and on the order page.
+  await expect(form.getByTestId('privacy-notice')).toContainText('deleted 90 days after you order');
   await form.getByLabel('First name').fill(name);
   // A new number each run, so the cap on open orders per phone never bites on a reused database.
   await form.getByLabel('Phone').fill(`(212) 555-${String(Date.now() % 10_000).padStart(4, '0')}`);
@@ -28,6 +30,7 @@ async function placeOrder(page: Page, name: string): Promise<string> {
   await expect(page.getByTestId('order-status')).toHaveText(
     'Waiting for the restaurant to confirm your order.',
   );
+  await expect(page.getByTestId('privacy-notice')).toContainText('deleted 90 days after you order');
   return page.url();
 }
 

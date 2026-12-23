@@ -2,6 +2,8 @@ import { schema } from '@tably/db/pg';
 import { computeTax, newId, PUBLIC_ONLINE_ORDER_KEYS } from '@tably/domain';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp, logSerializers } from '../src/app';
+import { loadConfig } from '../src/config';
 import { createDb } from '../src/db';
 import { expireEveryOrg } from '../src/online/online-orders';
 import { anonymiseEveryOrg } from '../src/online/retention';
@@ -727,6 +729,52 @@ describe('online sales in the sales report (slice 8)', () => {
   });
 });
 
+describe('status links never reach a log (slice 9)', () => {
+  it('redacts the token from request logs and from logged errors', async () => {
+    const lines: string[] = [];
+    const logged = await buildApp(
+      loadConfig({ ...process.env, LOG_LEVEL: 'info', QUEUES_ENABLED: 'false' }),
+      { logStream: { write: (line: string) => void lines.push(line) } },
+    );
+    try {
+      const pickupAt = await firstSlot();
+      const placed = await logged.app.inject({
+        method: 'POST',
+        url: `/api/v1/public/storefronts/${SLUG}/orders`,
+        payload: checkoutBody({ pickupAt, phone: '(212) 555-0181' }),
+      });
+      expect(placed.statusCode, placed.body).toBe(201);
+      const token = placed.json().token as string;
+      expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const page = await logged.app.inject({
+        method: 'GET',
+        url: `/api/v1/public/online-orders/${token}`,
+      });
+      expect(page.statusCode).toBe(200);
+      const unknown = await logged.app.inject({
+        method: 'GET',
+        url: `/api/v1/public/online-orders/${token.slice(0, 42)}A?x=1`,
+      });
+      expect(unknown.statusCode).toBe(404);
+
+      const log = lines.join('');
+      expect(log).toContain('/api/v1/public/online-orders/[redacted]');
+      expect(log).not.toContain(token);
+      expect(log).not.toContain(token.slice(0, 42));
+      // Nor the guest's details (request bodies are never logged).
+      expect(log).not.toMatch(/Lucia|\(212\) 555-0181|\+12125550181|Ring the bell/);
+      // An error that quotes a status link is logged without it.
+      const err = logSerializers.err(
+        new Error(`fetch failed: http://api/v1/public/online-orders/${token}`),
+      );
+      expect(err.message).toBe('fetch failed: http://api/v1/public/online-orders/[redacted]');
+      expect(err.stack).not.toContain(token);
+    } finally {
+      await logged.app.close();
+    }
+  });
+});
+
 describe('guest data retention (90 days)', () => {
   const DAY = 86_400_000;
   /** Everything the books and sales are made of, to compare before and after. */
@@ -859,7 +907,7 @@ describe('guest data retention (90 days)', () => {
       '+12125550163',
     );
     expect(JSON.stringify(after.filter((r) => r.id === paidId || r.id === rejectedId))).not.toMatch(
-      /Lucia|555|Ring the bell|no onions/,
+      /Lucia|\+1212555|\(212\) 555|Ring the bell|no onions/,
     );
 
     // Sales and the books: the same entries, lines, payments, orders and order lines, to the cent.

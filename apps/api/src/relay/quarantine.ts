@@ -3,6 +3,7 @@ import { HELD_BEHIND, type RelayEventEnvelope } from '@tably/domain';
 import { and, asc, count, eq } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { AppError } from '../errors';
+import { scrubHeldEvent } from '../online/retention';
 import { BALANCE_CHECKS_DEFERRED, BALANCE_CHECKS_NOW } from '../ledger/ledger-service';
 import { applyEvent, ApplyError, type ApplyContext } from './apply';
 
@@ -94,6 +95,8 @@ export async function applyOrQuarantine(
       reasonCode: reason.code,
       reason: reason.message,
     });
+  // Held after its online order's guest details were removed (90 days): it keeps none either.
+  if (reason) await scrubHeldEvent(tx, event.payload);
   return reason;
 }
 

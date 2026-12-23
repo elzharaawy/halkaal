@@ -30,6 +30,11 @@ export const MAX_OPEN_ORDERS_PER_PHONE = 2;
  * retention job): the order, its lines, payments and the books stay as they were.
  */
 export const GUEST_DATA_RETENTION_DAYS = 90;
+/** What the storefront tells a guest about their details (checkout and the order page). */
+export const GUEST_PRIVACY_NOTICE =
+  `Your name, phone number and notes are used only for this order: the restaurant sees them to prepare and hand it ` +
+  `over. They are deleted ${GUEST_DATA_RETENTION_DAYS} days after you order; the order's amounts are kept for the ` +
+  `restaurant's accounts.`;
 /** What an online order shows for the guest once their details are gone. */
 export const ANONYMOUS_GUEST = 'Guest';
 /** The POS order's note once the guest's details are gone (it named the guest, their phone and note). */
