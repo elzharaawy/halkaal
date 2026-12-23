@@ -44,6 +44,17 @@ export const statusToken = (secret: string, onlineOrderId: string) =>
     .update(onlineOrderId)
     .digest('base64url');
 export const tokenHash = (token: string) => sha256(`online-order-status:${token}`);
+/**
+ * The status link an online order was given, from the keys still configured (newest first): the one whose hash is
+ * stored. Null when the key that made it was taken out of `STATUS_LINK_KEYS` (the link itself still works).
+ */
+export function tokenOf(keys: readonly string[], onlineOrderId: string, storedHash: string) {
+  for (const key of keys) {
+    const token = statusToken(key, onlineOrderId);
+    if (tokenHash(token) === storedHash) return token;
+  }
+  return null;
+}
 export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /** The same checkout sent again must be the same request: lines, slot and contact details, as validated. */

@@ -35,6 +35,7 @@ import {
   publicView,
   snapshotLines,
   statusToken,
+  tokenOf,
   TOKEN_PATTERN,
   tokenHash,
   withTaken,
@@ -271,9 +272,9 @@ const cached = (reply: FastifyReply) => reply.header('cache-control', CACHE_PUBL
  * resolved from the address. Every answer carries `nosniff` and a referrer policy; anything not marked cacheable is
  * `no-store`, errors included.
  */
-export const publicRoutes: FastifyPluginAsyncZod<{ db: Db; tokenSecret: string }> = async (
+export const publicRoutes: FastifyPluginAsyncZod<{ db: Db; statusKeys: string[] }> = async (
   app,
-  { db, tokenSecret },
+  { db, statusKeys },
 ) => {
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');
@@ -416,13 +417,14 @@ export const publicRoutes: FastifyPluginAsyncZod<{ db: Db; tokenSecret: string }
               'IDEMPOTENCY_KEY_REUSED',
               'This checkout was already sent with a different order',
             );
-          return {
-            created: false,
-            result: {
-              token: statusToken(tokenSecret, again.id),
-              order: await publicView(tx, again),
-            },
-          };
+          const token = tokenOf(statusKeys, again.id, again.statusTokenHash);
+          if (!token)
+            throw new AppError(
+              409,
+              'CHECKOUT_TOO_OLD',
+              'This order was placed a while ago: open the link you were given, or start a new order',
+            );
+          return { created: false, result: { token, order: await publicView(tx, again) } };
         }
         assertOpen(await closedReason(tx, t));
         const now = new Date();
@@ -462,7 +464,7 @@ export const publicRoutes: FastifyPluginAsyncZod<{ db: Db; tokenSecret: string }
             storefrontId: t.storefrontId,
             idempotencyKey: body.idempotencyKey,
             requestHash: hash,
-            statusTokenHash: tokenHash(statusToken(tokenSecret, id)),
+            statusTokenHash: tokenHash(statusToken(statusKeys[0]!, id)),
             guestName: body.name.trim(),
             guestPhone: phone,
             note: body.note?.trim() || null,
@@ -477,7 +479,7 @@ export const publicRoutes: FastifyPluginAsyncZod<{ db: Db; tokenSecret: string }
           .returning();
         return {
           created: true,
-          result: { token: statusToken(tokenSecret, id), order: await publicView(tx, row!) },
+          result: { token: statusToken(statusKeys[0]!, id), order: await publicView(tx, row!) },
         };
       });
       return reply.code(out.created ? 201 : 200).send(out.result);

@@ -79,6 +79,7 @@ const env = {
   DATABASE_OWNER_URL: ownerUrl(DB),
   REDIS_URL: `redis://${host}:${redisPort}/${REDIS_DB}`,
   JWT_SECRET: 'ci-only-jwt-secret-ci-only-jwt-secret-12345',
+  STATUS_LINK_KEYS: 'ci-only-status-link-key-ci-only-status-link-1',
   SEED_OWNER_PASSWORD: 'tably-dev-password',
   SEED_DEVICE_TOKEN: 'dev-terminal-token',
   API_URL: `http://127.0.0.1:${API_PORT}`,

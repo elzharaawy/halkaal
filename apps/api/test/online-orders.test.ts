@@ -777,6 +777,72 @@ describe('status links never reach a log (slice 9)', () => {
   });
 });
 
+describe('status links have their own keys (slice 9)', () => {
+  const K1 = 'status-link-key-one-status-link-key-one-1';
+  const K2 = 'status-link-key-two-status-link-key-two-2';
+  const JWT = 'another-jwt-secret-another-jwt-secret-xyz';
+  const appWith = (env: Record<string, string>) =>
+    buildApp(loadConfig({ ...process.env, QUEUES_ENABLED: 'false', LOG_LEVEL: 'silent', ...env }));
+
+  it('survive rotating either key alone; a repeated checkout finds its link while its key is kept', async () => {
+    const pickupAt = await firstSlot();
+    const body = checkoutBody({ pickupAt, phone: '(212) 555-0191' });
+    const one = await appWith({ STATUS_LINK_KEYS: K1 });
+    const two = await appWith({ STATUS_LINK_KEYS: `${K2},${K1}` });
+    const three = await appWith({ STATUS_LINK_KEYS: K2 });
+    const newJwt = await appWith({ STATUS_LINK_KEYS: K2, JWT_SECRET: JWT });
+    const status = (a: typeof one, token: string) =>
+      a.app.inject({ method: 'GET', url: `/api/v1/public/online-orders/${token}` });
+    const place = (a: typeof one, b: object) =>
+      a.app.inject({
+        method: 'POST',
+        url: `/api/v1/public/storefronts/${SLUG}/orders`,
+        payload: b,
+      });
+    try {
+      const first = await place(one, body);
+      expect(first.statusCode, first.body).toBe(201);
+      const token = first.json().token as string;
+
+      // A new key goes first: the open order's link still opens it; repeating the checkout gives the same link.
+      expect((await status(two, token)).json()).toMatchObject({ status: 'pending' });
+      const repeat = await place(two, body);
+      expect(repeat.statusCode).toBe(200);
+      expect(repeat.json().token).toBe(token);
+      // New orders get links made with the new key.
+      const secondBody = checkoutBody({ pickupAt, phone: '(212) 555-0192' });
+      const second = await place(two, secondBody);
+      expect(second.statusCode, second.body).toBe(201);
+      const newToken = second.json().token as string;
+      expect(newToken).not.toBe(token);
+
+      // The old key is taken out: both links still open their orders (found by their hash); only repeating the old
+      // checkout can no longer answer its link.
+      expect((await status(three, token)).statusCode).toBe(200);
+      expect((await status(three, newToken)).statusCode).toBe(200);
+      const tooOld = await place(three, body);
+      expect(tooOld.statusCode).toBe(409);
+      expect(tooOld.json().error.code).toBe('CHECKOUT_TOO_OLD');
+
+      // JWT_SECRET rotated on its own: links are untouched, and a repeat still answers the same link.
+      expect((await status(newJwt, newToken)).statusCode).toBe(200);
+      const repeatNew = await place(newJwt, secondBody);
+      expect(repeatNew.statusCode).toBe(200);
+      expect(repeatNew.json().token).toBe(newToken);
+    } finally {
+      for (const a of [one, two, three, newJwt]) await a.app.close();
+    }
+  });
+
+  it('refuses keys that are JWT_SECRET, repeated or short', () => {
+    const env = { ...process.env };
+    expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: env.JWT_SECRET! })).toThrow(/JWT_SECRET/);
+    expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: `${K1},${K1}` })).toThrow(/twice/);
+    expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: 'short' })).toThrow(/32 characters/);
+    expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: '' })).toThrow(/STATUS_LINK_KEYS/);
+  });
+});
+
 describe('guest data retention (90 days)', () => {
   const DAY = 86_400_000;
   /** Everything the books and sales are made of, to compare before and after. */

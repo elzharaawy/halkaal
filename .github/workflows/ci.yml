@@ -64,6 +64,7 @@ jobs:
       DATABASE_URL: postgres://tably_app:tably_app@localhost:5432/tably
       DATABASE_OWNER_URL: postgres://tably_owner:tably_owner@localhost:5432/tably
       JWT_SECRET: ci-only-jwt-secret-ci-only-jwt-secret-12345
+      STATUS_LINK_KEYS: ci-only-status-link-key-ci-only-status-link-1
       SEED_OWNER_PASSWORD: tably-dev-password
       SEED_DEVICE_TOKEN: dev-terminal-token
     services:

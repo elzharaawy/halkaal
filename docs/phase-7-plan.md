@@ -420,7 +420,11 @@ accepted it in time) → paid at the till like any order. The steps below are th
    in the API's log serializers (`logSerializers`: request URL, error message and stack) and the storefront's own
    production server (`apps/storefront/server/main.mjs`, replacing `react-router-serve` whose request log printed every
    address) and its `handleError`; quarantined Relay events lose guest details with their online order (above); checkout
-   and the order page show `GUEST_PRIVACY_NOTICE` (the 90 days). Original list: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
+   and the order page show `GUEST_PRIVACY_NOTICE` (the 90 days). **Status link keys (built):** links are made with the first
+   of `STATUS_LINK_KEYS` (newest first, comma-separated, never `JWT_SECRET`, refused at start otherwise), so each is rotated
+   alone; a link is found by its stored hash, so links already given (open orders included) keep working through any
+   rotation; the older keys only let a repeated checkout answer its link (`tokenOf`; `CHECKOUT_TOO_OLD` once removed).
+   Original list: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
    a dependency and header audit, load test of the public menu, runbooks for key rotation and a
    processor outage, `CLAUDE.md` and README.
 

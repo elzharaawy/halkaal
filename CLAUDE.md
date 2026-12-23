@@ -557,7 +557,9 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   (name, phone, slot, `idempotencyKey`; same key + same request = same order and token, 200; other request 409
   `IDEMPOTENCY_KEY_REUSED`; checkouts per location queue on `lockLocationCheckout`; online orders fill slots
   (`withTaken`); `MAX_OPEN_ORDERS_PER_PHONE` 2, 409 `TOO_MANY_OPEN_ORDERS`; 10 per 10 min per guest). Status page `GET
-/public/online-orders/:token`: the token is `statusToken` (HMAC of the id under `JWT_SECRET`), only `tokenHash` is stored.
+/public/online-orders/:token`: the token is `statusToken` (HMAC of the id under the first of `STATUS_LINK_KEYS`, never `JWT_SECRET`;
+  slice 9), only `tokenHash` is stored, so a link works whatever the keys; `tokenOf` finds a link again from the keys still
+  listed (a repeated checkout; 409 `CHECKOUT_TOO_OLD` once its key is gone).
   Staff (`pos:use`, location): `GET /locations/:id/online-orders`, `POST /online-orders/:id/accept` (`makePosOrder`: takeaway
   order with the checkout's lines, sent to the kitchen), `/reject` (reason), `POST /locations/:id/online-pause`
   (`storefronts.paused_until`, 409 `ORDERING_PAUSED`). Expiry after `ONLINE_ORDER_ACCEPT_MINUTES` (10): BullMQ

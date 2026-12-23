@@ -13,6 +13,7 @@ export default defineConfig({
       QUEUES_ENABLED: 'false',
       RATE_LIMIT_ENABLED: 'false',
       JWT_SECRET: 'test-secret-test-secret-test-secret-123',
+      STATUS_LINK_KEYS: 'test-status-link-key-test-status-link-key-1',
       DATABASE_URL:
         process.env.TEST_DATABASE_URL ?? 'postgres://tably_app:tably_app@localhost:5433/tably_test',
       DATABASE_OWNER_URL:

@@ -10,6 +10,24 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
+  /**
+   * Keys for online orders' status links (phase 7 slice 9), newest first, separated by commas: new links are made with
+   * the first; the others only let a repeated checkout find the link it was given. A link is found by its hash, so links
+   * already given keep working whatever the keys. Rotate by putting a new key first (runbook); never JWT_SECRET.
+   */
+  STATUS_LINK_KEYS: z
+    .string()
+    .transform((v) =>
+      v
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    )
+    .pipe(
+      z
+        .array(z.string().min(32, 'each STATUS_LINK_KEYS key must be at least 32 characters'))
+        .min(1, 'STATUS_LINK_KEYS needs at least one key'),
+    ),
   CORS_ORIGINS: z
     .string()
     .default('http://localhost:5173')
@@ -86,6 +104,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
     throw new Error(`Invalid API environment:\n${issues}`);
   }
+  if (parsed.data.STATUS_LINK_KEYS.includes(parsed.data.JWT_SECRET))
+    throw new Error(
+      'Invalid API environment:\n  STATUS_LINK_KEYS: must not contain JWT_SECRET (each is rotated on its own)',
+    );
+  if (new Set(parsed.data.STATUS_LINK_KEYS).size !== parsed.data.STATUS_LINK_KEYS.length)
+    throw new Error('Invalid API environment:\n  STATUS_LINK_KEYS: a key is listed twice');
   if (parsed.data.RESEND_API_KEY && !parsed.data.MAIL_FROM)
     throw new Error('Invalid API environment:\n  MAIL_FROM: required when RESEND_API_KEY is set');
   return {
