@@ -583,6 +583,11 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   cloud logs the waste (`wasteOrderSafely`). The storefront closes (`closedReason: 'offline'`, 409 `LOCATION_OFFLINE`) once
   the Relay is unseen for 2 min. Drills: `relay-sync.test.ts` > "online orders at a Relay location".
 
+- Slice 8 (what pay at pickup needs): the sales summary's `byChannel` (`SALES_CHANNELS` venue / online, after refunds, adds
+  up to the totals; online = an online order points at the order through `order_id` or `relay_order_id`); rollups without it
+  are rebuilt on read; HQ "By channel" card on `/reports/sales`, CSV channel table. Processor refunds, payouts, 1030 and
+  disputes are postponed with online payments.
+
 - **Guest data retention** (`online/retention.ts`, BullMQ `online-guest-retention` hourly): 90 days after an online order
   (`GUEST_DATA_RETENTION_DAYS`) its guest name becomes "Guest", phone '', note and line notes null, request hash '',
   `anonymised_at` set (trigger: exactly that, once); the POS order's note becomes "Online order" and its line notes null
@@ -755,5 +760,5 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 
 ## Not built yet (phase 1+)
 
-Phase 7 (`docs/phase-7-plan.md`): slices 1-4, 6 and 7 (pay at pickup) are built, 5 is postponed; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Phase 7 (`docs/phase-7-plan.md`): slices 1-4 and 6-8 (pay at pickup) are built, 5 and the online-payment parts of 8 are postponed; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

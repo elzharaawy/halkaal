@@ -405,6 +405,14 @@ accepted it in time) → paid at the till like any order. The steps below are th
    in the sales reports by channel can still be built): refunds from HQ and the terminal's closed bills through the processor,
    `onlineRefundEntry`; payouts from webhooks and balance transactions, `onlinePayoutEntry`; the hourly job's 1030
    invariant and processor-vs-books check; disputes on the attention list; online sales in the sales reports by channel.
+   **Built (2026-12-23), what pay at pickup needs:** online sales in the sales reports by channel. The sales summary
+   carries `byChannel` (in venue / online orders: orders, net, tax and gross after refunds, adding up to the summary's
+   totals; a refund counts on the channel of its order); an order is online when an online order points at it
+   (`order_id`, or `relay_order_id` for a Relay's). Rollups carry it too (one built before it is rebuilt on read). HQ
+   `/reports/sales` has a "By channel" card under Payments and the CSV a channel table. Refunds of online orders are
+   taken at the till like any refund (terminal Closed bills), so nothing else is left to build here. **Postponed** with
+   online payments (§0): refunds through the processor and `onlineRefundEntry`, payouts and `onlinePayoutEntry`, account
+   1030 and the processor-vs-books check, disputes.
 9. **Hardening and launch checklist**: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
    a dependency and header audit, load test of the public menu, runbooks for key rotation and a
    processor outage, `CLAUDE.md` and README.

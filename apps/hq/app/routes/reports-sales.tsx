@@ -1,4 +1,4 @@
-import { type SalesReport } from '@tably/domain';
+import { SALES_CHANNEL_LABEL, type SalesReport } from '@tably/domain';
 import {
   Button,
   Card,
@@ -159,7 +159,10 @@ export default function SalesSummaryPage({ loaderData }: Route.ComponentProps) {
         <Card className="overflow-hidden p-0">
           <CategoryTable report={report} />
         </Card>
-        <Payments report={report} />
+        <div className="grid gap-2">
+          <Payments report={report} />
+          <Channels report={report} />
+        </div>
       </div>
     </div>
   );
@@ -244,6 +247,41 @@ function ChangeCell({ value }: { value: number | null }) {
     <span className={value > 0 ? 'text-success' : value < 0 ? 'text-danger' : ''}>
       {changeLabel(value)}
     </span>
+  );
+}
+
+/** In venue vs online orders (storefront, paid at the till): net after refunds, with each one's share. */
+function Channels({ report }: { report: SalesReport }) {
+  const rows = report.current.byChannel;
+  const total = rows.reduce((t, c) => t + Math.max(c.netMinor, 0), 0);
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between">
+        <CardTitle>By channel</CardTitle>
+        <span className="text-body-sm text-muted-foreground">net</span>
+      </CardHeader>
+      <CardContent className="grid gap-2">
+        {rows.map((c) => {
+          const share = total > 0 ? (Math.max(c.netMinor, 0) * 100) / total : 0;
+          return (
+            <div key={c.channel} className="grid gap-0.5" data-testid={`channel-${c.channel}`}>
+              <div className="flex justify-between text-body">
+                <span>
+                  {SALES_CHANNEL_LABEL[c.channel]}{' '}
+                  <span className="text-muted-foreground">
+                    · {c.orders.toLocaleString('en-US')} {c.orders === 1 ? 'order' : 'orders'}
+                  </span>
+                </span>
+                <span className="tabular-nums">{salesMoney(c.netMinor)}</span>
+              </div>
+              <div className="h-1 rounded-full bg-muted" aria-hidden>
+                <div className="h-1 rounded-full bg-primary" style={{ width: `${share}%` }} />
+              </div>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
   );
 }
 

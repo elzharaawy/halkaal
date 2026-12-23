@@ -131,6 +131,14 @@ export const salesSummaryQuerySchema = z.object({
   compare: z.enum(['previous', 'none']).default('previous'),
 });
 
+/** Where a sale came from: taken in the venue, or ordered on the storefront (an online order, paid at the till). */
+export const SALES_CHANNELS = ['venue', 'online'] as const;
+export type SalesChannel = (typeof SALES_CHANNELS)[number];
+export const SALES_CHANNEL_LABEL: Record<SalesChannel, string> = {
+  venue: 'In venue',
+  online: 'Online orders',
+};
+
 /** One period of the sales summary. */
 export const salesSummarySchema = z.object({
   /** Sales and refunds as the Z report counts them (before refunds come off). */
@@ -156,6 +164,16 @@ export const salesSummarySchema = z.object({
       name: z.string(),
       orders: z.number().int(),
       units: z.number().int(),
+      netMinor: z.number().int(),
+      taxMinor: z.number().int(),
+      grossMinor: z.number().int(),
+    }),
+  ),
+  /** Both channels, always in `SALES_CHANNELS` order, after refunds; they add up to `netMinor` and `taxMinor`. */
+  byChannel: z.array(
+    z.object({
+      channel: z.enum(SALES_CHANNELS),
+      orders: z.number().int(),
       netMinor: z.number().int(),
       taxMinor: z.number().int(),
       grossMinor: z.number().int(),

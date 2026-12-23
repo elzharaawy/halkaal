@@ -4,6 +4,7 @@ import {
   type DayRollup,
   type LedgerSales,
   type PaymentMethod,
+  type SalesChannel,
   type SalesSummary,
 } from '@tably/domain';
 import {
@@ -15,7 +16,7 @@ import {
   type ReportRefund,
   type ReportSale,
 } from '@tably/pos-core';
-import { and, between, eq, inArray, sql } from 'drizzle-orm';
+import { and, between, eq, inArray, or, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { loadOrders } from '../routes/orders';
 
@@ -31,6 +32,7 @@ const {
   locations,
   menuCategories,
   menuItems,
+  onlineOrders,
   orderLines,
   orders,
   payments,
@@ -90,12 +92,6 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
     : [];
   const loaded = await loadOrders(tx, orderRows);
   const hourAt = new Map(scope.locations.map((l) => [l.id, hourIn(l.timezone)]));
-  const sales: Sale[] = loaded.map((order) => ({
-    order,
-    locationId: order.locationId,
-    day: dayOfOrder.get(order.id) ?? scope.from,
-    hour: hourAt.get(order.locationId)?.(new Date(order.closedAt ?? order.openedAt)) ?? 0,
-  }));
 
   const refundEntries = await entriesOf(tx, scope, 'refund');
   const dayOfRefund = new Map(refundEntries.map((e) => [e.sourceId ?? '', e.day]));
@@ -105,6 +101,30 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
         .from(payments)
         .where(and(inArray(payments.id, [...dayOfRefund.keys()]), eq(payments.kind, 'refund')))
     : [];
+
+  // Orders that came from the storefront (the channel): a cloud order or one a Relay made (slice 7).
+  const posIds = [...new Set([...dayOfOrder.keys(), ...refundRows.map((r) => r.orderId)])];
+  const online = new Set<string>();
+  if (posIds.length) {
+    const rows = await tx
+      .select({ orderId: onlineOrders.orderId, relayOrderId: onlineOrders.relayOrderId })
+      .from(onlineOrders)
+      .where(or(inArray(onlineOrders.orderId, posIds), inArray(onlineOrders.relayOrderId, posIds)));
+    for (const r of rows) {
+      if (r.orderId) online.add(r.orderId);
+      if (r.relayOrderId) online.add(r.relayOrderId);
+    }
+  }
+  const channelOf = (orderId: string): SalesChannel => (online.has(orderId) ? 'online' : 'venue');
+
+  const sales: Sale[] = loaded.map((order) => ({
+    order,
+    locationId: order.locationId,
+    day: dayOfOrder.get(order.id) ?? scope.from,
+    hour: hourAt.get(order.locationId)?.(new Date(order.closedAt ?? order.openedAt)) ?? 0,
+    channel: channelOf(order.id),
+  }));
+
   const partRows = refundRows.length
     ? await tx
         .select({
@@ -128,6 +148,7 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
   const refunds: Refund[] = refundRows.map((r) => ({
     locationId: r.locationId,
     day: dayOfRefund.get(r.id) ?? scope.from,
+    channel: channelOf(r.orderId),
     method: r.method as PaymentMethod,
     amountMinor: r.amountMinor,
     tipMinor: r.tipMinor,
@@ -329,7 +350,8 @@ export async function loadRollups(tx: Tx, scope: SalesScope): Promise<StoredRoll
   const have = new Map(rows.map((r) => [keyOf(r.locationId, r.day), r]));
   const stale: { locationId: string; day: string }[] = [];
   for (const [key, n] of counts)
-    if (have.get(key)?.entries !== n) {
+    // Also rollups built before the summary had channels (phase 7): rebuilt once.
+    if (have.get(key)?.entries !== n || !have.get(key)?.data.summary.byChannel) {
       const [locationId, day] = key.split('|') as [string, string];
       stale.push({ locationId, day });
     }

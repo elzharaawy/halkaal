@@ -2,7 +2,13 @@ import type { SalesTaxReport } from './bank';
 import { formatMinor } from './money';
 import type { CoversReport, KitchenReport, VoidsRefundsReport } from './operations-reports';
 import { formatQuantity, type StockCategory } from './quantity';
-import type { MenuClass, SalesItemsReport, SalesReport, SalesStaffReport } from './report-schemas';
+import {
+  SALES_CHANNEL_LABEL,
+  type MenuClass,
+  type SalesItemsReport,
+  type SalesReport,
+  type SalesStaffReport,
+} from './report-schemas';
 import type { InventoryReport, InventoryReportItem } from './stock-reports';
 import { formatRate } from './pricing';
 
@@ -36,6 +42,15 @@ export function salesRows(report: SalesReport): string[][] {
       c.name,
       String(c.orders),
       String(c.units),
+      csvAmount(c.netMinor),
+      csvAmount(c.taxMinor),
+      csvAmount(c.grossMinor),
+    ]),
+    [],
+    ['Channel', 'Orders', 'Net', 'Tax', 'Gross'],
+    ...(s.byChannel ?? []).map((c) => [
+      SALES_CHANNEL_LABEL[c.channel],
+      String(c.orders),
       csvAmount(c.netMinor),
       csvAmount(c.taxMinor),
       csvAmount(c.grossMinor),

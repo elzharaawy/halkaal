@@ -1,6 +1,8 @@
 import {
   PAYMENT_METHODS,
+  SALES_CHANNELS,
   type ItemSales,
+  type SalesChannel,
   type StaffSales,
   type Order,
   type PaymentMethod,
@@ -78,11 +80,15 @@ export interface ReportSale {
   readonly order: Order;
   readonly day: string;
   readonly hour: number;
+  /** Default `venue`. */
+  readonly channel?: SalesChannel;
 }
 
 /** A refund in the report: the day of its reversing entry and what it gave back per line. */
 export interface ReportRefund {
   readonly day: string;
+  /** The channel of the refunded order (default `venue`). */
+  readonly channel?: SalesChannel;
   readonly method: PaymentMethod;
   readonly amountMinor: number;
   readonly tipMinor: number;
@@ -153,6 +159,26 @@ export function salesSummary(input: {
     return row;
   };
 
+  const byChannel = new Map(
+    SALES_CHANNELS.map((channel) => [channel, { channel, orders: 0, netMinor: 0, taxMinor: 0 }]),
+  );
+  for (const { order, channel } of sales) {
+    const c = byChannel.get(channel ?? 'venue')!;
+    c.orders += 1;
+    for (const l of order.lines) {
+      if (l.status === 'void') continue;
+      c.netMinor += l.netMinor;
+      c.taxMinor += l.taxMinor;
+    }
+  }
+  for (const r of refunds) {
+    const c = byChannel.get(r.channel ?? 'venue')!;
+    for (const p of r.parts) {
+      c.netMinor -= p.netMinor;
+      c.taxMinor -= p.taxMinor;
+    }
+  }
+
   for (const { order, day, hour } of sales) {
     const d = dayOf(day);
     d.orders += 1;
@@ -197,6 +223,7 @@ export function salesSummary(input: {
         grossMinor: c.netMinor + c.taxMinor,
       }))
       .sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name)),
+    byChannel: [...byChannel.values()].map((c) => ({ ...c, grossMinor: c.netMinor + c.taxMinor })),
   };
 }
 
@@ -426,5 +453,15 @@ export function mergeSummaries(
         a.grossMinor += b.grossMinor;
       },
     ).sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name)),
+    byChannel: SALES_CHANNELS.map((channel) => {
+      const of = parts.flatMap((p) => (p.byChannel ?? []).filter((c) => c.channel === channel));
+      return {
+        channel,
+        orders: sum(of, (c) => c.orders),
+        netMinor: sum(of, (c) => c.netMinor),
+        taxMinor: sum(of, (c) => c.taxMinor),
+        grossMinor: sum(of, (c) => c.grossMinor),
+      };
+    }),
   };
 }

@@ -113,7 +113,7 @@ describe('salesSummary', () => {
   const b = order('b', [line('b1', PIZZA, 1, 1500), line('b2', null, 1, 300)], 'cash', 0);
   const sales: ReportSale[] = [
     { order: a, day: '2026-12-01', hour: 20 },
-    { order: b, day: '2026-12-02', hour: 13 },
+    { order: b, day: '2026-12-02', hour: 13, channel: 'online' },
   ];
   const wineBack = computeTax(1200, RATE);
   const refunds: ReportRefund[] = [
@@ -164,6 +164,25 @@ describe('salesSummary', () => {
     expect(s.byCategory.find((c) => c.name === 'Other')?.categoryId).toBeNull();
   });
 
+  it('splits by channel: in venue (the default) and online orders, refunds on the channel of their order', () => {
+    expect(s.byChannel).toEqual([
+      {
+        channel: 'venue',
+        orders: 1,
+        netMinor: 4200 - 1200,
+        taxMinor: a.taxMinor - wineBack.taxMinor,
+        grossMinor: 4200 - 1200 + a.taxMinor - wineBack.taxMinor,
+      },
+      {
+        channel: 'online',
+        orders: 1,
+        netMinor: 1800,
+        taxMinor: b.taxMinor,
+        grossMinor: 1800 + b.taxMinor,
+      },
+    ]);
+  });
+
   it('lists items after refunds and staff by who opened, took and voided', () => {
     const items = salesByItem({ sales, refunds, categoryOf });
     expect(items.find((i) => i.menuItemId === PIZZA)).toMatchObject({
@@ -204,6 +223,7 @@ describe('salesSummary', () => {
             day: fc.integer({ min: 0, max: 3 }),
             hour: fc.integer({ min: 0, max: 23 }),
             back: fc.boolean(),
+            online: fc.boolean(),
           }),
           { maxLength: 12 },
         ),
@@ -212,6 +232,7 @@ describe('salesSummary', () => {
             order: order(`o${i}`, [line(`l${i}`, r.wine ? WINE : PIZZA, r.qty, r.unit)], 'cash', 0),
             day: days[r.day]!,
             hour: r.hour,
+            channel: r.online ? ('online' as const) : ('venue' as const),
           }));
           const refunds = rows.flatMap((r, i) => {
             if (!r.back) return [];
@@ -219,6 +240,7 @@ describe('salesSummary', () => {
             return [
               {
                 day: days[3]!,
+                channel: sales[i]!.channel,
                 method: 'cash' as const,
                 takenByName: 'Ana',
                 amountMinor: l.grossMinor,
@@ -241,6 +263,9 @@ describe('salesSummary', () => {
           expect(total(sum.byCategory)).toBe(sum.netMinor);
           expect(total(sum.byHour)).toBe(sum.totals.netSalesMinor);
           expect(sum.byCategory.reduce((t, c) => t + c.taxMinor, 0)).toBe(sum.taxMinor);
+          expect(total(sum.byChannel)).toBe(sum.netMinor);
+          expect(sum.byChannel.reduce((t, c) => t + c.taxMinor, 0)).toBe(sum.taxMinor);
+          expect(sum.byChannel.reduce((t, c) => t + c.orders, 0)).toBe(sum.totals.orders);
         },
       ),
     );
@@ -269,6 +294,7 @@ describe('rollups (invariant 3)', () => {
             backDay: fc.option(fc.integer({ min: 0, max: 2 })),
             tip: fc.integer({ min: 0, max: 300 }),
             hour: fc.integer({ min: 10, max: 23 }),
+            online: fc.boolean(),
           }),
           { maxLength: 10 },
         ),
@@ -282,6 +308,7 @@ describe('rollups (invariant 3)', () => {
             ),
             day: days[r.day]!,
             hour: r.hour,
+            channel: r.online ? ('online' as const) : ('venue' as const),
           }));
           const refunds = rows.flatMap((r, i) => {
             if (r.backDay === null) return [];
@@ -289,6 +316,7 @@ describe('rollups (invariant 3)', () => {
             return [
               {
                 day: days[r.backDay]!,
+                channel: sales[i]!.channel,
                 method: 'card' as const,
                 takenByName: 'Ana',
                 amountMinor: l.grossMinor,

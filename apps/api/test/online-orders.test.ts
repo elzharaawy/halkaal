@@ -661,6 +661,72 @@ describe('on the terminal and the kitchen display', () => {
   });
 });
 
+describe('online sales in the sales report (slice 8)', () => {
+  it('splits sales by channel, refunds on the online channel, and rebuilds rollups made before channels', async () => {
+    const pickupAt = await firstSlot();
+    const res = await checkout(checkoutBody({ pickupAt, phone: '(212) 555-0171' }));
+    expect(res.statusCode, res.body).toBe(201);
+    const id = (await onlineRows()).find((r) => r.guestPhone === '+12125550171')!.id;
+    const accepted = (await api('POST', `/online-orders/${id}/accept`, staff)).json();
+    const order = accepted.order as { id: string; totalMinor: number; tradingDay: string };
+    const pay = await api('POST', `/orders/${order.id}/payments`, staff, {
+      method: 'card',
+      amountMinor: order.totalMinor,
+      reference: 'C1',
+    });
+    expect(pay.statusCode, pay.body).toBe(201);
+    const paid = pay.json().order as { subtotalMinor: number; taxMinor: number };
+    const day = order.tradingDay;
+    const summary = async () => {
+      const r = await api(
+        'GET',
+        `/businesses/${ORG_A.ids.business}/sales-summary?from=${day}&to=${day}&compare=none`,
+        owner,
+      );
+      expect(r.statusCode, r.body).toBe(200);
+      return r.json();
+    };
+
+    let r = await summary();
+    expect(r.current.byChannel).toEqual([
+      { channel: 'venue', orders: 0, netMinor: 0, taxMinor: 0, grossMinor: 0 },
+      {
+        channel: 'online',
+        orders: 1,
+        netMinor: paid.subtotalMinor,
+        taxMinor: paid.taxMinor,
+        grossMinor: paid.subtotalMinor + paid.taxMinor,
+      },
+    ]);
+    expect(r.matchesLedger).toBe(true);
+
+    // A rollup stored before the summary had channels is rebuilt on read.
+    await owners.db.execute(
+      sql`update daily_sales_rollups set data = jsonb_set(data, '{summary}', (data->'summary') - 'byChannel')
+          where location_id = ${loc}`,
+    );
+    r = await summary();
+    expect(r.current.byChannel[1]).toMatchObject({ channel: 'online', orders: 1 });
+
+    // Refunded in full at the till: it comes off the online channel, the books still agree.
+    const refund = await api('POST', `/orders/${order.id}/refunds`, staff, {
+      method: 'card',
+      reason: 'Wrong order',
+      approval: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+    });
+    expect(refund.statusCode, refund.body).toBe(201);
+    r = await summary();
+    expect(r.current.byChannel[1]).toMatchObject({
+      channel: 'online',
+      orders: 1,
+      netMinor: 0,
+      taxMinor: 0,
+    });
+    expect(r.current.byChannel[0]).toMatchObject({ channel: 'venue', netMinor: 0 });
+    expect(r.matchesLedger).toBe(true);
+  });
+});
+
 describe('guest data retention (90 days)', () => {
   const DAY = 86_400_000;
   /** Everything the books and sales are made of, to compare before and after. */
