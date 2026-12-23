@@ -1,5 +1,10 @@
 import { UtensilsCrossed } from 'lucide-react';
 
+export function headers() {
+  // The same for everyone, but it carries the page's CSP nonce: the browser may keep it, shared caches may not.
+  return { 'Cache-Control': 'private, max-age=300' };
+}
+
 export function meta() {
   return [{ title: 'Order online · Tably' }];
 }

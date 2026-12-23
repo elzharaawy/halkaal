@@ -993,6 +993,105 @@ describe('abuse protection at checkout (slice 9)', () => {
   });
 });
 
+describe('headers and caching on every public route (slice 9)', () => {
+  it('sends nosniff and a referrer policy everywhere, and lets only the menu and the storefront be cached', async () => {
+    const pickupAt = await firstSlot();
+    const body = checkoutBody({ pickupAt, phone: '(212) 555-0161' });
+    const placed = await checkout(body);
+    const token = placed.json().token as string;
+    const quote = { lines: [{ menuItemId: plain.id, quantity: 1 }] };
+    const PUBLIC = 'public, max-age=60';
+    const cases: [string, string, Promise<Awaited<ReturnType<typeof api>>>, number, string][] = [
+      [
+        'GET',
+        '/public/storefronts/{slug}',
+        api('GET', `/public/storefronts/${SLUG}`, null),
+        200,
+        PUBLIC,
+      ],
+      [
+        'GET',
+        '/public/storefronts/{slug}/menu',
+        api('GET', `/public/storefronts/${SLUG}/menu`, null),
+        200,
+        PUBLIC,
+      ],
+      [
+        'POST',
+        '/public/storefronts/{slug}/quotes',
+        api('POST', `/public/storefronts/${SLUG}/quotes`, null, quote),
+        200,
+        'no-store',
+      ],
+      ['POST', '/public/storefronts/{slug}/orders', Promise.resolve(placed), 201, 'no-store'],
+      ['POST', '/public/storefronts/{slug}/orders', checkout(body), 200, 'no-store'],
+      ['GET', '/public/online-orders/{token}', status(token), 200, 'no-store'],
+      // Errors are never cached either.
+      [
+        'GET',
+        '/public/storefronts/{slug}',
+        api('GET', '/public/storefronts/nobody-here', null),
+        404,
+        'no-store',
+      ],
+      [
+        'GET',
+        '/public/storefronts/{slug}/menu',
+        api('GET', '/public/storefronts/nobody-here/menu', null),
+        404,
+        'no-store',
+      ],
+      [
+        'POST',
+        '/public/storefronts/{slug}/quotes',
+        api('POST', `/public/storefronts/${SLUG}/quotes`, null, { lines: [] }),
+        400,
+        'no-store',
+      ],
+      [
+        'POST',
+        '/public/storefronts/{slug}/orders',
+        checkout(checkoutBody({ pickupAt, humanToken: 'x' })),
+        403,
+        'no-store',
+      ],
+      ['GET', '/public/online-orders/{token}', status('A'.repeat(43)), 404, 'no-store'],
+    ];
+    const covered = new Set<string>();
+    for (const [method, route, pending, code, cache] of cases) {
+      const res = await pending;
+      expect(res.statusCode, `${method} ${route}: ${res.body}`).toBe(code);
+      expect(res.headers['cache-control'], `${method} ${route} ${code}`).toBe(cache);
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+      expect(res.headers['set-cookie']).toBeUndefined();
+      covered.add(`${method} ${route}`);
+    }
+    // A public route added later must be added here.
+    const doc = (await ctx.app.inject({ url: '/api/v1/docs/json' })).json<{
+      paths: Record<string, Record<string, unknown>>;
+    }>();
+    const routes = Object.entries(doc.paths)
+      .filter(([path]) => path.startsWith('/api/v1/public/'))
+      .flatMap(([path, ops]) =>
+        Object.keys(ops).map((m) => `${m.toUpperCase()} ${path.slice('/api/v1'.length)}`),
+      );
+    expect(routes.length).toBeGreaterThan(0);
+    expect(new Set(routes)).toEqual(covered);
+  });
+
+  it('never lets a signed-in answer be cached', async () => {
+    for (const res of [
+      await api('GET', `/locations/${loc}/online-orders`, staff),
+      await api('GET', '/me', owner),
+      await api('GET', `/locations/${loc}/online-orders`, null),
+    ]) {
+      expect(res.headers['cache-control'], res.body).toBe('no-store');
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+    }
+  });
+});
+
 describe('status links have their own keys (slice 9)', () => {
   const K1 = 'status-link-key-one-status-link-key-one-1';
   const K2 = 'status-link-key-two-status-link-key-two-2';

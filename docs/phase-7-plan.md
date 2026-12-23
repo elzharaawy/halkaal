@@ -440,6 +440,16 @@ accepted it in time) → paid at the till like any order. The steps below are th
    adapter against a fake Cloudflare, one phone from many addresses, oversized and padded baskets, guessed and malformed
    status links) and `relay-sync.test.ts` (a Relay replaying an old claim with another order id). Replayed webhooks and
    wrong amounts belong to online payments (postponed, §0).
+   **Audit (done 2026-12-23):** `pnpm audit` finds no high or critical issue; four moderate ones, all in build tools
+   that never ship or face guests (esbuild ≤ 0.24 under `drizzle-kit` > `@esbuild-kit`, a dev-server issue; glob and
+   minimatch under `workbox-build`, the terminal's service-worker build), left until those tools update. Headers and
+   caching: every API answer carries `nosniff` and is `no-store` unless its route says otherwise, errors always (a global
+   `onSend` hook); only the public storefront and menu are `public, max-age=60`; quotes, checkout and the status page
+   are `no-store` (`online-orders.test.ts` > "headers and caching on every public route" walks the OpenAPI document, so a
+   new public route must be added there). Storefront pages carry a per-page CSP nonce, so the location page is
+   `private, max-age=60` and the root `private, max-age=300` (the guest's browser only, never a shared cache), the
+   status page and every quote or checkout answer `no-store`, errors `no-store`; its server adds `nosniff`, frame denial
+   and (production) HSTS to static files too. HQ's signed-in answers are `private, no-store` (`requireSignIn`).
    Original list: abuse drills (spam checkout, oversized baskets, replayed webhooks, wrong amounts),
    a dependency and header audit, load test of the public menu, runbooks for key rotation and a
    processor outage, `CLAUDE.md` and README.

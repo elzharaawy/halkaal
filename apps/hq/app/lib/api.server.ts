@@ -79,6 +79,8 @@ export const requireSignIn: MiddlewareFunction<Response> = async ({ request, con
 
   const response = await next();
   if (holder.dirty) response.headers.append('Set-Cookie', await writeAuth(holder.state));
+  // Signed-in pages hold the business's data (staff, money, guests' names and phones): never kept by any cache.
+  response.headers.set('Cache-Control', 'private, no-store');
   return response;
 };
 

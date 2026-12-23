@@ -18,8 +18,23 @@ morgan.token('safe-url', (req) => redactStatusLinks(req.originalUrl ?? req.url ?
 const app = express();
 app.disable('x-powered-by');
 app.use(compression());
-app.use('/assets', express.static(path.join(client, 'assets'), { immutable: true, maxAge: '1y' }));
-app.use(express.static(client, { maxAge: '1h' }));
+// Files carry the basic headers too; pages get theirs (and their CSP) from `app/entry.server.tsx`.
+function fileHeaders(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'DENY');
+  if (process.env.NODE_ENV === 'production')
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+}
+app.use(
+  '/assets',
+  express.static(path.join(client, 'assets'), {
+    immutable: true,
+    maxAge: '1y',
+    setHeaders: fileHeaders,
+  }),
+);
+app.use(express.static(client, { maxAge: '1h', setHeaders: fileHeaders }));
 app.use(morgan(':method :safe-url :status :res[content-length] - :response-time ms'));
 app.all('*', createRequestHandler({ build, mode: process.env.NODE_ENV }));
 

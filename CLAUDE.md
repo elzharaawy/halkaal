@@ -606,6 +606,10 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   the fake or a missing secret turns online checkout off (`closedReason: 'unavailable'`, 503 `CHECKOUT_UNAVAILABLE`); a
   repeated checkout skips the check. Limits: 2 open orders and 6 a day per phone and location (429
   `TOO_MANY_ORDERS_FOR_PHONE`), 10 checkouts / 10 min per address. Tests pass `buildApp(config, { human })`.
+- **Caching** (slice 9 audit): every API answer is `no-store` + `nosniff` unless its route sets `Cache-Control` (only the
+  public storefront and menu: `public, max-age=60`); errors always `no-store`. Storefront pages carry a CSP nonce, so they
+  are `private` at most; the status page, quotes and checkout `no-store`. HQ's signed-in answers are `private, no-store`.
+  **No guest-specific answer may be cacheable**; a new public route must join the list in `online-orders.test.ts`.
 
 ## Currency, tax and the chart of accounts
 

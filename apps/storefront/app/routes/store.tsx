@@ -10,6 +10,9 @@ import { todayLabel } from '../lib/hours';
 import { useBasket } from '../lib/use-basket';
 import type { Route } from './+types/store';
 
+/** The location page in the guest's own browser for a minute; never in a shared cache. */
+export const PAGE_CACHE = 'private, max-age=60';
+
 export async function loader({ params }: Route.LoaderArgs) {
   const found = await loadStorefront(params.slug);
   // Unknown, unpublished and unavailable storefronts look the same (phase 7 §11: no enumeration help).
@@ -17,8 +20,9 @@ export async function loader({ params }: Route.LoaderArgs) {
     throw data('No such storefront', { status: 404, headers: { 'Cache-Control': 'no-store' } });
   return data(
     { ...found, today: todayLabel(found.store), humanSiteKey: humanSiteKey() },
-    // The menu and hours are public and may be held briefly by shared caches; nothing guest-specific is on the page.
-    { headers: { 'Cache-Control': 'public, max-age=60' } },
+    // Nothing guest-specific is on the page, so the guest's browser may keep it briefly. Not shared caches: the page
+    // carries its own CSP nonce, which must not be handed to every guest (the API's menu is shared-cacheable instead).
+    { headers: { 'Cache-Control': PAGE_CACHE } },
   );
 }
 
@@ -74,7 +78,9 @@ export async function action({ request, params }: Route.ActionArgs) {
   );
 }
 
-export function headers({ loaderHeaders, errorHeaders }: Route.HeadersArgs) {
+export function headers({ actionHeaders, loaderHeaders, errorHeaders }: Route.HeadersArgs) {
+  // A quote or a checkout (its answer holds the guest's status link) is never cached, whatever the page allows.
+  if (actionHeaders.has('Cache-Control')) return { 'Cache-Control': 'no-store' };
   const h = errorHeaders ?? loaderHeaders;
   return { 'Cache-Control': h.get('Cache-Control') ?? 'no-store' };
 }

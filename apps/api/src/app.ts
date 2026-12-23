@@ -167,6 +167,15 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
   const sendReports = (now?: Date) =>
     sendDueReports(db, { mailer, fetchAs, hqUrl: config.HQ_URL }, now);
 
+  // Every answer (slice 9 audit): no MIME sniffing, and nothing kept by a browser or a shared cache unless a route says
+  // so (the public menu and storefront); errors never.
+  app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('x-content-type-options', 'nosniff');
+    if (reply.statusCode >= 400 || !reply.getHeader('cache-control'))
+      reply.header('cache-control', 'no-store');
+    return payload;
+  });
+
   app.setErrorHandler((error: FastifyError, req, reply) => {
     if (hasZodFastifySchemaValidationErrors(error)) {
       return reply.code(400).send({

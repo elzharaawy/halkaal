@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Response } from '@playwright/test';
 
 const OWNER = {
   email: 'owner@harbour.test',
@@ -11,6 +11,13 @@ const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PO
 
 /** One item into the basket and through checkout (pay at pickup); answers the status page's address. */
 async function placeOrder(page: Page, name: string): Promise<string> {
+  // Every quote and checkout answer (a checkout's holds the guest's status link) is never cached.
+  const posts: { url: string; cache: string | undefined }[] = [];
+  const onResponse = (r: Response) => {
+    if (r.request().method() === 'POST' && r.url().startsWith(STOREFRONT))
+      posts.push({ url: r.url(), cache: r.headers()['cache-control'] });
+  };
+  page.on('response', onResponse);
   await page.goto(`${STOREFRONT}/${SLUG}`);
   await page.getByTestId('menu-item').first().getByRole('button').click();
   await page
@@ -31,6 +38,9 @@ async function placeOrder(page: Page, name: string): Promise<string> {
     'Waiting for the restaurant to confirm your order.',
   );
   await expect(page.getByTestId('privacy-notice')).toContainText('deleted 90 days after you order');
+  page.off('response', onResponse);
+  expect(posts.length).toBeGreaterThan(1);
+  for (const p of posts) expect(p.cache, p.url).toBe('no-store');
   return page.url();
 }
 
@@ -112,7 +122,8 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   expect(h['content-security-policy']).toContain("frame-ancestors 'none'");
   expect(h['x-content-type-options']).toBe('nosniff');
   expect(h['referrer-policy']).toBe('strict-origin-when-cross-origin');
-  expect(h['cache-control']).toBe('public, max-age=60');
+  // The page carries its own CSP nonce: the guest's browser may keep it, shared caches may not.
+  expect(h['cache-control']).toBe('private, max-age=60');
   await expect(page.getByRole('heading', { level: 1, name: "Nonna's Kitchen" })).toBeVisible();
   await expect(page.getByTestId('today')).toHaveText('Open today 00:00 – 12:00, 12:00 – 24:00');
   await expect(page.getByText('Fresh pasta, made every morning')).toBeVisible();
@@ -155,7 +166,9 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   const acceptUrl = await placeOrder(page, `${runName} B`);
   expect(csp).toEqual([]);
 
-  await page.goto('/online-orders');
+  const staffPage = await page.goto('/online-orders');
+  // HQ pages show guests' names and phones: never cached.
+  expect(staffPage!.headers()['cache-control']).toBe('private, no-store');
   await expect(page.getByRole('heading', { name: 'Online orders' })).toBeVisible();
   const rowA = page.getByTestId('online-order').filter({ hasText: `${runName} A` });
   const rowB = page.getByTestId('online-order').filter({ hasText: `${runName} B` });
@@ -262,4 +275,19 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   ).toBeVisible();
   const unknown = await page.goto(`${STOREFRONT}/no-such-restaurant`);
   expect(unknown?.status()).toBe(404);
+  expect(unknown!.headers()['cache-control']).toBe('no-store');
+
+  // The site's root and its files carry the basic headers too; files built with a hash are kept for a year.
+  const home = await page.goto(`${STOREFRONT}/`);
+  expect(home!.headers()['cache-control']).toBe('private, max-age=300');
+  expect(home!.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
+  const asset = await page
+    .locator('link[rel="modulepreload"][href*="/assets/"]')
+    .first()
+    .getAttribute('href');
+  const file = await page.request.get(new URL(asset!, STOREFRONT).href);
+  expect(file.status()).toBe(200);
+  expect(file.headers()['x-content-type-options']).toBe('nosniff');
+  expect(file.headers()['x-frame-options']).toBe('DENY');
+  expect(file.headers()['cache-control']).toContain('immutable');
 });
