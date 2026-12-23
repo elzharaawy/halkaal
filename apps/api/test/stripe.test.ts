@@ -1,3 +1,4 @@
+import { PRODUCTION_SECRETS } from './helpers';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -75,7 +76,12 @@ describe('Stripe adapter (test mode only)', () => {
     ).toBe('stripe');
     expect(() =>
       createProcessor(
-        loadConfig({ ...process.env, NODE_ENV: 'production', PAYMENT_PROCESSOR: 'fake' }),
+        loadConfig({
+          ...process.env,
+          NODE_ENV: 'production',
+          ...PRODUCTION_SECRETS,
+          PAYMENT_PROCESSOR: 'fake',
+        }),
         'http://x',
       ),
     ).toThrow(/fake payment processor/);

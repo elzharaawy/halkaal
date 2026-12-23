@@ -6,6 +6,7 @@
 // the CPU the API process and Postgres used, and database transactions per request: the first bottleneck is the one
 // that runs out first.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { cpus } from 'node:os';
@@ -74,8 +75,9 @@ const env: NodeJS.ProcessEnv = {
   DATABASE_URL: `postgres://tably_app:tably_app@${host}:${pgPort}/${DB}`,
   DATABASE_OWNER_URL: ownerUrl(DB),
   REDIS_URL: `redis://${host}:${redisPort}/${REDIS_DB}`,
-  JWT_SECRET: 'load-only-jwt-secret-load-only-jwt-secret-1',
-  STATUS_LINK_KEYS: 'load-only-status-link-key-load-only-status-1',
+  // Made for this run: the API runs in production mode, which refuses any secret written in git.
+  JWT_SECRET: randomBytes(32).toString('base64url'),
+  STATUS_LINK_KEYS: randomBytes(32).toString('base64url'),
   // Not called by these routes; set so checkout counts as open (quotes answer 503 without a human check).
   TURNSTILE_SECRET_KEY: 'load-only-not-a-real-secret',
   API_PORT: String(PORT),

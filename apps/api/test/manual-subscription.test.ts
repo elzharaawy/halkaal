@@ -14,6 +14,7 @@ import {
   ORG_A,
   ORG_B,
   resetDatabase,
+  PRODUCTION_SECRETS,
 } from './helpers';
 
 // Plan §0: no payment processor for now. Tably's operator keeps plans by hand (activate, extend, cancel), every change
@@ -234,8 +235,12 @@ describe('plans kept by hand (subscription:manual)', () => {
 describe('no payment processor', () => {
   it('is the production default; production starts with none, and HQ gets no card buttons but a contact', async () => {
     expect(
-      loadConfig({ ...process.env, NODE_ENV: 'production', PAYMENT_PROCESSOR: undefined })
-        .PAYMENT_PROCESSOR,
+      loadConfig({
+        ...process.env,
+        NODE_ENV: 'production',
+        ...PRODUCTION_SECRETS,
+        PAYMENT_PROCESSOR: undefined,
+      }).PAYMENT_PROCESSOR,
     ).toBe('none');
     expect(loadConfig({ ...process.env, PAYMENT_PROCESSOR: undefined }).PAYMENT_PROCESSOR).toBe(
       'fake',
@@ -244,6 +249,7 @@ describe('no payment processor', () => {
     await setPlanPrice(owners.db, { key: 'pro', priceMinor: 14_900, by: 'ops' });
     const prod = await createTestApp({
       NODE_ENV: 'production',
+      ...PRODUCTION_SECRETS,
       BILLING_CONTACT: 'billing@tably.example or (212) 555-0100',
       QUEUES_ENABLED: 'false',
     });

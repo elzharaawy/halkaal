@@ -4,7 +4,15 @@ import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { setPlanPrice } from '../src/billing/set-price';
 import { createDb, withTenant } from '../src/db';
-import { bearer, createTestApp, expectPgError, loginAs, ORG_A, resetDatabase } from './helpers';
+import {
+  bearer,
+  createTestApp,
+  expectPgError,
+  loginAs,
+  ORG_A,
+  resetDatabase,
+  PRODUCTION_SECRETS,
+} from './helpers';
 
 // Phase 7 slice 1: plans and entitlements. Every organisation starts on a Pro trial; the routes that start something
 // a plan pays for (a Relay, inventory, a pay run, another venue) check the plan; prices are placeholders until Tably's
@@ -155,6 +163,7 @@ describe('plans and entitlements', () => {
 // Production runs Stripe (test mode only): made-up test-mode keys, nothing here calls Stripe.
 const PRODUCTION = {
   NODE_ENV: 'production',
+  ...PRODUCTION_SECRETS,
   PAYMENT_PROCESSOR: 'stripe',
   STRIPE_SECRET_KEY: 'sk_test_example',
   STRIPE_WEBHOOK_SECRET: 'whsec_example',

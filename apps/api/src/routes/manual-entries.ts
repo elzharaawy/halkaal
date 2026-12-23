@@ -24,7 +24,13 @@ import {
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { and2, assertBusinessWide, conflict, isUniqueViolation } from '../authz';
+import {
+  and2,
+  assertBusinessExists,
+  assertBusinessWide,
+  conflict,
+  isUniqueViolation,
+} from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
@@ -282,6 +288,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       withTenant(db, req.user.org, async (tx) => {
         const { businessId } = req.params;
         assertBusinessWide(req.user, businessId);
+        await assertBusinessExists(tx, businessId);
         const rows = await tx
           .select()
           .from(manualEntryRequests)

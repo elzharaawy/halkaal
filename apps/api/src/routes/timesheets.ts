@@ -45,7 +45,7 @@ import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { assertBusinessWide, assertLocationAccess, conflict } from '../authz';
+import { assertBusinessExists, assertBusinessWide, assertLocationAccess, conflict } from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
@@ -515,6 +515,7 @@ export const timesheetRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServ
         const c = req.user;
         if (c.bid && c.bid !== req.params.businessId)
           throw forbidden('That business is outside your access', 'OUT_OF_SCOPE');
+        await assertBusinessExists(tx, req.params.businessId);
         return { periods: (await periodsOf(tx, req.params.businessId)).map(periodDto) };
       }),
   );

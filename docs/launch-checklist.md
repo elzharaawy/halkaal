@@ -48,6 +48,10 @@ Nothing is deployed and nothing is merged: `phase-1` is the branch.
 **Engineering**
 
 - Tenant isolation by forced RLS on every tenant table (a test keeps the list in step with the migrations).
+- A sweep test (`apps/api/test/scope-sweep.test.ts`) calls every documented route that names a business or a
+  location with another organisation's ids, as a manager of another location, and as a member without permissions.
+- Production refuses the secrets written in git (`.env.example`, dev, test, CI): the API for `JWT_SECRET` and
+  status link keys, HQ for `SESSION_SECRET`.
 - A balanced, immutable double-entry ledger with property tests.
 - CI runs lint, typecheck, unit and integration tests, build, and the Playwright suite against a freshly seeded
   database on every push. No secrets are in git (keys come from the environment; `.env` is ignored).
@@ -60,7 +64,8 @@ Nothing is deployed and nothing is merged: `phase-1` is the branch.
    - Choose who deploys, and how a release is rolled back.
    - Merge `phase-1` into `main` when you are ready (not done here, as asked).
 2. **Production secrets**, set in the host's secret store, never in git:
-   - `JWT_SECRET`, `STATUS_LINK_KEYS` (a different value), `SESSION_SECRET` (HQ);
+   - `JWT_SECRET`, `STATUS_LINK_KEYS` (a different value), `SESSION_SECRET` (HQ), each made new (for example
+     `openssl rand -base64 48`): production refuses the values from `.env.example`;
    - the database passwords for `tably_owner` and `tably_app`;
    - `RELAY_CA_CERT` / `RELAY_CA_KEY` (`pnpm --filter @tably/api relay:ca <domain>`) and `RELAY_DOMAIN`;
    - the Relay release signing key (`RELAY_RELEASE_KEY`).

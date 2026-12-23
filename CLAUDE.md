@@ -102,6 +102,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   the API sends like an `AppError`.
 - **API:** routes are Fastify plugins typed with `fastify-type-provider-zod`; schemas live in `@tably/domain`
   when shared. Errors are `{ error: { code, message, details? } }`; throw `AppError`.
+- **Scope sweep:** `apps/api/test/scope-sweep.test.ts` calls every documented route naming a business or location with
+  another organisation's ids (must not be 2xx: check the business exists, `assertBusinessExists`, not just its scope),
+  as a manager of another location, and as a member with no permission (an explicit list of what anyone may read).
 - **Drizzle:** pg-core and sqlite-core can't share table definitions, so `packages/db` keeps `pg/` and `sqlite/`
   separately and shares only enums/conventions. Generated migrations live in `packages/db/migrations/*`;
   hand-written SQL (RLS, grants, triggers) goes in a `--custom` migration. Never hand-edit an applied migration.

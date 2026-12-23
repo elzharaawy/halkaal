@@ -24,7 +24,13 @@ import { and, asc, eq, gte, inArray, isNotNull, lte, ne, or, sql } from 'drizzle
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { assertBusinessWide, assertLocationAccess, conflict, isUniqueViolation } from '../authz';
+import {
+  assertBusinessExists,
+  assertBusinessWide,
+  assertLocationAccess,
+  conflict,
+  isUniqueViolation,
+} from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
@@ -378,6 +384,7 @@ export const leaveRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       withTenant(db, req.user.org, async (tx) => {
         if (req.user.bid && req.user.bid !== req.params.businessId)
           throw forbidden('That business is outside your access', 'OUT_OF_SCOPE');
+        await assertBusinessExists(tx, req.params.businessId);
         return { policies: (await policiesOf(tx, req.params.businessId)).map(policyDto) };
       }),
   );

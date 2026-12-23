@@ -107,6 +107,23 @@ export type Config = Omit<z.infer<typeof envSchema>, 'PAYMENT_PROCESSOR'> & {
   pinLockMinutes: number;
 };
 
+/**
+ * Pieces of the secrets written in git (`.env.example`, dev, test, CI and e2e settings). Anyone can read them, so
+ * production refuses a JWT_SECRET or status link key that contains one: a deployment that copied `.env.example`
+ * would otherwise sign sign-ins anyone could forge (review of slice 9).
+ */
+export const PUBLIC_SECRET_MARKERS = [
+  'change-me',
+  'dev-only',
+  'test-secret',
+  'test-status-link-key',
+  'ci-only',
+  'load-only',
+  'e2e-',
+];
+const isPublicSecret = (value: string) =>
+  PUBLIC_SECRET_MARKERS.some((m) => value.toLowerCase().includes(m));
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
@@ -119,6 +136,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     );
   if (new Set(parsed.data.STATUS_LINK_KEYS).size !== parsed.data.STATUS_LINK_KEYS.length)
     throw new Error('Invalid API environment:\n  STATUS_LINK_KEYS: a key is listed twice');
+  if (
+    parsed.data.NODE_ENV === 'production' &&
+    [parsed.data.JWT_SECRET, ...parsed.data.STATUS_LINK_KEYS].some(isPublicSecret)
+  )
+    throw new Error(
+      'Invalid API environment:\n  JWT_SECRET / STATUS_LINK_KEYS: a value from git (.env.example, dev or test) in production: make new ones (docs/runbooks/key-rotation.md)',
+    );
   if (parsed.data.RESEND_API_KEY && !parsed.data.MAIL_FROM)
     throw new Error('Invalid API environment:\n  MAIL_FROM: required when RESEND_API_KEY is set');
   return {

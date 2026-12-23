@@ -1158,6 +1158,24 @@ describe('status links have their own keys (slice 9)', () => {
     expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: 'short' })).toThrow(/32 characters/);
     expect(() => loadConfig({ ...env, STATUS_LINK_KEYS: '' })).toThrow(/STATUS_LINK_KEYS/);
   });
+
+  it('refuses secrets written in git in production (review)', () => {
+    const env = { ...process.env };
+    const real = { JWT_SECRET: 'r'.repeat(40), STATUS_LINK_KEYS: 's'.repeat(40) };
+    const prod = { ...env, ...real, NODE_ENV: 'production', TURNSTILE_SECRET_KEY: 'x' };
+    expect(() => loadConfig(prod)).not.toThrow();
+    for (const leaked of [
+      { JWT_SECRET: 'dev-only-secret-change-me-at-least-32-chars' },
+      { STATUS_LINK_KEYS: `${'s'.repeat(40)},dev-only-status-link-key-change-me-32-chars` },
+      { JWT_SECRET: 'ci-only-jwt-secret-ci-only-jwt-secret-12345' },
+      { JWT_SECRET: env.JWT_SECRET! },
+    ])
+      expect(() => loadConfig({ ...prod, ...leaked })).toThrow(/value from git/);
+    // Outside production the dev values are fine.
+    expect(() =>
+      loadConfig({ ...env, JWT_SECRET: 'dev-only-secret-change-me-at-least-32-chars' }),
+    ).not.toThrow();
+  });
 });
 
 describe('guest e-mail (slice 9)', () => {

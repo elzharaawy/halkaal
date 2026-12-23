@@ -1,6 +1,7 @@
 # Runbook: rotating secrets
 
-Every secret comes from the environment; none is in git. Rotate one at a time: on a schedule (yearly), and at once when
+Every secret comes from the environment; none is in git. Make each one new (`openssl rand -base64 48`): in production the
+API and HQ refuse to start with a value from `.env.example` or the dev and test settings. Rotate one at a time: on a schedule (yearly), and at once when
 one may have leaked (a laptop lost, someone leaving, a key seen in a log or a chat).
 
 | Secret                                       | Where                                      | How to rotate                                                                                                                                                              | What people notice                                                                                                                                                                                                                                                                                          |

@@ -28,7 +28,7 @@ import {
 import { and, asc, desc, eq, inArray, isNull, like, ne } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { assertBusinessWide, conflict, isUniqueViolation } from '../authz';
+import { assertBusinessExists, assertBusinessWide, conflict, isUniqueViolation } from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
@@ -535,6 +535,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
         assertBusinessWide(req.user, req.params.businessId);
+        await assertBusinessExists(tx, req.params.businessId);
         const rows = await tx
           .select({ p: payPeriods, runStatus: payRuns.status })
           .from(payPeriods)

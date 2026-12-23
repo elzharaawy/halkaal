@@ -26,7 +26,13 @@ import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AccessClaims } from '../auth/claims';
-import { assertBusinessWide, canAccessLocation, conflict, isUniqueViolation } from '../authz';
+import {
+  assertBusinessExists,
+  assertBusinessWide,
+  canAccessLocation,
+  conflict,
+  isUniqueViolation,
+} from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 
@@ -374,8 +380,9 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
     },
     async (req) => {
       assertBusinessWide(req.user, req.params.businessId);
-      const rows = await withTenant(db, req.user.org, (tx) =>
-        tx
+      const rows = await withTenant(db, req.user.org, async (tx) => {
+        await assertBusinessExists(tx, req.params.businessId);
+        return tx
           .select({
             id: accounts.id,
             code: accounts.code,
@@ -390,8 +397,8 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
               eq(accounts.isActive, true),
             ),
           )
-          .orderBy(asc(accounts.code)),
-      );
+          .orderBy(asc(accounts.code));
+      });
       return { accounts: rows };
     },
   );

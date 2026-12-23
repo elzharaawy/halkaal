@@ -1,7 +1,8 @@
 import { schema } from '@tably/db/pg';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { AccessClaims } from './auth/claims';
-import { AppError, forbidden } from './errors';
+import type { Tx } from './db';
+import { AppError, forbidden, notFound } from './errors';
 
 /**
  * Application-level scope checks. Row-level security isolates organisations; within an
@@ -65,6 +66,19 @@ export function assertBusinessWide(c: AccessClaims, businessId: string): void {
   if (c.lid || (c.bid && c.bid !== businessId)) {
     throw forbidden('That needs access to the whole business', 'OUT_OF_SCOPE');
   }
+}
+
+/**
+ * The business must be one of the caller's organisation (row-level security hides any other), else 404, like
+ * every route that names a business: an empty list for someone else's business id would say nothing, but answer
+ * differently from the rest (review of slice 9).
+ */
+export async function assertBusinessExists(tx: Tx, businessId: string): Promise<void> {
+  const [row] = await tx
+    .select({ id: schema.businesses.id })
+    .from(schema.businesses)
+    .where(eq(schema.businesses.id, businessId));
+  if (!row) throw notFound('Business not found');
 }
 
 /** Postgres foreign-key violation (23503), looking through Drizzle's error wrapper. */

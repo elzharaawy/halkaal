@@ -48,6 +48,12 @@ function seedFor(n: 1 | 2): OrganisationSeed {
   };
 }
 
+/** Secrets for a production-mode config in tests: production refuses the ones written in git (vitest's own). */
+export const PRODUCTION_SECRETS = {
+  JWT_SECRET: 'production-like-jwt-secret-for-tests-only-0001',
+  STATUS_LINK_KEYS: 'production-like-status-link-key-for-tests-0001',
+};
+
 export const ORG_A = seedFor(1);
 export const ORG_B = seedFor(2);
 
