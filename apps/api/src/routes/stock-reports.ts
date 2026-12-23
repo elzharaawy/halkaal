@@ -68,6 +68,7 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
     '/locations/:locationId/inventory-report',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Stock value, usage, theoretical vs actual, waste and price changes over a range',
@@ -292,6 +293,7 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
     '/locations/:locationId/stock-reconciliation',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:
@@ -312,6 +314,7 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
     '/locations/:locationId/stock-reconciliations',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: "Check the location's business now (the hourly job does the same)",

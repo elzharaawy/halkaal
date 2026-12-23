@@ -30,7 +30,6 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertBusinessExists, assertBusinessWide, conflict, isUniqueViolation } from '../authz';
 import type { AccessClaims } from '../auth/claims';
-import { requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { nameOf, tipsForPayroll } from '../finance/bank';
@@ -524,6 +523,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     '/businesses/:businessId/payroll',
     {
       preHandler: payroll,
+      config: { feature: 'payroll' },
       schema: {
         tags: ['staff'],
         summary: 'Pay periods with where their payroll is (sent, imported, posted)',
@@ -576,6 +576,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     '/pay-periods/:id/pay-run',
     {
       preHandler: payroll,
+      config: { feature: 'payroll' },
       schema: {
         tags: ['staff'],
         summary:
@@ -596,6 +597,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     '/pay-periods/:id/payroll-export',
     {
       preHandler: payroll,
+      config: { feature: 'payroll' },
       schema: {
         tags: ['staff'],
         summary:
@@ -630,6 +632,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     '/pay-periods/:id/pay-run',
     {
       preHandler: payroll,
+      config: { feature: 'payroll' },
       schema: {
         tags: ['staff'],
         summary: 'Mark the payroll as sent to the provider: what was sent is kept as the pay run',
@@ -640,7 +643,6 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     },
     async (req, reply) =>
       withTenant(db, req.user.org, async (tx) => {
-        await requireFeature(tx, req.user.org, 'payroll');
         const { period, run } = await periodFor(tx, req.user, req.params.id);
         if (run) throw conflict('This period was already sent to payroll', 'RUN_EXISTS');
         if (period.status !== 'approved')
@@ -680,6 +682,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     '/pay-runs/:id/results',
     {
       preHandler: payroll,
+      // No plan check: a run already made can always be finished or reversed (phase 7 plan, slice 1).
       schema: {
         tags: ['staff'],
         summary:
@@ -765,6 +768,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     '/pay-runs/:id/post',
     {
       preHandler: payroll,
+      // No plan check: a run already made can always be finished or reversed (phase 7 plan, slice 1).
       schema: {
         tags: ['staff'],
         summary:
@@ -858,6 +862,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
     '/pay-runs/:id/reverse',
     {
       preHandler: payroll,
+      // No plan check: a run already made can always be finished or reversed (phase 7 plan, slice 1).
       schema: {
         tags: ['staff'],
         summary:

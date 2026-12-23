@@ -23,14 +23,9 @@ import {
 } from '@tably/ui';
 import { LogOut, Menu, Moon, Sun } from 'lucide-react';
 import { useState } from 'react';
-import {
-  Form,
-  isRouteErrorResponse,
-  Outlet,
-  useFetcher,
-  useLocation,
-  useMatches,
-} from 'react-router';
+import { Form, Outlet, useFetcher, useLocation, useMatches } from 'react-router';
+import { PlanBanner } from '../components/plan-banner';
+import { RouteError } from '../components/route-error';
 import { AppNav, useNavCounts } from '../components/app-nav';
 import { BillingBanner } from '../components/billing-banner';
 import { RelayCard, SyncPill, useRelayStatus } from '../components/relay-status';
@@ -326,6 +321,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
               canExport={perms.includes('finance:view')}
             />
           ) : null}
+          {subscription ? <PlanBanner subscription={subscription} /> : null}
           <Outlet />
         </main>
       </div>
@@ -334,19 +330,9 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
-  const status = isRouteErrorResponse(error) ? error.status : 500;
-  const detail = isRouteErrorResponse(error)
-    ? String(error.data || error.statusText)
-    : 'Please try again.';
   return (
-    <main className="mx-auto max-w-80 p-4">
-      <h1 className="text-title font-semibold">
-        {status === 403 ? 'Not allowed' : status === 404 ? 'Not found' : 'Something went wrong'}
-      </h1>
-      <p className="mt-1 text-muted-foreground">{detail}</p>
-      <Button asChild className="mt-2">
-        <a href="/">Back to overview</a>
-      </Button>
+    <main className="p-4">
+      <RouteError error={error} />
     </main>
   );
 }

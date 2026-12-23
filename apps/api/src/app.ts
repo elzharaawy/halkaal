@@ -44,6 +44,7 @@ import type { PaymentProcessor } from './billing/processor';
 import { createProcessor } from './billing/processors';
 import { GuestMail } from './online/guest-mail';
 import { createHumanCheck } from './online/human-check';
+import { planGuard } from './billing/plan-guard';
 import { readOnlyGuard } from './billing/read-only';
 import { fakeProcessorRoutes } from './routes/fake-processor';
 import { rotaRoutes } from './routes/rota';
@@ -251,6 +252,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
   await app.register(
     async (api) => {
       // HQ goes read-only for an unpaid subscription (phase 7 §14.6); the venue's devices never do.
+      api.addHook('preValidation', planGuard(db));
       api.addHook('preHandler', readOnlyGuard(db));
       await api.register(healthRoutes, { health });
       await api.register(authRoutes, { auth });

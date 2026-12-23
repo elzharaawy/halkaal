@@ -30,7 +30,6 @@ import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertLocationAccess, conflict, isUniqueViolation } from '../authz';
-import { requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
 import { AppError, forbidden, notFound } from '../errors';
@@ -231,6 +230,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/stock-levels',
     {
       preHandler: viewOrCount,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Quantity and value of every stock item this location holds',
@@ -261,6 +261,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/stock-items/:itemId/movements',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'The latest movements of a stock item at a location, newest first',
@@ -308,6 +309,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/stock-counts',
     {
       preHandler: viewOrCount,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Stock counts of a location, newest first',
@@ -351,6 +353,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/stock-counts',
     {
       preHandler: count,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:
@@ -365,7 +368,6 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       const { created, result } = await withTenant(db, req.user.org, async (tx) => {
         const loc = await locationOf(tx, req, req.params.locationId);
         await assertVenue(tx, loc.id);
-        await requireFeature(tx, req.user.org, 'inventory');
         const existing = await tx
           .select()
           .from(stockCounts)
@@ -427,6 +429,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/stock-counts/:id',
     {
       preHandler: viewOrCount,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'A stock count with its lines',
@@ -445,6 +448,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/stock-counts/:id/lines',
     {
       preHandler: count,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:
@@ -498,6 +502,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/stock-counts/:id/post',
     {
       preHandler: count,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:
@@ -736,6 +741,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/stock-counts/:id/submit',
     {
       preHandler: count,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:
@@ -808,6 +814,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/stock-counts/:id/recount',
     {
       preHandler: count,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:
@@ -850,6 +857,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     '/stock-counts/:id/approvers',
     {
       preHandler: viewOrCount,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:

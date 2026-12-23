@@ -44,9 +44,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     .filter((d) => d.kind === 'relay' && !d.revokedAt)
     .map((d) => d.locationId);
   const current: Record<string, RelayLeftBehind> = {};
-  for (const id of withRelay) {
-    const res = await api<{ relay: RelayLeftBehind | null }>(context, `/locations/${id}/relay`);
-    if (res.ok && res.data.relay) current[id] = res.data.relay;
+  // The selected location is asked too, Relay or not: outside the plan the API refuses, and HQ shows the upgrade page.
+  for (const id of new Set([...(currentLocationId ? [currentLocationId] : []), ...withRelay])) {
+    const { relay } = await apiOrThrow<{ relay: RelayLeftBehind | null }>(
+      context,
+      `/locations/${id}/relay`,
+    );
+    if (relay) current[id] = relay;
   }
   return { locations: venues, currentLocationId, withRelay, current };
 }

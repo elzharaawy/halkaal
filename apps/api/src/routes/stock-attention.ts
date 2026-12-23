@@ -31,6 +31,7 @@ export const stockAttentionRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (ap
     '/locations/:locationId/stock-attention',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Sales sold without a recipe or that could not deduct, and negative stock',

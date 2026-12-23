@@ -289,24 +289,40 @@ describe('storefront settings (HQ)', () => {
     expect(other.body).not.toContain(ORG_A.locationName);
   });
 
-  it('cannot publish without the plan, but can still set up and unpublish', async () => {
+  it('without the plan: no set-up and no publishing, but what was set up is shown and can be unpublished', async () => {
     const loc = ORG_A.ids.location;
-    await owners.db
-      .update(schema.subscriptions)
-      .set({ planKey: 'core', status: 'active', trialEndsAt: null })
-      .where(eq(schema.subscriptions.orgId, ORG_A.ids.org));
-    const put = await api('PUT', `/locations/${loc}/storefront`, ownerA, {
-      slug: 'alpha-core',
-      displayName: 'Alpha Bistro',
-    });
-    expect(put.statusCode).toBe(200);
-    expect(put.json().entitled).toBe(false);
+    const put = () =>
+      api('PUT', `/locations/${loc}/storefront`, ownerA, {
+        slug: 'alpha-core',
+        displayName: 'Alpha Bistro',
+      });
+    const publish = (published: boolean) =>
+      api('POST', `/locations/${loc}/storefront/publish`, ownerA, { published });
+    const plan = (planKey: string) =>
+      owners.db
+        .update(schema.subscriptions)
+        .set({ planKey, status: 'active', trialEndsAt: null })
+        .where(eq(schema.subscriptions.orgId, ORG_A.ids.org));
+    await plan('core');
+    expect((await put()).json().error.code).toBe('NOT_IN_PLAN');
+    expect((await api('GET', `/locations/${loc}/storefront`, ownerA)).statusCode).toBe(403);
+
+    await plan('pro');
+    expect((await put()).statusCode).toBe(200);
     await api('PUT', `/locations/${loc}/storefront/hours`, ownerA, HOURS);
-    const res = await api('POST', `/locations/${loc}/storefront/publish`, ownerA, {
-      published: true,
+    expect((await publish(true)).statusCode).toBe(200);
+
+    await plan('core');
+    const seen = await api('GET', `/locations/${loc}/storefront`, ownerA);
+    expect(seen.json()).toMatchObject({
+      entitled: false,
+      storefront: { slug: 'alpha-core' },
     });
-    expect(res.statusCode).toBe(403);
-    expect(res.json().error.code).toBe('NOT_IN_PLAN');
+    expect((await put()).statusCode).toBe(403);
+    expect((await publish(false)).statusCode).toBe(200);
+    const again = await publish(true);
+    expect(again.statusCode).toBe(403);
+    expect(again.json().error.code).toBe('NOT_IN_PLAN');
   });
 
   it('marks a menu item as not shown online', async () => {

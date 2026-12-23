@@ -83,6 +83,7 @@ export const onlineOrderRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/online-orders',
     {
       preHandler: usePos,
+      config: { feature: 'storefront' },
       schema: {
         tags: ['online orders'],
         summary: 'Online orders of the last 24 hours and any still waiting, newest first',
@@ -284,6 +285,7 @@ export const onlineOrderRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/online-pause',
     {
       preHandler: usePos,
+      config: { feature: 'storefront' },
       schema: {
         tags: ['online orders'],
         summary: 'Pause online orders for 15, 30 or 60 minutes (0 takes them again)',

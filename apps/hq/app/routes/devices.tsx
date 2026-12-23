@@ -240,6 +240,10 @@ function ago(iso: string, now: number) {
 
 function DeviceStatus({ device, now }: { device: Device; now: number }) {
   if (device.revokedAt) return <StatusPill tone="danger">Revoked</StatusPill>;
+  const seen = device.lastSeenAt ? now - new Date(device.lastSeenAt).getTime() : null;
+  // It talks to the Relay, so silence here says nothing: the Relay's own row tells whether the venue is connected.
+  if (device.behindRelay && (seen === null || seen >= ONLINE_MS))
+    return <StatusPill tone="info">On the Relay</StatusPill>;
   if (!device.lastSeenAt) return <StatusPill>Paired · not seen yet</StatusPill>;
   const since = now - new Date(device.lastSeenAt).getTime();
   if (since < ONLINE_MS) return <StatusPill tone="success">Online</StatusPill>;
@@ -259,6 +263,15 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
     live.filter(
       (d) => d.kind === kind && d.lastSeenAt && now - new Date(d.lastSeenAt).getTime() < ONLINE_MS,
     ).length;
+  const detail = (kind: Device['kind']) => {
+    const behind = live.filter(
+      (d) =>
+        d.kind === kind &&
+        d.behindRelay &&
+        !(d.lastSeenAt && now - new Date(d.lastSeenAt).getTime() < ONLINE_MS),
+    ).length;
+    return `${online(kind)} online${behind > 0 ? ` · ${behind} on the Relay` : ''}`;
+  };
   const count = (kind: Device['kind']) => live.filter((d) => d.kind === kind).length;
   const filters: { value: Filter; label: string; n: number }[] = [
     { value: 'all', label: 'All', n: live.length },
@@ -305,13 +318,9 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
         </Card>
       ) : null}
       <div className="grid gap-2 sm:grid-cols-3">
-        <StatTile
-          label="Terminals"
-          value={count('terminal')}
-          detail={`${online('terminal')} online`}
-        />
-        <StatTile label="Kitchen screens" value={count('kds')} detail={`${online('kds')} online`} />
-        <StatTile label="Relays" value={count('relay')} detail={`${online('relay')} online`} />
+        <StatTile label="Terminals" value={count('terminal')} detail={detail('terminal')} />
+        <StatTile label="Kitchen screens" value={count('kds')} detail={detail('kds')} />
+        <StatTile label="Relays" value={count('relay')} detail={detail('relay')} />
       </div>
       <div className="flex flex-wrap gap-1" role="group" aria-label="Show">
         {filters.map((f) => (
@@ -368,7 +377,7 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
                   <DeviceStatus device={d} now={now} />
                 </TableCell>
                 <TableCell className="tabular-nums">
-                  {d.lastSeenAt ? ago(d.lastSeenAt, now) : '—'}
+                  {d.lastSeenAt && !d.behindRelay ? ago(d.lastSeenAt, now) : '—'}
                 </TableCell>
                 <TableCell className="text-right">
                   {d.revokedAt ? null : <RevokeButton device={d} />}

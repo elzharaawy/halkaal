@@ -24,7 +24,6 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AccessClaims } from '../auth/claims';
 import { assertBusinessWide, conflict, isForeignKeyViolation, isUniqueViolation } from '../authz';
-import { requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 
@@ -197,6 +196,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/businesses/:businessId/stock-items',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'The stock catalogue of a business',
@@ -220,6 +220,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/businesses/:businessId/stock-items',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Add a stock item',
@@ -239,7 +240,6 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
         () =>
           withTenant(db, req.user.org, async (tx) => {
             await requireBusiness(tx, req.params.businessId);
-            await requireFeature(tx, req.user.org, 'inventory');
             const [row] = await tx
               .insert(stockItems)
               .values({
@@ -283,6 +283,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/stock-items/:id',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Edit a stock item',
@@ -348,6 +349,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/stock-items/:id/units',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Add a purchase unit to a stock item',
@@ -400,6 +402,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/stock-item-units/:id',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Edit a purchase unit',
@@ -452,6 +455,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/stock-item-units/:id',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Remove a purchase unit nobody uses',
@@ -495,6 +499,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/businesses/:businessId/suppliers',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Suppliers of a business with the stock items each sells',
@@ -518,6 +523,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/businesses/:businessId/suppliers',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Add a supplier',
@@ -562,6 +568,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/suppliers/:id',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Edit a supplier',
@@ -634,6 +641,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/suppliers/:id/items',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Say that a supplier sells a stock item in a purchase unit',
@@ -684,6 +692,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/supplier-items/:id',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Change the unit, code or price of something a supplier sells',
@@ -725,6 +734,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     '/supplier-items/:id',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Stop listing an item under a supplier',

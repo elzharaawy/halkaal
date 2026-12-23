@@ -1,3 +1,4 @@
+import type { PageViewer } from '@tably/domain';
 import { cn, Input, Label, TabNav, tabNavItemActiveClass, tabNavItemClass } from '@tably/ui';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { NavLink, useRouteLoaderData } from 'react-router';
@@ -133,13 +134,14 @@ export function SettingsTabs() {
   return <Tabs label="Settings sections" tabs={tabs} />;
 }
 
-/** The signed-in member's permissions, from the layout loader. */
-export function usePermissions(): string[] {
-  const layout = useRouteLoaderData<{ me: { membership: { permissions: string[] } } }>(
-    'routes/app-layout',
-  );
-  return layout?.me.membership.permissions ?? [];
+/** Who is signed in, for `canOpenPage` and `canOpenReport`, from the layout loader. */
+export function useViewer(): PageViewer {
+  const layout = useRouteLoaderData<{ me: { membership: PageViewer } }>('routes/app-layout');
+  return layout?.me.membership ?? { permissions: [], locationId: null };
 }
+
+/** The signed-in member's permissions. */
+export const usePermissions = (): readonly string[] => useViewer().permissions;
 
 /** Sub-navigation of the inventory screens (design: Stock items, Counts, Waste, Needs attention). */
 export function InventoryTabs() {

@@ -211,6 +211,7 @@ export const recipeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
     '/businesses/:businessId/recipes/:kind/:id',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:
@@ -302,6 +303,7 @@ export const recipeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
     '/businesses/:businessId/recipe-costs',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Cost of one portion of every menu item and option with a recipe, at a location',
@@ -356,6 +358,7 @@ export const recipeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
     '/businesses/:businessId/recipes',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Save a new version of a recipe (sales before it starts keep the old one)',

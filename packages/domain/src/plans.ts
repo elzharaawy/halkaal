@@ -139,6 +139,8 @@ export const subscriptionViewSchema = z.object({
   locationsUsed: z.number().int(),
   /** Venue locations allowed: the plan's limit unless Tably's operator set one for this organisation; null = none. */
   locationLimit: z.number().int().nullable(),
+  /** Features outside the plan that still have records from before: HQ shows them to view and export, not to change. */
+  keptFeatures: z.array(z.enum(FEATURES)),
   /**
    * Which processor bills it (`fake` outside production), or null when Tably runs without one (plan §0): then HQ hides
    * the card buttons and shows `billingContact`. And whether there is a card on file there.

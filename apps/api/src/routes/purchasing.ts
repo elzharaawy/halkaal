@@ -344,6 +344,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/locations/:locationId/purchase-orders',
     {
       preHandler: viewOrReceive,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'Purchase orders of a location, newest first',
@@ -368,6 +369,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/locations/:locationId/purchase-orders',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'Draft a purchase order',
@@ -418,6 +420,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/purchase-orders/:id',
     {
       preHandler: viewOrReceive,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'A purchase order with its lines and receipts',
@@ -436,6 +439,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/purchase-orders/:id',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'Change a draft purchase order (supplier, date, notes, lines)',
@@ -469,6 +473,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/purchase-orders/:id/send',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'Mark a draft as sent to the supplier (print it or copy its text from HQ)',
@@ -494,6 +499,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/purchase-orders/:id/cancel',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'Cancel an order nothing has arrived for',
@@ -523,6 +529,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/purchase-orders/:id/close',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'Close a part-received order: the rest is not coming',
@@ -551,6 +558,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/purchase-orders/:id/receive',
     {
       preHandler: receivePerm,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary:
@@ -951,6 +959,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/locations/:locationId/supplier-bills',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'Bills of a location by due date, with their payments',
@@ -974,6 +983,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/supplier-bills/:id',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'One bill with its payments',
@@ -999,6 +1009,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/locations/:locationId/supplier-bills',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary:
@@ -1079,6 +1090,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/supplier-bills/:id/payments',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary:
@@ -1164,6 +1176,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/supplier-bills/:id/credits',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary:
@@ -1326,6 +1339,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/businesses/:businessId/supplier-balances',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary: 'What the business owes each supplier across its locations',

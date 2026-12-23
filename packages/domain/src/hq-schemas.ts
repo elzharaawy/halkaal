@@ -125,6 +125,8 @@ export const deviceSchema = z.object({
   lastSeenAt: z.string().nullable(),
   revokedAt: z.string().nullable(),
   createdAt: z.string(),
+  /** A tablet or kitchen screen at a location with a Relay: it talks to the Relay, so the cloud cannot tell if it is on. */
+  behindRelay: z.boolean(),
 });
 export type Device = z.infer<typeof deviceSchema>;
 

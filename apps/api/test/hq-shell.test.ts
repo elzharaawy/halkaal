@@ -1,5 +1,13 @@
 import { schema } from '@tably/db/pg';
-import { canOpenPage, HQ_PAGES, type HqPageKey, type NavCounts } from '@tably/domain';
+import {
+  canOpenPage,
+  canOpenReport,
+  HQ_PAGES,
+  REPORTS,
+  type Device,
+  type HqPageKey,
+  type NavCounts,
+} from '@tably/domain';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -144,6 +152,20 @@ describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
       if (name === 'owner') expect(shown).toBe(HQ_PAGES.length);
     });
 
+  it('the report hub shows a card only to those its page opens for', async () => {
+    const cards = async (name: string) => {
+      const { membership } = (await get(tokens[name]!, '/me')).json();
+      return REPORTS.filter((r) => canOpenReport(r.key, membership)).map((r) => r.section);
+    };
+    expect((await cards('owner')).length).toBe(REPORTS.length);
+    expect(await cards('manager')).not.toContain('finance');
+    expect(await cards('location manager')).not.toContain('finance');
+    expect(await cards('manager')).toContain('inventory');
+    const books = await cards('bookkeeper');
+    expect(books.filter((s) => s === 'finance')).toHaveLength(3);
+    expect(books).not.toContain('inventory');
+  });
+
   it('settings and locations: anyone may read the names HQ needs, only their managers may change them', async () => {
     for (const [name, token] of Object.entries(tokens)) {
       const { membership } = (await get(token, '/me')).json();
@@ -276,6 +298,10 @@ describe('live counts', () => {
       offlineDevices: 0,
     });
     expect(await counts(owner)).toEqual({ lowStock: 2, ordersToReview: 1, offlineDevices: 1 });
+
+    // The Devices page says the same: the tablet behind the Relay is marked, not called offline.
+    const listed = (await get(owner, '/devices')).json().devices as Device[];
+    expect(listed.filter((d) => d.behindRelay).map((d) => d.name)).toEqual(['Behind the Relay']);
 
     // The Relay itself going silent does count.
     await db

@@ -143,7 +143,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `feature`) is the one list behind the sidebar, the page guard (`requirePageAccess`, `lib/page-access.server.ts`) and
   `apps/api/test/hq-shell.test.ts` (a hidden page's API must answer 403, a shown one 200, per role). **A new page**: add it
   there and to `NAV` in `lib/nav.ts` (one module open at a time, at most 3 levels, search `KEYWORDS`). A page outside the
-  plan shows a lock and links to `/settings/plan`; its own address still opens. Live counts: `GET /me/nav-counts`
+  plan shows a lock; it opens with a banner when records are kept there from before, else as the upgrade page (`RouteError`,
+  from the API's `NOT_IN_PLAN`; loaders of such a page must use `apiOrThrow`). Hub cards: `canOpenReport`. Live counts: `GET /me/nav-counts`
   (`routes/hq-shell.ts`; low stock, online orders waiting, devices silent for 2 min; tablets behind an active Relay are not
   counted), polled through `/nav-counts`. Favourites: `page_favourites`, per membership. In e2e, move with `openPage`
   (`e2e/nav.ts`) and scope in-page links to `getByRole('main')`. What Rayso has and Tably lacks: `docs/sidebar-gap-list.md`.
@@ -518,13 +519,18 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   `location_limit` = a limit Tably's operator set for that organisation, else the plan's). Every organisation starts on a
   30-day **Pro trial** (`seedOrganisation`, migration 0086 for existing ones; the dev seed sets the demo organisation's
   limit to 1000 because e2e keeps adding locations). `accessOf`: `full` / `grace` (14 days after a missed payment or the
-  trial's end) / `read_only` (after that, or cancelled). Routes that start something a plan pays for call
-  `requireFeature(tx, org, feature)` (403 `NOT_IN_PLAN`): pairing a Relay, a new stock item, starting a stock count,
-  making a pay run (storefronts from slice 3); a new venue calls `assertLocationRoom` (409 `LOCATION_LIMIT`; head offices
+  trial's end) / `read_only` (after that, or cancelled). Routes of a
+  feature are marked (**Plan guard** below); `requireFeature(tx, org, feature)` is for a route that needs it in one case only
+  (publishing a storefront); a new venue calls `assertLocationRoom` (409 `LOCATION_LIMIT`; head offices
   do not count). **Never check a plan on POS, KDS or Relay traffic.** `GET /plans`, `GET /me/subscription`; HQ
   `/settings/plan`. **Prices**: `pnpm --filter @tably/api plans:set-price <plan> <dollars> [--processor-price <id>]` (schema
   owner; a price id alone keeps the placeholder); with `NODE_ENV=production` the API refuses to start while any plan has
   its placeholder (`assertPricesSet`).
+- **Plan guard** (`billing/plan-guard.ts`): a route that belongs to a plan's feature is marked `config: { feature }`. HQ
+  sign-ins get 403 `NOT_IN_PLAN` for changes, and for reads too unless the organisation has records there
+  (`hasFeatureData`: after a downgrade they can still be viewed and exported; `SubscriptionView.keptFeatures`). Left open on
+  purpose: answering online orders already placed, unpublishing, and finishing or reversing a pay run already made. **A new inventory, purchasing, payroll or storefront
+  route must be marked** (`test/plan-guard.test.ts` sweeps every documented route).
 - Slice 2 (`apps/api/src/billing/`): `PaymentProcessor` (`processor.ts`) with two adapters picked by `processors.ts` from
   `PAYMENT_PROCESSOR`: `fake.ts` (default; in memory, its own hosted pages at `/api/v1/fake-processor/*` and webhooks
   signed like Stripe's, delivered by `app.inject`; refused in production) and `stripe.ts` (**the only file that knows

@@ -97,6 +97,7 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
     '/locations/:locationId/storefront',
     {
       preHandler: manage,
+      config: { feature: 'storefront' },
       schema: {
         tags: ['storefront'],
         summary: "A location's storefront settings and pickup hours",
@@ -116,6 +117,7 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
     '/locations/:locationId/storefront',
     {
       preHandler: manage,
+      config: { feature: 'storefront' },
       schema: {
         tags: ['storefront'],
         summary:
@@ -165,6 +167,7 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
     '/locations/:locationId/storefront/hours',
     {
       preHandler: manage,
+      config: { feature: 'storefront' },
       schema: {
         tags: ['storefront'],
         summary: 'Replace the weekly pickup hours and closed days',

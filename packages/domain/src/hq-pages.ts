@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { type Permission } from './enums';
 import { type Feature } from './plans';
+import { REPORTS, type ReportKey } from './report-schemas';
 
 /**
  * Every page of HQ a person can open from the sidebar, with who may open it. The sidebar shows only these, HQ's server
@@ -329,6 +330,13 @@ export interface PageViewer {
 export const canOpenPage = (page: HqPage, who: PageViewer): boolean =>
   (page.permissions.length === 0 || page.permissions.some((p) => who.permissions.includes(p))) &&
   !(page.businessWide && who.locationId !== null);
+
+/** Whether a report on the hub opens for someone: a card must never lead to a page that refuses them. */
+export const canOpenReport = (key: ReportKey, who: PageViewer): boolean => {
+  const path = REPORTS.find((r) => r.key === key)!.path.split('?')[0];
+  const page = HQ_PAGES.find((p) => p.path === path);
+  return page !== undefined && canOpenPage(page, who);
+};
 
 export const pageFavouritesSchema = z.object({ keys: z.array(hqPageKeySchema) });
 

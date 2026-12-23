@@ -140,6 +140,7 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/locations/:locationId/stock-waste',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Waste logged at a location, newest first',
@@ -183,6 +184,7 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/locations/:locationId/stock-waste',
     {
       preHandler: receivePerm,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Log waste: stock out at the average cost, posted to waste and spoilage',
@@ -259,6 +261,7 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/locations/:locationId/stock-transfers',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Stock sent from or received at a location, newest first',
@@ -291,6 +294,7 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     '/locations/:locationId/stock-transfers',
     {
       preHandler: receivePerm,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Send stock to another location of the same business, at the average cost',

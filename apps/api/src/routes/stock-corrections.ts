@@ -161,6 +161,7 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/refunded-sales',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Refunded sales that took stock, with what they took and what was put back',
@@ -236,6 +237,7 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
     '/orders/:orderId/stock-returns',
     {
       preHandler: receivePerm,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:
@@ -360,6 +362,7 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/deduction-runs',
     {
       preHandler: view,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary: 'Re-runs of deductions at a location, newest first',
@@ -385,6 +388,7 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/deduction-runs',
     {
       preHandler: manage,
+      config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
         summary:

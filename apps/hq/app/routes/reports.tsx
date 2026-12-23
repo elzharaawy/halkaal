@@ -1,4 +1,5 @@
 import {
+  canOpenReport,
   REPORTS,
   reportKeySchema,
   type Location,
@@ -17,7 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import { Link, useFetcher } from 'react-router';
-import { fail, PageHeader, usePermissions, type ActionResult } from '../components/bits';
+import { fail, PageHeader, useViewer, type ActionResult } from '../components/bits';
 import { ScheduleDialog, ScheduledPanel } from '../components/report-schedules';
 import { api, apiOrThrow } from '../lib/api.server';
 import { send, text } from '../lib/bank.server';
@@ -88,11 +89,11 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
 }
 
 const SECTIONS = [
-  { key: 'sales', label: 'Sales', icon: ChartColumn, permission: 'reports:read' },
-  { key: 'operations', label: 'Operations', icon: Activity, permission: 'reports:read' },
-  { key: 'inventory', label: 'Inventory', icon: Package, permission: 'inventory:view' },
-  { key: 'staff', label: 'Staff', icon: Users, permission: 'reports:read' },
-  { key: 'finance', label: 'Finance', icon: Landmark, permission: 'reports:read' },
+  { key: 'sales', label: 'Sales', icon: ChartColumn },
+  { key: 'operations', label: 'Operations', icon: Activity },
+  { key: 'inventory', label: 'Inventory', icon: Package },
+  { key: 'staff', label: 'Staff', icon: Users },
+  { key: 'finance', label: 'Finance', icon: Landmark },
 ] as const;
 
 type Report = (typeof REPORTS)[number];
@@ -150,12 +151,12 @@ function ReportCard({ report, starred }: { report: Report; starred: boolean }) {
 }
 
 export default function ReportsHub({ loaderData }: Route.ComponentProps) {
-  const perms = usePermissions();
+  const viewer = useViewer();
+  // Only what this person can open: a finance card must not lead a manager to a refusal.
+  const reports = REPORTS.filter((r) => canOpenReport(r.key, viewer));
   const starred = new Set<string>(loaderData.favourites);
-  const sections = SECTIONS.filter((s) => perms.includes(s.permission));
-  const favourites = REPORTS.filter(
-    (r) => r.built && starred.has(r.key) && sections.some((s) => s.key === r.section),
-  );
+  const sections = SECTIONS.filter((s) => reports.some((r) => r.section === s.key));
+  const favourites = reports.filter((r) => r.built && starred.has(r.key));
   return (
     <div className="grid gap-3">
       <PageHeader
@@ -196,9 +197,11 @@ export default function ReportsHub({ loaderData }: Route.ComponentProps) {
                 <s.icon className="size-2.5" aria-hidden /> {s.label}
               </h2>
               <div className="grid gap-1.5 md:grid-cols-2 xl:grid-cols-3">
-                {REPORTS.filter((r) => r.section === s.key).map((r) => (
-                  <ReportCard key={r.key} report={r} starred={starred.has(r.key)} />
-                ))}
+                {reports
+                  .filter((r) => r.section === s.key)
+                  .map((r) => (
+                    <ReportCard key={r.key} report={r} starred={starred.has(r.key)} />
+                  ))}
               </div>
             </section>
           ))}

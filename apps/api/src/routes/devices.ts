@@ -61,9 +61,14 @@ export const deviceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
           .where(and2(locationScope(req.user)))
           .orderBy(desc(devices.createdAt)),
       );
+      // Tablets and screens at a location with a Relay talk to it, not to the cloud.
+      const withRelay = new Set(
+        rows.filter((r) => r.kind === 'relay' && !r.revokedAt).map((r) => r.locationId),
+      );
       return {
         devices: rows.map((r) => ({
           ...r,
+          behindRelay: r.kind !== 'relay' && !r.revokedAt && withRelay.has(r.locationId),
           kind: r.kind as Device['kind'],
           lastSeenAt: r.lastSeenAt?.toISOString() ?? null,
           revokedAt: r.revokedAt?.toISOString() ?? null,

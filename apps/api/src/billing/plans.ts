@@ -3,6 +3,7 @@ import {
   accessOf,
   entitled,
   FEATURE_LABELS,
+  FEATURES,
   graceEndsAt,
   MANUAL_PROCESSOR,
   trialDaysLeft,
@@ -18,11 +19,12 @@ import { conflict } from '../authz';
 import type { Db, Tx } from '../db';
 import { AppError } from '../errors';
 
-const { plans, subscriptions, locations } = schema;
+const { devices, locations, payRuns, plans, stockItems, storefronts, subscriptions, suppliers } =
+  schema;
 
 /**
- * Plans and entitlements (phase 7 slice 1). Routes that start something a plan pays for call `requireFeature` inside
- * their tenant transaction; creating a venue calls `assertLocationRoom`. Neither ever stops a venue mid-service: the
+ * Plans and entitlements (phase 7 slice 1). Routes that belong to a plan's feature are marked `config: { feature }`
+ * (`plan-guard.ts`); creating a venue calls `assertLocationRoom`. Neither ever stops a venue mid-service: the
  * POS, KDS and a paired Relay are not checked here.
  */
 
@@ -77,7 +79,17 @@ export async function loadSubscription(tx: Tx, orgId: string): Promise<LoadedSub
   };
 }
 
-/** 403 `NOT_IN_PLAN` unless the organisation's plan includes the feature and HQ is not read-only. */
+/** The refusal for a feature the plan leaves out (HQ shows its upgrade page for this code). */
+export const notInPlan = (feature: Feature, plan: Plan): AppError =>
+  new AppError(403, 'NOT_IN_PLAN', `${FEATURE_LABELS[feature]} is not in the ${plan.name} plan`, {
+    feature,
+    plan: plan.key,
+  });
+
+/**
+ * 403 `NOT_IN_PLAN` unless the organisation's plan includes the feature and HQ is not read-only. For a route that needs
+ * it in one case only (publishing a storefront, not taking it down); a whole route is marked `config: { feature }`.
+ */
 export async function requireFeature(
   tx: Tx,
   orgId: string,
@@ -86,15 +98,40 @@ export async function requireFeature(
 ): Promise<void> {
   const { state, plan } = await loadSubscription(tx, orgId);
   if (entitled(state, plan, feature, now)) return;
-  const readOnly = accessOf(state, now) === 'read_only';
+  if (!plan.features.includes(feature)) throw notInPlan(feature, plan);
   throw new AppError(
     403,
     'NOT_IN_PLAN',
-    readOnly
-      ? `${FEATURE_LABELS[feature]} is paused until the subscription is paid`
-      : `${FEATURE_LABELS[feature]} is not in the ${plan.name} plan`,
+    `${FEATURE_LABELS[feature]} is paused until the subscription is paid`,
     { feature, plan: plan.key },
   );
+}
+
+/** Whether the organisation has ever used a feature: records it may still look at and export without the plan. */
+export async function hasFeatureData(tx: Tx, feature: Feature): Promise<boolean> {
+  const any = async (rows: Promise<unknown[]>) => (await rows).length > 0;
+  switch (feature) {
+    case 'inventory':
+      return (
+        (await any(tx.select({ id: stockItems.id }).from(stockItems).limit(1))) ||
+        (await any(tx.select({ id: suppliers.id }).from(suppliers).limit(1)))
+      );
+    case 'payroll':
+      return any(tx.select({ id: payRuns.id }).from(payRuns).limit(1));
+    case 'storefront':
+      return any(tx.select({ id: storefronts.id }).from(storefronts).limit(1));
+    case 'relay':
+      return any(
+        tx.select({ id: devices.id }).from(devices).where(eq(devices.kind, 'relay')).limit(1),
+      );
+  }
+}
+
+/** The features outside the plan that still have records: HQ shows those pages to look at, not to change. */
+export async function keptFeatures(tx: Tx, inPlan: readonly Feature[]): Promise<Feature[]> {
+  const kept: Feature[] = [];
+  for (const f of FEATURES) if (!inPlan.includes(f) && (await hasFeatureData(tx, f))) kept.push(f);
+  return kept;
 }
 
 export async function venuesInUse(tx: Tx, orgId: string): Promise<number> {
@@ -142,6 +179,7 @@ export async function subscriptionView(
     cancelAtPeriodEnd: row.cancelAtPeriodEnd,
     locationsUsed: await venuesInUse(tx, orgId),
     locationLimit: locationLimitOf(loaded),
+    keptFeatures: await keptFeatures(tx, plan.features),
     processor,
     billingContact: processor ? null : billingContact,
     manual: row.processor === MANUAL_PROCESSOR,

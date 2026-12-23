@@ -298,7 +298,10 @@ accepted it in time) → paid at the till like any order. The steps below are th
    location limit, trial and grace rules, the production check.
    **Built (2026-12-22).** As planned, plus `subscriptions.location_limit`: a limit Tably's operator may set for one
    organisation (a negotiated deal), else the plan's (Core 2, Pro 5 venues; head offices do not count). The dev seed
-   sets 1000 for the demo organisation, which browser tests keep adding locations to. Stock items and counts of either
+   sets 1000 for the demo organisation, which browser tests keep adding locations to. **Since 2026-12-24** every route of a
+   feature is refused outside the plan, not only the ones that start something (`billing/plan-guard.ts`); after a
+   downgrade the records already there stay open to view and export (the exceptions are listed in
+   `plan-guard.test.ts`). Stock items and counts of either
    kind need `inventory`; finishing or reversing a pay run already made is never refused.
 2. **Subscription billing**: the `PaymentProcessor` interface, the fake processor and the Stripe adapter (test keys only);
    the processor's checkout and customer portal from HQ (`billing:manage`, owners), the webhook route (raw body,

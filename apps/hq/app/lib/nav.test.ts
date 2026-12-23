@@ -57,9 +57,9 @@ describe('the sidebar', () => {
     expect(page('storefront', { venueId: null })).toBeUndefined();
   });
 
-  it('locks what the plan leaves out and leads to the plan page', () => {
+  it('locks what the plan leaves out; the page itself shows how to upgrade', () => {
     const core = { features: ['relay'] as const };
-    expect(page('stock-items', core)).toMatchObject({ locked: true, to: '/settings/plan' });
+    expect(page('stock-items', core)).toMatchObject({ locked: true, to: '/inventory' });
     expect(page('relay-pair', core)).toMatchObject({ locked: false, to: '/devices/relay' });
     expect(page('report-sales', core)?.locked).toBe(false);
     // The plan could not be read: nothing is locked by mistake.

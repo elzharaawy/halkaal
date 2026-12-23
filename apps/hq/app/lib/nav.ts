@@ -143,7 +143,7 @@ export interface NavPage {
   /** "Finance · Books": where it sits, for search results. */
   place: string;
   icon: LucideIcon;
-  /** Outside the plan: the link leads to the plan page instead. */
+  /** Outside the plan: the page shows how to upgrade, or what was kept there from before to view and export. */
   locked: boolean;
   count: { n: number; unit: string; show: boolean } | null;
 }
@@ -154,8 +154,6 @@ export interface NavModule {
   icon: LucideIcon;
   items: NavItem[];
 }
-
-export const PLAN_PATH = '/settings/plan';
 
 export interface NavInput {
   viewer: PageViewer;
@@ -181,7 +179,7 @@ export function navFor({ viewer, features, venueId, counts }: NavInput): NavModu
       {
         key,
         label: page.label,
-        to: locked ? PLAN_PATH : page.path.replace(':locationId', venueId ?? ''),
+        to: page.path.replace(':locationId', venueId ?? ''),
         place,
         icon,
         locked,
@@ -223,6 +221,13 @@ export function currentPage(pathname: string): HqPageKey | null {
       best = { key, length: path.length };
   return best?.key ?? null;
 }
+
+/** The plan feature an address belongs to (its page's; recipes are inventory opened from the menu). */
+export const featureOf = (pathname: string): Feature | null => {
+  if (pathname.startsWith('/recipes/')) return 'inventory';
+  const key = currentPage(pathname);
+  return (key && hqPage(key).feature) ?? null;
+};
 
 /** Pages whose name, place or other names hold every word typed; names that start with it come first. */
 export function searchPages(modules: readonly NavModule[], query: string): NavPage[] {

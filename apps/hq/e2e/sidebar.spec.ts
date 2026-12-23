@@ -125,7 +125,12 @@ test('live counts, locks outside the plan, and the menu on a phone', async ({ pa
   const { locations } = await (await request.get(`${API}/api/v1/locations`, { headers })).json();
   const venue = locations.find((l: { name: string }) => l.name === 'Camden High St');
   const org = (await (await request.get(`${API}/api/v1/me`, { headers })).json()).organisation.id;
-  const ids = { device: randomUUID(), item: randomUUID(), storefront: randomUUID() };
+  const ids = {
+    device: randomUUID(),
+    relay: randomUUID(),
+    item: randomUUID(),
+    storefront: randomUUID(),
+  };
   const own = [org, venue.businessId, venue.id];
   const { rows: plan } = await asOwner((q) =>
     q.query('select plan_key from subscriptions where org_id = $1', [org]),
@@ -196,16 +201,62 @@ test('live counts, locks outside the plan, and the menu on a phone', async ({ pa
     await shot(page, 'mobile-page');
     await page.setViewportSize({ width: 1280, height: 720 });
 
-    // On Core, what Pro adds is locked and leads to the plan; its addresses still open.
+    // A Relay joins the venue: the silent tablet talks to it now, so Devices no longer calls it offline.
+    const tablet = page.getByRole('row').filter({ hasText: 'E2E silent tablet' });
+    await page.goto('/devices');
+    await expect(tablet).toContainText('Offline');
+    await asOwner((q) =>
+      q.query(
+        `insert into devices (id, org_id, business_id, location_id, name, kind, token_hash, last_seen_at, public_key)
+         values ($4, $1, $2, $3, 'E2E office PC', 'relay', $5, now(), 'e2e')`,
+        [...own, ids.relay, randomUUID()],
+      ),
+    );
+    await page.goto('/devices');
+    await expect(tablet).toContainText('On the Relay');
+    await expect(tablet).not.toContainText('Offline');
+    await expect(page.getByRole('row').filter({ hasText: 'E2E office PC' })).toContainText(
+      'Online',
+    );
+    await shot(page, 'devices-relay');
+    await asOwner((q) => q.query('delete from devices where id = $1', [ids.relay]));
+
+    // On Core, what Pro adds is locked. Stock is there from before: open to view, and a change is refused.
     await asOwner((q) =>
       q.query(`update subscriptions set plan_key = 'core' where org_id = $1`, [org]),
     );
-    await page.goto('/inventory');
+    await page.goto('/');
+    await nav.locator('button[aria-expanded]', { hasText: 'Inventory' }).click();
+    await nav.getByRole('link', { name: 'Stock items Not in your plan' }).click();
     await expect(page.getByRole('heading', { name: 'Stock items' })).toBeVisible();
-    const locked = nav.getByRole('link', { name: 'Stock items Not in your plan' });
-    await expect(locked).toBeVisible();
+    const content = page.getByRole('main');
+    await expect(content.getByText('is not in the Core plan')).toBeVisible();
+    await expect(content.getByText('E2E sidebar flour')).toBeVisible();
     await shot(page, 'locked');
-    await locked.click();
+    await content.getByRole('button', { name: 'New stock item' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('#item-name').fill('E2E refused item');
+    await dialog.getByRole('button', { name: /^(Add|Create|Save)/ }).click();
+    await expect(dialog.getByRole('alert')).toContainText('is not in the Core plan');
+    await page.keyboard.press('Escape');
+
+    // Nothing there from before: the upgrade page, with the sidebar around it, on every page of the feature.
+    const { rows: kept } = await asOwner((q) =>
+      q.query('select id from storefronts where org_id = $1', [org]),
+    );
+    if (kept.length === 0)
+      for (const path of ['/online-orders', `/locations/${venue.id}/storefront`]) {
+        const res = await page.goto(path);
+        expect(res?.status(), path).toBe(403);
+        await expect(
+          content.getByRole('heading', {
+            name: 'Online storefront (pickup) is not in the Core plan',
+          }),
+        ).toBeVisible();
+        await expect(nav).toBeVisible();
+        await shot(page, 'upgrade');
+      }
+    await page.goto('/settings/plan');
     await expect(page.getByRole('heading', { name: 'Plan & billing' })).toBeVisible();
   } finally {
     await asOwner(async (q) => {
@@ -215,7 +266,7 @@ test('live counts, locks outside the plan, and the menu on a phone', async ({ pa
       ]);
       await q.query('delete from stock_levels where stock_item_id = $1', [ids.item]);
       await q.query('delete from stock_items where id = $1', [ids.item]);
-      await q.query('delete from devices where id = $1', [ids.device]);
+      await q.query('delete from devices where id = any($1)', [[ids.device, ids.relay]]);
       await q.query('delete from online_orders where storefront_id = $1', [ids.storefront]);
     });
   }
@@ -259,4 +310,32 @@ test('a role sees only its pages, and typing the address of another is refused',
   }
   await page.goto('/leave');
   await expect(page.getByRole('heading', { name: 'Leave', exact: true }).first()).toBeVisible();
+});
+
+test('Reports shows a manager no finance cards, and the owner all of them', async ({
+  page,
+  request,
+  browser,
+}) => {
+  const login = await request.post(`${API}/api/v1/auth/login`, { data: OWNER });
+  const headers = { authorization: `Bearer ${(await login.json()).accessToken}` };
+  const email = `e2e-manager-${Date.now().toString(36)}@harbour.test`;
+  const made = await request.post(`${API}/api/v1/staff`, {
+    headers,
+    data: { displayName: 'E2E Manager', roleKey: 'manager', email, password: PASSWORD },
+  });
+  expect(made.status(), await made.text()).toBe(201);
+
+  await signIn(page, email, PASSWORD);
+  await page.goto('/reports');
+  await expect(page.getByRole('region', { name: 'Sales', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Inventory' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Finance' })).toHaveCount(0);
+  await expect(page.getByRole('main').getByText('Profit & loss')).toHaveCount(0);
+
+  const owner = await (await browser.newContext()).newPage();
+  await signIn(owner);
+  await owner.goto('/reports');
+  await expect(owner.getByRole('region', { name: 'Finance' })).toContainText('Profit & loss');
+  await owner.context().close();
 });

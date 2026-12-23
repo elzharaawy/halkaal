@@ -76,7 +76,6 @@ import {
   isUniqueViolation,
 } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
-import { requireFeature } from '../billing/plans';
 import { relayOnlineRoutes } from './relay-online';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
@@ -410,6 +409,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/relay',
     {
       preHandler: app.requirePermission('devices:manage'),
+      config: { feature: 'relay' },
       schema: {
         tags: ['relays'],
         summary:
@@ -437,6 +437,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     '/locations/:locationId/relays',
     {
       preHandler: app.requirePermission('devices:manage'),
+      config: { feature: 'relay' },
       schema: {
         tags: ['relays'],
         summary: 'Pair a Relay with this location by the code it shows',
@@ -457,7 +458,6 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           if (!loc) throw notFound('Location not found');
           assertLocationAccess(c, loc);
           await assertVenue(tx, loc.id);
-          await requireFeature(tx, c.org, 'relay');
           const [request] = await tx
             .select()
             .from(relayPairingRequests)
