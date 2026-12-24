@@ -23,6 +23,7 @@ import { registerOnlineRoutes, type OnlineLink } from './online-routes';
 import { registerPosRoutes } from './pos-routes';
 import { registerPrinterRoutes } from './printer-routes';
 import { PrintService } from './printing';
+import { registerApprovalAlerts } from './refused-approvals';
 import { Store } from './store';
 import { takeOver } from './takeover';
 import { RelayTls } from './tls';
@@ -252,7 +253,7 @@ export async function buildRelay(
   registerCommands(app, store);
   await pruneCommands(store);
   const approvalKey = await store.alone(() => ApprovalKey.load(db));
-  registerSealedApprovals(app, approvalKey);
+  registerSealedApprovals(app, approvalKey, store);
   // Printing to network printers on the LAN (kitchen tickets, receipts, test pages); works offline.
   const printing = new PrintService(store, app.log, opts.printing);
   registerPosRoutes(app, { auth, store, printing, approvalKey: approvalKey.publicKey });
@@ -269,6 +270,7 @@ export async function buildRelay(
   app.addHook('onClose', async () => clearInterval(forgetTimer));
   registerKitchenRoutes(app, { auth, store });
   registerDrawerRoutes(app, { auth, store });
+  registerApprovalAlerts(app, { auth, store });
   registerClockRoutes(app, { auth, store });
   registerConsoleRoutes(app, { auth, store, printing });
   registerPrinterRoutes(app, { auth, store, printing });

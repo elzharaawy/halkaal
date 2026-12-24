@@ -90,6 +90,7 @@ export default [
     route('switch', 'routes/switch.tsx'),
     route('relay-status', 'routes/relay-status.ts'),
     route('nav-counts', 'routes/nav-counts.ts'),
+    route('approval-alerts', 'routes/approval-alerts.ts'),
     route('page-favourites', 'routes/page-favourites.ts'),
     route('logout', 'routes/logout.tsx'),
   ]),

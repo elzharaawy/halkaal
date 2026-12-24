@@ -136,7 +136,7 @@ export function ApprovalDialog({
             {offline && needsApproval ? (
               <p className="text-body text-warning">
                 Working offline: the PIN is checked when the Relay is back. If it is wrong, this is
-                not saved and the tablet says so.
+                not saved and managers are told, here and in HQ.
               </p>
             ) : null}
           </div>

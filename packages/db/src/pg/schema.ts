@@ -1222,6 +1222,46 @@ export const auditLog = pgTable(
 );
 
 /**
+ * A manager's PIN given on a tablet while it was cut off, and refused when the Relay checked it (`approval.refused`):
+ * nothing of the change was kept. HQ shows it until a manager there has seen it (once; the rest never changes). `id` is
+ * the change's command id.
+ */
+export const approvalAlerts = pgTable(
+  'approval_alerts',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind', { enum: ['comp', 'cash_out'] }).notNull(),
+    /** No foreign key: the order may be in quarantine. */
+    orderId: uuid('order_id'),
+    orderNumber: integer('order_number'),
+    tableName: text('table_name'),
+    amountMinor: bigint('amount_minor', { mode: 'number' }),
+    what: text('what').notNull(),
+    reason: text('reason').notNull(),
+    staffName: text('staff_name').notNull(),
+    managerName: text('manager_name').notNull(),
+    refusal: text('refusal').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    refusedAt: timestamp('refused_at', { withTimezone: true }).notNull(),
+    seenAt: timestamp('seen_at', { withTimezone: true }),
+    seenByName: text('seen_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'approval_alerts_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    index('approval_alerts_open_idx')
+      .on(t.orgId, t.locationId)
+      .where(sql`${t.seenAt} is null`),
+  ],
+);
+
+/**
  * How an organisation rolls out Relay releases (plan §10): pilot locations (`locations.relay_pilot`) get each new
  * release at once; the others get releases up to `everyone_version`; `paused` stops every offer. One row per
  * organisation, made on first change.
@@ -3694,4 +3734,5 @@ export const TENANT_TABLES = [
   'online_order_mails',
   'expenses',
   'expense_receipts',
+  'approval_alerts',
 ] as const;

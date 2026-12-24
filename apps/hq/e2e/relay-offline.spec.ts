@@ -252,6 +252,15 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await approve.getByRole('button', { name: 'Approve and give free' }).click();
     await expect(order.getByText('Complimentary', { exact: true })).toBeVisible();
 
+    // The rest of the bill is given free with a wrong PIN: it stays open here until the Relay has checked it.
+    await page.getByRole('button', { name: 'Give the whole bill free' }).click();
+    await approve.getByRole('radio', { name: 'Regular guest' }).click();
+    await approve.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
+    await page.keyboard.type('9999');
+    await approve.getByRole('button', { name: 'Approve and give free' }).click();
+    await expect(order.getByRole('note')).toContainText('PIN that has not been checked yet');
+    await expect(page.getByRole('button', { name: /^Close bill/ })).toBeDisabled();
+
     // A second order, a takeaway, started while it is down.
     await page.getByRole('button', { name: 'Floor' }).click();
     await page.getByRole('button', { name: 'Takeaway', exact: true }).click();
@@ -295,6 +304,43 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     });
     await expect(page.getByRole('alert').filter({ hasText: 'Not saved' })).toHaveCount(0);
 
+    // The wrong PIN: the tablet says who, where and how much, and only a manager's PIN takes it away.
+    const owed = 2_505; // espresso and lasagne with tax; the bruschetta was given free with the right PIN
+    const refused = page.getByRole('alert', { name: 'Refused manager PIN' });
+    await expect(refused).toContainText(`$25.05 · table ${tableName} · Marco Rossi`);
+    await expect(refused).toContainText('the bill is still open and unpaid');
+    // The floor says so too, at once.
+    await expect(page.getByRole('main').getByText('$25.05')).toBeVisible({ timeout: 4_000 });
+    if (process.env.SIDEBAR_SHOTS)
+      await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'pin-refused.png') });
+    // HQ has its own, on every page.
+    const hq = await page.context().newPage();
+    await hq.goto('/login');
+    await hq.getByLabel('Email').fill(OWNER.email);
+    await hq.getByLabel('Password').fill(OWNER.password);
+    await hq.getByRole('button', { name: 'Sign in' }).click();
+    const inHq = hq
+      .getByRole('alert', { name: 'Refused manager PIN' })
+      .filter({ hasText: tableName });
+    await expect(inHq).toContainText(`$25.05 · table ${tableName} · Marco Rossi`, {
+      timeout: 45_000,
+    });
+    if (process.env.SIDEBAR_SHOTS)
+      await hq.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'pin-refused-hq.png') });
+    await inHq.getByRole('button', { name: 'Mark as seen' }).click();
+    await expect(inHq).toBeHidden();
+    await hq.reload();
+    await expect(hq.getByRole('main')).toBeVisible();
+    await expect(inHq).toBeHidden();
+    await hq.close();
+    // Seen in HQ is not seen on the floor.
+    await expect(refused).toBeVisible();
+    await refused.getByRole('button', { name: 'Manager has seen it' }).click();
+    await approve.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
+    await page.keyboard.type('4321');
+    await approve.getByRole('button', { name: 'I have seen it' }).click();
+    await expect(refused).toBeHidden();
+
     // The Relay has each order and each item once, in the order they were made, numbered by the Relay.
     const marco = await signInOnRelay('Marco Rossi', '1234');
     const floor = await (
@@ -310,6 +356,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       expect.arrayContaining([items.bruschetta.name, items.espresso.name, items.lasagne.name]),
     );
     expect(tableOrder.lines).toHaveLength(3);
+    expect(tableOrder).toMatchObject({ status: 'open', paidMinor: 0, balanceMinor: owed });
     expect(new Set(tableOrder.lines.map((l: { id: string }) => l.id)).size).toBe(3);
     expect(tableOrder.lines.map((l: { status: string }) => l.status)).toEqual([
       'sent',

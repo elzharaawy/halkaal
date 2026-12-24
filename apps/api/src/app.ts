@@ -67,6 +67,7 @@ import { recipeRoutes } from './routes/recipes';
 import { stockAttentionRoutes } from './routes/stock-attention';
 import { stockWasteRoutes } from './routes/stock-waste';
 import { stockCorrectionRoutes } from './routes/stock-corrections';
+import { approvalAlertRoutes } from './routes/approval-alerts';
 import { hqShellRoutes } from './routes/hq-shell';
 import { kitchenRoutes } from './routes/kitchen';
 import { expenseRoutes } from './routes/expenses';
@@ -263,6 +264,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(authRoutes, { auth });
       await api.register(meRoutes, { db, auth });
       await api.register(hqShellRoutes, { db });
+      await api.register(approvalAlertRoutes, { db });
       await api.register(locationRoutes, { db });
       await api.register(staffRoutes, { db });
       await api.register(deviceRoutes, { db });

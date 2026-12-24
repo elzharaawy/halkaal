@@ -2,6 +2,7 @@ import type { PairedDevice, StaffListItem } from '@tably/domain';
 import { Avatar, BrandMark, Button, ConnectionStatus, type ConnectionState } from '@tably/ui';
 import { BellRing, Lock, ServerOff } from 'lucide-react';
 import { createContext, useContext, type ReactNode } from 'react';
+import { RefusedApprovals } from './approval-alerts';
 import { dismissFailed, useQueue } from './offline';
 import { useOnlineOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
@@ -179,6 +180,7 @@ export function TopBar({ children }: { children?: ReactNode }) {
         )}
       </header>
       <OfflineNotice />
+      <RefusedApprovals />
       <OnlineAlert />
     </>
   );

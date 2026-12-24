@@ -1,4 +1,10 @@
-import { LINE_STATUSES, ORDER_STATUSES, ORDER_TYPES, uuidSchema } from '@tably/domain';
+import {
+  approvalAlertSchema,
+  LINE_STATUSES,
+  ORDER_STATUSES,
+  ORDER_TYPES,
+  uuidSchema,
+} from '@tably/domain';
 import { z } from 'zod';
 
 /*
@@ -283,6 +289,13 @@ export const timeEventSchema = z.object({
   entry: timeEntryStateSchema,
 });
 
+/** A manager's PIN given on a cut-off tablet that the Relay refused: HQ shows it, nothing else changes. */
+export const approvalRefusedEventSchema = z.object({
+  ...base,
+  type: z.literal('approval.refused'),
+  alert: approvalAlertSchema,
+});
+
 export const relayEventSchema = z.discriminatedUnion('type', [
   orderEventSchema,
   ticketEventSchema,
@@ -294,5 +307,6 @@ export const relayEventSchema = z.discriminatedUnion('type', [
   shiftEventSchema,
   cashMovedEventSchema,
   timeEventSchema,
+  approvalRefusedEventSchema,
 ]);
 export type RelayEventPayload = z.infer<typeof relayEventSchema>;

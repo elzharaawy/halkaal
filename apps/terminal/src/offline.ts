@@ -63,10 +63,20 @@ export interface QueueState {
   orderIds: readonly string[];
   /** Changes the Relay refused (the table was taken, the item was sent from another tablet ...). */
   failed: readonly FailedChange[];
+  /** Orders with something given free under a PIN the Relay has not checked yet: they cannot close. */
+  unchecked: readonly string[];
+  /** Of those, the bills given free as a whole: nothing on them changes until the PIN is checked. */
+  billsGiven: readonly string[];
 }
 
 const KIND = 'change';
-const EMPTY: QueueState = { pending: 0, orderIds: [], failed: [] };
+const EMPTY: QueueState = {
+  pending: 0,
+  orderIds: [],
+  failed: [],
+  unchecked: [],
+  billsGiven: [],
+};
 let state: QueueState = EMPTY;
 let loaded: Promise<void> | null = null;
 let actor: string | null = null;
@@ -93,6 +103,9 @@ const changes = async (): Promise<OutboxItem[]> =>
 export async function refreshQueue(): Promise<QueueState> {
   const items = await changes();
   const pending = items.filter((i) => i.status === 'pending');
+  const comps = pending
+    .map((i) => i.payload as QueuedChange)
+    .filter((c) => c.path === `/orders/${c.orderId}/comps`);
   const next: QueueState = {
     pending: pending.length,
     orderIds: [...new Set(pending.map((i) => (i.payload as QueuedChange).orderId))],
@@ -104,10 +117,14 @@ export async function refreshQueue(): Promise<QueueState> {
         label: (i.payload as QueuedChange).label,
         error: i.error ?? 'The Relay refused it',
       })),
+    unchecked: [...new Set(comps.map((c) => c.orderId))],
+    billsGiven: comps.filter((c) => !(c.body as { lines?: unknown }).lines).map((c) => c.orderId),
   };
   const same =
     next.pending === state.pending &&
     next.orderIds.join() === state.orderIds.join() &&
+    next.unchecked.join() === state.unchecked.join() &&
+    next.billsGiven.join() === state.billsGiven.join() &&
     next.failed.map((f) => f.id).join() === state.failed.map((f) => f.id).join();
   if (!same) {
     state = next;
@@ -138,6 +155,13 @@ const noCopy = () =>
     0,
     'NETWORK',
     'Cannot reach the Relay, and this tablet has no saved copy of that yet. Try again when it is back.',
+  );
+
+const waitingForPin = () =>
+  new ApiError(
+    409,
+    'WAITING_FOR_PIN',
+    'This was given free with a PIN that is checked when the Relay is back. The bill stays open until then.',
   );
 
 /** Rules that said no while working offline answer like the Relay would. */
@@ -180,6 +204,7 @@ async function change(opts: {
   approval?: GivenApproval | null;
 }): Promise<Order> {
   await ready();
+  if (state.billsGiven.includes(opts.orderId)) throw waitingForPin();
   const commandId = opts.commandId ?? newId();
   const waiting = state.orderIds.includes(opts.orderId);
   if (!onRelay() || (!waiting && !unreachable())) {
@@ -488,7 +513,11 @@ export const pos = {
     change({
       orderId: id,
       base: () => cachedOrder(id),
-      apply: (o) => local.closeLocal(need(o), new Date().toISOString()),
+      apply: (o) => {
+        // Nothing left to pay only if the PIN turns out right: the bill and its table wait for the Relay.
+        if (state.unchecked.includes(id)) throw waitingForPin();
+        return local.closeLocal(need(o), new Date().toISOString());
+      },
       online: (commandId) => api.closeFree(id, version, commandId),
       queued: () => ({
         method: 'POST',
@@ -695,6 +724,13 @@ export function flush(): Promise<void> {
   return flushing;
 }
 
+/** A change that will not be sent again: shown until dismissed, and its sealed PIN goes at once. */
+async function fail(item: OutboxItem, error: string) {
+  const c = item.payload as QueuedChange;
+  const { approval: _pin, ...body } = (c.body ?? {}) as { approval?: unknown };
+  await localDb.outbox.update(item.id, { status: 'failed', error, payload: { ...c, body } });
+}
+
 type Outcome = 'sent' | 'refused' | 'stop';
 
 async function sendOne(item: OutboxItem): Promise<Outcome> {
@@ -722,7 +758,10 @@ async function sendOne(item: OutboxItem): Promise<Outcome> {
         waitingForSignIn = true;
         return 'stop';
       }
-      await localDb.outbox.update(item.id, { status: 'failed', error: e.message });
+      // A refused PIN the Relay keeps an alert of, for a manager to see on every terminal: nothing is left here.
+      if ((e.details as { alertId?: string } | undefined)?.alertId)
+        await localDb.outbox.delete(item.id);
+      else await fail(item, e.message);
       return 'refused';
     }
   }
@@ -737,10 +776,7 @@ async function run() {
   for (const item of (await changes()).filter((i) => i.status === 'pending')) {
     const c = item.payload as QueuedChange;
     if (dead.has(c.orderId)) {
-      await localDb.outbox.update(item.id, {
-        status: 'failed',
-        error: 'An earlier change to this order was refused, so this one was not sent.',
-      });
+      await fail(item, 'An earlier change to this order was refused, so this one was not sent.');
       continue;
     }
     const outcome = await sendOne(item);

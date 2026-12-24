@@ -412,7 +412,13 @@ function CompDialog({
   return (
     <ApprovalDialog
       title={`Give ${what} free (${formatMoney(line ? line.unitPriceMinor * quantity : order.subtotalMinor)})`}
-      description={line ? 'before tax' : 'before tax · the bill closes with nothing to pay'}
+      description={
+        line
+          ? 'before tax'
+          : offline
+            ? 'before tax · the bill closes once the PIN is checked'
+            : 'before tax · the bill closes with nothing to pay'
+      }
       reasons={COMP_REASONS}
       needsApproval={!canComp || offline}
       offline={offline}
@@ -488,6 +494,7 @@ export function OrderScreen({
   // Changes made offline are not on the Relay yet: the bill cannot be paid, and when they have all gone
   // out this tablet takes the Relay's copy of the order again (its version, numbers and kitchen tickets).
   const unsynced = queue.orderIds.includes(orderId);
+  const unchecked = queue.unchecked.includes(orderId);
   const wasUnsynced = useRef(false);
   useEffect(() => {
     if (unsynced) {
@@ -496,8 +503,12 @@ export function OrderScreen({
     }
     if (!wasUnsynced.current) return;
     wasUnsynced.current = false;
-    void pos.order(orderId).then(setOrder, () => undefined);
-  }, [unsynced, orderId]);
+    void pos.order(orderId).then(
+      // A bill given free offline is closed by the Relay once the PIN was right.
+      (o) => (o.status === 'open' ? setOrder(o) : onBack()),
+      () => undefined,
+    );
+  }, [unsynced, orderId, onBack]);
 
   useEffect(() => {
     let alive = true;
@@ -780,7 +791,7 @@ export function OrderScreen({
             {order.balanceMinor === 0 && billable && order.pendingCount === 0 ? (
               <Button
                 size="lg"
-                disabled={busy}
+                disabled={busy || unchecked}
                 onClick={() =>
                   void run(async (v) => {
                     const closed = await pos.closeFree(order.id, v);
@@ -791,6 +802,12 @@ export function OrderScreen({
               >
                 <Check aria-hidden /> Close bill · nothing to pay
               </Button>
+            ) : null}
+            {unchecked ? (
+              <p role="note" className="text-body text-warning">
+                Given free with a PIN that has not been checked yet. The bill stays open until the
+                Relay is back and the PIN is right.
+              </p>
             ) : null}
             {order.balanceMinor > 0 && (relayDown || unsynced) ? (
               <p className="text-body text-muted-foreground">

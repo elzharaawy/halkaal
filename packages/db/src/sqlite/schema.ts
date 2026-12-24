@@ -328,3 +328,19 @@ export const liveOnlineOrders = sqliteTable(
     index('live_online_orders_status_idx').on(t.status),
   ],
 );
+
+/**
+ * Manager PINs given on a tablet while it was cut off that this Relay refused, by the change's command id: a repeat gets
+ * the same answer without its PIN being checked again, and every terminal shows it until a manager has seen it. `data` is
+ * the alert (`@tably/domain` `ApprovalAlert`); the PIN itself is kept nowhere.
+ */
+export const refusedApprovals = sqliteTable('refused_approvals', {
+  id: text('id').primaryKey(),
+  statusCode: integer('status_code').notNull(),
+  code: text('code').notNull(),
+  message: text('message').notNull(),
+  data: text('data', { mode: 'json' }).notNull(),
+  refusedAt: integer('refused_at', { mode: 'timestamp_ms' }).notNull(),
+  seenAt: integer('seen_at', { mode: 'timestamp_ms' }),
+  seenByName: text('seen_by_name'),
+});

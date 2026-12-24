@@ -725,7 +725,14 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   in / out work offline too (`drawer.*`, key `drawer:<location>`), always with a manager's PIN: it is **never stored readable**
   but sealed (`seal.ts`, RSA-OAEP) with the Relay's key from `GET /venue` for that manager and command id, opened and checked
   when it arrives (`approval-key.ts`). A queued change is taken under the token it was made with, also when that ended since
-  (`madeInTime`), with `pos:use` only. **No payments, refunds,
+  (`madeInTime`), with `pos:use` only. **Refused PINs** (`refused-approvals.ts`): a sealed PIN is always checked, also for a
+  signed-in manager, and the tablet deletes its sealed copy as soon as the change is answered. A whole bill given free offline
+  stays open, on its table and closed to other changes (`WAITING_FOR_PIN`) until then. When it is refused nothing of the change is
+  kept; the Relay remembers it (SQLite `refused_approvals`, by command id: a resend gets the same 403, the PIN is not tried or
+  counted again) and emits `approval.refused` (`ApprovalAlert`: staff, table, amount). Every terminal shows it (`GET
+/locations/:id/approval-alerts`) until someone with `orders:void`, or a manager's PIN, has seen it; HQ has its own, on every
+  page (`approval_alerts`, `GET /me/approval-alerts`, `POST /approval-alerts/:id/seen`, `orders:void`, by scope). A new change
+  that takes a sealed PIN goes through `authoriseQueued`. **No payments, refunds,
   voids of sent items, drawer count / close, closed bills or printing offline.** A new order change must go through `pos.*` and
   `local-order.ts` to work offline.
 - **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows

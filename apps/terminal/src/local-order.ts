@@ -198,7 +198,10 @@ export function cancelLocal(order: Order, now: Date): Order {
   return rebuild(order, order.lines, { status: 'void', closedAt: now.toISOString() });
 }
 
-/** Items given free, or the whole bill (no `lines`), which closes it. The PIN is checked when the Relay gets it. */
+/**
+ * Items given free, or the whole bill (no `lines`). The PIN is checked when the Relay gets it, so here even a whole bill
+ * stays open, on its table: the Relay closes it once the PIN is right.
+ */
 export function compLocal(
   order: Order,
   wanted: readonly { lineId: string; quantity: number }[] | undefined,
@@ -217,7 +220,7 @@ export function compLocal(
   );
   if (next.balanceMinor < 0)
     throw conflict('BELOW_PAID', 'More than that has already been paid on this bill');
-  return plan.closes ? closeLocal(next, given.at) : next;
+  return next;
 }
 
 export function uncompLocal(order: Order, lineId: string): Order {

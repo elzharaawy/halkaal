@@ -1,4 +1,5 @@
 import type {
+  ApprovalAlert,
   Floor,
   Order,
   PairedDevice,
@@ -279,6 +280,14 @@ export const api = {
     }),
   shiftReport: (shiftId: string) => request<ShiftReport>(`/shifts/${shiftId}/report`),
   /** Online orders (pay at pickup): waiting ones and the last day's. */
+  /** Refused offline PINs no manager has seen yet (a Relay only). */
+  approvalAlerts: (locationId: string) =>
+    request<{ alerts: ApprovalAlert[] }>(`/locations/${locationId}/approval-alerts`),
+  alertSeen: (id: string, approval?: Approval) =>
+    request<{ seen: boolean }>(`/approval-alerts/${id}/seen`, {
+      method: 'POST',
+      body: { approval },
+    }),
   onlineOrders: (locationId: string, signal?: AbortSignal) =>
     request<OnlineOrdersList>(`/locations/${locationId}/online-orders`, { signal }),
   acceptOnline: (id: string) =>

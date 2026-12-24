@@ -31,6 +31,7 @@ import type { RelayDb } from './db';
 import { eventTime, OCCURRED_AT_HEADER } from './event-time';
 import { moneyOf, orderOf } from './money';
 import { parse } from './parse';
+import { authoriseQueued } from './refused-approvals';
 import type { Store } from './store';
 
 const { liveShifts, liveCashMovements, livePayments, liveOrders } = schema;
@@ -246,7 +247,30 @@ export function registerDrawerRoutes(
     const b = parse(cashMovementInputSchema, req.body);
     // Taking cash out needs a manager (checked before the change: the PIN check takes its own turn).
     const approver =
-      b.kind === 'out' ? await auth.authorise(claims, 'shifts:manage', b.approval) : null;
+      b.kind === 'out'
+        ? await authoriseQueued(
+            { auth, store },
+            req,
+            claims,
+            'shifts:manage',
+            b.approval,
+            async () => ({
+              kind: 'cash_out',
+              orderId: null,
+              orderNumber: null,
+              tableName: null,
+              amountMinor: b.amountMinor,
+              what: b.accountId
+                ? cashExpenseReason(
+                    auth.venue().snapshot.expenseCategories?.find((c) => c.id === b.accountId)
+                      ?.name ?? 'archived category',
+                    b.reason,
+                  )
+                : b.reason,
+              reason: b.reason,
+            }),
+          )
+        : null;
     const approvedBy = approver?.name ?? null;
     return store.write(auth.venue().identity, async (w) => {
       const shift = await findShift(w.db, id);

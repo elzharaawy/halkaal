@@ -47,6 +47,8 @@ declare module 'fastify' {
   interface FastifyRequest {
     /** The tablet or kitchen screen that sent it, once the device hook checked its token. */
     relayDevice?: DeviceContext;
+    /** The approval came sealed: a manager's PIN given while the tablet was cut off (`approval-key.ts`). */
+    sealedApproval?: { membershipId: string; commandId: string; opened: boolean };
   }
 }
 

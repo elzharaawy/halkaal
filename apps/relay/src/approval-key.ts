@@ -12,6 +12,8 @@ import { RelayError } from './auth';
 import { COMMAND_HEADER } from './commands';
 import type { RelayDb } from './db';
 import { getMeta, setMeta } from './meta';
+import { answerRefused } from './refused-approvals';
+import type { Store } from './store';
 
 /*
  * A manager's PIN typed on a tablet while this Relay is out of reach. The tablet cannot check it (it never holds PIN
@@ -61,20 +63,23 @@ export class ApprovalKey {
   }
 }
 
-/** Opens a sealed approval before the route reads the request, so routes only know typed PINs. */
-export function registerSealedApprovals(app: FastifyInstance, key: ApprovalKey) {
+/**
+ * Opens a sealed approval before the route reads the request, so routes only know typed PINs. One that cannot be opened
+ * is taken out: the route refuses the change (`authoriseQueued`) and tells a manager.
+ */
+export function registerSealedApprovals(app: FastifyInstance, key: ApprovalKey, store: Store) {
   app.addHook('preHandler', async (req) => {
     const body = req.body as { approval?: { membershipId?: unknown; sealed?: unknown } } | null;
     const a = body?.approval;
     if (!a || typeof a.sealed !== 'string') return;
     const membershipId = String(a.membershipId);
-    const pin = key.open(a.sealed, membershipId, String(req.headers[COMMAND_HEADER]));
-    if (!pin)
-      throw new RelayError(
-        403,
-        'APPROVAL_REQUIRED',
-        'The approval could not be read: approve it again',
-      );
-    body.approval = { membershipId, pin } as typeof a;
+    const commandId = String(req.headers[COMMAND_HEADER]);
+    if (!z.uuid().safeParse(commandId).success)
+      throw new RelayError(403, 'APPROVAL_REQUIRED', 'The approval could not be read');
+    await answerRefused(store, commandId);
+    const pin = key.open(a.sealed, membershipId, commandId);
+    req.sealedApproval = { membershipId, commandId, opened: pin !== null };
+    if (pin) body.approval = { membershipId, pin } as typeof a;
+    else delete body.approval;
   });
 }

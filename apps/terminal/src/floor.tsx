@@ -3,7 +3,7 @@ import { Button, cn, Modal, ModalContent, SegmentedControl } from '@tably/ui';
 import { Clock, Globe, Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
-import { pos } from './offline';
+import { pos, useQueue } from './offline';
 import { useOnlineOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
 import { orderRef, ShellContext, TopBar, type Staff } from './shell';
@@ -117,7 +117,7 @@ function MyTables({ entries, onOpen }: { entries: OpenEntry[]; onOpen: (id: stri
           {entries.length} open · {formatMoney(total)}
         </span>
       </div>
-      <div className="grid min-h-0 flex-1 auto-rows-min gap-1.5 overflow-auto">
+      <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-1 gap-1.5 overflow-auto">
         {entries.length === 0 ? (
           <p className="text-body-lg text-muted-foreground">Nothing open yet.</p>
         ) : null}
@@ -194,6 +194,7 @@ export function FloorScreen({
   const [picking, setPicking] = useState<FloorTable | 'takeaway' | null>(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
+  const { pending } = useQueue();
 
   const load = useCallback(async () => {
     try {
@@ -216,7 +217,8 @@ export function FloorScreen({
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [load]);
+    // Also at once when the Relay answers a change made offline: a bill it did not give free is owed again.
+  }, [load, pending]);
 
   const areas = [...new Set(floor?.tables.map((t) => t.area) ?? [])];
   const currentArea = area && areas.includes(area) ? area : (areas[0] ?? null);

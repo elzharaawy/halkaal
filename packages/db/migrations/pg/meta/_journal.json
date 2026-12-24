@@ -778,6 +778,20 @@
       "when": 1798077092461,
       "tag": "0110_expense_categories",
       "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1798081865199,
+      "tag": "0111_approval_alerts",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1798081868781,
+      "tag": "0112_approval_alerts_rules",
+      "breakpoints": true
     }
   ]
 }

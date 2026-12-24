@@ -136,6 +136,9 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   no design: the report bar with tiles, three totals and a table; a page of printable cards. On the terminal, "Give free" and
   the expense step of Cash out reuse the manager approval dialog (`terminal-07`). Pictures in the same folder
   (`e2e/complimentary.spec.ts`, `e2e/storefront.spec.ts`).
+- **Refused manager PIN** (a PIN given offline that the Relay refused) has no design: a danger banner on every HQ page with the
+  amount, table, staff member and "Mark as seen", and a red bar under the terminal's top bar with "Manager has seen it" (asks a
+  manager's PIN). Pictures: `pin-refused-hq.png`, `pin-refused.png` in the same folder (`e2e/relay-offline.spec.ts`).
 - Later: notifications bell.
 
 **HQ sign-in** (no image): restyled with the shell's brand mark and tokens.

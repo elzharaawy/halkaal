@@ -1,3 +1,4 @@
+import type { ApprovalAlert } from '@tably/domain';
 import type { LineRecord, OrderRecord } from './orders';
 
 /*
@@ -232,6 +233,11 @@ export interface TimeEvent extends Base<
   entry: TimeEntryState;
 }
 
+/** A manager's PIN given on a tablet while it was cut off, refused when the Relay checked it: nothing changed. */
+export interface ApprovalRefusedEvent extends Base<'approval.refused'> {
+  alert: ApprovalAlert;
+}
+
 export type RelayEvent =
   | OrderEvent
   | TicketEvent
@@ -242,7 +248,8 @@ export type RelayEvent =
   | RefundIssuedEvent
   | ShiftEvent
   | CashMovedEvent
-  | TimeEvent;
+  | TimeEvent
+  | ApprovalRefusedEvent;
 
 export type RelayEventType = RelayEvent['type'];
 
@@ -287,6 +294,9 @@ export function aggregateOf(event: RelayEvent): string {
     case 'time.break_ended':
     case 'time.clocked_out':
       return event.entry.id;
+    // Its own: never held behind the order it is about.
+    case 'approval.refused':
+      return event.alert.id;
     default:
       return event.orderId;
   }

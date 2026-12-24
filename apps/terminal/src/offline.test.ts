@@ -404,6 +404,82 @@ describe('the terminal’s offline queue', () => {
     expect(sent).toHaveLength(1);
     expect(queue.get().failed.map((x) => x.label)).toEqual(['Give 1× Water free']);
     expect(relay.applied.filter((a) => a.startsWith('line'))).toHaveLength(2);
+    // What stays to be read keeps no PIN, not even sealed.
+    const [failed] = await localDb.outbox.toArray();
+    expect(failed).toMatchObject({ status: 'failed', payload: { body: { reason: 'Long wait' } } });
+    expect(JSON.stringify(failed)).not.toContain('sealed');
     for (const x of queue.get().failed) await dismissFailed(x.id);
+  });
+
+  it('keeps a bill given free offline open until the PIN is checked, and deletes the PIN then', async () => {
+    const { f, relay, sent } = await withDrawer();
+    await pos.menu(f.locationId);
+    await pos.floor(f.locationId);
+    relay.mode = 'down';
+    const order = await pos.openOrder({
+      locationId: f.locationId,
+      type: 'dine_in',
+      tableId: f.tables.two,
+      covers: 2,
+    });
+    await pos.addLine(order.id, lineBody(f.water.id));
+    const { order: before } = await pos.send(order.id, 1);
+    const free = { version: 1, reason: 'Long wait', label: 'Free', approval: mia };
+    const given = await pos.comp(order.id, { ...free, commandId: newId() });
+    expect(given).toMatchObject({ status: 'open', balanceMinor: 0 });
+    // Its table is still taken, and nothing on the bill changes meanwhile.
+    const table = (await pos.floor(f.locationId)).tables.find((t) => t.id === f.tables.two);
+    expect(table?.order?.id).toBe(order.id);
+    for (const change of [
+      () => pos.closeFree(order.id, 1),
+      () => pos.addLine(order.id, lineBody(f.water.id)),
+      () => pos.cancel(order.id, 1),
+    ])
+      await expect(change()).rejects.toMatchObject({ code: 'WAITING_FOR_PIN' });
+    expect(JSON.stringify(await localDb.outbox.toArray())).toContain('sealed');
+
+    // The Relay refuses the PIN and keeps the alert: nothing of the change stays here, and the bill is as it was.
+    relay.mode = 'up';
+    const real = vi.mocked(fetch).getMockImplementation()!;
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith('/send')) return json(200, { order: {}, ticketIds: [] });
+      if (path.endsWith('/comps')) {
+        sent.push({ path, body: {} });
+        return json(403, {
+          error: { code: 'INVALID_PIN', message: 'Incorrect PIN', details: { alertId: newId() } },
+        });
+      }
+      if (path.endsWith(`/orders/${order.id}`) && !init?.body) return json(200, before);
+      return real(input, init);
+    });
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(await localDb.outbox.toArray()).toEqual([]);
+    expect(queue.get()).toMatchObject({ pending: 0, failed: [], unchecked: [], billsGiven: [] });
+    const now = await pos.order(order.id);
+    expect(now.status).toBe('open');
+    expect(now.balanceMinor).toBe(before.balanceMinor);
+    expect(now.balanceMinor).toBeGreaterThan(0);
+  });
+
+  it('cannot close a bill made free item by item offline until the PINs are checked', async () => {
+    const { f, relay } = await withDrawer();
+    await pos.menu(f.locationId);
+    await pos.floor(f.locationId);
+    relay.mode = 'down';
+    const order = await pos.openOrder({ locationId: f.locationId, type: 'takeaway', covers: 1 });
+    await pos.addLine(order.id, lineBody(f.water.id));
+    const { order: before } = await pos.send(order.id, 1);
+    await pos.comp(order.id, {
+      version: 1,
+      lines: [{ lineId: before.lines[0]!.id, quantity: 1 }],
+      reason: 'Long wait',
+      label: 'Free',
+      approval: mia,
+      commandId: newId(),
+    });
+    await expect(pos.closeFree(order.id, 1)).rejects.toMatchObject({ code: 'WAITING_FOR_PIN' });
   });
 });

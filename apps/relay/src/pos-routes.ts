@@ -64,6 +64,7 @@ import { kitchenTicketOf } from './tickets';
 import { receipt as receiptLayout } from './print-layouts';
 import { queueKitchenTickets, queuePrints, type PrintService } from './printing';
 import { parse } from './parse';
+import { authoriseQueued, type AlertFacts } from './refused-approvals';
 import type { Store, Writer } from './store';
 
 export { orderOf };
@@ -629,11 +630,62 @@ export function registerPosRoutes(
     state.closedAt = at.toISOString();
   }
 
+  /** What a refused free item or bill was, and what the guest still owes for it, with tax. */
+  async function compFacts(
+    db: RelayDb,
+    id: string,
+    b: { lines?: { lineId: string; quantity: number }[]; reason: string },
+  ): Promise<AlertFacts> {
+    const state = await loadState(db, id);
+    const line = (lineId: string) => state?.lines.find((l) => l.id === lineId);
+    let amountMinor: number | null = null;
+    if (state)
+      try {
+        const money = (await moneyOf(db, [id])).get(id) ?? [];
+        const plan = planComp({ lines: state.lines, hasPayments: money.length > 0 }, b.lines, {
+          reason: b.reason,
+          at: new Date().toISOString(),
+          byName: '',
+          approvedByName: null,
+        });
+        const comps = new Map(plan.lines.map((l) => [l.lineId, l.comps]));
+        const free = {
+          ...state,
+          lines: state.lines.map((l) => ({ ...l, comps: comps.get(l.id) ?? l.comps })),
+        };
+        amountMinor =
+          orderOf(state, tableName, money).totalMinor - orderOf(free, tableName, money).totalMinor;
+      } catch {
+        // The bill changed since: it could not have been given either way.
+      }
+    return {
+      kind: 'comp',
+      orderId: id,
+      orderNumber: state?.orderNumber ?? null,
+      tableName: state?.tableId ? tableName(state.tableId) : null,
+      amountMinor,
+      what: b.lines
+        ? b.lines
+            .map((l) => `${l.quantity} × ${line(l.lineId)?.name ?? 'item'}`)
+            .join(', ')
+            .slice(0, 500)
+        : 'the whole bill',
+      reason: b.reason,
+    };
+  }
+
   app.post('/api/v1/orders/:id/comps', async (req) => {
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(compOrderSchema, req.body);
-    const approver = await auth.authorise(claims, 'orders:void', b.approval);
+    const approver = await authoriseQueued(
+      { auth, store },
+      req,
+      claims,
+      'orders:void',
+      b.approval,
+      (db) => compFacts(db, id, b),
+    );
     const approvedByName = approver?.name ?? null;
     return mutate(req, claims, id, b.version, 'order.comped', async (state, _w, money, time) => {
       const plan = planComp({ lines: state.lines, hasPayments: money.length > 0 }, b.lines, {

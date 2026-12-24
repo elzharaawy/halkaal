@@ -809,6 +809,131 @@ describe('relay terminal API', () => {
     await r.app.close();
   });
 
+  it('keeps a bill given free offline open and unpaid when the PIN is refused, and tells every manager', async () => {
+    const { r, call, signIn, events } = await pairedRelay();
+    const key = (await call('GET', '/api/v1/venue')).json().approvalKey as string;
+    const token = await signIn(MARCO, '1234');
+    const anas = await signIn(ANA, '4321');
+    const post = async (url: string, body: object, by = token) => {
+      const res = await call('POST', `/api/v1${url}`, { token: by, body });
+      expect(res.statusCode, res.body).toBeLessThan(300);
+      return res.json();
+    };
+    const o = await post('/orders', { locationId: L, type: 'dine_in', tableId: T1, covers: 2 });
+    await post(`/orders/${o.id}/lines`, { menuItemId: LEMONADE, quantity: 2 });
+    await post(`/orders/${o.id}/send`, {});
+    const at = () => ({
+      'x-occurred-at': new Date(Date.now() - 600_000).toISOString(),
+      'x-tablet-time': new Date().toISOString(),
+    });
+    const comps = `/api/v1/orders/${o.id}/comps`;
+    const command = randomUUID();
+    const approval = seal(key, ANA, '9999', command);
+    const give = (by = token) =>
+      call('POST', comps, {
+        token: by,
+        headers: at(),
+        command,
+        body: { reason: 'Regular guest', approval },
+      });
+    const refused = await give();
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().error).toMatchObject({
+      code: 'INVALID_PIN',
+      details: { alertId: command },
+    });
+
+    // Nothing changed: open, on its table, and all of it still to pay.
+    const kept = (await call('GET', `/api/v1/orders/${o.id}`, { token })).json();
+    expect(kept).toMatchObject({ status: 'open', paidMinor: 0, balanceMinor: 871 });
+    expect(kept.lines[0].comps).toEqual([]);
+    const floor = (await call('GET', `/api/v1/locations/${L}/floor`, { token })).json();
+    expect(floor.tables[0].order.id).toBe(o.id);
+
+    // Its answer was lost: the same one again, no second alert, and the PIN is not tried (and counted) again.
+    const attempts = () => r.db.select().from(schema.pinAttempts);
+    expect(await attempts()).toMatchObject([{ membershipId: ANA, failed: 1 }]);
+    expect((await give()).json()).toEqual(refused.json());
+    expect(await attempts()).toMatchObject([{ membershipId: ANA, failed: 1 }]);
+    expect((await events()).filter((e) => e.kind === 'approval.refused')).toHaveLength(1);
+    expect((await events()).filter((e) => e.kind === 'order.comped')).toHaveLength(0);
+
+    // Every terminal says who, where and how much; only a manager takes it away.
+    const list = async () =>
+      (await call('GET', `/api/v1/locations/${L}/approval-alerts`, { token })).json().alerts;
+    expect(await list()).toMatchObject([
+      {
+        id: command,
+        kind: 'comp',
+        orderId: o.id,
+        orderNumber: 1,
+        tableName: 'T1',
+        amountMinor: 871,
+        what: 'the whole bill',
+        reason: 'Regular guest',
+        staffName: 'Marco Rossi',
+        managerName: 'Ana Costa',
+        refusal: 'Incorrect PIN',
+      },
+    ]);
+    const seen = (by: string, body: object = {}) =>
+      call('POST', `/api/v1/approval-alerts/${command}/seen`, { token: by, body });
+    expect((await seen(token)).json().error.code).toBe('APPROVAL_REQUIRED');
+    expect(await list()).toHaveLength(1);
+
+    // The PIN is on no row the Relay keeps, not even sealed.
+    const everything = JSON.stringify([
+      await r.db.select().from(schema.outbox),
+      await r.db.select().from(schema.commands),
+      await r.db.select().from(schema.refusedApprovals),
+    ]);
+    expect(everything).not.toContain('9999');
+    expect(everything).not.toContain(approval.sealed);
+
+    expect((await seen(anas)).json()).toEqual({ seen: true });
+    expect(await list()).toEqual([]);
+
+    // The guest pays as usual.
+    const paid = await post(`/orders/${o.id}/payments`, { method: 'card', amountMinor: 871 });
+    expect(paid.order).toMatchObject({ status: 'paid', paidMinor: 871 });
+    await r.app.close();
+  });
+
+  it('checks a sealed PIN even for a manager who is signed in, and alerts on refused cash too', async () => {
+    const { r, call, signIn } = await pairedRelay();
+    const key = (await call('GET', '/api/v1/venue')).json().approvalKey as string;
+    const anas = await signIn(ANA, '4321');
+    const shift = (
+      await call('POST', `/api/v1/locations/${L}/shifts`, {
+        token: anas,
+        body: { openingFloatMinor: 10_000 },
+      })
+    ).json();
+    const command = randomUUID();
+    const res = await call('POST', `/api/v1/shifts/${shift.id}/cash`, {
+      token: anas,
+      command,
+      body: {
+        id: command,
+        kind: 'out',
+        amountMinor: 2_500,
+        reason: 'Ice',
+        // Sealed for another change: it cannot be read for this one.
+        approval: seal(key, ANA, '4321', randomUUID()),
+      },
+    });
+    expect(res.json().error.code).toBe('APPROVAL_REQUIRED');
+    const now = await call('GET', `/api/v1/shifts/${shift.id}`, { token: anas });
+    expect(now.json()).toMatchObject({ paidOutMinor: 0, movements: [] });
+    const { alerts } = (
+      await call('GET', `/api/v1/locations/${L}/approval-alerts`, { token: anas })
+    ).json();
+    expect(alerts).toMatchObject([
+      { kind: 'cash_out', amountMinor: 2_500, what: 'Ice', refusal: 'The PIN could not be read' },
+    ]);
+    await r.app.close();
+  });
+
   it('charges again for an item given free, and closes a bill with nothing left to pay', async () => {
     const { r, call, signIn } = await pairedRelay();
     const token = await signIn(ANA, '4321');

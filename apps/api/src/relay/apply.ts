@@ -41,6 +41,7 @@ const {
   refundLines,
   shifts,
   cashMovements,
+  approvalAlerts,
   auditLog,
   timeEntries,
   timeBreaks,
@@ -780,6 +781,18 @@ export async function applyEvent(
           createdAt: new Date(e.occurredAt),
         })
         .onConflictDoNothing({ target: devices.id });
+      return;
+    case 'approval.refused':
+      await tx
+        .insert(approvalAlerts)
+        .values({
+          ...e.alert,
+          orgId: relay.orgId,
+          locationId: relay.locationId,
+          occurredAt: new Date(e.alert.occurredAt),
+          refusedAt: new Date(e.alert.refusedAt),
+        })
+        .onConflictDoNothing({ target: approvalAlerts.id });
       return;
     case 'pin.locked':
       // The lock itself happened on the Relay; record it so HQ sees it (the later of the two wins).

@@ -1,6 +1,7 @@
 import type {
   HqPageKey,
   Location,
+  HqApprovalAlert,
   NavCounts,
   RelayLocationStatus,
   SubscriptionView,
@@ -27,6 +28,7 @@ import { Form, Link, Outlet, useFetcher, useLocation, useMatches } from 'react-r
 import { PlanBanner } from '../components/plan-banner';
 import { RouteError } from '../components/route-error';
 import { AppNav, useNavCounts } from '../components/app-nav';
+import { ApprovalAlerts, useApprovalAlerts } from '../components/approval-alerts';
 import { BillingBanner } from '../components/billing-banner';
 import { RelayCard, SyncPill, useRelayStatus } from '../components/relay-status';
 import { api, apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
@@ -50,7 +52,7 @@ interface Me {
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   const saved = await readLocationId(request);
-  const [me, locs, relays, subscription, counts, favourites] = await Promise.all([
+  const [me, locs, relays, subscription, counts, favourites, alerts] = await Promise.all([
     apiOrThrow<Me>(context, '/me'),
     apiOrThrow<{ locations: Location[] }>(context, '/locations'),
     // The Relay card and the synced pill are extras: the page works without them.
@@ -60,6 +62,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     // The sidebar's counts and starred pages: extras too.
     api<NavCounts>(context, '/me/nav-counts', { query: { locationId: saved } }),
     api<{ keys: HqPageKey[] }>(context, '/me/page-favourites'),
+    // Refused offline PINs (403 for people who could not have approved them).
+    api<{ alerts: HqApprovalAlert[] }>(context, '/me/approval-alerts'),
   ]);
   const locations = locs.locations;
   // A location-scoped user always works in their own location.
@@ -79,6 +83,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     subscription: subscription.ok ? subscription.data : null,
     counts: counts.ok ? counts.data : null,
     favourites: favourites.ok ? favourites.data.keys : [],
+    alerts: alerts.ok ? alerts.data.alerts : [],
   };
 }
 
@@ -210,6 +215,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const { me, locations, currentLocationId, organisations, subscription, favourites } = loaderData;
   const relayStatus = useRelayStatus(loaderData.relayStatus);
   const counts = useNavCounts(loaderData.counts);
+  const alerts = useApprovalAlerts(loaderData.alerts);
   const relayHere = relayStatus.relays.find((r) => r.locationId === currentLocationId);
   // The mobile menu, open until the next page: `visit` changes with every navigation.
   const { key: visit } = useLocation();
@@ -341,6 +347,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
                 canExport={perms.includes('finance:view')}
               />
             ) : null}
+            <ApprovalAlerts alerts={alerts} />
             {subscription ? <PlanBanner subscription={subscription} /> : null}
           </div>
           <Outlet />

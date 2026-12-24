@@ -58,7 +58,7 @@ Nothing is deployed and nothing is merged: `phase-1` is the branch.
 
 ## Needs the owner
 
-1. **Hosting and deployment.**
+1. **Hosting and deployment** (a private test copy first: `docs/staging-plan.md`).
    - Choose where the API, HQ and storefront run, with Postgres 18 (managed, point-in-time recovery, backups kept 30+
      days in another region) and Redis.
    - Choose who deploys, and how a release is rolled back.

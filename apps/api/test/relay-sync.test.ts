@@ -2032,7 +2032,7 @@ describe('expenses and free items on the Relay, taken offline', () => {
     ).map((l) => [l.sourceId, l.code, l.debit - l.credit]);
 
   /** What a tablet sends for a change it queued: its own time, its command id and the manager's PIN sealed. */
-  async function tablet(r: Relay) {
+  async function tablet(r: Relay, pin: string = MANAGER_PIN) {
     const { accessToken } = await ok<{ accessToken: string }>(
       r.app.inject({
         method: 'POST',
@@ -2065,7 +2065,7 @@ describe('expenses and free items on the Relay, taken offline', () => {
                 padding: constants.RSA_PKCS1_OAEP_PADDING,
                 oaepHash: 'sha256',
               },
-              Buffer.from(JSON.stringify({ m: mia.membershipId, p: MANAGER_PIN, c: command })),
+              Buffer.from(JSON.stringify({ m: mia.membershipId, p: pin, c: command })),
             ).toString('base64'),
           },
         },
@@ -2238,6 +2238,78 @@ describe('expenses and free items on the Relay, taken offline', () => {
     );
     expect(report).toMatchObject({ quantity: 3, bills: 2, costMinor: 450 });
     expect(report.byReason.map((x) => x.name)).toEqual(['Regular guest', 'Long wait']);
+  });
+
+  it('shows HQ a refused offline PIN once, posts nothing, and the bill is paid as usual', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 2);
+    const pos = await staffOn(r);
+    net.down = true;
+    const bill = await trade(pos); // two burgers
+    const command = randomUUID();
+    const send = await tablet(r, '0000');
+    const refused = await send(`/orders/${bill}/comps`, { reason: 'Regular guest' }, command);
+    expect(refused.json().error).toMatchObject({ code: 'INVALID_PIN' });
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    const seenByHq = await ok<{ alerts: unknown[] }>(cloud('GET', '/me/approval-alerts'));
+    expect(seenByHq.alerts).toMatchObject([
+      {
+        id: command,
+        kind: 'comp',
+        orderId: bill,
+        tableName: null,
+        amountMinor: 2_612,
+        what: 'the whole bill',
+        staffName: ORG_A.staffName,
+        managerName: mia.name,
+        refusal: 'Incorrect PIN',
+        locationId: loc,
+      },
+    ]);
+    expect(await ok(cloud('GET', `/orders/${bill}`))).toMatchObject({
+      status: 'open',
+      paidMinor: 0,
+      balanceMinor: 2_612,
+    });
+    expect(await posted('order')).toEqual([]);
+
+    // Not another organisation's, not staff's; a manager marks it seen, once.
+    const other = bearer(await loginAs(ctx.app, ORG_B.ownerEmail));
+    const theirs = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/me/approval-alerts',
+      headers: other,
+    });
+    expect(theirs.json()).toEqual({ alerts: [] });
+    const seen = `/approval-alerts/${command}/seen`;
+    const foreign = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/v1${seen}`,
+      headers: other,
+    });
+    expect(foreign.statusCode).toBe(404);
+    expect((await cloud('POST', seen)).statusCode).toBe(204);
+    expect((await cloud('POST', seen)).statusCode).toBe(204);
+    expect(await ok(cloud('GET', '/me/approval-alerts'))).toEqual({ alerts: [] });
+    const [row] = await owners.db.select().from(schema.approvalAlerts);
+    expect(row?.seenByName).toBeTruthy();
+    // The record itself never changes.
+    await expect(
+      owners.db.update(schema.approvalAlerts).set({ amountMinor: 1 }),
+    ).rejects.toMatchObject({ cause: { message: expect.stringContaining('only take who saw') } });
+
+    await ok(pos('POST', `/orders/${bill}/payments`, { method: 'card', amountMinor: 2_612 }), 201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect((await posted('order')).map(([, code, net]) => [code, net])).toEqual([
+      ['1010', 2_612],
+      ['2100', -212],
+      ['4000', -2_400],
+    ]);
   });
 });
 
