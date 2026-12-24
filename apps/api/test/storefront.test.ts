@@ -465,6 +465,7 @@ describe('public storefront API', () => {
         items: [
           {
             id: bravoItem,
+            photoId: null,
             name: 'Bravo Secret Burger',
             description: 'Only at Bravo',
             priceMinor: 1_850,

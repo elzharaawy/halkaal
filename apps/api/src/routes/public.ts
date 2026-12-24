@@ -4,6 +4,8 @@ import {
   errorResponseSchema,
   newId,
   normalizePhone,
+  photoQuerySchema,
+  PUBLIC_PHOTO_CACHE,
   onlineCheckoutResultSchema,
   onlineCheckoutSchema,
   publicMenuSchema,
@@ -12,6 +14,7 @@ import {
   quoteRequestSchema,
   quoteSchema,
   SLUG_PATTERN,
+  uuidSchema,
   type PosMenu,
   type PublicMenu,
   type PublicStorefront,
@@ -47,8 +50,17 @@ import {
 import { type HumanCheck } from '../online/human-check';
 import { loadPosMenu } from './menu';
 
-const { storefronts, storefrontHours, locations, businesses, menuItems, devices, onlineOrders } =
-  schema;
+const {
+  storefronts,
+  storefrontHours,
+  locations,
+  businesses,
+  menuItems,
+  menuCategories,
+  photos,
+  devices,
+  onlineOrders,
+} = schema;
 
 /** The resolved tenant of a published storefront. */
 export interface PublicTenant {
@@ -192,6 +204,7 @@ export async function publicMenu(tx: Tx, t: PublicTenant): Promise<PublicMenu> {
         name: i.name,
         description: i.description,
         priceMinor: i.priceMinor,
+        photoId: i.photoId ?? null,
         modifierGroups: i.modifierGroups.map((g) => ({
           id: g.id,
           name: g.name,
@@ -327,6 +340,45 @@ export const publicRoutes: FastifyPluginAsyncZod<{
       const out = await resolveStorefront(db, req.params.slug, storefrontOf);
       cached(reply);
       return out;
+    },
+  );
+
+  // The pictures of what is on the online menu, and no other. More of them than of anything else: a page shows dozens.
+  app.get(
+    '/public/storefronts/:slug/photos/:id',
+    {
+      config: { rateLimit: { max: 1200, timeWindow: '1 minute' } },
+      schema: {
+        tags: ['public'],
+        summary: 'The photo of an item on the online menu',
+        params: slugParam.extend({ id: uuidSchema }),
+        querystring: photoQuerySchema,
+        response: { 200: z.unknown(), 400: errorResponseSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const photo = await resolveStorefront(db, req.params.slug, async (tx, t) => {
+        const [p] = await tx
+          .select({ type: photos.contentType, full: photos.full, thumb: photos.thumb })
+          .from(menuItems)
+          .innerJoin(photos, eq(photos.id, menuItems.photoId))
+          .innerJoin(menuCategories, eq(menuCategories.id, menuItems.categoryId))
+          .where(
+            and(
+              eq(menuItems.photoId, req.params.id),
+              eq(menuItems.businessId, t.businessId),
+              eq(menuItems.isActive, true),
+              eq(menuItems.online, true),
+              eq(menuCategories.isActive, true),
+            ),
+          );
+        if (!p) throw storefrontNotFound();
+        return p;
+      });
+      return reply
+        .type(photo.type)
+        .header('cache-control', PUBLIC_PHOTO_CACHE)
+        .send(req.query.size === 'full' ? photo.full : (photo.thumb ?? photo.full));
     },
   );
 

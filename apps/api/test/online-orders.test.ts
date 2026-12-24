@@ -5,8 +5,10 @@ import {
   MAX_ORDERS_PER_PHONE_PER_DAY,
   newId,
   PUBLIC_ONLINE_ORDER_KEYS,
+  PUBLIC_PHOTO_CACHE,
 } from '@tably/domain';
 import { and, eq, sql } from 'drizzle-orm';
+import sharp from 'sharp';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, logSerializers } from '../src/app';
 import { loadConfig } from '../src/config';
@@ -996,13 +998,24 @@ describe('abuse protection at checkout (slice 9)', () => {
 });
 
 describe('headers and caching on every public route (slice 9)', () => {
-  it('sends nosniff and a referrer policy everywhere, and lets only the menu and the storefront be cached', async () => {
+  it('sends nosniff and a referrer policy everywhere, and lets only the menu, its photos and the storefront be cached', async () => {
     const pickupAt = await firstSlot();
     const body = checkoutBody({ pickupAt, phone: '(212) 555-0161' });
     const placed = await checkout(body);
     const token = placed.json().token as string;
     const quote = { lines: [{ menuItemId: plain.id, quantity: 1 }] };
     const PUBLIC = 'public, max-age=60';
+    const picture = await sharp({
+      create: { width: 40, height: 30, channels: 3, background: '#c04020' },
+    })
+      .png()
+      .toBuffer();
+    const photo = await api('PUT', `/menu-items/${plain.id}/photo`, owner, {
+      photo: picture.toString('base64'),
+    });
+    expect(photo.statusCode, photo.body).toBe(200);
+    const photoRoute = '/public/storefronts/{slug}/photos/{id}';
+    const photoAt = (id: string) => api('GET', `/public/storefronts/${SLUG}/photos/${id}`, null);
     const cases: [string, string, Promise<Awaited<ReturnType<typeof api>>>, number, string][] = [
       [
         'GET',
@@ -1028,7 +1041,9 @@ describe('headers and caching on every public route (slice 9)', () => {
       ['POST', '/public/storefronts/{slug}/orders', Promise.resolve(placed), 201, 'no-store'],
       ['POST', '/public/storefronts/{slug}/orders', checkout(body), 200, 'no-store'],
       ['GET', '/public/online-orders/{token}', status(token), 200, 'no-store'],
+      ['GET', photoRoute, photoAt(photo.json().photoId), 200, PUBLIC_PHOTO_CACHE],
       // Errors are never cached either.
+      ['GET', photoRoute, photoAt(newId()), 404, 'no-store'],
       [
         'GET',
         '/public/storefronts/{slug}',

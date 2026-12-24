@@ -130,6 +130,7 @@ export const menuItemSchema = z.object({
   isActive: z.boolean(),
   /** Shown on the online storefront (phase 7). */
   online: z.boolean(),
+  photoId: uuidSchema.nullable(),
   modifierGroupIds: z.array(uuidSchema),
   overrides: z.array(itemOverrideSchema),
 });
@@ -188,6 +189,8 @@ export const posMenuSchema = z.object({
           name: z.string(),
           description: z.string().nullable(),
           priceMinor: z.number().int(),
+          /** The picture, fetched on its own (`GET /photos/:id`) and kept by the tablet. Missing in an older copy. */
+          photoId: uuidSchema.nullish(),
           taxCategoryId: uuidSchema,
           stationId: uuidSchema.nullable(),
           modifierGroups: z.array(

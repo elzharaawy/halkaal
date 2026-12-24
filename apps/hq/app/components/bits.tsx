@@ -129,6 +129,7 @@ export function SettingsTabs() {
   const permissions = layout?.me.membership.permissions ?? [];
   const tabs = [
     { to: '/settings', label: 'Taxes & currency', permission: 'business:manage', end: true },
+    { to: '/settings/receipts', label: 'Receipts', permission: 'business:manage' },
     { to: '/locations', label: 'Locations', permission: 'location:manage' },
     // Everyone signed in to HQ may see the plan (phase 7 §8); only owners will change it.
     { to: '/settings/plan', label: 'Plan & billing', permission: null },

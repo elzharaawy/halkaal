@@ -332,11 +332,24 @@ export const HQ_PAGES = [
     permissions: ['devices:manage'],
     feature: 'relay',
   },
+  {
+    key: 'printers',
+    label: 'Printers',
+    path: '/devices/printers',
+    permissions: ['devices:manage'],
+  },
   // Settings
   {
     key: 'settings',
     label: 'Taxes & currency',
     path: '/settings',
+    permissions: ['business:manage'],
+    businessWide: true,
+  },
+  {
+    key: 'receipts',
+    label: 'Receipts',
+    path: '/settings/receipts',
     permissions: ['business:manage'],
     businessWide: true,
   },

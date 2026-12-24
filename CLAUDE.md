@@ -182,6 +182,12 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - Courses: order lines store a course number; `businesses.course_names` names them (default Starters, Mains, Desserts,
   at most `MAX_COURSE`). `PUT /businesses/:id/course-names` (`menu:manage`); POS menu and KDS board carry `courseNames`;
   show them with `courseName(names, n)` (falls back to "Course n").
+- **Photos** (`apps/api/src/photos.ts`, `routes/photos.ts`, tenant table `photos`, kinds `menu` / `logo`): `PUT|DELETE
+/menu-items/:id/photo`. Known by their bytes (JPEG / PNG / WebP, 5 MB, 50 MP), decoded and **made again** with `sharp` (WebP,
+  1200x900 and a 400x300 thumb; no metadata). A changed photo is a new row with a new id and the old one is deleted, so
+  `GET /photos/:id` may be cached for good. The menu carries `photoId` only. HQ and the storefront serve them from their own
+  address (`/photos/:id`, `/:slug/photos/:id`); the Relay fetches the menu's after each snapshot (`PhotoStore`) and the terminal keeps
+  thumbs in Dexie (`apps/terminal/src/photos.ts`): the order screen never waits for one, and they show offline.
 - HQ builder: `/menu` (items), `/menu/modifiers`, `/menu/setup` (categories, tax, stations, courses). It edits the business of
   the selected location. `seedDemoMenu` only seeds a business that has no categories yet.
 
@@ -278,6 +284,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   From a Relay it never fails: an archived category goes to 6200 with its name, a locked month to the first open day.
   Starter categories: `EXPENSE_CATEGORY_CODES` (6300, 6500-6550); migration 0110 gives them to older businesses, skipping
   what they already have under another code or name.
+- **Order panel** (`routes/order-details.ts`, `GET /orders/:id/details`, `@tably/domain` `order-details.ts`; HQ `OrderPanel` / `OrderLink`,
+  open while the address has `?order=<id>`): `pos:use` or `reports:read`, own locations only. Parts are left out, not blanked, by
+  permission: money needs `payments:take` or `reports:read`, journal entries `finance:view`, the online guest `pos:use`, refused
+  PINs `orders:void`. View only. Name an order on an HQ page with `OrderLink`.
 - **HQ Live shifts** (`/shifts`, `routes/live-shifts.ts`, `GET /businesses/:id/live-shifts`): view only, `shifts:manage` (it shows an
   uncounted drawer's expected cash, like the X report), by scope. Open drawers now; past shifts by the trading day they closed.
 - Not yet: several drawers per location.
@@ -680,7 +690,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   BullMQ `online-guest-mail` (30 s, `online_guest_mail_targets()`) catches Relay orders. Links use `STOREFRONT_URL` and
   `tokenOf`. `LogMailer` logs a masked address (`maskAddress`), never the text.
 - **Caching** (slice 9 audit): every API answer is `no-store` + `nosniff` unless its route sets `Cache-Control` (only the
-  public storefront and menu: `public, max-age=60`); errors always `no-store`. Storefront pages carry a CSP nonce, so they
+  public storefront and menu: `public, max-age=60`; menu photos longer, their ids change with them); errors always `no-store`. Storefront pages carry a CSP nonce, so they
   are `private` at most; the status page, quotes and checkout `no-store`. HQ's signed-in answers are `private, no-store`.
   **No guest-specific answer may be cacheable**; a new public route must join the list in `online-orders.test.ts`.
 
@@ -804,8 +814,15 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   **Takeover**: the first `GET /relay/snapshot` answer (no `since`) carries `takeover` (`relay/takeover.ts`): the drawer
   open at the location with its movements and the orders/payments its report needs, plus every order still open. The Relay stores them as they are
   (`apps/relay/src/takeover.ts`, no events), so a drawer or order left in the cloud or on a replaced Relay is finished on the new one.
+- **Printers from HQ** (`routes/printers.ts`, `/devices/printers`, `devices:manage`): the Relay stays the only owner of the list. HQ's
+  add / change / remove / test is a `printer_commands` row, handed over in the answer to `POST /relay/events` and done once by id
+  (`PrinterCommands`); batches report `printers` and `printerResults` (every 2 s for a minute after one). A test page expires after
+  10 min, changes wait for the Relay. A replacing Relay gets the list in `takeover.printers`.
+- **Receipt settings** (HQ `/settings/receipts`, `GET|PUT /locations/:id/receipt-settings`, `PUT|DELETE .../receipt-logo`): logo, footer and
+  what to show are the business's, the address the location's. They go down in the snapshot, logo included as a 1-bit raster
+  (`escpos.ts` `image()`), so they print offline; `receiptOf` applies them. Screens show a receipt with `ReceiptPaper` (`@tably/ui`).
 - **Printing**: kitchen tickets and receipts print from the Relay to network ESC/POS printers (TCP 9100), also
-  offline. Printers live on the Relay only (SQLite `printers`, console Printing page, routes in `printer-routes.ts`
+  offline. Printers live on the Relay (SQLite `printers`, console Printing page, routes in `printer-routes.ts`
   under `auth.console`); the send route queues `print_jobs` in its `Store.write` (`queueKitchenTickets`, one per
   station and printer; `NO_STATION` = items without one), `POST /orders/:id/receipt/print` queues the bill (409
   `NO_RECEIPT_PRINTER`: the terminal uses the browser's print). `PrintService` (`printing.ts`) sends them per printer

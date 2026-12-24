@@ -1,4 +1,4 @@
-import { foodCostPpm, FOOD_COST_TARGET_PPM, type MenuItem } from '@tably/domain';
+import { foodCostPpm, FOOD_COST_TARGET_PPM, PHOTO_TYPES, type MenuItem } from '@tably/domain';
 import {
   Button,
   Card,
@@ -13,7 +13,7 @@ import {
   StatusPill,
 } from '@tably/ui';
 import { ImageIcon, Plus, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import {
   Field,
@@ -25,8 +25,11 @@ import {
   type ActionResult,
 } from '../components/bits';
 import { api } from '../lib/api.server';
+import { send } from '../lib/bank.server';
 import { loadMenuContext, loadRecipeCosts } from '../lib/menu.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
+import { shrinkInput } from '../lib/photo';
+import { PHOTO_TOO_LARGE, photoOf } from '../lib/photo.server';
 import { recipePath, shareText } from '../lib/recipes';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/menu';
@@ -60,13 +63,25 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
     modifierGroupIds: form.getAll('modifierGroupIds').map(String),
   };
   if (!body.categoryId || !body.taxCategoryId) return fail('Choose a category and a tax rate');
+  const photo = await photoOf(form);
+  if (photo === null) return fail(PHOTO_TOO_LARGE);
   const result = id
-    ? await api(context, `/menu-items/${id}`, { method: 'PATCH', body })
-    : await api(context, `/businesses/${text(form, 'businessId')}/menu-items`, {
+    ? await api<{ id: string }>(context, `/menu-items/${id}`, { method: 'PATCH', body })
+    : await api<{ id: string }>(context, `/businesses/${text(form, 'businessId')}/menu-items`, {
         method: 'POST',
         body,
       });
-  return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
+  if (!result.ok) return fail(result.error?.message ?? 'Something went wrong');
+  const path = `/menu-items/${result.data.id}/photo`;
+  const saved = photo
+    ? await send(context, path, { photo }, 'PUT')
+    : form.get('removePhoto') === 'yes'
+      ? await send(context, path, undefined, 'DELETE')
+      : { ok: true as const };
+  // The item is saved either way: said as such, so nobody adds it a second time.
+  return saved.ok
+    ? { ok: true }
+    : { ok: true, message: `${body.name} is saved, but not its photo: ${saved.error}` };
 }
 
 type Menu = Route.ComponentProps['loaderData']['menu'];
@@ -83,20 +98,22 @@ function ItemForm({
   businessId: string;
   item?: MenuItem;
   categoryId?: string;
-  onSaved: () => void;
+  onSaved: (message: string | null) => void;
 }) {
   const fetcher = useFetcher<typeof action>();
   const [seen, setSeen] = useState(fetcher.data);
   if (fetcher.data !== seen) {
     setSeen(fetcher.data);
-    if (fetcher.data?.ok) onSaved();
+    if (fetcher.data?.ok) onSaved(fetcher.data.message ?? null);
   }
+  const [shrinking, setShrinking] = useState(false);
   const key = item?.id ?? 'new';
   const activeGroups = menu.modifierGroups.filter((g) => g.isActive);
   return (
-    <fetcher.Form method="post" className="grid gap-2">
+    <fetcher.Form method="post" encType="multipart/form-data" className="grid gap-2">
       <input type="hidden" name="id" value={item?.id ?? ''} />
       <input type="hidden" name="businessId" value={businessId} />
+      <PhotoField photoId={item?.photoId ?? null} onBusy={setShrinking} />
       <TextField id={`name-${key}`} name="name" label="Name" defaultValue={item?.name} required />
       <TextField
         id={`desc-${key}`}
@@ -203,10 +220,76 @@ function ItemForm({
         Shown on the storefront
       </label>
       <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
-      <Button type="submit" disabled={fetcher.state !== 'idle'}>
+      <Button type="submit" disabled={fetcher.state !== 'idle' || shrinking}>
         {fetcher.state !== 'idle' ? 'Saving…' : item ? 'Save item' : 'Add item'}
       </Button>
     </fetcher.Form>
+  );
+}
+
+/** The item's photo: choose one, see it, or take it off. Kept with the rest of the form. */
+function PhotoField({
+  photoId,
+  onBusy,
+}: {
+  photoId: string | null;
+  onBusy: (busy: boolean) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [removed, setRemoved] = useState(false);
+  useEffect(() => () => (chosen ? URL.revokeObjectURL(chosen) : undefined), [chosen]);
+  const shown = chosen ?? (photoId && !removed ? `/photos/${photoId}?size=full` : null);
+  return (
+    <div className="grid gap-1">
+      <input type="hidden" name="removePhoto" value={removed && !chosen ? 'yes' : ''} />
+      {shown ? (
+        <img
+          src={shown}
+          alt="The item's photo"
+          className="aspect-[4/3] w-full rounded-lg bg-muted object-cover"
+        />
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1">
+        <Button asChild variant="outline" size="sm">
+          <label className="cursor-pointer focus-within:ring-2 focus-within:ring-primary">
+            <ImageIcon aria-hidden />
+            {shown ? 'Change photo' : 'Add a photo'}
+            <input
+              ref={input}
+              type="file"
+              name="photo"
+              aria-label="Photo"
+              className="sr-only"
+              accept={PHOTO_TYPES.join(',')}
+              onChange={(e) => {
+                const picked = e.currentTarget;
+                const file = picked.files?.[0];
+                setChosen(file ? URL.createObjectURL(file) : null);
+                if (!file) return;
+                onBusy(true);
+                void shrinkInput(picked).finally(() => onBusy(false));
+              }}
+            />
+          </label>
+        </Button>
+        {shown ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              if (input.current) input.current.value = '';
+              setChosen(null);
+              setRemoved(true);
+            }}
+          >
+            Remove photo
+          </Button>
+        ) : null}
+        <span className="text-caption text-muted-foreground">JPEG, PNG or WebP, up to 5 MB</span>
+      </div>
+    </div>
   );
 }
 
@@ -216,12 +299,14 @@ function EditPanel({
   item,
   categoryId,
   onClose,
+  onSaved,
 }: {
   menu: Menu;
   businessId: string;
   item?: MenuItem;
   categoryId?: string;
   onClose: () => void;
+  onSaved: (message: string | null) => void;
 }) {
   return (
     <Card aria-label={item ? `Edit ${item.name}` : 'New item'} role="region">
@@ -243,7 +328,7 @@ function EditPanel({
           businessId={businessId}
           item={item}
           categoryId={categoryId}
-          onSaved={onClose}
+          onSaved={onSaved}
         />
       </CardContent>
     </Card>
@@ -277,6 +362,7 @@ export default function MenuItems({ loaderData }: Route.ComponentProps) {
   const costOf = new Map(costs.map((c) => [c.menuItemId, c]));
   const canAdd = menu.categories.length > 0 && menu.taxCategories.length > 0;
   const [categoryId, setCategoryId] = useState(menu.categories[0]?.id ?? null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | 'new' | null>(null);
   const category = menu.categories.find((c) => c.id === categoryId) ?? menu.categories[0];
   const items = menu.items.filter((i) => i.categoryId === category?.id);
@@ -288,6 +374,7 @@ export default function MenuItems({ loaderData }: Route.ComponentProps) {
         description={`Items sold by ${businessName}. Prices are before tax; sales tax is added at checkout.`}
       />
       <MenuTabs />
+      <FormError message={notice} />
       {!canAdd ? (
         <p className="text-muted-foreground">
           Create at least one category and one tax rate under “Categories & tax” first.
@@ -351,9 +438,18 @@ export default function MenuItems({ loaderData }: Route.ComponentProps) {
                 onClick={() => setEditing(i.id)}
                 className="flex flex-col overflow-hidden rounded-lg border bg-surface text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:border-2 aria-pressed:border-primary"
               >
-                <span className="flex h-12 items-center justify-center bg-muted">
-                  <ImageIcon className="size-2.5 text-muted-foreground" aria-hidden />
-                </span>
+                {i.photoId ? (
+                  <img
+                    src={`/photos/${i.photoId}`}
+                    alt=""
+                    loading="lazy"
+                    className="h-12 w-full bg-muted object-cover"
+                  />
+                ) : (
+                  <span className="flex h-12 items-center justify-center bg-muted">
+                    <ImageIcon className="size-2.5 text-muted-foreground" aria-hidden />
+                  </span>
+                )}
                 <span className="grid gap-0.25 p-1.5">
                   <span className="font-medium">{i.name}</span>
                   <span className="flex items-center justify-between gap-1">
@@ -390,6 +486,10 @@ export default function MenuItems({ loaderData }: Route.ComponentProps) {
               item={editItem}
               categoryId={category?.id}
               onClose={() => setEditing(null)}
+              onSaved={(message) => {
+                setEditing(null);
+                setNotice(message);
+              }}
             />
           ) : (
             <Card>

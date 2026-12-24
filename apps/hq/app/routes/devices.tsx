@@ -1,4 +1,4 @@
-import type { Device, Location, QuarantinedEvent } from '@tably/domain';
+import type { Device, HqPrinters, Location, QuarantinedEvent } from '@tably/domain';
 import {
   Button,
   Card,
@@ -21,7 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { Download, Monitor, Plus, Server, Tablet, TriangleAlert } from 'lucide-react';
+import { Download, Monitor, Plus, Printer, Server, Tablet, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import {
@@ -33,6 +33,7 @@ import {
   type ActionResult,
 } from '../components/bits';
 import { api, apiOrThrow } from '../lib/api.server';
+import { needsLook, printerStatus, printsOf } from '../lib/printers';
 import { readLocationId } from '../lib/session.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/devices';
@@ -42,11 +43,12 @@ export const meta: Route.MetaFunction = () => [{ title: 'Devices · Tably HQ' }]
 export const handle: PageHandle = { section: 'Devices', title: 'Devices' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const [locs, devices, saved, held] = await Promise.all([
+  const [locs, devices, saved, held, printers] = await Promise.all([
     apiOrThrow<{ locations: Location[] }>(context, '/locations'),
     apiOrThrow<{ devices: Device[] }>(context, '/devices'),
     readLocationId(request),
     apiOrThrow<{ events: QuarantinedEvent[] }>(context, '/sync-quarantine'),
+    apiOrThrow<HqPrinters>(context, '/printers'),
   ]);
   // A head office has no tablets, screens or Relay.
   const venues = locs.locations.filter((l) => l.kind === 'venue');
@@ -62,6 +64,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     ),
     held: held.events.filter((e) => !currentLocationId || e.locationId === currentLocationId)
       .length,
+    printers: printers.locations
+      .filter((l) => !currentLocationId || l.locationId === currentLocationId)
+      .flatMap((place) => place.printers.map((p) => ({ place, p }))),
   };
 }
 
@@ -253,10 +258,10 @@ function DeviceStatus({ device, now }: { device: Device; now: number }) {
   );
 }
 
-type Filter = 'all' | Device['kind'];
+type Filter = 'all' | Device['kind'] | 'printer';
 
 export default function Devices({ loaderData }: Route.ComponentProps) {
-  const { devices, locations, currentLocationId, now, held } = loaderData;
+  const { devices, locations, currentLocationId, now, held, printers } = loaderData;
   const [filter, setFilter] = useState<Filter>('all');
   const live = devices.filter((d) => !d.revokedAt);
   const online = (kind: Device['kind']) =>
@@ -274,24 +279,32 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
   };
   const count = (kind: Device['kind']) => live.filter((d) => d.kind === kind).length;
   const filters: { value: Filter; label: string; n: number }[] = [
-    { value: 'all', label: 'All', n: live.length },
+    { value: 'all', label: 'All', n: live.length + printers.length },
     { value: 'terminal', label: 'Terminals', n: count('terminal') },
     { value: 'kds', label: 'Kitchen', n: count('kds') },
     { value: 'relay', label: 'Relays', n: count('relay') },
+    { value: 'printer', label: 'Printers', n: printers.length },
   ];
   // Live devices first; revoked ones stay listed below them for the record.
   const shown = devices
     .filter((d) => filter === 'all' || d.kind === filter)
     .toSorted((a, b) => Number(!!a.revokedAt) - Number(!!b.revokedAt));
+  const shownPrinters = filter === 'all' || filter === 'printer' ? printers : [];
+  const look = printers.filter(({ p }) => needsLook(p)).length;
   return (
     <>
       <PageHeader
-        description="Every tablet, kitchen screen and Relay across your locations."
+        description="Every tablet, kitchen screen, printer and Relay across your locations."
         actions={
           <>
             <Button variant="outline" asChild>
               <Link to="/devices/updates">
                 <Download aria-hidden /> Relay updates
+              </Link>
+            </Button>
+            <Button variant="outline" asChild>
+              <Link to="/devices/printers">
+                <Printer aria-hidden /> Printers
               </Link>
             </Button>
             <Button variant="outline" asChild>
@@ -317,10 +330,21 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
           </Button>
         </Card>
       ) : null}
-      <div className="grid gap-2 sm:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile label="Terminals" value={count('terminal')} detail={detail('terminal')} />
         <StatTile label="Kitchen screens" value={count('kds')} detail={detail('kds')} />
         <StatTile label="Relays" value={count('relay')} detail={detail('relay')} />
+        <StatTile
+          label="Printers"
+          value={printers.length}
+          detail={
+            look > 0
+              ? `${look} need${look === 1 ? 's' : ''} a look`
+              : printers.length
+                ? 'all fine'
+                : 'none set up'
+          }
+        />
       </div>
       <div className="flex flex-wrap gap-1" role="group" aria-label="Show">
         {filters.map((f) => (
@@ -349,10 +373,10 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {shown.length === 0 ? (
+          {shown.length + shownPrinters.length === 0 ? (
             <TableRow>
               <TableCell colSpan={6} className="text-center text-muted-foreground">
-                No devices paired yet.
+                {filter === 'printer' ? 'No printers set up yet.' : 'No devices paired yet.'}
               </TableCell>
             </TableRow>
           ) : null}
@@ -381,6 +405,37 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
                 </TableCell>
                 <TableCell className="text-right">
                   {d.revokedAt ? null : <RevokeButton device={d} />}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+          {shownPrinters.map(({ p, place }) => {
+            const s = printerStatus(p, place);
+            return (
+              <TableRow key={p.id}>
+                <TableCell className="h-8">
+                  <div className="flex items-center gap-1.5">
+                    <span className="flex size-4.5 shrink-0 items-center justify-center rounded-md bg-muted">
+                      <Printer className="size-2" aria-hidden />
+                    </span>
+                    <div className="leading-tight">
+                      <div className="font-medium">{p.name}</div>
+                      <div className="text-body-sm text-muted-foreground">{printsOf(p, place)}</div>
+                    </div>
+                  </div>
+                </TableCell>
+                <TableCell>{place.locationName}</TableCell>
+                <TableCell>Printer</TableCell>
+                <TableCell>
+                  <StatusPill tone={s.tone}>{s.label}</StatusPill>
+                </TableCell>
+                <TableCell className="tabular-nums">
+                  {place.relay?.reportedAt ? ago(place.relay.reportedAt, now) : '—'}
+                </TableCell>
+                <TableCell className="text-right">
+                  <Button asChild variant="ghost" size="sm" aria-label={`Manage ${p.name}`}>
+                    <Link to="/devices/printers">Manage</Link>
+                  </Button>
                 </TableCell>
               </TableRow>
             );

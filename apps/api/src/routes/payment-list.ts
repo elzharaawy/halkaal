@@ -95,6 +95,7 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           day: string;
           at: string;
           timezone: string;
+          order_id: string;
           order_number: number;
           location_name: string;
           kind: PaymentRow['kind'];
@@ -109,7 +110,7 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           bill_open: boolean;
           late_of: string | null;
         }>(sql`
-          select x.id, x.day::text as day, to_char(x.created_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at, l.timezone, o.order_number,
+          select x.id, x.day::text as day, to_char(x.created_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at, l.timezone, x.order_id, o.order_number,
             l.name as location_name, x.kind, x.method, x.taken_by_name, x.amount_minor, x.tip_minor,
             x.reference, x.label, x.reason, x.approved_by_name, x.bill_open, x.late_of::text as late_of
           from ${all}
@@ -165,6 +166,7 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
             day: r.day,
             at: r.at,
             timezone: r.timezone,
+            orderId: r.order_id,
             orderNumber: Number(r.order_number),
             locationName: r.location_name,
             kind: r.kind,

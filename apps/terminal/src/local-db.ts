@@ -19,6 +19,14 @@ export interface CachedOrder {
   order: Order;
 }
 
+/** A picture kept on the tablet (`photos.ts`). */
+export interface KeptPhoto {
+  id: string;
+  kind: 'menu' | 'logo';
+  type: string;
+  data: ArrayBuffer;
+}
+
 /** Items made in the same millisecond still keep the order they were made in. */
 let lastStamp = 0;
 
@@ -35,6 +43,7 @@ export class TerminalDb extends Dexie {
   outbox!: EntityTable<OutboxItem, 'id'>;
   meta!: EntityTable<MetaItem, 'key'>;
   orders!: EntityTable<CachedOrder, 'id'>;
+  photos!: EntityTable<KeptPhoto, 'id'>;
 
   constructor(name = 'tably-terminal') {
     super(name);
@@ -47,6 +56,7 @@ export class TerminalDb extends Dexie {
       meta: 'key',
       orders: 'id',
     });
+    this.version(3).stores({ photos: 'id, kind' });
   }
 
   /** `id` is the change's command id when it is one: the Relay answers a repeat of it with the first result. */

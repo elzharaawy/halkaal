@@ -71,6 +71,13 @@
       "when": 1798081871431,
       "tag": "0009_refused_approvals",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798111066009,
+      "tag": "0010_photos_and_printers",
+      "breakpoints": true
     }
   ]
 }

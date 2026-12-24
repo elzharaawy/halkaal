@@ -1,6 +1,8 @@
 import {
   ACCOUNT_TYPES,
   PO_STATUSES,
+  PRINTER_COMMAND_KINDS,
+  PRINTER_COMMAND_STATUSES,
   STOCK_BASE_UNITS,
   STOCK_CATEGORIES,
   STOCK_COUNT_KINDS,
@@ -8,6 +10,8 @@ import {
   STOCK_MOVEMENT_KINDS,
   WASTE_REASONS,
   type DayRollup,
+  type RelayPrinter,
+  type RelayPrinterSettings,
   type RelaySoftware,
 } from '@tably/domain';
 import { sql } from 'drizzle-orm';
@@ -90,6 +94,12 @@ export const businesses = pgTable(
       .default(sql`'{Starters,Mains,Desserts}'::text[]`),
     /** Month (1-12) the fiscal year starts in: the balance sheet's current-year result counts from it. */
     fiscalYearStartMonth: integer('fiscal_year_start_month').notNull().default(1),
+    /** Settings > Receipts. The footer replaces the usual closing line; null = that line. */
+    receiptFooter: text('receipt_footer'),
+    receiptShowAddress: boolean('receipt_show_address').notNull().default(true),
+    receiptShowTaxNumber: boolean('receipt_show_tax_number').notNull().default(true),
+    /** A `photos` row of kind logo (foreign key in SQL: the two tables point at each other). */
+    receiptLogoId: uuid('receipt_logo_id'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -544,6 +554,39 @@ export const menuCategories = pgTable(
   ],
 );
 
+const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
+
+/**
+ * Menu photos and the receipt logo. Always made by the API from what was uploaded (`photos.ts`): decoded, turned upright,
+ * resized and written again, so the file itself (and where a phone took it) is never kept. A row never changes: another
+ * photo is another id, so an id can be cached for good.
+ */
+export const photos = pgTable(
+  'photos',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    kind: text('kind', { enum: ['menu', 'logo'] }).notNull(),
+    contentType: text('content_type').notNull(),
+    width: integer('width').notNull(),
+    height: integer('height').notNull(),
+    full: bytea('full').notNull(),
+    /** Small, for item cards and tablets. A logo has none: `full` is small already. */
+    thumb: bytea('thumb'),
+    /** A logo as a receipt printer takes it: one bit a dot, rows padded to whole bytes. */
+    raster: bytea('raster'),
+    rasterWidth: integer('raster_width'),
+    rasterHeight: integer('raster_height'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('photos_id_org_unique').on(t.id, t.orgId),
+    businessFk('photos_business_fk', t),
+    check('photos_kind', sql`${t.kind} IN ('menu', 'logo')`),
+  ],
+);
+
 export const menuItems = pgTable(
   'menu_items',
   {
@@ -561,6 +604,7 @@ export const menuItems = pgTable(
     isActive: boolean('is_active').notNull().default(true),
     /** Shown on the online storefront (phase 7 slice 3). */
     online: boolean('online').notNull().default(true),
+    photoId: uuid('photo_id'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -582,6 +626,11 @@ export const menuItems = pgTable(
       name: 'menu_items_station_fk',
       columns: [t.stationId, t.orgId],
       foreignColumns: [kitchenStations.id, kitchenStations.orgId],
+    }),
+    foreignKey({
+      name: 'menu_items_photo_fk',
+      columns: [t.photoId, t.orgId],
+      foreignColumns: [photos.id, photos.orgId],
     }),
     check('menu_items_price_non_negative', sql`${t.basePriceMinor} >= 0`),
     index('menu_items_business_idx').on(t.businessId),
@@ -1130,6 +1179,9 @@ export const relayStreams = pgTable(
     /** The Relay's version and automatic-update state, from its last batch (`RelaySoftware`). */
     softwareVersion: text('software_version'),
     software: jsonb('software').$type<RelaySoftware>(),
+    /** Its printers as of its last batch (null: a Relay too old to report them). The Relay keeps the list. */
+    printers: jsonb('printers').$type<RelayPrinter[]>(),
+    printersAt: timestamp('printers_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1226,6 +1278,38 @@ export const auditLog = pgTable(
  * nothing of the change was kept. HQ shows it until a manager there has seen it (once; the rest never changes). `id` is
  * the change's command id.
  */
+/**
+ * What HQ asked a location's Relay to do with its printers (Devices > Printers). The Relay keeps the printers, so they
+ * work without the internet: it collects the waiting rows with its next batch, does each once (by id) and reports back.
+ */
+export const printerCommands = pgTable(
+  'printer_commands',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind', { enum: PRINTER_COMMAND_KINDS }).notNull(),
+    printerId: uuid('printer_id').notNull(),
+    printerName: text('printer_name').notNull(),
+    /** `save`: the whole printer as it should be. */
+    printer: jsonb('printer').$type<RelayPrinterSettings>(),
+    status: text('status', { enum: PRINTER_COMMAND_STATUSES }).notNull().default('waiting'),
+    /** Why it failed. */
+    detail: text('detail'),
+    requestedByName: text('requested_by_name').notNull(),
+    createdAt: createdAt(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      name: 'printer_commands_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    index('printer_commands_location_idx').on(t.locationId, t.createdAt),
+  ],
+);
+
 export const approvalAlerts = pgTable(
   'approval_alerts',
   {
@@ -2563,8 +2647,6 @@ export const expenses = pgTable(
   ],
 );
 
-const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
-
 /** The photo of an expense's receipt, at most one each, never changed. Kept here so backups and RLS cover it. */
 export const expenseReceipts = pgTable(
   'expense_receipts',
@@ -3642,6 +3724,8 @@ export const onlineOrderMails = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'photos',
+  'printer_commands',
   'businesses',
   'locations',
   'roles',

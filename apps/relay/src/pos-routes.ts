@@ -896,6 +896,7 @@ export function registerPosRoutes(
       locationName: snapshot.location.name,
       address: snapshot.location.address,
       timezone: snapshot.location.timezone,
+      settings: snapshot.receipt,
     });
   }
 
@@ -914,7 +915,7 @@ export function registerPosRoutes(
     await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(printReceiptSchema, req.body ?? {});
-    const { identity } = auth.venue();
+    const { identity, snapshot } = auth.venue();
     const queued = await store.write(identity, async (w) => {
       const receipt = await receiptFor(w.db, id);
       const all = await w.db.select().from(schema.printers).orderBy(schema.printers.name);
@@ -933,7 +934,7 @@ export function registerPosRoutes(
           kind: 'receipt',
           ref: id,
           title: `Receipt #${receipt.orderNumber}`,
-          data: receiptLayout(receipt, printer.columns),
+          data: receiptLayout(receipt, printer.columns, snapshot.receipt?.logo),
         },
       ]);
       return { jobIds, printers: [printer.name] };

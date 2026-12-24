@@ -12,6 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
+import { OrderLink } from '../components/order-panel';
 import { OPS_TABS, SalesReportBar } from '../components/sales-report-bar';
 import { formatMoney } from '../lib/money';
 import { timeIn } from '../lib/operations-report';
@@ -109,7 +110,9 @@ export default function ComplimentaryPage({ loaderData }: Route.ComponentProps) 
             {r.rows.map((x, i) => (
               <TableRow key={`${x.orderId}-${i}`}>
                 <TableCell className="whitespace-nowrap">{timeIn(x.at, x.timezone)}</TableCell>
-                <TableCell className="tabular-nums">#{x.orderNumber}</TableCell>
+                <TableCell className="tabular-nums">
+                  <OrderLink id={x.orderId}>#{x.orderNumber}</OrderLink>
+                </TableCell>
                 <TableCell>
                   {x.item} × {x.quantity}
                 </TableCell>

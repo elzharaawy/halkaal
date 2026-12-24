@@ -158,6 +158,9 @@ export const receiptSchema = z.object({
   refundedMinor: z.number().int(),
   refundedTipsMinor: z.number().int(),
   balanceMinor: z.number().int(),
+  /** Settings > Receipts: the closing lines, and the logo (`GET /photos/:id?size=full`). */
+  footer: z.string(),
+  logoPhotoId: uuidSchema.nullable(),
 });
 export type Receipt = z.infer<typeof receiptSchema>;
 

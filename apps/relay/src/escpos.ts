@@ -1,7 +1,7 @@
 /*
  * ESC/POS, the command language of network receipt and kitchen printers (Epson TM series and the many printers
- * that copy it). Only the commands every such printer knows are used: initialise, bold, double size, align, feed
- * and cut. Text is sent as plain ASCII (accents removed, a few symbols spelled out), because code pages differ
+ * that copy it). Only the commands every such printer knows are used: initialise, bold, double size, align, a
+ * one-bit picture (the receipt logo), feed and cut. Text is sent as plain ASCII (accents removed, a few symbols spelled out), because code pages differ
  * between printers and ASCII prints the same everywhere.
  */
 
@@ -132,6 +132,16 @@ export class EscPos {
   /** A dashed line across the paper. */
   rule(char = '-'): this {
     this.parts.push(Buffer.from(`${char.repeat(this.width)}\n`, 'ascii'));
+    return this;
+  }
+
+  /** A black and white picture (GS v 0), each row in whole bytes, where `align` puts it. */
+  image(picture: { width: number; height: number; data: Buffer }): this {
+    const row = Math.ceil(picture.width / 8);
+    // Half a picture would make the printer read the text after it as dots.
+    if (picture.data.length !== row * picture.height) return this;
+    this.raw(GS, 0x76, 0x30, 0, row & 255, row >> 8, picture.height & 255, picture.height >> 8);
+    this.parts.push(picture.data);
     return this;
   }
 

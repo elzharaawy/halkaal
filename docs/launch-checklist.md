@@ -93,7 +93,7 @@ Nothing is deployed and nothing is merged: `phase-1` is the branch.
 max-age=60`), and run one API process per core. Neither is needed for the first venues.
 11. **Relay at a real venue**:
     - a Windows code-signing certificate for the installer (`RELAY_SIGNTOOL_ARGS`);
-    - a pilot venue to test real ESC/POS printers, the venue network (docs/venue-network.md) and tablets trusting the
+    - a pilot venue to test real ESC/POS printers (logo, cut, paper sensor, 58 and 80 mm paper), the venue network (docs/venue-network.md) and tablets trusting the
       CA (docs/tablet-certificates.md).
 12. **Payroll**: a Gusto export template, if Gusto is wanted (export answers 409 `NEEDS_TEMPLATE` until then).
 13. **Dependency advisories**: accept the four moderate `pnpm audit` findings, which are in build tools only (esbuild

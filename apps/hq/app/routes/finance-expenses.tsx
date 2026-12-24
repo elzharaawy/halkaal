@@ -3,7 +3,6 @@ import {
   expensePaidFrom,
   journalSourceLabel,
   newId,
-  RECEIPT_MAX_BYTES,
   RECEIPT_TYPES,
   type ExpenseList,
   type ExpensePaidFrom,
@@ -46,7 +45,8 @@ import { send, text, undo } from '../lib/bank.server';
 import { sourceTone } from '../lib/finance';
 import { loadExpenses } from '../lib/finance.server';
 import { formatMoney, parseMajor } from '../lib/money';
-import { shrinkPhoto } from '../lib/photo';
+import { shrinkInput } from '../lib/photo';
+import { PHOTO_TOO_LARGE, photoOf } from '../lib/photo.server';
 import { day, money } from '../lib/reports';
 import { daysLabel } from '../lib/sales-report';
 import type { PageHandle } from './app-layout';
@@ -59,16 +59,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   return loadExpenses(request, context);
 }
 
-const TOO_LARGE = 'The photo is larger than 5 MB';
 const ID = /^[0-9a-f-]{36}$/;
-
-/** The photo a form sent, base64; undefined when it has none, null when it is too large. */
-async function photoOf(form: FormData): Promise<string | null | undefined> {
-  const file = form.get('photo');
-  if (!(file instanceof File) || file.size === 0) return undefined;
-  if (file.size > RECEIPT_MAX_BYTES) return null;
-  return Buffer.from(await file.arrayBuffer()).toString('base64');
-}
 
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
   const form = await request.formData();
@@ -77,7 +68,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   const id = text(form, 'id');
   if (!ID.test(id)) return fail('Something went wrong');
   const photo = await photoOf(form);
-  if (photo === null) return fail(TOO_LARGE);
+  if (photo === null) return fail(PHOTO_TOO_LARGE);
   if (intent === 'receipt')
     return photo ? send(context, `/expenses/${id}/receipt`, { photo }) : fail('Choose a photo');
   const businessId = text(form, 'businessId');
@@ -95,18 +86,6 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
     note: text(form, 'note') || null,
     ...(photo ? { photo } : {}),
   });
-}
-
-/** Swaps a big phone photo for a smaller copy before it is sent. */
-async function shrinkInput(input: HTMLInputElement) {
-  const file = input.files?.[0];
-  if (!file) return;
-  const small = await shrinkPhoto(file);
-  // Another photo may have been chosen meanwhile.
-  if (small === file || input.files?.[0] !== file) return;
-  const files = new DataTransfer();
-  files.items.add(small);
-  input.files = files.files;
 }
 
 const DRAWER_NOTE: Record<ExpenseList['places'][number]['drawer'], string | undefined> = {

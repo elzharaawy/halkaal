@@ -21,8 +21,8 @@ built because of this list; it is for choosing what comes next.
 | Finance              | 37      | 16     | 4            | 7       | 10         |
 | Human Resources      | 8       | 7      | 1            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
-| Settings             | 14      | 5      | 3            | 3       | 3          |
-| **Total**            | **119** | **46** | **23**       | **27**  | **23**     |
+| Settings             | 14      | 6      | 2            | 3       | 3          |
+| **Total**            | **119** | **47** | **22**       | **27**  | **23**     |
 
 ## Overview
 
@@ -37,7 +37,7 @@ built because of this list; it is for choosing what comes next.
 | Rayso page                           | Rayso address                        | Status       | Tably page                                   | Note                                                                                            |
 | ------------------------------------ | ------------------------------------ | ------------ | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Live Monitor                         | `restaurant/live-monitor`            | Missing      | —                                            | Design exists (`Live Monitor – Floor.png`)                                                      |
-| Orders List                          | `restaurant/orders`                  | Partly built | `/online-orders`                             | Online orders only; closed bills are on the terminal                                            |
+| Orders List                          | `restaurant/orders`                  | Partly built | `/online-orders`                             | Online orders only; any order opens in a side panel; closed bills are on the terminal           |
 | Audit Inbox                          | `restaurant/orders/audit`            | Partly built | `/reports/operations/voids`, `/devices/sync` | Voids and refunds with who approved, and Relay changes to review; no single inbox with sign-off |
 | Tables                               | `restaurant/tables`                  | Built        | `/tables`                                    | Areas are the names tables carry; an area has at least one table                                |
 | Menu Management › Menu Items         | `restaurant/menus`                   | Built        | `/menu`                                      |                                                                                                 |
@@ -69,11 +69,11 @@ built because of this list; it is for choosing what comes next.
 
 ## Storefront
 
-| Rayso page    | Rayso address         | Status       | Tably page                                    | Note                                               |
-| ------------- | --------------------- | ------------ | --------------------------------------------- | -------------------------------------------------- |
-| Overview      | `storefront`          | Partly built | `/locations/:id/storefront`, `/online-orders` | Status and orders; no dashboard                    |
-| Builder       | `storefront/builder`  | Partly built | `/locations/:id/storefront`                   | Name, text, address and hours; no layout or photos |
-| Feedback Form | `storefront/feedback` | Missing      | —                                             |                                                    |
+| Rayso page    | Rayso address         | Status       | Tably page                                    | Note                                                                     |
+| ------------- | --------------------- | ------------ | --------------------------------------------- | ------------------------------------------------------------------------ |
+| Overview      | `storefront`          | Partly built | `/locations/:id/storefront`, `/online-orders` | Status and orders; no dashboard                                          |
+| Builder       | `storefront/builder`  | Partly built | `/locations/:id/storefront`                   | Name, text, address and hours; item photos come from the menu; no layout |
+| Feedback Form | `storefront/feedback` | Missing      | —                                             |                                                                          |
 
 ## Inventory
 
@@ -181,22 +181,22 @@ built because of this list; it is for choosing what comes next.
 
 ## Settings
 
-| Rayso page        | Rayso address              | Status       | Tably page              | Note                                                          |
-| ----------------- | -------------------------- | ------------ | ----------------------- | ------------------------------------------------------------- |
-| Company Settings  | `settings/company`         | Built        | `/settings`             |                                                               |
-| Bill Print        | `settings/bill-print`      | Partly built | Relay console: Printing | Printers are set up there; the receipt’s layout is fixed      |
-| Document designs  | `settings/documents`       | Missing      | —                       |                                                               |
-| Users & Roles     | `settings/roles`           | Partly built | `/staff`                | As Roles & Permissions                                        |
-| User Profile      | `settings/profile`         | Built        | `/settings/profile`     | Own name and password                                         |
-| Payment Methods   | `settings/payment-methods` | Partly built | Terminal: cash and card | Fixed; no page to add or switch off a method                  |
-| Payment Providers | `settings/payments`        | Missing      | —                       | Postponed: online card payments are switched off              |
-| SMS Credit        | `settings/sms`             | Not needed   | —                       | Guests get e-mail                                             |
-| Debt Write-Off    | `settings/debt-writeoff`   | Missing      | —                       | Comes with house credit                                       |
-| Tax Settings      | `settings/tax`             | Built        | `/menu/setup`           |                                                               |
-| Currency          | `settings/currency`        | Not needed   | —                       | US dollars only, shown on `/settings`                         |
-| Time Zone         | `settings/timezone`        | Built        | `/locations`            | Per location                                                  |
-| Reference Numbers | `settings/references`      | Not needed   | —                       | Orders, purchase orders and journal entries number themselves |
-| Devices           | `settings/devices`         | Built        | `/devices`              |                                                               |
+| Rayso page        | Rayso address              | Status       | Tably page                                | Note                                                          |
+| ----------------- | -------------------------- | ------------ | ----------------------------------------- | ------------------------------------------------------------- |
+| Company Settings  | `settings/company`         | Built        | `/settings`                               |                                                               |
+| Bill Print        | `settings/bill-print`      | Built        | `/settings/receipts`, `/devices/printers` | Logo, address, tax number, footer; printers                   |
+| Document designs  | `settings/documents`       | Missing      | —                                         |                                                               |
+| Users & Roles     | `settings/roles`           | Partly built | `/staff`                                  | As Roles & Permissions                                        |
+| User Profile      | `settings/profile`         | Built        | `/settings/profile`                       | Own name and password                                         |
+| Payment Methods   | `settings/payment-methods` | Partly built | Terminal: cash and card                   | Fixed; no page to add or switch off a method                  |
+| Payment Providers | `settings/payments`        | Missing      | —                                         | Postponed: online card payments are switched off              |
+| SMS Credit        | `settings/sms`             | Not needed   | —                                         | Guests get e-mail                                             |
+| Debt Write-Off    | `settings/debt-writeoff`   | Missing      | —                                         | Comes with house credit                                       |
+| Tax Settings      | `settings/tax`             | Built        | `/menu/setup`                             |                                                               |
+| Currency          | `settings/currency`        | Not needed   | —                                         | US dollars only, shown on `/settings`                         |
+| Time Zone         | `settings/timezone`        | Built        | `/locations`                              | Per location                                                  |
+| Reference Numbers | `settings/references`      | Not needed   | —                                         | Orders, purchase orders and journal entries number themselves |
+| Devices           | `settings/devices`         | Built        | `/devices`                                |                                                               |
 
 ## Tably pages Rayso’s menu does not have
 

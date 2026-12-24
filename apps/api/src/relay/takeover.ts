@@ -10,7 +10,7 @@ import {
   type ShiftState,
   type TimeEntryState,
 } from '@tably/pos-core';
-import { and, asc, eq, gte, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { lineRecord } from '../routes/orders';
 
@@ -24,6 +24,7 @@ const {
   refundLines,
   timeEntries,
   timeBreaks,
+  relayStreams,
 } = schema;
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
@@ -33,7 +34,34 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * finished and paid there), and the drawer still open, with its cash movements and the orders whose payments or
  * closing fall in it (the drawer's expected cash and its Z report need them). For a replaced Relay this is its state as of its last sync.
  */
-export async function takeoverOf(tx: Tx, locationId: string): Promise<RelayTakeover> {
+export async function takeoverOf(
+  tx: Tx,
+  locationId: string,
+  /** The Relay taking over. */
+  deviceId: string,
+): Promise<RelayTakeover> {
+  const live = await liveData(tx, locationId);
+  return { ...live, printers: await printersBefore(tx, locationId, deviceId) };
+}
+
+/** The printers of the location's last other Relay, so replacing a broken venue PC does not mean typing them in again. */
+async function printersBefore(tx: Tx, locationId: string, deviceId: string) {
+  const [last] = await tx
+    .select({ printers: relayStreams.printers })
+    .from(relayStreams)
+    .where(
+      and(
+        eq(relayStreams.locationId, locationId),
+        ne(relayStreams.deviceId, deviceId),
+        isNotNull(relayStreams.printersAt),
+      ),
+    )
+    .orderBy(desc(relayStreams.printersAt))
+    .limit(1);
+  return last?.printers ?? [];
+}
+
+async function liveData(tx: Tx, locationId: string): Promise<RelayTakeover> {
   const [open] = await tx
     .select()
     .from(shifts)

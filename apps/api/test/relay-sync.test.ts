@@ -6,6 +6,7 @@ import {
   newId,
   RELAY_CLOCK_WARN_MS,
   type AuditEntry,
+  type HqPrinters,
   type RelayLeftBehind,
   type RelayRollout,
   type RelayStatus,
@@ -37,10 +38,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import https from 'node:https';
-import { type AddressInfo } from 'node:net';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb } from '../src/db';
 import { type LogMailer } from '../src/mail';
@@ -106,7 +108,11 @@ async function ok<T = Record<string, unknown>>(
   return r.json() as T;
 }
 
-const cloud = (method: 'GET' | 'POST' | 'PATCH' | 'PUT', url: string, payload?: unknown) =>
+const cloud = (
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+  url: string,
+  payload?: unknown,
+) =>
   onCloudClock(() =>
     ctx.app.inject({
       method,
@@ -3722,5 +3728,240 @@ describe('tables and availability changed in HQ at a Relay location', () => {
     });
     expect(queued.statusCode, queued.body).toBe(201);
     expect((await v.floor()).map((t) => t.id)).toContain(v.table.id);
+  });
+});
+
+describe('printers and pictures set up in HQ at a Relay location', () => {
+  const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+
+  /** A network printer on the LAN: keeps what each connection printed, and says its paper is fine. */
+  async function printer() {
+    const printed: Buffer[] = [];
+    const server = createServer((socket) => {
+      const parts: Buffer[] = [];
+      socket.on('data', (d: Buffer) => {
+        if (d.length === 3 && d[0] === 0x10) socket.write(Buffer.from([0x12]));
+        else parts.push(d);
+      });
+      socket.on('end', () => {
+        if (parts.length) printed.push(Buffer.concat(parts));
+        socket.end();
+      });
+      socket.on('error', () => undefined);
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    printers.push(server);
+    return { port: (server.address() as AddressInfo).port, printed };
+  }
+  const printers: ReturnType<typeof createServer>[] = [];
+  afterEach(async () => {
+    for (const s of printers.splice(0)) await new Promise((done) => s.close(done));
+  });
+
+  const here = async () =>
+    (await ok<HqPrinters>(cloud('GET', '/printers'))).locations.find((l) => l.locationId === loc)!;
+  const front = (port: number, more: object = {}) => ({
+    name: 'Front bar',
+    host: '127.0.0.1',
+    port,
+    columns: 48,
+    receipts: true,
+    stationIds: ['none'],
+    ...more,
+  });
+  const ask = (method: 'POST' | 'PUT' | 'DELETE', path: string, body?: object) =>
+    ok<{ commandId: string; printerId: string }>(
+      cloud(method, `/locations/${loc}/printers${path}`, body),
+      202,
+    );
+  const picture = async (width: number, height: number) => ({
+    photo: (
+      await sharp({ create: { width, height, channels: 3, background: '#000000' } })
+        .png()
+        .toBuffer()
+    ).toString('base64'),
+  });
+
+  it('adds a printer from HQ, prints a test page once, and says how it ended', async () => {
+    const refused = await cloud('POST', `/locations/${loc}/printers`, front(9100));
+    expect(refused.json().error.code).toBe('NO_RELAY');
+    const line = net();
+    const r = await pairedRelay(line);
+    const p = await printer();
+    const added = await ask('POST', '', front(p.port));
+    expect((await here()).commands).toMatchObject([{ kind: 'save', status: 'waiting' }]);
+    await r.sync.tick(); // collects it and sets the printer up
+    expect(r.sync.nextDelayMs()).toBeLessThanOrEqual(2_000); // someone is watching: report soon
+    await r.sync.tick(); // says so
+    expect(await here()).toMatchObject({
+      relay: { online: true, manageable: true },
+      printers: [{ id: added.printerId, name: 'Front bar', receipts: true }],
+      commands: [{ id: added.commandId, status: 'done' }],
+    });
+
+    // The answer that carries the test page is lost, then the result's: still one page.
+    const test = await ask('POST', `/${added.printerId}/test`);
+    line.loseAnswerOf = line.batches + 1;
+    await r.sync.tick();
+    await r.sync.tick();
+    await vi.waitFor(() => expect(p.printed).toHaveLength(1));
+    await r.printing.idle();
+    line.loseAnswerOf = line.batches + 1;
+    await r.sync.tick();
+    await r.sync.tick();
+    await r.sync.tick();
+    await r.printing.idle();
+    expect(p.printed).toHaveLength(1);
+    expect(p.printed[0]!.toString('latin1')).toContain('Test print');
+    expect((await here()).commands[0]).toMatchObject({
+      id: test.commandId,
+      kind: 'test',
+      status: 'done',
+      requestedByName: 'Alice Alpha',
+    });
+
+    // Changed and removed the same way.
+    await ask('PUT', `/${added.printerId}`, front(p.port, { name: 'Back bar', columns: 32 }));
+    await r.sync.tick();
+    await r.sync.tick();
+    expect((await here()).printers).toMatchObject([{ name: 'Back bar', columns: 32 }]);
+    await ask('DELETE', `/${added.printerId}`);
+    await r.sync.tick();
+    await r.sync.tick();
+    expect((await here()).printers).toEqual([]);
+    expect(
+      (await cloud('POST', `/locations/${loc}/printers/${added.printerId}/test`)).statusCode,
+    ).toBe(404);
+  });
+
+  it('does not print a test page asked for long ago, but still sets the printer up', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const p = await printer();
+    const { printerId } = await ask('POST', '', front(p.port));
+    await r.sync.tick();
+    await r.sync.tick();
+    line.down = true;
+    const test = await ask('POST', `/${printerId}/test`);
+    const save = await ask('PUT', `/${printerId}`, front(p.port, { name: 'Moved' }));
+    await owners.db
+      .update(schema.printerCommands)
+      .set({ createdAt: new Date(Date.now() - 11 * 60_000) });
+    line.down = false;
+    await r.sync.tick();
+    await r.sync.tick();
+    await r.printing.idle();
+    expect(p.printed).toEqual([]);
+    const after = await here();
+    expect(after.printers).toMatchObject([{ name: 'Moved' }]);
+    expect(after.commands.find((c) => c.id === test.commandId)!.status).toBe('expired');
+    expect(after.commands.find((c) => c.id === save.commandId)!.status).toBe('done');
+  });
+
+  it('only whoever manages devices there may, and a replacement Relay gets the same printers', async () => {
+    const r = await pairedRelay(net());
+    const { printerId } = await ask('POST', '', front(9100));
+    await r.sync.tick();
+    await r.sync.tick();
+    const pin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    });
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    for (const [token, status] of [
+      [pin.json().accessToken, 403],
+      [other, 404],
+    ] as const)
+      expect(
+        (
+          await ctx.app.inject({
+            method: 'POST',
+            url: `/api/v1/locations/${loc}/printers`,
+            headers: bearer(token),
+            payload: front(9100),
+          })
+        ).statusCode,
+      ).toBe(status);
+    // Nothing on the internet: a printer is on the venue's own network.
+    expect(
+      (await cloud('POST', `/locations/${loc}/printers`, front(9100, { host: '8.8.8.8' })))
+        .statusCode,
+    ).toBe(400);
+
+    const { r: next, code } = await unpairedRelay(net());
+    await ok(
+      cloud('POST', `/locations/${loc}/relays`, { code, name: 'New PC', replace: true }),
+      201,
+    );
+    await next.pairing.tick();
+    await vi.waitFor(() => expect(next.sync.upload).not.toBeNull());
+    await next.sync.tick();
+    expect((await here()).printers).toMatchObject([{ id: printerId, name: 'Front bar' }]);
+  });
+
+  it('prints the logo and footer on receipts, and hands tablets the menu photos, with the internet down', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const p = await printer();
+    await ask('POST', '', front(p.port));
+    const { photoId } = await ok<{ photoId: string }>(
+      cloud('PUT', `/menu-items/${burger}/photo`, await picture(800, 600)),
+    );
+    await ok(
+      cloud('PUT', `/locations/${loc}/receipt-settings`, {
+        footer: 'Grazie!\nSee you soon',
+        showAddress: false,
+        showTaxNumber: true,
+        taxNumber: '12-3456789',
+        addressLine1: null,
+        city: null,
+        postcode: null,
+      }),
+    );
+    await ok(cloud('PUT', `/locations/${loc}/receipt-logo`, await picture(320, 160)));
+    await r.sync.tick();
+    const photo = (id: string, token = ORG_A.deviceToken) =>
+      r.app.inject({
+        url: `/api/v1/photos/${id}?size=thumb`,
+        headers: { 'x-device-token': token },
+      });
+    await vi.waitFor(async () => expect((await photo(photoId)).statusCode).toBe(200));
+    line.down = true;
+
+    const got = await photo(photoId);
+    expect(got.headers['content-type']).toBe('image/webp');
+    expect(got.headers['cache-control']).toContain('immutable');
+    expect(await sharp(got.rawPayload).metadata()).toMatchObject({ width: 400, height: 300 });
+    expect((await photo(photoId, 'nonsense')).statusCode).toBe(401);
+
+    const pos = await staffOn(r);
+    const menu = await ok<{ categories: { items: { photoId: string }[] }[] }>(
+      pos('GET', `/locations/${loc}/menu`),
+    );
+    expect(menu.categories[0]!.items[0]!.photoId).toBe(photoId);
+    const order = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+    await ok(pos('POST', `/orders/${order.id}/receipt/print`));
+    await r.printing.idle();
+    const paper = p.printed.at(-1)!;
+    // GS v 0: 40 bytes a row, 160 rows, all black.
+    const at = paper.indexOf(Buffer.from([0x1d, 0x76, 0x30, 0, 40, 0, 160, 0]));
+    expect(at).toBeGreaterThan(-1);
+    expect(paper.subarray(at + 8, at + 8 + 6400).every((b) => b === 0xff)).toBe(true);
+    const text = paper.subarray(at + 8 + 6400).toString('latin1');
+    for (const s of ['Alpha Bistro', 'Tax ID 12-3456789', 'Grazie!', 'See you soon'])
+      expect(text).toContain(s);
+    expect(text).not.toContain('Prices are before tax');
+
+    // A photo taken off the menu goes from the Relay too.
+    line.down = false;
+    await ok(cloud('DELETE', `/menu-items/${burger}/photo`));
+    await r.sync.tick();
+    await vi.waitFor(async () => expect((await photo(photoId)).statusCode).toBe(404));
   });
 });

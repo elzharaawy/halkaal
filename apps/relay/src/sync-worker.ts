@@ -3,7 +3,10 @@ import {
   RELAY_BATCH_MAX_BYTES,
   RELAY_BATCH_MAX_EVENTS,
   type RelayEventAck,
+  type PrinterCommand,
+  type PrinterCommandResult,
   type RelayEventBatch,
+  type RelayPrinter,
   type RelaySoftware,
 } from '@tably/domain';
 import { and, asc, count, eq, isNotNull, lt, lte, min, sql, sum } from 'drizzle-orm';
@@ -56,6 +59,9 @@ export interface SyncWorkerOptions {
 /** Sent events are kept this long for support, then deleted (plan §6). */
 const KEEP_SENT_MS = 30 * 24 * 60 * 60_000;
 
+/** Between batches while HQ waits for a printer's answer. */
+const HURRY_MS = 2_000;
+
 /**
  * Pushes the outbox to the cloud (plan §6). Each tick checks the cloud (`probe`: the signed HQ data pull once
  * paired), then sends the pending events oldest first in batches of at most 200 events / 512 KB to `upload`.
@@ -92,6 +98,19 @@ export class SyncWorker {
   /** Send a batch (set once paired). */
   upload: ((batch: RelayEventBatch) => Promise<RelayEventAck>) | null = null;
 
+  /** Printers managed from HQ (`printer-commands.ts`): what goes up with a batch, and what comes back with its answer. */
+  printers: {
+    /** Called with the connection held. */
+    report(
+      db: RelayDb,
+    ): Promise<{ printers: RelayPrinter[]; printerResults: PrinterCommandResult[] }>;
+    answered(
+      sent: readonly PrinterCommandResult[],
+      wanted: readonly PrinterCommand[],
+    ): Promise<void>;
+    readonly hurry: boolean;
+  } | null = null;
+
   constructor(private readonly opts: SyncWorkerOptions) {
     this.status.nextAttemptInMs = opts.intervalMs;
   }
@@ -121,6 +140,9 @@ export class SyncWorker {
   /** Delay before the next run: the interval, doubled per consecutive failure, capped. */
   nextDelayMs(): number {
     const max = this.opts.maxBackoffMs ?? 5 * 60_000;
+    // Someone in HQ is watching a printer change or a test page.
+    if (this.printers?.hurry && this.status.consecutiveFailures === 0)
+      return Math.min(this.opts.intervalMs, HURRY_MS);
     return Math.min(this.opts.intervalMs * 2 ** this.status.consecutiveFailures, max);
   }
 
@@ -210,6 +232,10 @@ export class SyncWorker {
       this.status.clockOffsetMs = Math.round(
         Date.parse(ack.receivedAt) - (sentAt + Date.now()) / 2,
       );
+      await this.printers
+        ?.answered(batch.printerResults ?? [], ack.printerCommands ?? [])
+        // Never in the way of the sales: asked again with the next batch.
+        .catch((err: unknown) => this.opts.log.warn({ err }, 'printer changes from HQ failed'));
       const confirmed = ack.lastSeq;
       if (confirmed > 0)
         await this.alone(() =>
@@ -284,6 +310,7 @@ export class SyncWorker {
         oldestAt: left?.oldest ? new Date(left.oldest).toISOString() : null,
       },
       ...(this.opts.software ? { software: this.opts.software() } : {}),
+      ...(await this.printers?.report(this.opts.db)),
     };
   }
 

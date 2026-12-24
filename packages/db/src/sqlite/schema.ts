@@ -344,3 +344,29 @@ export const refusedApprovals = sqliteTable('refused_approvals', {
   seenAt: integer('seen_at', { mode: 'timestamp_ms' }),
   seenByName: text('seen_by_name'),
 });
+
+/**
+ * Menu photos (small) and the receipt logo, downloaded once each from the cloud and handed to the tablets, so they show
+ * without the internet. An id's picture never changes; ones the HQ copy no longer names are deleted.
+ */
+export const photos = sqliteTable('photos', {
+  id: text('id').primaryKey(),
+  contentType: text('content_type').notNull(),
+  /** Base64. */
+  data: text('data').notNull(),
+  createdAt: createdAt(),
+});
+
+/**
+ * Printer changes and test prints HQ asked for (`printer-commands.ts`), by their id: a repeat does nothing. The result
+ * goes up with the next batches until the cloud has answered one that carried it.
+ */
+export const printerCommands = sqliteTable('printer_commands', {
+  id: text('id').primaryKey(),
+  status: text('status', { enum: ['printing', 'done', 'failed'] }).notNull(),
+  detail: text('detail'),
+  /** A test print's job: its result is the printer's. */
+  jobId: text('job_id'),
+  reportedAt: integer('reported_at', { mode: 'timestamp_ms' }),
+  createdAt: createdAt(),
+});

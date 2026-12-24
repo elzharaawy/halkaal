@@ -9,9 +9,11 @@ type Item = PublicMenu['categories'][number]['items'][number];
 /** Choose options, how many and a note, then add to the basket (design `store-menu`, item dialog). */
 export function ItemDialog({
   item,
+  photoUrl,
   onAdd,
 }: {
   item: Item;
+  photoUrl: string | null;
   /** Null: the menu only (a table's QR code), nothing to add to. */
   onAdd: ((line: BasketLine) => void) | null;
 }) {
@@ -42,6 +44,13 @@ export function ItemDialog({
   return (
     <ModalContent title={item.name} description={item.description ?? undefined}>
       <div className="grid gap-2">
+        {photoUrl ? (
+          <img
+            src={photoUrl}
+            alt=""
+            className="aspect-[3/2] w-full rounded-lg bg-muted object-cover"
+          />
+        ) : null}
         {item.modifierGroups.map((g) => (
           <fieldset key={g.id} className="grid gap-0.5">
             <legend className="mb-0.5 font-medium">

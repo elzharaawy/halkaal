@@ -355,8 +355,9 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   `@tably/domain`). HQ **Devices > Relay updates** (`GET/PATCH /relay-rollout`, `PUT /locations/:id/relay-pilot`,
   `devices:manage`; changing it needs org-wide access) lists each location's Relay, version and update state
   (`relayUpdateState`).
-- ~~Printing~~ (done): kitchen tickets and receipts go from the Relay to network ESC/POS printers (raw TCP, port 9100) on the LAN, so they print without internet. Printers are set up on the Relay console only (Printing page:
-  name, address, port, 80 / 58 mm paper, receipts, which kitchen stations; SQLite `printers`, nothing in the cloud).
+- ~~Printing~~ (done): kitchen tickets and receipts go from the Relay to network ESC/POS printers (raw TCP, port 9100) on the LAN, so they print without internet. Printers are set up on the Relay console (Printing page)
+  or in HQ (Devices › Printers), which asks the Relay (`printer_commands` in the answer to a batch, results in later ones) (the form:
+  name, address, port, 80 / 58 mm paper, receipts, which kitchen stations; SQLite `printers`; the cloud holds only what the Relay last reported).
   Sending to the kitchen queues one ticket per station and printer in SQLite `print_jobs` **in the same transaction
   as the send**, so a crash cannot lose one or print one twice; the terminal's Print button on a Relay queues the bill
   for the receipt printers (`POST /orders/:id/receipt/print`, a command, so a retried tap prints once; 409
@@ -366,7 +367,7 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   printer for its paper sensor every 30 s (DLE EOT 4): Ready, Paper low, Out of paper, Not answering. Console:
   Test print (every printer) on the Overview, a Printers tile and rows as in the design, and the Printing page.
   Layouts (`print-layouts.ts`, plain ASCII so any code page prints them) mirror the KDS ticket and the terminal
-  receipt. Not yet: printer discovery, logos and cash drawer kick, routing receipts per terminal, printing
+  receipt. The logo prints as a raster (`GS v 0`). Not yet: printer discovery, cash drawer kick, routing receipts per terminal, printing
   X / Z reports.
 - §12 before any pilot (HTTPS trust and offline DNS are what is left there, plus the venue PC setup in
   `docs/venue-pc-setup.md`).

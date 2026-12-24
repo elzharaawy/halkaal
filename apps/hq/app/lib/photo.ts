@@ -11,13 +11,30 @@ export async function shrinkPhoto(file: File): Promise<File> {
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(image.width * scale));
     canvas.height = Math.max(1, Math.round(image.height * scale));
-    canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const draw = canvas.getContext('2d');
+    if (!draw) return file;
+    // JPEG has no see-through: what was, is white rather than black.
+    draw.fillStyle = 'white';
+    draw.fillRect(0, 0, canvas.width, canvas.height);
+    draw.drawImage(image, 0, 0, canvas.width, canvas.height);
     image.close();
     const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/jpeg', 0.85));
     return blob && blob.size < file.size
-      ? new File([blob], 'receipt.jpg', { type: 'image/jpeg' })
+      ? new File([blob], 'photo.jpg', { type: 'image/jpeg' })
       : file;
   } catch {
     return file;
   }
+}
+
+/** Swaps a big phone photo for a smaller copy before it is sent. */
+export async function shrinkInput(input: HTMLInputElement) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const small = await shrinkPhoto(file);
+  // Another photo may have been chosen meanwhile.
+  if (small === file || input.files?.[0] !== file) return;
+  const files = new DataTransfer();
+  files.items.add(small);
+  input.files = files.files;
 }

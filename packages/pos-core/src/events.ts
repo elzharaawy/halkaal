@@ -1,4 +1,4 @@
-import type { ApprovalAlert } from '@tably/domain';
+import type { ApprovalAlert, RelayPrinter } from '@tably/domain';
 import type { LineRecord, OrderRecord } from './orders';
 
 /*
@@ -270,6 +270,8 @@ export interface RelayTakeover {
   orders: TakeoverOrder[];
   /** People still clocked in at the location, so they clock out on the Relay (phase 6 slice 3). */
   timeEntries?: TimeEntryState[];
+  /** The printers of the Relay this one replaces, as it last reported them (`@tably/domain` `RelayPrinter`). */
+  printers?: RelayPrinter[];
 }
 
 /** The aggregate an event belongs to (its order, ticket, item, device or membership). */

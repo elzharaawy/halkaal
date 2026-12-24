@@ -35,14 +35,14 @@ The component library. `packages/ui` implements it.
 
 ## 01 HQ Portal + Relay (Figma)
 
-| Image                              | Screen                                                                               | App and route       | Status                                                                                          |
-| ---------------------------------- | ------------------------------------------------------------------------------------ | ------------------- | ----------------------------------------------------------------------------------------------- |
-| `Dashboard.png`                    | Operations dashboard: sales tiles, sales by hour, Relay status, top items, low stock | HQ `/`              | Built (December 2026), see "HQ Dashboard" below; compare with `Dashboard – built.png` beside it |
-| `Live Monitor – Floor.png`         | Live floor monitor for managers                                                      | HQ, planned         | Planned: phase 1 slice 5 (needs paid orders)                                                    |
-| `Menus – Bulk edit.png`            | Bulk price and availability edit across items                                        | HQ `/menu`, planned | Planned: later (menu follow-up)                                                                 |
-| `Menus – Menu builder.png`         | Menu builder: categories, item cards, edit-item panel                                | HQ `/menu`          | Built (slice 2), restyled to this image                                                         |
-| `Onboarding – Step 3 Location.png` | Sign-up wizard, step 3: first location                                               | HQ, planned         | Planned: later (self-serve sign-up). Locations today: HQ `/locations`                           |
-| `Orders – Detail sheet.png`        | Order detail side sheet                                                              | HQ, planned         | Planned: phase 1 slice 5 (orders list and payments)                                             |
+| Image                              | Screen                                                                               | App and route                 | Status                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------- |
+| `Dashboard.png`                    | Operations dashboard: sales tiles, sales by hour, Relay status, top items, low stock | HQ `/`                        | Built (December 2026), see "HQ Dashboard" below; compare with `Dashboard – built.png` beside it |
+| `Live Monitor – Floor.png`         | Live floor monitor for managers                                                      | HQ, planned                   | Planned: phase 1 slice 5 (needs paid orders)                                                    |
+| `Menus – Bulk edit.png`            | Bulk price and availability edit across items                                        | HQ `/menu`, planned           | Planned: later (menu follow-up)                                                                 |
+| `Menus – Menu builder.png`         | Menu builder: categories, item cards, edit-item panel                                | HQ `/menu`                    | Built (slice 2), restyled to this image                                                         |
+| `Onboarding – Step 3 Location.png` | Sign-up wizard, step 3: first location                                               | HQ, planned                   | Planned: later (self-serve sign-up). Locations today: HQ `/locations`                           |
+| `Orders – Detail sheet.png`        | Order detail side sheet                                                              | HQ, `?order=<id>` on any page | Built: opens over the page an order is named on (see below)                                     |
 
 ## 02 HQ (continue) (Figma)
 
@@ -78,7 +78,7 @@ Planned for later phases (back office); the chart of accounts and the journal en
 | `terminal-08-close-shift.png`       | `Shift.dc.html`    | Close shift / cash up                                          | Terminal, Cash drawer > Close            | Built (shifts)                                                                                                                                                                                                                                                                                         |
 | `kitchen-display.png`               | `Kitchen.dc.html`  | Kitchen display: station filters, tickets with timers, bump    | KDS `/kds/`                              | Built (slice 4)                                                                                                                                                                                                                                                                                        |
 | `relay-console-overview.png`        | `Relay.dc.html`    | Relay console overview (on the venue PC)                       | Relay `/console/` (`apps/relay-console`) | Partly built: shell, pairing code, paired summary (slice 2), HQ data tile (slice 3), Terminals page with tablet QR pairing (Relay slice 4); overview tiles, sync queue, On this network and Retry sync now (Relay slice 5); Test print, Printers tile and printer rows, Printing page (Relay printing) |
-| `hq-devices.png`                    | `Devices.dc.html`  | Devices: counts, filters, device table                         | HQ `/devices`                            | Built (slice 1), restyled; Relays added (Relay slice 2); a tablet at a venue with a Relay says "On the Relay", not offline; printers later                                                                                                                                                             |
+| `hq-devices.png`                    | `Devices.dc.html`  | Devices: counts, filters, device table                         | HQ `/devices`                            | Built (slice 1), restyled; Relays added (Relay slice 2); a tablet at a venue with a Relay says "On the Relay", not offline; printers with their status (HQ `/devices/printers`)                                                                                                                        |
 | `hq-relay-pairing.png`              | `Pairing.dc.html`  | Pair a Relay: steps, 6-character code, network check           | HQ `/devices/relay`                      | Built (Relay slice 2). Terminals and kitchen screens still pair with a 6-digit code in a dialog                                                                                                                                                                                                        |
 | `hq-settings-taxes-currency.png`    | `Taxes.dc.html`    | Settings › Taxes & currency                                    | HQ `/settings`                           | Built, restyled (tax rates are edited in Menu › Categories & tax)                                                                                                                                                                                                                                      |
 | `hq-settings-roles-permissions.png` | `Roles.dc.html`    | Settings › Roles & permissions matrix                          | HQ, planned                              | Planned: phase 1 slice 5 (roles are seeded system roles today)                                                                                                                                                                                                                                         |
@@ -161,7 +161,21 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 - Was a plain table. Fixed: description and "Pair a device" on one line, stat tiles (Terminals, Kitchen
   screens, with how many are online), filter chips, device column with icon and type, status pill and
   "Last seen". The API now records when a device last called in, so "Online" is real.
-- Later: Relays and Printers tiles and rows (phase 2), the "Detail" column (signed-in staff, stations).
+- Printers have their tile, filter and rows as in the image. **Printers** (`/devices/printers`, no image of its own; picture
+  `08 sidebar/printers.png`, `printer-add.png`): what each prints, paper, status, Test print, Edit, Remove, Add a printer.
+- Later: the "Detail" column (signed-in staff, stations).
+
+**HQ Order panel** (`Orders – Detail sheet.png`; built pictures `08 sidebar/order-panel*.png`)
+
+- Matches: right-hand sheet, number, place, table, covers, server and status pill, tabs Timeline / Items / Payments / Audit,
+  the timeline's round icons and times, "Balance due" at the foot (Total once closed).
+- Opens from the order numbers in Payments, Voids and refunds, Complimentary, Online orders, stock Needs attention and a
+  sale's journal entry; the address carries it, so it can be sent to someone, who sees what their own role allows.
+- Differs: no Reprint, Refund or "Open on terminal" buttons (HQ only looks; money is handled where the drawer is); no
+  "Synced to cloud", "Bill printed" or tablet names (not kept). "Discounts: None" until discounts exist.
+
+**HQ Settings › Receipts** (`/settings/receipts`, no image; picture `08 sidebar/receipts.png`): logo, address, tax number and
+footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 
 **HQ Settings** (`hq-settings-taxes-currency.png`)
 
@@ -171,13 +185,14 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 - Kept: ledger account is **2100** Sales tax payable (our chart); the image says 2200. Rounding shows
   "Per line, half-even" (what `computeTax()` does); the image says "half up". "Ledger currency" and
   "Number format" pickers are read-only facts (USD only). "Add rate" links to Menu › Categories & tax.
-- Later: Suggested tips (payments), Filing, the Roles & permissions, Payments and Receipts tabs.
+- Later: Suggested tips (payments), Filing, the Roles & permissions and Payments tabs.
 
 **HQ Menu builder** (`Menus – Menu builder.png`)
 
 - Was one table per category with a slide-over editor. Fixed: three panes: categories with counts,
   item cards (image placeholder, name, price, station), and an "Edit item" panel.
-- Later: photos, draft and publish, menus (All-day), preview, course on items, and the dine-in /
+- Photos: on the cards and in the edit panel (`08 sidebar/menu-photo.png`, `menu-photo-edit.png`).
+- Later: draft and publish, menus (All-day), preview, course on items, and the dine-in /
   order-ahead / delivery switches.
 
 **Terminal sign-in** (`terminal-01-pin-login.png`)
@@ -202,6 +217,8 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 - Was menu on the left and the order on the right. Fixed: order panel on the left with back button,
   "Table 12 · 4 covers", order number, server and time, Open pill, lines with Sent / New / Void pills,
   totals with "Tax 8.875%", category pills and item cards with an image placeholder on the right.
+- Photos: the item's own, cropped into the same place; the placeholder stays where there is none
+  (`08 sidebar/terminal-photos.png`).
 - Kept: Seat and Course pickers (not in the image, needed to fire courses), "Cancel order".
 - Later: Hold, Split and Bill (slice 5). "Send to kitchen" is the primary button until Bill exists.
 
@@ -243,8 +260,8 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   with two guests and every item shared. Equal split has a ways stepper and divides what is not already paid another
   way. Amounts show `$`. How a bill is split is kept on the terminal, not the server (paid parts are on the server).
 
-**Receipt** (no image): business, legal name, address, tax ID, order and table, time, lines before tax, Subtotal,
-Tax per rate, Total, payments with change and approval code, "Paid in full"; Print uses the browser's print (on a
+**Receipt** (no image): the logo when there is one, business, legal name, address, tax ID, order and table, time, lines before tax, Subtotal,
+Tax per rate, Total, payments with change and approval code, "Paid in full", the footer (set in HQ › Settings › Receipts); Print uses the browser's print (on a
 Relay with a receipt printer, the bill goes to that printer and the screen says where).
 
 **Manager approval** (`terminal-07-manager-override.png`, built with voids and refunds)

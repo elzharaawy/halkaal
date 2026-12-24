@@ -11,6 +11,7 @@ import {
   TableRow,
 } from '@tably/ui';
 import { AlertTriangle, Check } from 'lucide-react';
+import { OrderLink } from '../components/order-panel';
 import { Pager } from '../components/pager';
 import { QuerySelect, SalesReportBar } from '../components/sales-report-bar';
 import { formatMoney } from '../lib/money';
@@ -152,7 +153,9 @@ export default function PaymentsPage({ loaderData }: Route.ComponentProps) {
                 <TableRow key={p.id}>
                   <TableCell className="whitespace-nowrap">{day(p.day)}</TableCell>
                   <TableCell className="whitespace-nowrap">{timeIn(p.at, p.timezone)}</TableCell>
-                  <TableCell className="tabular-nums">#{p.orderNumber}</TableCell>
+                  <TableCell className="tabular-nums">
+                    <OrderLink id={p.orderId}>#{p.orderNumber}</OrderLink>
+                  </TableCell>
                   <TableCell>{p.locationName}</TableCell>
                   <TableCell>
                     <span className="flex items-center gap-1">

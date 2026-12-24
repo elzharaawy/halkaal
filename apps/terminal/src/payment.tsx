@@ -23,6 +23,7 @@ import {
   Modal,
   ModalContent,
   ModalFooter,
+  ReceiptPaper,
   SegmentedControl,
   StatusPill,
 } from '@tably/ui';
@@ -39,6 +40,7 @@ import {
 } from 'lucide-react';
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, ApiError, relayLink } from './api';
+import { useLogo } from './photos';
 import { formatMoney } from './selection';
 import { ShellContext, TopBar } from './shell';
 
@@ -924,6 +926,7 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
       live = false;
     };
   }, [orderId]);
+  const logoUrl = useLogo(receipt?.logoPhotoId);
   if (!receipt) return <Loading title="Receipt" error={error} onBack={onDone} />;
 
   // On a Relay the bill goes to the venue's receipt printer; without one (or on the cloud) the browser prints.
@@ -943,140 +946,11 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
     }
   };
 
-  const when = new Date(receipt.closedAt ?? receipt.openedAt).toLocaleString('en-US', {
-    timeZone: receipt.timezone,
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    hourCycle: 'h23',
-  });
-  const row = (left: ReactNode, right: ReactNode, className?: string) => (
-    <div className={cn('flex justify-between gap-2 tabular-nums', className)}>
-      <span>{left}</span>
-      <span>{right}</span>
-    </div>
-  );
-
   return (
     <>
       <Bar title="Receipt" onBack={onDone} />
       <main className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-auto p-3 print:p-0">
-        <article
-          aria-label="Receipt"
-          className="flex w-full max-w-50 flex-col gap-1.5 rounded-lg border bg-surface p-3 text-body-lg print:max-w-none print:border-0 print:p-0"
-        >
-          <header className="text-center">
-            <h1 className="text-title font-bold">{receipt.businessName}</h1>
-            {receipt.legalName && receipt.legalName !== receipt.businessName ? (
-              <div className="text-body text-muted-foreground">{receipt.legalName}</div>
-            ) : null}
-            <div className="text-body text-muted-foreground">{receipt.locationName}</div>
-            {receipt.address.map((a) => (
-              <div key={a} className="text-body text-muted-foreground">
-                {a}
-              </div>
-            ))}
-            {receipt.taxNumber ? (
-              <div className="text-body text-muted-foreground">Tax ID {receipt.taxNumber}</div>
-            ) : null}
-          </header>
-          <div className="border-t border-dashed pt-1 text-body text-muted-foreground">
-            <div>
-              Order #{receipt.orderNumber}
-              {receipt.tableName ? ` · Table ${receipt.tableName}` : ' · Takeaway'}
-            </div>
-            <div>{when}</div>
-            {receipt.serverName ? <div>Served by {receipt.serverName}</div> : null}
-          </div>
-          <div className="grid gap-0.5 border-t border-dashed pt-1">
-            {receipt.lines.map((l, i) => (
-              <div key={i}>
-                {row(`${l.quantity} × ${l.name}`, formatMoney(l.netMinor))}
-                {l.modifiers.length ? (
-                  <div className="pl-2 text-body text-muted-foreground">
-                    {l.modifiers.join(', ')}
-                  </div>
-                ) : null}
-                {l.complimentary > 0 ? (
-                  <div className="pl-2 text-body text-muted-foreground">
-                    {l.complimentary === l.quantity
-                      ? 'Complimentary'
-                      : `${l.complimentary} complimentary`}
-                  </div>
-                ) : null}
-              </div>
-            ))}
-          </div>
-          <div className="grid gap-0.5 border-t border-dashed pt-1">
-            {row('Subtotal', formatMoney(receipt.subtotalMinor))}
-            {receipt.taxes.map((t) => (
-              <div key={t.ratePpm}>
-                {row(`Tax ${formatRate(t.ratePpm)}`, formatMoney(t.taxMinor))}
-              </div>
-            ))}
-            {row('Total', formatMoney(receipt.totalMinor), 'text-title font-bold')}
-          </div>
-          <div className="grid gap-0.5 border-t border-dashed pt-1">
-            {receipt.payments.map((p) =>
-              p.kind === 'refund' ? (
-                <div key={p.id}>
-                  {row(
-                    ['Refund', methodLabel(p), p.reference ? `approval ${p.reference}` : null]
-                      .filter(Boolean)
-                      .join(' · '),
-                    `−${formatMoney(p.amountMinor + p.tipMinor)}`,
-                    'text-danger',
-                  )}
-                  <div className="text-body text-muted-foreground">
-                    {p.reason}
-                    {p.approvedByName ? ` · approved by ${p.approvedByName}` : ''}
-                  </div>
-                </div>
-              ) : (
-                <div key={p.id}>
-                  {row(
-                    [methodLabel(p), p.label, p.reference ? `approval ${p.reference}` : null]
-                      .filter(Boolean)
-                      .join(' · '),
-                    formatMoney(
-                      p.method === 'cash'
-                        ? (p.tenderedMinor ?? p.amountMinor)
-                        : p.amountMinor + p.tipMinor,
-                    ),
-                  )}
-                  {p.tipMinor > 0
-                    ? row('Tip', formatMoney(p.tipMinor), 'text-muted-foreground')
-                    : null}
-                  {p.method === 'cash' && p.changeMinor > 0
-                    ? row('Change', formatMoney(p.changeMinor), 'text-muted-foreground')
-                    : null}
-                </div>
-              ),
-            )}
-            {receipt.balanceMinor > 0
-              ? row('Balance due', formatMoney(receipt.balanceMinor), 'font-semibold')
-              : row('Paid in full', formatMoney(receipt.paidMinor), 'font-semibold')}
-            {receipt.tipsMinor > 0 ? (
-              <>
-                {row('Tips', formatMoney(receipt.tipsMinor))}
-                {row(
-                  'Total with tips',
-                  formatMoney(receipt.paidMinor + receipt.tipsMinor),
-                  'font-semibold',
-                )}
-              </>
-            ) : null}
-            {receipt.refundedMinor > 0
-              ? row(
-                  'Refunded',
-                  `−${formatMoney(receipt.refundedMinor + receipt.refundedTipsMinor)}`,
-                  'font-semibold text-danger',
-                )
-              : null}
-          </div>
-          <footer className="border-t border-dashed pt-1 text-center text-body text-muted-foreground">
-            Prices are before tax; sales tax is added on top. Thank you!
-          </footer>
-        </article>
+        <ReceiptPaper receipt={receipt} logoUrl={logoUrl} />
         <div className="grid w-full max-w-50 grid-cols-2 gap-1.5 print:hidden">
           <Button variant="outline" size="lg" disabled={printing.busy} onClick={() => void print()}>
             <Printer aria-hidden /> {printing.busy ? 'Printing…' : 'Print'}

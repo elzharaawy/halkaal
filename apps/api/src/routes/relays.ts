@@ -78,6 +78,7 @@ import {
 import { randomToken, sha256 } from '../auth/crypto';
 import { relayOnlineRoutes } from './relay-online';
 import { withTenant, type Db, type Tx } from '../db';
+import { logoRaster } from '../photos';
 import { drawerExpenseCategories } from '../drawer-expense';
 import { assertVenue } from '../head-office';
 import { type RelayCertificateIssuer } from '../relay/certificates';
@@ -91,9 +92,11 @@ import type { LedgerService } from '../ledger/ledger-service';
 import { policyOf, rolesOf } from './clock';
 import { addDays, publishedShifts, workweekStartOf } from './rota';
 import { loadPosMenu } from './menu';
+import { finishCommands, waitingCommands } from './printers';
 
 const {
   devices,
+  photos,
   relayPairingRequests,
   locations,
   businesses,
@@ -635,6 +638,13 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           taxId: biz.taxNumber,
           currency: biz.currency,
         },
+        receipt: {
+          footer: biz.receiptFooter,
+          showAddress: biz.receiptShowAddress,
+          showTaxNumber: biz.receiptShowTaxNumber,
+          logoPhotoId: biz.receiptLogoId,
+          logo: await logoRaster(tx, biz.receiptLogoId),
+        },
         menu,
         unavailableItemIds: unavailable.map((u) => u.id).filter((id) => itemIds.includes(id)),
         revenueAccounts: Object.fromEntries(itemIds.map((id) => [id, accountOf.get(id) ?? null])),
@@ -692,7 +702,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
       const takeover =
         req.query.since === undefined
           ? ((await withTenant(db, relay.orgId, (tx) =>
-              takeoverOf(tx, relay.locationId),
+              takeoverOf(tx, relay.locationId, relay.deviceId),
             )) as unknown as RelayTakeoverWire)
           : undefined;
       return { changed: true as const, version, snapshot, orderCounters: counters, takeover };
@@ -1196,7 +1206,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     },
     async (req) => {
       const relay = req.relay!;
-      const { events, sentAt, queue, software } = req.body;
+      const { events, sentAt, queue, software, printers, printerResults } = req.body;
       const receivedAt = new Date();
       for (const [i, e] of events.entries())
         if (e.seq !== events[0]!.seq + i)
@@ -1259,8 +1269,13 @@ export const relayRoutes: FastifyPluginAsyncZod<{
             queuePending: queue.pending,
             queueOldestAt: queue.oldestAt ? new Date(queue.oldestAt) : null,
             ...(software ? { softwareVersion: software.version, software } : {}),
+            ...(printers ? { printers, printersAt: receivedAt } : {}),
           })
           .where(eq(relayStreams.deviceId, relay.deviceId));
+        // Printers (Devices > Printers): how what HQ asked for ended, then what it still wants. Not for a revoked Relay.
+        const manages = printers !== undefined && !relay.revokedAt;
+        if (manages && printerResults) await finishCommands(tx, relay.locationId, printerResults);
+        const wanted = manages ? await waitingCommands(tx, relay.locationId) : undefined;
         return {
           lastSeq: last,
           applied,
@@ -1268,8 +1283,34 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           quarantined,
           held: await heldCount(tx, relay.deviceId),
           receivedAt: receivedAt.toISOString(),
+          ...(wanted ? { printerCommands: wanted } : {}),
         };
       });
+    },
+  );
+
+  app.get(
+    '/relay/photos/:id',
+    {
+      preHandler: requireRelay,
+      schema: {
+        tags: ['relays'],
+        summary: "A menu photo (small) or the receipt logo, for the Relay's tablets",
+        params: z.object({ id: uuidSchema }),
+        response: { 200: z.unknown(), ...errors },
+      },
+    },
+    async (req, reply) => {
+      const relay = req.relay!;
+      const [p] = await withTenant(db, relay.orgId, (tx) =>
+        tx
+          .select({ type: photos.contentType, full: photos.full, thumb: photos.thumb })
+          .from(photos)
+          .innerJoin(locations, eq(locations.businessId, photos.businessId))
+          .where(and(eq(photos.id, req.params.id), eq(locations.id, relay.locationId))),
+      );
+      if (!p) throw notFound('No such photo');
+      return reply.type(p.type).send(p.thumb ?? p.full);
     },
   );
 };

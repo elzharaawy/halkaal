@@ -233,8 +233,8 @@ export default function TipsPage({ loaderData }: Route.ComponentProps) {
         </TableBody>
       </Table>
       <p className="text-body text-muted-foreground">
-        Tips belong to the person who took the payment. No pooling yet; payroll payouts come with
-        HR.
+        Tips belong to the person who took the payment; they are not pooled. Pay them here from the
+        drawer or the bank, or with wages: posting a pay run pays the card tips it includes.
       </p>
       {t.payouts.length ? (
         <Table aria-label="Tip payouts">

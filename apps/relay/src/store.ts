@@ -64,6 +64,21 @@ export class Store {
     return this.alone(() => fn(this.db));
   }
 
+  /** Several writes that are no change to the location's live data (no events): all of them or none. */
+  transaction<T>(fn: (db: RelayDb) => Promise<T>): Promise<T> {
+    return this.alone(async () => {
+      this.sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await fn(this.db);
+        this.sqlite.exec('COMMIT');
+        return result;
+      } catch (err) {
+        this.sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    });
+  }
+
   /**
    * A change for `tenant`: everything `fn` writes, plus the events it emits, commits together or not at all.
    * Inside a request with a command id the command is recorded in the same transaction (`commands.ts`);

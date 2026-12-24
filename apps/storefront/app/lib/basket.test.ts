@@ -14,6 +14,7 @@ const menu: PublicMenu = {
           name: 'Margherita',
           description: null,
           priceMinor: 1_500,
+          photoId: null,
           modifierGroups: [
             {
               id: id(20),

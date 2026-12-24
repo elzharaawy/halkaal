@@ -1,16 +1,20 @@
 import { schema } from '@tably/db/sqlite';
+import { relayPrinterInputSchema } from '@tably/domain';
 import { type RelayTakeover } from '@tably/pos-core';
 import { and, eq } from 'drizzle-orm';
 import type { RelayDb } from './db';
 
 const { liveShifts, liveCashMovements, liveOrders, liveTickets, livePayments, liveTimeEntries } =
   schema;
+const { printers } = schema;
 
 export interface TakeoverResult {
   shiftId: string | null;
   orders: number;
   /** Open time entries taken over (people still clocked in; phase 6 slice 3). */
   timeEntries: number;
+  /** Printers set up as they were on the Relay before this one. */
+  printers: number;
   skipped: string[];
 }
 
@@ -21,7 +25,13 @@ export interface TakeoverResult {
  * transaction, so it is all taken or not at all (the next first pull tries again).
  */
 export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverResult> {
-  const result: TakeoverResult = { shiftId: null, orders: 0, timeEntries: 0, skipped: [] };
+  const result: TakeoverResult = {
+    shiftId: null,
+    orders: 0,
+    timeEntries: 0,
+    printers: 0,
+    skipped: [],
+  };
   if (t.shift) {
     const s = t.shift.state;
     const [mine] = await db
@@ -141,6 +151,14 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
       updatedAt: new Date(),
     });
     result.timeEntries += 1;
+  }
+  // The printers of the Relay this one replaces, unless some were set up here already.
+  const [set] = await db.select({ id: printers.id }).from(printers).limit(1);
+  for (const p of set ? [] : (t.printers ?? [])) {
+    const settings = relayPrinterInputSchema.safeParse(p);
+    if (!settings.success) continue;
+    await db.insert(printers).values({ id: p.id, ...settings.data });
+    result.printers += 1;
   }
   return result;
 }

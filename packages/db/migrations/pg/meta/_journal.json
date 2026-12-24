@@ -792,6 +792,20 @@
       "when": 1798081868781,
       "tag": "0112_approval_alerts_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1798111060515,
+      "tag": "0113_photos_and_printers",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1798111071947,
+      "tag": "0114_photos_and_printers_rules",
+      "breakpoints": true
     }
   ]
 }

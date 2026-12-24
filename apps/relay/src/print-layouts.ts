@@ -1,4 +1,11 @@
-import { courseName, formatMinor, type KitchenTicket, type Receipt } from '@tably/domain';
+import {
+  courseName,
+  DEFAULT_RECEIPT_FOOTER,
+  formatMinor,
+  type KitchenTicket,
+  type Receipt,
+  type ReceiptLogo,
+} from '@tably/domain';
 import { EscPos } from './escpos';
 
 /*
@@ -54,9 +61,16 @@ export function kitchenTicket(
 const rate = (ppm: number) => `${(ppm / 10_000).toFixed(3).replace(/\.?0+$/, '')}%`;
 const method = (m: 'cash' | 'card') => (m === 'cash' ? 'Cash' : 'Card');
 
+const printLogo = (p: EscPos, l: ReceiptLogo) =>
+  p
+    .align('center')
+    .image({ width: l.width, height: l.height, data: Buffer.from(l.data, 'base64') })
+    .feed(1);
+
 /** A customer receipt, the same lines as the terminal's receipt screen. */
-export function receipt(r: Receipt, columns: number): Buffer {
+export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null): Buffer {
   const p = new EscPos(columns);
+  if (logo) printLogo(p, logo);
   p.align('center').bold(true).large(true).text(r.businessName).large(false).bold(false);
   if (r.legalName && r.legalName !== r.businessName) p.text(r.legalName);
   p.text(r.locationName);
@@ -120,7 +134,7 @@ export function receipt(r: Receipt, columns: number): Buffer {
       .row('Refunded', `-${formatMinor(r.refundedMinor + r.refundedTipsMinor)}`)
       .bold(false);
   p.rule().align('center');
-  p.text('Prices are before tax; sales tax is added on top. Thank you!');
+  for (const line of (r.footer ?? DEFAULT_RECEIPT_FOOTER).split(/\r?\n/)) p.text(line);
   p.feed(3).cut();
   return p.bytes();
 }
@@ -135,8 +149,10 @@ export function testPage(opts: {
   locationName: string | null;
   at: Date;
   timezone: string;
+  logo?: ReceiptLogo | null;
 }): Buffer {
   const p = new EscPos(opts.columns);
+  if (opts.logo) printLogo(p, opts.logo);
   p.align('center').bold(true).large(true).text('Test print').large(false).bold(false);
   p.text(opts.printerName);
   p.align('left').rule();

@@ -2,10 +2,13 @@ import {
   chargedQuantity,
   compedQuantity,
   computeTax,
+  DEFAULT_RECEIPT_FOOTER,
+  DEFAULT_RECEIPT_SETTINGS,
   formatMinor,
   type Order,
   type OrderLine,
   type Receipt,
+  type ReceiptSettings,
   type TakePayment,
 } from '@tably/domain';
 import { badRequest, conflict } from './errors';
@@ -128,19 +131,22 @@ export interface ReceiptPlace {
   /** First line, then city and postcode. */
   readonly address: readonly string[];
   readonly timezone: string;
+  /** Settings > Receipts; left out (an old copy on a Relay): the defaults. */
+  readonly settings?: ReceiptSettings | null;
 }
 
 /** The receipt: lines before tax, tax per rate, total, payments, tips and refunds. */
 export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
   const live = order.lines.filter((l) => l.status !== 'void');
+  const settings = place.settings ?? DEFAULT_RECEIPT_SETTINGS;
   const taxes = new Map<number, number>();
   for (const l of live) taxes.set(l.taxRatePpm, (taxes.get(l.taxRatePpm) ?? 0) + l.taxMinor);
   return {
     businessName: place.businessName,
     legalName: place.legalName,
-    taxNumber: place.taxNumber,
+    taxNumber: settings.showTaxNumber ? place.taxNumber : null,
     locationName: place.locationName,
-    address: [...place.address],
+    address: settings.showAddress ? [...place.address] : [],
     orderNumber: order.orderNumber,
     tableName: order.tableName,
     orderType: order.type,
@@ -166,5 +172,7 @@ export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
     refundedMinor: order.refundedMinor,
     refundedTipsMinor: order.refundedTipsMinor,
     balanceMinor: order.balanceMinor,
+    footer: settings.footer ?? DEFAULT_RECEIPT_FOOTER,
+    logoPhotoId: settings.logoPhotoId,
   };
 }

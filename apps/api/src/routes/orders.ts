@@ -808,6 +808,12 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             (x): x is string => !!x,
           ),
           timezone: loc.timezone,
+          settings: {
+            footer: biz.receiptFooter,
+            showAddress: biz.receiptShowAddress,
+            showTaxNumber: biz.receiptShowTaxNumber,
+            logoPhotoId: biz.receiptLogoId,
+          },
         });
       }),
   );

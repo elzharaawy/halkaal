@@ -25,6 +25,7 @@ import {
   TableRow,
   type BadgeTone,
 } from '@tably/ui';
+import { OrderLink } from '../components/order-panel';
 import { useEffect } from 'react';
 import { useFetcher, useRevalidator } from 'react-router';
 import {
@@ -204,7 +205,9 @@ function OrderRow({ order: o, timeZone }: { order: OnlineOrder; timeZone: string
   const label = onlineStatusLabel(o);
   return (
     <TableRow data-testid="online-order">
-      <TableCell className="tabular-nums">{o.number ? `#${o.number}` : '—'}</TableCell>
+      <TableCell className="tabular-nums">
+        {o.number ? <OrderLink id={o.orderId}>#{o.number}</OrderLink> : '—'}
+      </TableCell>
       <TableCell>
         <span className="block">{o.guestName}</span>
         <span className="text-body-sm text-muted-foreground">{phoneLabel(o.guestPhone)}</span>

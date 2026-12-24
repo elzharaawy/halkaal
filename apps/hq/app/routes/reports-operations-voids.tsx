@@ -11,6 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
+import { OrderLink } from '../components/order-panel';
 import { Link } from 'react-router';
 import { OPS_TABS, SalesReportBar, useQueryLink } from '../components/sales-report-bar';
 import { formatMoney } from '../lib/money';
@@ -113,7 +114,9 @@ export default function VoidsRefundsPage({ loaderData }: Route.ComponentProps) {
             {shown.map((x, i) => (
               <TableRow key={`${x.kind}-${x.orderId}-${x.at}-${i}`}>
                 <TableCell className="whitespace-nowrap">{whenLabel(x.at)}</TableCell>
-                <TableCell className="tabular-nums">#{x.orderNumber}</TableCell>
+                <TableCell className="tabular-nums">
+                  <OrderLink id={x.orderId}>#{x.orderNumber}</OrderLink>
+                </TableCell>
                 <TableCell>{x.what}</TableCell>
                 <TableCell className="text-right tabular-nums">
                   {formatMoney(x.amountMinor)}

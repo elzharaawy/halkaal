@@ -4,6 +4,7 @@ import {
   newId,
   type KitchenTicket,
   type PrinterState,
+  type PrintQueued,
   type RelayPrinter,
 } from '@tably/domain';
 import { and, asc, count, eq, inArray, lt, max } from 'drizzle-orm';
@@ -11,7 +12,8 @@ import type { FastifyBaseLogger } from 'fastify';
 import { connect } from 'node:net';
 import type { RelayDb } from './db';
 import { PAPER_STATUS_REQUEST, paperStatus } from './escpos';
-import { kitchenTicket } from './print-layouts';
+import type { Venue } from './auth';
+import { kitchenTicket, testPage } from './print-layouts';
 import type { Store } from './store';
 
 const { printers, printJobs } = schema;
@@ -80,6 +82,48 @@ export async function queueKitchenTickets(
   }
   await queuePrints(db, jobs);
   return jobs.length;
+}
+
+/** What a printer can be set up to print kitchen tickets for. */
+export const stationsOf = ({ snapshot }: Venue) => [
+  ...snapshot.menu.stations.map((s) => ({ id: s.id, name: s.name })),
+  { id: NO_STATION, name: 'Items without a station' },
+];
+
+/** A test page for each printer given: what it prints, and a column ruler. */
+export async function queueTestPages(
+  db: RelayDb,
+  venue: Venue,
+  ids: readonly string[],
+): Promise<PrintQueued> {
+  const { identity, snapshot } = venue;
+  const names = new Map(stationsOf(venue).map((s) => [s.id, s.name]));
+  const list = (await db.select().from(printers)).filter((p) => ids.includes(p.id));
+  const jobIds = await queuePrints(
+    db,
+    list.map((p) => ({
+      printerId: p.id,
+      kind: 'test' as const,
+      ref: null,
+      title: 'Test print',
+      data: testPage({
+        printerName: p.name,
+        address: `${p.host}:${p.port}`,
+        columns: p.columns,
+        prints: [
+          ...(p.receipts ? ['Receipts'] : []),
+          ...p.stationIds.map((s) => names.get(s) ?? 'A removed station'),
+        ],
+        relayName: identity.name,
+        locationName: identity.locationName,
+        at: new Date(),
+        timezone: snapshot.location.timezone,
+        // Printers that print receipts show the logo too: whether it comes out is worth knowing before a guest does.
+        logo: p.receipts ? (snapshot.receipt?.logo ?? null) : null,
+      }),
+    })),
+  );
+  return { jobIds, printers: list.map((p) => p.name) };
 }
 
 /** Send bytes to a raw-TCP (port 9100) printer; resolves once they are written and the printer closed. */

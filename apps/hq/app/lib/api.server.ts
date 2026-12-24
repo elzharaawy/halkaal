@@ -1,4 +1,4 @@
-import type { AuthTokens } from '@tably/domain';
+import { PHOTO_CACHE, type AuthTokens } from '@tably/domain';
 import {
   createContext,
   redirect,
@@ -61,6 +61,10 @@ const signInUrl = (request: Request): string => {
   return next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`;
 };
 
+const isPhoto = (request: Request, response: Response) =>
+  new URL(request.url).pathname.startsWith('/photos/') &&
+  (response.headers.get('content-type') ?? '').startsWith('image/');
+
 /** Route middleware for every signed-in page: load the session, refresh tokens when they are close to expiry. */
 export const requireSignIn: MiddlewareFunction<Response> = async ({ request, context }, next) => {
   const saved = await readAuth(request);
@@ -80,7 +84,9 @@ export const requireSignIn: MiddlewareFunction<Response> = async ({ request, con
   const response = await next();
   if (holder.dirty) response.headers.append('Set-Cookie', await writeAuth(holder.state));
   // Signed-in pages hold the business's data (staff, money, guests' names and phones): never kept by any cache.
-  response.headers.set('Cache-Control', 'private, no-store');
+  // Pictures aside: their address changes with them, and a page of a menu shows dozens.
+  const kept = !holder.dirty && response.ok && isPhoto(request, response);
+  response.headers.set('Cache-Control', kept ? PHOTO_CACHE : 'private, no-store');
   return response;
 };
 

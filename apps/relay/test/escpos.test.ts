@@ -37,6 +37,15 @@ describe('ESC/POS', () => {
     expect(text(bytes)).toContain('-'.repeat(48));
   });
 
+  it('prints a picture row by row, and leaves out one that is not whole', () => {
+    const data = Buffer.alloc(2 * 3, 0xff);
+    const bytes = new EscPos(48).image({ width: 10, height: 3, data }).bytes();
+    expect([...bytes.subarray(2, 10)]).toEqual([0x1d, 0x76, 0x30, 0, 2, 0, 3, 0]);
+    expect(bytes.subarray(10)).toEqual(data);
+    const cut = new EscPos(48).image({ width: 10, height: 4, data }).bytes();
+    expect(cut).toHaveLength(2);
+  });
+
   it('reads the paper sensor answer', () => {
     expect(paperStatus(0x12)).toBe('ok');
     expect(paperStatus(0x12 | 0x0c)).toBe('low');

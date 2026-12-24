@@ -1,7 +1,7 @@
 import { formatMinor, type OnlineCheckoutResult, type PublicMenu, type Quote } from '@tably/domain';
 import { Modal } from '@tably/ui';
 import { useState } from 'react';
-import { data } from 'react-router';
+import { data, useParams } from 'react-router';
 import { ItemDialog } from '../components/item-dialog';
 import { OrderCard } from '../components/order-card';
 import { addLine, type BasketLine } from '../lib/basket';
@@ -224,23 +224,39 @@ function MenuItem({
   onAdd: ((line: BasketLine) => void) | null;
 }) {
   const [open, setOpen] = useState(false);
+  const { slug } = useParams();
   return (
     <li data-testid="menu-item">
       <Modal open={open} onOpenChange={setOpen}>
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="flex w-full flex-col gap-0.5 rounded-lg border border-border bg-surface p-2 text-left hover:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          className="flex w-full gap-1.5 rounded-lg border border-border bg-surface p-2 text-left hover:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         >
-          <span className="font-medium">{item.name}</span>
-          {item.description ? (
-            <span className="text-body-sm text-muted-foreground">{item.description}</span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="font-medium">{item.name}</span>
+            {item.description ? (
+              <span className="text-body-sm text-muted-foreground">{item.description}</span>
+            ) : null}
+            <span className="mt-0.5 font-semibold tabular-nums">
+              {formatMinor(item.priceMinor)}
+            </span>
+          </span>
+          {item.photoId ? (
+            <img
+              src={`/${slug}/photos/${item.photoId}`}
+              alt=""
+              loading="lazy"
+              width={96}
+              height={72}
+              className="h-9 w-12 shrink-0 rounded-md bg-muted object-cover"
+            />
           ) : null}
-          <span className="mt-0.5 font-semibold tabular-nums">{formatMinor(item.priceMinor)}</span>
         </button>
         {open ? (
           <ItemDialog
             item={item}
+            photoUrl={item.photoId ? `/${slug}/photos/${item.photoId}?size=full` : null}
             onAdd={
               onAdd &&
               ((line) => {

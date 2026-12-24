@@ -34,3 +34,35 @@ export async function loadStorefront(slug: string) {
   if (!store.data || !menu.data) return null;
   return { store: store.data, menu: menu.data };
 }
+
+interface Photo {
+  type: string;
+  data: ArrayBuffer;
+}
+/** The photos guests looked at last: a busy menu asks the API for each about once in ten minutes, not once a guest. */
+const photos = new Map<string, { at: number; photo: Photo }>();
+const PHOTO_KEEP_MS = 10 * 60_000;
+/** About 40 MB at most: photos are at most a few hundred KB. */
+const PHOTOS_KEPT = 200;
+
+export async function publicPhoto(
+  slug: string,
+  id: string,
+  size: 'thumb' | 'full',
+): Promise<Photo | null> {
+  const path = `/storefronts/${encodeURIComponent(slug)}/photos/${id}?size=${size}`;
+  const kept = photos.get(path);
+  if (kept && Date.now() - kept.at < PHOTO_KEEP_MS) return kept.photo;
+  photos.delete(path);
+  const res = await fetch(`${API_URL}/api/v1/public${path}`);
+  const type = res.headers.get('content-type') ?? '';
+  if (!res.ok || !type.startsWith('image/')) {
+    await res.body?.cancel();
+    return null;
+  }
+  const photo = { type, data: await res.arrayBuffer() };
+  photos.set(path, { at: Date.now(), photo });
+  // The first key is the oldest one kept.
+  if (photos.size > PHOTOS_KEPT) photos.delete(photos.keys().next().value!);
+  return photo;
+}

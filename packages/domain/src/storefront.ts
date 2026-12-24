@@ -156,6 +156,8 @@ export const publicMenuSchema = z.strictObject({
           description: z.string().nullable(),
           /** Before tax: sales tax is added on top at checkout. */
           priceMinor: z.number().int(),
+          /** `GET /public/storefronts/:slug/photos/:id`. */
+          photoId: uuidSchema.nullable(),
           modifierGroups: z.array(
             z.strictObject({
               id: uuidSchema,
@@ -184,6 +186,7 @@ export const PUBLIC_MENU_ITEM_KEYS = [
   'id',
   'modifierGroups',
   'name',
+  'photoId',
   'priceMinor',
 ] as const;
 

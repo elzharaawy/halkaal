@@ -30,6 +30,7 @@ import { RouteError } from '../components/route-error';
 import { AppNav, useNavCounts } from '../components/app-nav';
 import { ApprovalAlerts, useApprovalAlerts } from '../components/approval-alerts';
 import { BillingBanner } from '../components/billing-banner';
+import { OrderPanel } from '../components/order-panel';
 import { RelayCard, SyncPill, useRelayStatus } from '../components/relay-status';
 import { api, apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
 import { navFor } from '../lib/nav';
@@ -351,6 +352,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
             {subscription ? <PlanBanner subscription={subscription} /> : null}
           </div>
           <Outlet />
+          <OrderPanel />
         </main>
       </div>
     </div>

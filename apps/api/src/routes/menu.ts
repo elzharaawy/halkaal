@@ -153,6 +153,7 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
       sortOrder: i.sortOrder,
       isActive: i.isActive,
       online: i.online,
+      photoId: i.photoId,
       modifierGroupIds: links.filter((x) => x.l.itemId === i.id).map((x) => x.l.groupId),
       overrides: overrides
         .filter((o) => o.itemId === i.id)
@@ -222,6 +223,7 @@ export async function loadPosMenu(
                 name: i.name,
                 description: i.description,
                 priceMinor: override?.priceMinor ?? i.basePriceMinor,
+                photoId: i.photoId,
                 taxCategoryId: i.taxCategoryId,
                 stationId: i.stationId,
                 modifierGroups: i.modifierGroupIds.flatMap((gid) => {
@@ -922,6 +924,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
       sortOrder: i!.sortOrder,
       isActive: i!.isActive,
       online: i!.online,
+      photoId: i!.photoId,
       modifierGroupIds: links.map((l) => l.groupId),
       overrides: overrides.map((o) => ({
         locationId: o.locationId,

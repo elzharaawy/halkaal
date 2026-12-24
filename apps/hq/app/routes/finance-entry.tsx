@@ -16,6 +16,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
+import { OrderLink } from '../components/order-panel';
 import { ArrowLeft, Undo2 } from 'lucide-react';
 import { Link, redirect, useFetcher } from 'react-router';
 import {
@@ -157,6 +158,11 @@ export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
                   ) : (
                     d.source.label
                   )}
+                </Fact>
+              ) : null}
+              {e.sourceId && (e.sourceType === 'order' || e.sourceType === 'stock_sale') ? (
+                <Fact label="Order">
+                  <OrderLink id={e.sourceId}>See the bill</OrderLink>
                 </Fact>
               ) : null}
               <Fact label="Location">{e.locationName ?? 'Whole business'}</Fact>

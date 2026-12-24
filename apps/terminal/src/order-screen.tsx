@@ -29,6 +29,7 @@ import { api, ApiError } from './api';
 import { ApprovalDialog } from './approval';
 import { clock } from './floor';
 import { pos, useQueue } from './offline';
+import { photos, usePhoto } from './photos';
 import { orderRef, shortName, ShellContext, TopBar, type Staff } from './shell';
 import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
@@ -461,6 +462,23 @@ function CompDialog({
   );
 }
 
+/** The item's photo once the tablet has it; its place is the same size before that, so cards never jump. */
+function ItemPhoto({ id }: { id: string | null | undefined }) {
+  const url = usePhoto(id);
+  return (
+    <span
+      className="flex h-8 w-full items-center justify-center overflow-hidden rounded-md bg-muted"
+      aria-hidden
+    >
+      {url ? (
+        <img src={url} alt="" decoding="async" className="size-full object-cover" />
+      ) : (
+        <Utensils className="size-3 text-muted-foreground" />
+      )}
+    </span>
+  );
+}
+
 export function OrderScreen({
   orderId,
   device,
@@ -524,6 +542,11 @@ export function OrderScreen({
       alive = false;
     };
   }, [orderId, device.locationId]);
+
+  // Its photos come in behind it; the cards do not wait.
+  useEffect(() => {
+    if (menu) void photos.menu(menu);
+  }, [menu]);
 
   // An item sold out (or back) in HQ or the kitchen while this order is open; offline, the menu stays as it is.
   const refreshMenu = useCallback(
@@ -877,12 +900,7 @@ export function OrderScreen({
                 }
                 className="flex flex-col gap-1 rounded-lg border bg-surface p-1.5 text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
               >
-                <span
-                  className="flex h-8 items-center justify-center rounded-md bg-muted"
-                  aria-hidden
-                >
-                  <Utensils className="size-3 text-muted-foreground" />
-                </span>
+                <ItemPhoto id={item.photoId} />
                 <span className="font-semibold text-title-sm">{item.name}</span>
                 <span className="text-body-lg tabular-nums text-muted-foreground">
                   {formatMoney(item.priceMinor)}

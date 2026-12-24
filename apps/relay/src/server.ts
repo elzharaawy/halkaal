@@ -20,7 +20,9 @@ import { registerClockRoutes } from './clock-routes';
 import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { registerOnlineRoutes, type OnlineLink } from './online-routes';
+import { PhotoStore, registerPhotoRoutes } from './photos';
 import { registerPosRoutes } from './pos-routes';
+import { PrinterCommands } from './printer-commands';
 import { registerPrinterRoutes } from './printer-routes';
 import { PrintService } from './printing';
 import { registerApprovalAlerts } from './refused-approvals';
@@ -133,9 +135,18 @@ export async function buildRelay(
       locationId: identity.locationId,
     };
     const taken = await store.write(tenant, (w) => takeOver(w.db, takeover), { command: false });
-    if (taken.shiftId || taken.orders || taken.timeEntries || taken.skipped.length)
+    if (
+      taken.shiftId ||
+      taken.orders ||
+      taken.timeEntries ||
+      taken.printers ||
+      taken.skipped.length
+    )
       app.log.info(taken, 'took over live data from the cloud');
   };
+
+  // Menu photos, kept here for the tablets.
+  const photos = new PhotoStore(store, app.log);
 
   // Pairing: an unpaired Relay shows a code until an admin enters it in HQ.
   const cloud = new CloudClient(config.RELAY_API_URL, opts.fetch);
@@ -193,6 +204,8 @@ export async function buildRelay(
         });
         if (recovered) app.log.info({ recovered }, 'finished accepted online orders');
         if (config.https) await certificate(signedBy);
+        // Beside the sync, never before it: a slow picture must not hold up sales.
+        void syncPhotos(signedBy);
       } catch (err) {
         if (err instanceof CloudError && err.code === 'RELAY_UNAUTHORIZED') {
           // Its queued changes still go up first (the cloud takes those made before the revocation).
@@ -212,6 +225,12 @@ export async function buildRelay(
         throw err;
       }
     };
+  }
+  let photosRunning = false;
+  async function syncPhotos(signedBy: { keys: typeof keys; credential: string }) {
+    if (photosRunning) return;
+    photosRunning = true;
+    await photos.sync(hq.snapshot, cloud, signedBy).finally(() => (photosRunning = false));
   }
   /** Get or renew the TLS certificate; a cloud that cannot issue one leaves the Relay serving what it has. */
   async function certificate(signedBy: { keys: typeof keys; credential: string }) {
@@ -256,6 +275,10 @@ export async function buildRelay(
   registerSealedApprovals(app, approvalKey, store);
   // Printing to network printers on the LAN (kitchen tickets, receipts, test pages); works offline.
   const printing = new PrintService(store, app.log, opts.printing);
+  // Printers added, changed and tried out from HQ.
+  sync.printers = new PrinterCommands(store, printing, app.log, () =>
+    pairing.state.status === 'paired' && hq.snapshot ? auth.venue() : null,
+  );
   registerPosRoutes(app, { auth, store, printing, approvalKey: approvalKey.publicKey });
   online = registerOnlineRoutes(app, { auth, store, printing, link: () => onlineLink });
   // Guest data of online orders is cleared after 90 days (plan §12), online or not: at start, then every hour.
@@ -274,6 +297,7 @@ export async function buildRelay(
   registerClockRoutes(app, { auth, store });
   registerConsoleRoutes(app, { auth, store, printing });
   registerPrinterRoutes(app, { auth, store, printing });
+  registerPhotoRoutes(app, photos);
   registerTabletRoutes(app, {
     auth,
     store,
@@ -410,6 +434,7 @@ export async function buildRelay(
     auth,
     tls,
     printing,
+    photos,
     updates,
     /** Online orders taken on this Relay (slice 7): `recover()`, `forgetGuests()`. */
     online: online!,

@@ -24,6 +24,7 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
+import { OrderLink } from '../components/order-panel';
 import { RotateCcw, Undo2 } from 'lucide-react';
 import { Link, useFetcher } from 'react-router';
 import {
@@ -329,7 +330,7 @@ export default function InventoryAttention({ loaderData }: Route.ComponentProps)
                   {attention.failed.map((f) => (
                     <TableRow key={f.id}>
                       <TableCell className="pl-3">
-                        <div className="font-medium">#{f.orderNumber}</div>
+                        <OrderLink id={f.orderId}>#{f.orderNumber}</OrderLink>
                         <div className="text-caption text-muted-foreground">
                           {when(f.occurredAt)}
                         </div>
@@ -446,7 +447,7 @@ export default function InventoryAttention({ loaderData }: Route.ComponentProps)
                     <TableCell className="pl-3">
                       {n === 0 ? (
                         <>
-                          <div className="font-medium">#{sale.orderNumber}</div>
+                          <OrderLink id={sale.orderId}>#{sale.orderNumber}</OrderLink>
                           <div className="text-caption text-muted-foreground">
                             {sale.tradingDay} · refunded {formatMoney(sale.refundedMinor)}
                           </div>

@@ -32,6 +32,7 @@ export const paymentRowSchema = z.object({
   day,
   at: z.string(),
   timezone: z.string(),
+  orderId: uuidSchema,
   orderNumber: z.number().int(),
   locationName: z.string(),
   kind: z.enum(PAYMENT_KINDS),

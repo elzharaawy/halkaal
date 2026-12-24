@@ -132,7 +132,7 @@ health check. `pnpm --filter @tably/relay package` makes just the release folder
 (`apps/relay/release/tably-relay`, runs as `node relay/main.js`). The Relay build is self-contained (`dist/main.js`
 bundles its dependencies, `dist/migrations` its SQLite migrations).
 
-Printers (network ESC/POS receipt printers, port 9100) are added on the Relay console's Printing page; kitchen tickets
+Printers (network ESC/POS receipt printers, port 9100) are added in HQ (Devices > Printers) or on the Relay console's Printing page; kitchen tickets
 and receipts then print from the Relay, also without internet. Give each printer a fixed address on the router.
 
 ## CI
