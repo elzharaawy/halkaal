@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { schema } from '@tably/db/pg';
 import { addDays, formatMinor, tradingDay, type StockReconciliation } from '@tably/domain';
 import { desc, eq, sql } from 'drizzle-orm';
+import { creditAgainstBooks, loadAccounts } from '../customers/accounts';
 import { withTenant, type Db, type Tx } from '../db';
+import { balanceOf } from '../finance/bank';
 import { freshSalesSummary, ledgerSales, loadSalesSummary } from '../reports/sales';
 import { reconcileStock, type StockDiscrepancy } from './levels';
 
@@ -50,6 +52,23 @@ export async function reconcileSales(tx: Tx, businessId: string, now = new Date(
   return problems;
 }
 
+/** What guests owe, bill by bill, against account 1050: equal to the cent. */
+export async function reconcileGuestCredit(
+  tx: Tx,
+  businessId: string,
+): Promise<StockDiscrepancy[]> {
+  const accounts = await loadAccounts(tx, businessId);
+  const c = creditAgainstBooks(accounts.values(), await balanceOf(tx, businessId, '1050'));
+  return c.matchesBooks
+    ? []
+    : [
+        {
+          what: 'guest_credit_vs_ledger',
+          detail: `Guest credit: ${formatMinor(c.owedMinor - c.onOpenBillsMinor)} owed on closed bills, ${formatMinor(c.booksMinor)} in the books`,
+        },
+      ];
+}
+
 type Row = typeof stockReconciliations.$inferSelect;
 
 export const toReconciliation = (r: Row): StockReconciliation => ({
@@ -63,7 +82,7 @@ export const toReconciliation = (r: Row): StockReconciliation => ({
 
 /**
  * Check one business now (levels = movements, inventory accounts = stock value, sales report = sale and refund
- * entries) and keep the result.
+ * entries, guests' balances = account 1050) and keep the result.
  */
 export async function recordReconciliation(
   tx: Tx,
@@ -74,6 +93,7 @@ export async function recordReconciliation(
   const problems = [
     ...(await reconcileStock(tx, businessId)),
     ...(await reconcileSales(tx, businessId)),
+    ...(await reconcileGuestCredit(tx, businessId)),
   ];
   const [row] = await tx
     .insert(stockReconciliations)

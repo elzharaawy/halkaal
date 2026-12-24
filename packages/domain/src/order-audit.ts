@@ -93,6 +93,7 @@ const RELAY_EVENTS: Record<string, string> = {
   'shift.counted': 'Drawer counted',
   'shift.closed': 'Drawer closed',
   'cash.moved': 'Cash in / out',
+  'customer.added': 'Customer added',
   'ticket.bumped': 'Ticket bumped',
   'ticket.recalled': 'Ticket recalled',
   'item.availability_set': 'Item 86',

@@ -199,3 +199,151 @@ test('put bills on a customer account, take a payment, write off the rest and de
       await request.post(`${API}/kds/tickets/${t.id}/bump`, { headers: KDS });
   }
 });
+
+test('add a customer at the till, refund a bill paid two ways and take a debt in cash', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const login = await (await request.post(`${API}/auth/login`, { data: OWNER })).json();
+  const owner = { authorization: `Bearer ${login.accessToken}` };
+  const { locationId } = await (
+    await request.get(`${API}/terminal/device`, { headers: { 'x-device-token': TERMINAL_TOKEN } })
+  ).json();
+  const items = await e2eMenu(request, API, owner, locationId);
+  const open = await (
+    await request.get(`${API}/locations/${locationId}/shift`, { headers: owner })
+  ).json();
+  if (!open.shift)
+    await request.post(`${API}/locations/${locationId}/shifts`, {
+      headers: owner,
+      data: { openingFloatMinor: 15_000 },
+    });
+  const tag = Date.now().toString(36);
+  const name = `Noor ${tag}`;
+  const phone = `(917) 555-${String(Date.now()).slice(-4)}`;
+  const post = async (url: string, data: object) =>
+    (await request.post(`${API}${url}`, { headers: owner, data })).json();
+  const table = await post(`/locations/${locationId}/tables`, {
+    name: `New ${tag}`,
+    area: 'E2E room',
+    seats: 4,
+    posX: 80,
+    posY: 80,
+  });
+  const order = await post('/orders', {
+    locationId,
+    type: 'dine_in',
+    tableId: table.id,
+    covers: 2,
+  });
+  try {
+    // Two tiramisu: $21.78 with tax.
+    await post(`/orders/${order.id}/lines`, {
+      menuItemId: items.tiramisu.id,
+      quantity: 2,
+      course: 1,
+    });
+    await post(`/orders/${order.id}/send`, {});
+
+    await page.goto(TERMINAL);
+    await page.getByRole('button', { name: /Marco Rossi/ }).click();
+    await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+    await page.keyboard.type('1234');
+    await page.getByRole('tab', { name: 'E2E room' }).click();
+    await page.getByRole('button', { name: new RegExp(`^Table New ${tag}, open order`) }).click();
+    const aside = page.getByRole('complementary', { name: 'Order' });
+    const add = async (typed: string) => {
+      await aside.getByRole('button', { name: /^Customer|^Noor/ }).click();
+      await page.getByRole('button', { name: 'New customer' }).click();
+      const dialog = page.getByRole('dialog', { name: 'New customer' });
+      await dialog.getByLabel('Name', { exact: true }).fill(typed);
+      await dialog.getByLabel('Phone', { exact: true }).fill(phone);
+      // Not without their word.
+      await expect(dialog.getByRole('button', { name: 'Add customer' })).toBeDisabled();
+      await dialog.getByLabel(/They agreed that we keep/).check();
+      return dialog;
+    };
+    const dialog = await add(name);
+    await shot(page, 'terminal-new-customer');
+    await dialog.getByRole('button', { name: 'Add customer' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(aside).toContainText(name);
+
+    // In HQ with the number, and no account until HQ opens one.
+    const { locations } = await (await request.get(`${API}/locations`, { headers: owner })).json();
+    const { businessId } = locations.find((l: { id: string }) => l.id === locationId);
+    const list = await (
+      await request.get(`${API}/businesses/${businessId}/customers?q=${tag}`, { headers: owner })
+    ).json();
+    expect(list.rows).toMatchObject([{ name, phone, credit: null }]);
+    const id = list.rows[0].id as string;
+    await request.put(`${API}/customers/${id}/credit`, {
+      headers: owner,
+      data: { limitMinor: 10_000, dueDays: 30 },
+    });
+
+    // $5.00 in cash, the rest on the account; then one tiramisu ($10.89) back: $5.00 cash, $5.89 off the account.
+    await post(`/orders/${order.id}/payments`, {
+      method: 'cash',
+      amountMinor: 500,
+      tenderedMinor: 500,
+    });
+    const paid = await post(`/orders/${order.id}/payments`, {
+      method: 'account',
+      customerId: id,
+      amountMinor: 1_678,
+    });
+    expect(paid.order.status).toBe('paid');
+    await page.getByRole('button', { name: 'Floor' }).click();
+    await page.getByRole('button', { name: 'Closed bills' }).click();
+    await page.getByRole('button', { name: `Table New ${tag}, $21.78` }).click();
+    await page
+      .getByRole('group', { name: 'Refund E2E Tiramisu' })
+      .getByRole('button', { name: 'More' })
+      .click();
+    await expect(page.getByText('$5.00 back in cash, $5.89 off')).toBeVisible();
+    await shot(page, 'terminal-refund-split');
+    await page.getByRole('button', { name: 'Refund $10.89' }).click();
+    const approve = page.getByRole('dialog', { name: 'Manager approval needed' });
+    await approve.getByRole('radio', { name: 'Customer complaint' }).click();
+    await approve.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
+    await page.keyboard.type('4321');
+    await approve.getByRole('button', { name: 'Approve refund' }).click();
+    const done = page.getByRole('main').getByRole('status');
+    await expect(done).toContainText('Give $5.00 back from the drawer.');
+    await expect(done).toContainText(`${name} owes $5.89 less.`);
+    await shot(page, 'terminal-refund-split-done');
+    await page.getByRole('button', { name: 'Done' }).click();
+
+    // $10.89 is still owed: $4.00 of it in cash at the drawer.
+    await page.getByRole('button', { name: 'Closed bills' }).click();
+    await page.getByRole('button', { name: 'Cash drawer' }).click();
+    await page.getByRole('button', { name: 'Guest pays what they owe' }).click();
+    const debt = page.getByRole('dialog', { name: 'Guest pays what they owe' });
+    await debt.getByLabel('Search customers').fill(tag);
+    await debt.getByRole('radio', { name: new RegExp(name) }).click();
+    await debt.getByRole('button', { name: 'Next' }).click();
+    await expect(debt).toContainText('Owes $10.89');
+    await debt
+      .getByRole('group', { name: 'Cash taken keypad' })
+      .getByRole('button', { name: '4' })
+      .click();
+    await shot(page, 'terminal-debt-cash');
+    await debt.getByRole('button', { name: 'Take $4.00' }).click();
+    await expect(page.getByRole('main').getByRole('status')).toContainText(
+      `$4.00 taken from ${name}`,
+    );
+    await expect(page.getByRole('region', { name: 'Drawer' })).toContainText(
+      'Paid in (Guest credit paid)$4.00',
+    );
+    await shot(page, 'terminal-drawer-debt');
+    const owes = await (await request.get(`${API}/customers/${id}`, { headers: owner })).json();
+    expect(owes.credit.owedMinor).toBe(689);
+  } finally {
+    await request.patch(`${API}/tables/${table.id}`, { headers: owner, data: { isActive: false } });
+    const board = await (await request.get(`${API}/kds/board`, { headers: KDS })).json();
+    for (const t of board.tickets.filter((t: { orderId: string }) => t.orderId === order.id))
+      await request.post(`${API}/kds/tickets/${t.id}/bump`, { headers: KDS });
+  }
+});

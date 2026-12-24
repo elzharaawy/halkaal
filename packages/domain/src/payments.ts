@@ -108,6 +108,8 @@ export const refundSchema = z.object({
     .min(1)
     .max(200)
     .optional(),
+  /** To guest credit, on a bill split over several accounts: whose comes first. */
+  customerId: uuidSchema.optional(),
   /** Full refunds only: give the tips back too. */
   includeTips: z.boolean().default(false),
   approval: approvalSchema.optional(),

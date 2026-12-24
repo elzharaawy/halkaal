@@ -11,6 +11,7 @@ import {
 } from '@tably/domain';
 import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { setAvailability } from '../availability';
+import { addTillCustomer, postDrawerCredit } from '../customers/till';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postDrawerExpense } from '../drawer-expense';
@@ -344,6 +345,25 @@ async function loadOrder(tx: Tx, id: string) {
   return { row, order: (await loadOrders(tx, [row]))[0]! };
 }
 
+/** The guest credit account an event names, locked. */
+async function accountIn(tx: Tx, ctx: ApplyContext, customerId: string | null) {
+  const [account] = customerId
+    ? await tx
+        .select()
+        .from(guestAccounts)
+        .where(
+          and(
+            eq(guestAccounts.customerId, customerId),
+            eq(guestAccounts.businessId, ctx.businessId),
+          ),
+        )
+        .for('update')
+    : [];
+  if (!account)
+    throw new ApplyError('UNKNOWN_CUSTOMER', 'The guest credit account is not in the cloud');
+  return account;
+}
+
 async function insertPayment(tx: Tx, ctx: ApplyContext, orderId: string, p: PaymentRecordPayload) {
   if (p.shiftId) {
     const [shift] = await tx
@@ -357,20 +377,7 @@ async function insertPayment(tx: Tx, ctx: ApplyContext, orderId: string, p: Paym
   // The bill closed at the venue whatever the account stood at: it counts, and HQ shows an account over its limit.
   let dueOn: string | null = null;
   if (p.method === 'account') {
-    const [account] = p.customerId
-      ? await tx
-          .select()
-          .from(guestAccounts)
-          .where(
-            and(
-              eq(guestAccounts.customerId, p.customerId),
-              eq(guestAccounts.businessId, ctx.businessId),
-            ),
-          )
-          .for('update')
-      : [];
-    if (!account)
-      throw new ApplyError('UNKNOWN_CUSTOMER', 'The guest credit account is not in the cloud');
+    const account = await accountIn(tx, ctx, p.customerId ?? null);
     if (p.kind === 'payment') dueOn = addDays(dayOf(ctx, p.createdAt), account.dueDays);
   }
   await tx.insert(payments).values({
@@ -475,18 +482,20 @@ async function applyMoney(
   if (e.lines.some((l) => !lineIds.has(l.orderLineId)))
     throw new ApplyError('INVALID_EVENT', 'The refund gives back a line of another order');
   await insertPayment(tx, ctx, e.order.id, e.refund);
-  await tx.insert(refundLines).values(
-    e.lines.map((l) => ({
-      orgId: ctx.orgId,
-      paymentId: e.refund.id,
-      orderLineId: l.orderLineId,
-      quantity: l.quantity,
-      netMinor: l.netMinor,
-      taxMinor: l.taxMinor,
-      discountMinor: l.discountMinor,
-      createdAt: new Date(e.refund.createdAt),
-    })),
-  );
+  // None when only the tip went back this way.
+  if (e.lines.length > 0)
+    await tx.insert(refundLines).values(
+      e.lines.map((l) => ({
+        orgId: ctx.orgId,
+        paymentId: e.refund.id,
+        orderLineId: l.orderLineId,
+        quantity: l.quantity,
+        netMinor: l.netMinor,
+        taxMinor: l.taxMinor,
+        discountMinor: l.discountMinor,
+        createdAt: new Date(e.refund.createdAt),
+      })),
+    );
   const { row, order } = await loadOrder(tx, e.order.id);
   if (order.refundedMinor > order.paidMinor || order.refundedTipsMinor > order.tipsMinor)
     throw new ApplyError('OVER_REFUND', 'The refunds would give back more than was paid');
@@ -548,7 +557,18 @@ async function applyDrawer(
         byName: m.createdByName,
         entryDate: day,
       });
-    else
+    else if (e.credit && m.kind === 'in') {
+      const { customerId } = await accountIn(tx, ctx, e.credit.customerId);
+      await postDrawerCredit(tx, ctx.ledger, {
+        shift,
+        currency: ctx.currency,
+        movementId: m.id,
+        customerId,
+        amountMinor: m.amountMinor,
+        byName: m.createdByName,
+        entryDate: day,
+      });
+    } else
       await postCashMovement(tx, ctx.ledger, {
         shift,
         currency: ctx.currency,
@@ -836,6 +856,26 @@ export async function applyEvent(
         })
         .onConflictDoNothing({ target: devices.id });
       return;
+    case 'customer.added': {
+      // Added in HQ with the same number in the meantime: both stay, as bills may name either.
+      const [had] = await tx
+        .select({ businessId: customers.businessId })
+        .from(customers)
+        .where(eq(customers.id, e.customer.id));
+      if (had) {
+        if (had.businessId !== relay.businessId)
+          throw new ApplyError('INVALID_EVENT', 'That customer id belongs to another business');
+        return;
+      }
+      await addTillCustomer(tx, {
+        ...e.customer,
+        orgId: relay.orgId,
+        businessId: relay.businessId,
+        consentOn: dayOf(relay, e.occurredAt),
+        addedByName: e.by.name ?? 'Staff',
+      });
+      return;
+    }
     case 'approval.refused':
       await tx
         .insert(approvalAlerts)

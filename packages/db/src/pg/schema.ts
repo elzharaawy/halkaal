@@ -1264,7 +1264,11 @@ export const payments = pgTable(
     check('payments_method_check', sql`${t.method} in ('cash', 'card', 'account')`),
     check('payments_kind_check', sql`${t.kind} in ('payment', 'refund')`),
     check('payments_refund_reason', sql`${t.kind} = 'payment' or ${t.reason} is not null`),
-    check('payments_amount_positive', sql`${t.amountMinor} > 0`),
+    // Only a tip can go back in money when the bill itself was on an account.
+    check(
+      'payments_amount_positive',
+      sql`${t.amountMinor} > 0 or (${t.kind} = 'refund' and ${t.amountMinor} = 0 and ${t.tipMinor} > 0)`,
+    ),
     check('payments_tip_non_negative', sql`${t.tipMinor} >= 0`),
     check(
       'payments_cash_change',
@@ -1300,7 +1304,8 @@ export const refundLines = pgTable(
       columns: [t.orderLineId, t.orgId],
       foreignColumns: [orderLines.id, orderLines.orgId],
     }),
-    check('refund_lines_quantity_positive', sql`${t.quantity} > 0`),
+    // 0: part of an item given back in several ways, counted on one of them.
+    check('refund_lines_quantity_positive', sql`${t.quantity} >= 0`),
     check(
       'refund_lines_amounts',
       sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.discountMinor} >= 0`,

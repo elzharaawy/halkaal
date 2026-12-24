@@ -188,6 +188,22 @@ export async function loadAccounts(
   );
 }
 
+/** What guests owe against account 1050; bills still open are not in the books yet, nor payments made towards them. */
+export function creditAgainstBooks(accounts: Iterable<Account>, booksMinor: number) {
+  let owedMinor = 0;
+  let onOpenBillsMinor = 0;
+  for (const a of accounts) {
+    owedMinor += a.owedMinor;
+    onOpenBillsMinor += a.onOpenBillsMinor;
+  }
+  return {
+    owedMinor,
+    onOpenBillsMinor,
+    booksMinor,
+    matchesBooks: booksMinor === owedMinor - onOpenBillsMinor,
+  };
+}
+
 export const summaryOf = (a: Account): CreditSummary => ({
   owedMinor: a.owedMinor,
   limitMinor: a.limitMinor,

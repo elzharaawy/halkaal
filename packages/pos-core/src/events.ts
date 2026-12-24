@@ -156,6 +156,7 @@ export interface PaymentCapturedEvent extends Base<'payment.captured'> {
 /** What a refund gave back for one line. */
 export interface RefundLineRecord {
   orderLineId: string;
+  /** 0 on a refund given back in several ways: another of its payments counts the item, this one only shares its cost. */
   quantity: number;
   netMinor: number;
   taxMinor: number;
@@ -211,6 +212,16 @@ export interface CashMovedEvent extends Base<'cash.moved'> {
   movement: CashMovementRecord;
   /** Cash out for an expense: the cloud records it under the movement's id, on this category. */
   expense?: { accountId: string; note: string | null };
+  /** Cash in from a guest paying what they owe: the cloud records it under the movement's id, off their account. */
+  credit?: { customerId: string };
+}
+
+/**
+ * Somebody staff added at the till. The only event with a customer's details: the Relay empties it once the cloud has it
+ * (`forgetNames`), and so does the quarantine.
+ */
+export interface CustomerAddedEvent extends Base<'customer.added'> {
+  customer: { id: string; name: string; phone: string };
 }
 
 /** A break within a time entry (phase 6 slice 3). */
@@ -257,6 +268,7 @@ export type RelayEvent =
   | RefundIssuedEvent
   | ShiftEvent
   | CashMovedEvent
+  | CustomerAddedEvent
   | TimeEvent
   | ApprovalRefusedEvent;
 
@@ -305,6 +317,8 @@ export function aggregateOf(event: RelayEvent): string {
     case 'time.break_ended':
     case 'time.clocked_out':
       return event.entry.id;
+    case 'customer.added':
+      return event.customer.id;
     // Its own: never held behind the order it is about.
     case 'approval.refused':
       return event.alert.id;

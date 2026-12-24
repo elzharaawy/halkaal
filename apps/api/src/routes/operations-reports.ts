@@ -355,7 +355,12 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
               what:
                 back > 0 && back >= units(payment.orderId)
                   ? 'Whole bill'
-                  : of.map((p) => `${p.name} × ${p.quantity}`).join(', ') || 'Tip only',
+                  : of
+                      // 0: the rest of the item went back another way, and is counted there.
+                      .map((p) =>
+                        p.quantity > 0 ? `${p.name} × ${p.quantity}` : `Part of ${p.name}`,
+                      )
+                      .join(', ') || 'Tip only',
               amountMinor: payment.amountMinor + payment.tipMinor,
               reason: payment.reason,
               byName: payment.takenByName,

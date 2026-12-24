@@ -69,7 +69,7 @@ import {
   planComp,
   planDiscount,
   planRefund,
-  refundTarget,
+  refundTenders,
   priceLine,
   receiptOf,
   type LineRecord,
@@ -1161,13 +1161,21 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         security: bearer,
         params: idParam,
         body: refundSchema,
-        response: { 201: z.object({ order: orderSchema, refund: paymentSchema }), ...errors },
+        response: {
+          // `refunds`: one for each way it went back (a bill paid in several ways goes back in several); `refund` the first.
+          201: z.object({
+            order: orderSchema,
+            refund: paymentSchema,
+            refunds: z.array(paymentSchema),
+          }),
+          ...errors,
+        },
       },
     },
     async (req, reply) => {
       const b = req.body;
       const approvedBy = await authorise(req, 'payments:refund', b.approval);
-      let refundId = '';
+      const refundIds: string[] = [];
       const order = await withTenant(db, req.user.org, async (tx) => {
         const row = await lockOrder(tx, req, req.params.id);
         await assertNotRelayOwned(tx, row.locationId);
@@ -1196,62 +1204,65 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             });
           }
         }
-        const { parts, amountMinor: amount, tipMinor: tip, label } = planRefund(current, b, prior);
-        const customerId = refundTarget(current, b.method, amount + tip);
-        if (customerId) await lockAccount(tx, customerId);
-
-        const [refund] = await tx
-          .insert(payments)
-          .values({
+        const plan = planRefund(current, b, prior);
+        const tenders = refundTenders(current, plan, b);
+        // Always in the same order, so two refunds of shared bills never wait for each other.
+        for (const id of tenders.flatMap((t) => t.customerId ?? []).sort())
+          await lockAccount(tx, id);
+        const loc = await locationOf(tx, row.locationId);
+        const takenByName = await whoAmI(tx, req.user.mid);
+        for (const t of tenders) {
+          const refundId = newId();
+          refundIds.push(refundId);
+          await tx.insert(payments).values({
+            id: refundId,
             orgId: row.orgId,
             businessId: row.businessId,
             locationId: row.locationId,
             orderId: row.id,
-            shiftId: await openShift(tx, row.locationId, b.method),
+            shiftId: await openShift(tx, row.locationId, t.method),
             kind: 'refund',
-            method: b.method,
-            amountMinor: amount,
-            tipMinor: tip,
+            method: t.method,
+            amountMinor: t.amountMinor,
+            tipMinor: t.tipMinor,
             tenderedMinor: null,
             changeMinor: 0,
-            reference: b.method === 'card' ? b.reference || null : null,
-            label,
+            reference: t.method === 'card' ? b.reference || null : null,
+            label: plan.label,
             reason: b.reason,
             approvedByName: approvedBy,
-            customerId,
+            customerId: t.customerId,
             takenByMembershipId: req.user.mid,
-            takenByName: await whoAmI(tx, req.user.mid),
-          })
-          .returning({ id: payments.id });
-        refundId = refund!.id;
-        await tx.insert(refundLines).values(
-          parts.map((p) => ({
-            orgId: row.orgId,
-            paymentId: refundId,
-            orderLineId: p.line.id,
-            quantity: p.quantity,
-            netMinor: p.netMinor,
-            taxMinor: p.taxMinor,
-            discountMinor: p.discountMinor,
-          })),
-        );
-
-        const loc = await locationOf(tx, row.locationId);
-        await postRefund(tx, ledger, {
-          row,
-          refundId,
-          method: b.method,
-          amountMinor: amount,
-          tipMinor: tip,
-          parts: parts.map((p) => ({
-            lineId: p.line.id,
-            netMinor: p.netMinor,
-            taxMinor: p.taxMinor,
-            discountMinor: p.discountMinor,
-          })),
-          // A refund belongs to the trading day it happens on, not the day of the sale.
-          entryDate: tradingDay(new Date(), loc.timezone, loc.dayRolloverHour),
-        });
+            takenByName,
+          });
+          if (t.parts.length > 0)
+            await tx.insert(refundLines).values(
+              t.parts.map((p) => ({
+                orgId: row.orgId,
+                paymentId: refundId,
+                orderLineId: p.line.id,
+                quantity: p.quantity,
+                netMinor: p.netMinor,
+                taxMinor: p.taxMinor,
+                discountMinor: p.discountMinor,
+              })),
+            );
+          await postRefund(tx, ledger, {
+            row,
+            refundId,
+            method: t.method,
+            amountMinor: t.amountMinor,
+            tipMinor: t.tipMinor,
+            parts: t.parts.map((p) => ({
+              lineId: p.line.id,
+              netMinor: p.netMinor,
+              taxMinor: p.taxMinor,
+              discountMinor: p.discountMinor,
+            })),
+            // A refund belongs to the trading day it happens on, not the day of the sale.
+            entryDate: tradingDay(new Date(), loc.timezone, loc.dayRolloverHour),
+          });
+        }
         const [updated] = await tx
           .update(orders)
           .set({ version: row.version + 1 })
@@ -1259,8 +1270,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           .returning();
         return (await loadOrders(tx, [updated!]))[0]!;
       });
-      const refund = order.payments.find((p) => p.id === refundId)!;
-      return reply.code(201).send({ order, refund });
+      const refunds = refundIds.map((id) => order.payments.find((p) => p.id === id)!);
+      return reply.code(201).send({ order, refund: refunds[0]!, refunds });
     },
   );
 

@@ -16,6 +16,8 @@ import type {
   RefundRequest,
   StaffToken,
   TakePayment,
+  TillCustomer,
+  TillCustomerInput,
   Approval,
   CountResult,
   DrawerCount,
@@ -229,6 +231,9 @@ export const api = {
     request<PosCustomers>(
       `/locations/${locationId}/customers?q=${encodeURIComponent(q)}&credit=${credit}`,
     ),
+  /** Somebody new, with a name and phone number they agreed to give (never an account: HQ opens those). */
+  addCustomer: (locationId: string, body: TillCustomerInput) =>
+    request<TillCustomer>(`/locations/${locationId}/customers`, { method: 'POST', body }),
   pay: (id: string, body: TakePayment) =>
     request<{ order: Order; payment: Payment }>(`/orders/${id}/payments`, {
       method: 'POST',
@@ -264,7 +269,7 @@ export const api = {
   closeFree: (id: string, version: number, commandId?: string) =>
     request<Order>(`/orders/${id}/close`, { method: 'POST', body: { version }, commandId }),
   refund: (id: string, body: RefundRequest) =>
-    request<{ order: Order; refund: Payment }>(`/orders/${id}/refunds`, {
+    request<{ order: Order; refunds: Payment[] }>(`/orders/${id}/refunds`, {
       method: 'POST',
       body,
     }),

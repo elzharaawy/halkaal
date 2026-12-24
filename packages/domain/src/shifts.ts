@@ -95,10 +95,19 @@ export const cashMovementInputSchema = z
     id: uuidSchema.optional(),
     /** Cash out: the expense category it was spent on (see `drawerExpenseCategorySchema`); without one, "Paid outs". */
     accountId: uuidSchema.optional(),
+    /** Cash in: the customer paying off their guest credit. The server writes the reason; it is no cash from the safe. */
+    customerId: uuidSchema.optional(),
     /** Cash out needs shifts:manage, or a manager's PIN. */
     approval: approvalSchema.optional(),
   })
-  .refine((m) => m.accountId || m.reason, { message: 'Say what the cash is for', path: ['reason'] })
+  .refine((m) => m.accountId || m.customerId || m.reason, {
+    message: 'Say what the cash is for',
+    path: ['reason'],
+  })
+  .refine((m) => !m.customerId || (m.kind === 'in' && m.id !== undefined), {
+    message: 'Guest credit is paid with cash in, once per id',
+    path: ['customerId'],
+  })
   .refine((m) => !m.accountId || m.kind === 'out', {
     message: 'Only cash out is an expense',
     path: ['accountId'],
@@ -116,6 +125,9 @@ export const drawerExpenseCategoriesSchema = z.object({
 /** What the drawer lists for an expense: "Expense: Cleaning and supplies · mop heads". */
 export const cashExpenseReason = (category: string, note: string) =>
   `Expense: ${category}${note ? ` · ${note}` : ''}`;
+
+/** What the drawer lists for a debt paid in cash: whose it is stays out of the drawer's records. */
+export const CREDIT_PAID_REASON = 'Guest credit paid';
 
 export const countShiftSchema = z.object({
   count: drawerCountSchema,

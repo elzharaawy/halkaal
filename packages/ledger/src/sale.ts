@@ -46,6 +46,13 @@ export interface SaleInput {
  * balances to the cent (gross = net + tax per line). Tenders must add up to the sale total.
  */
 export function saleEntry(input: SaleInput): JournalEntryDraft {
+  if (input.lines.reduce((n, l) => n + l.netMinor + l.taxMinor, 0) <= 0)
+    throw new LedgerError('INVALID_AMOUNT', 'There is nothing to post for a zero sale');
+  return tenderedEntry(input);
+}
+
+/** Tenders against sales, tax and tips. A refund may be of a tip alone; a sale never is. */
+function tenderedEntry(input: SaleInput): JournalEntryDraft {
   const revenue = new Map<string, number>();
   let tax = 0;
   let discounts = 0;
@@ -70,7 +77,7 @@ export function saleEntry(input: SaleInput): JournalEntryDraft {
   const tips = input.tips?.amountMinor ?? 0;
   if (!Number.isSafeInteger(tips) || tips < 0)
     throw new LedgerError('INVALID_AMOUNT', 'Tips must be a non-negative integer amount');
-  if (gross <= 0)
+  if (gross + tips <= 0)
     throw new LedgerError('INVALID_AMOUNT', 'There is nothing to post for a zero sale');
   if (received !== gross + tips)
     throw new LedgerError(
@@ -115,10 +122,10 @@ export interface RefundInput extends Omit<SaleInput, 'orderLabel'> {
 /**
  * The reversing entry for money given back: the mirror of a sale. Debit sales (per revenue account),
  * sales tax payable and tips payable; credit what paid it out (cash drawer or card clearing).
- * Built from saleEntry so it balances under the same rules.
+ * Built like saleEntry so it balances under the same rules.
  */
 export function refundEntry(input: RefundInput): JournalEntryDraft {
-  const sale = saleEntry({ ...input, orderLabel: input.refundLabel });
+  const sale = tenderedEntry({ ...input, orderLabel: input.refundLabel });
   return {
     ...sale,
     description: `Refund ${input.refundLabel}`,

@@ -484,7 +484,10 @@ Boards (HTML in `source/`, PNG at 2x in `screens/`) drawn in slice 0 of `docs/ph
 | `guest-credit-payment`       | hq       | `/customers/:id?pay=1`        |
 
 Deliberate differences: the sidebar module is **Customers**, not CRM; an account on hold can be chosen on the terminal, because a
-manager's PIN lets it through; a profile adds Write off (owners), Delete customer and, on the terminal, a Customer row on the order. What
+manager's PIN lets it through; a profile adds Write off (owners), Delete customer and, on the terminal, a Customer row on the order. Two later
+terminal steps have no mockup and follow the ones beside them: **New customer** (name, phone, their consent) behind "Whose bill is
+it?", and **Guest pays what they owe** on the cash drawer; the refund screen says how much goes back in money and how much off an
+account. What
 they assume, and the questions they leave, are in that folder's README; the discount rules are in `docs/promotions-plan.md`.
 
 ## Subscriptions and the storefront (phase 7, `docs/design/07 storefront/`)

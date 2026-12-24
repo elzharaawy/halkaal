@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   addDays,
+  CREDIT_PAID_REASON,
   creditAccountInputSchema,
   creditHoldInputSchema,
   creditPaymentInputSchema,
@@ -20,9 +21,12 @@ import {
   METHOD_LABEL,
   newCustomerSchema,
   phoneEndOf,
+  phoneKey,
   POS_CUSTOMERS_SHOWN,
   posCustomerQuerySchema,
   posCustomersSchema,
+  tillCustomerInputSchema,
+  tillCustomerSchema,
   tradingDay,
   undoInputSchema,
   uuidSchema,
@@ -35,14 +39,22 @@ import {
   type GuestCredit,
   type PosCustomer,
 } from '@tably/domain';
-import { guestCreditPaymentEntry, guestCreditWriteOffEntry } from '@tably/ledger';
+import {
+  countedDrawerReversal,
+  guestCreditPaymentEntry,
+  guestCreditWriteOffEntry,
+  LedgerError,
+} from '@tably/ledger';
+import { checkDebtPayment } from '@tably/pos-core';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AccessClaims } from '../auth/claims';
 import { assertBusinessWide, assertLocationAccess, conflict } from '../authz';
 import {
   businessDay,
+  creditAgainstBooks,
   creditSettings,
   customerIn,
   loadAccounts,
@@ -51,8 +63,9 @@ import {
   summaryOf,
   type Account,
 } from '../customers/accounts';
+import { addTillCustomer, customerWithPhone } from '../customers/till';
 import { withTenant, type Db, type Tx } from '../db';
-import { payIntoDrawer, takeBackFromDrawer } from '../drawer';
+import { drawerStillCounting, payIntoDrawer, takeBackFromDrawer } from '../drawer';
 import { AppError, forbidden, notFound } from '../errors';
 import { balanceOf, lockBank, nameOf } from '../finance/bank';
 import { assertVenue } from '../head-office';
@@ -150,25 +163,87 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
   const manage = app.requirePermission('customers:manage');
   const writeOff = app.requirePermission('customers:write_off');
 
+  const owedBy = async (tx: Tx, c: CustomerDb) =>
+    (await loadAccounts(tx, c.businessId, [c.id])).get(c.id)?.owedMinor ?? 0;
+
   /** The customer, their business checked against the caller. */
-  async function reach(tx: Tx, c: AccessClaims, id: string) {
+  async function reach(tx: Tx, c: AccessClaims, id: string, settling = false) {
     const [row] = await tx.select().from(customers).where(eq(customers.id, id));
-    if (!row || row.erasedAt) throw notFound('Customer not found');
+    if (!row) throw notFound('Customer not found');
+    // Deleted, and a Relay's late bill or a refund moved their account since: it can still be seen and settled.
+    if (row.erasedAt && !(settling && (await owedBy(tx, row)) !== 0))
+      throw notFound('Customer not found');
     const places = await placesOf(tx, c, row.businessId, undefined);
     return { customer: row, places };
   }
 
   // ─── the till ──────────────────────────────────────────────────────────────
 
+  /** Somebody signed in with a PIN on a tablet, or in HQ. */
+  const usePos = async (req: FastifyRequest) => {
+    await app.requireAuth(req);
+    if (!req.user.perms.includes('pos:use'))
+      throw forbidden('Missing permission pos:use', 'MISSING_PERMISSION');
+  };
+
+  app.post(
+    '/locations/:locationId/customers',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['terminal'],
+        summary:
+          'Add a customer at the till: a name and a phone number they agreed to give. No guest credit: accounts are opened in HQ',
+        security: bearer,
+        params: locationParam,
+        body: tillCustomerInputSchema,
+        response: { 200: tillCustomerSchema, 201: tillCustomerSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const out = await withTenant(db, req.user.org, async (tx) => {
+        const b = req.body;
+        const [loc] = await tx
+          .select()
+          .from(locations)
+          .where(eq(locations.id, req.params.locationId));
+        if (!loc) throw notFound('Location not found');
+        assertLocationAccess(req.user, loc);
+        const { businessId } = loc;
+        const had = await customerWithPhone(tx, businessId, b.phone);
+        if (!had) {
+          const [taken] = await tx.select().from(customers).where(eq(customers.id, b.id));
+          if (taken) throw conflict('That id belongs to another record', 'ID_TAKEN');
+          await addTillCustomer(tx, {
+            id: b.id,
+            orgId: req.user.org,
+            businessId,
+            name: b.name,
+            phone: b.phone,
+            consentOn: tradingDay(new Date(), loc.timezone, loc.dayRolloverHour),
+            addedByName: await nameOf(tx, req.user.sub),
+          });
+        }
+        const c = had ?? { id: b.id, name: b.name, isCompany: false, phone: b.phone };
+        return {
+          existing: had !== null && had.id !== b.id,
+          customer: {
+            id: c.id,
+            name: c.name,
+            isCompany: c.isCompany,
+            phoneEnd: phoneEndOf(c.phone),
+            credit: posCreditOf((await loadAccounts(tx, businessId, [c.id])).get(c.id)),
+          },
+        };
+      });
+      return reply.code(out.existing ? 200 : 201).send(out);
+    },
+  );
+
   app.get(
     '/locations/:locationId/customers',
     {
-      // Somebody signed in with a PIN on a tablet, or in HQ.
-      preHandler: async (req) => {
-        await app.requireAuth(req);
-        if (!req.user.perms.includes('pos:use'))
-          throw forbidden('Missing permission pos:use', 'MISSING_PERMISSION');
-      },
+      preHandler: usePos,
       schema: {
         tags: ['terminal'],
         summary:
@@ -278,7 +353,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     input: { phone?: string | null; email?: string | null },
     except?: string,
   ) {
-    const digits = input.phone?.replace(/\D/g, '') ?? '';
+    const digits = phoneKey(input.phone ?? '');
     const email = input.email?.toLowerCase() ?? '';
     if (!digits && !email) return;
     const rows = await tx
@@ -293,7 +368,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     const same = rows.find(
       (r) =>
         r.id !== except &&
-        ((digits && r.phone?.replace(/\D/g, '') === digits) || (email && r.email === email)),
+        ((digits && phoneKey(r.phone ?? '') === digits) || (email && r.email === email)),
     );
     if (same)
       throw conflict(`${same.name} already has that phone number or e-mail`, 'CUSTOMER_EXISTS');
@@ -355,7 +430,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     },
     async (req): Promise<CustomerDetail> =>
       withTenant(db, req.user.org, async (tx) => {
-        const { customer: c, places } = await reach(tx, req.user, req.params.id);
+        const { customer: c, places } = await reach(tx, req.user, req.params.id, true);
         const today = await businessDay(tx, c.businessId);
         const account = (await loadAccounts(tx, c.businessId, [c.id])).get(c.id);
         const seen = (await visitsOf(tx, c.businessId, places, c.id)).get(c.id);
@@ -586,12 +661,9 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         const settings = await creditSettings(tx, businessId);
         const accounts = await loadAccounts(tx, businessId);
         const people = new Map(
-          (
-            await tx
-              .select()
-              .from(customers)
-              .where(and(eq(customers.businessId, businessId), isNull(customers.erasedAt)))
-          ).map((c) => [c.id, c]),
+          (await tx.select().from(customers).where(eq(customers.businessId, businessId))).map(
+            (c) => [c.id, c],
+          ),
         );
         const month = `${today.slice(0, 7)}-01`;
         const [paid] = await tx
@@ -611,7 +683,8 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         const rows = list
           .flatMap((a): CreditAccountRow[] => {
             const c = people.get(a.customerId);
-            if (!c) return [];
+            // Deleted on request, and square: nothing to show. Not square (a late bill): the money still counts.
+            if (!c || (c.erasedAt && a.owedMinor === 0)) return [];
             return [
               {
                 ...summaryOf(a),
@@ -638,9 +711,10 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           .sort((a, b) => b.owedMinor - a.owedMinor || a.name.localeCompare(b.name));
         const sum = (of: (a: Account) => number) => list.reduce((n, a) => n + of(a), 0);
         const late = (a: Account) => a.aging.lateMinor + a.aging.veryLateMinor;
-        const booksMinor = await balanceOf(tx, businessId, '1050');
-        const owedMinor = sum((a) => a.owedMinor);
-        const onOpenBillsMinor = sum((a) => a.onOpenBillsMinor);
+        const { owedMinor, ...books } = creditAgainstBooks(
+          list,
+          await balanceOf(tx, businessId, '1050'),
+        );
         return {
           businessId,
           today,
@@ -658,9 +732,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
             ),
             overLimit: list.filter((a) => a.overLimit).length,
           },
-          booksMinor,
-          onOpenBillsMinor,
-          matchesBooks: booksMinor === owedMinor - onOpenBillsMinor,
+          ...books,
           rows,
         };
       }),
@@ -729,8 +801,8 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
   );
 
   /** The customer and their account, locked against another change of the balance. */
-  async function accountOf(tx: Tx, c: AccessClaims, id: string) {
-    const { customer } = await reach(tx, c, id);
+  async function accountOf(tx: Tx, c: AccessClaims, id: string, settling = false) {
+    const { customer } = await reach(tx, c, id, settling);
     await lockAccount(tx, customer.id);
     const account = (await loadAccounts(tx, customer.businessId, [customer.id])).get(customer.id);
     if (!account) throw conflict('This customer has no guest credit account', 'NO_CREDIT_ACCOUNT');
@@ -772,21 +844,22 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
   );
 
   /** A form sent twice records once: the first one's row, or null when there is none yet. */
-  async function sentBefore(tx: Tx, id: string, customerId: string) {
+  async function sentBefore(
+    tx: Tx,
+    id: string,
+    customerId: string,
+    kind: 'payment' | 'write_off',
+    amountMinor: number,
+  ) {
     const [row] = await tx.select().from(guestCreditEntries).where(eq(guestCreditEntries.id, id));
-    if (row && row.customerId !== customerId)
+    if (row?.undoneAt) throw conflict('That record was undone: start again', 'ALREADY_UNDONE');
+    if (
+      row &&
+      (row.customerId !== customerId || row.kind !== kind || row.amountMinor !== amountMinor)
+    )
       throw conflict('That id belongs to another record', 'ID_TAKEN');
     return row ?? null;
   }
-  const refuseMoreThanOwed = (amountMinor: number, account: Account, name: string) => {
-    if (amountMinor > account.owedMinor)
-      throw conflict(
-        account.owedMinor > 0
-          ? `${name} owes ${formatMinor(account.owedMinor)}, not more`
-          : `${name} owes nothing`,
-        'MORE_THAN_OWED',
-      );
-  };
   async function currencyOf(tx: Tx, businessId: string) {
     const [b] = await tx
       .select({ currency: businesses.currency })
@@ -812,11 +885,11 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     async (req, reply) => {
       const out = await withTenant(db, req.user.org, async (tx) => {
         const b = req.body;
-        const { customer: c } = await reach(tx, req.user, req.params.id);
+        const { customer: c } = await reach(tx, req.user, req.params.id, true);
         // Bank, then account: the same order as every other posting that takes both.
         await lockBank(tx, c.businessId);
-        const { account } = await accountOf(tx, req.user, c.id);
-        const before = await sentBefore(tx, b.id, c.id);
+        const { account } = await accountOf(tx, req.user, c.id, true);
+        const before = await sentBefore(tx, b.id, c.id, 'payment', b.amountMinor);
         if (before) return { id: before.id };
         const [loc] = await tx.select().from(locations).where(eq(locations.id, b.locationId));
         if (!loc || loc.businessId !== c.businessId) throw notFound('Location not found');
@@ -827,7 +900,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           throw new AppError(400, 'BAD_DATE', 'A payment cannot be dated in the future');
         if (b.method === 'cash' && b.paidOn !== today)
           throw new AppError(400, 'BAD_DATE', 'Cash goes into the drawer that is open today');
-        refuseMoreThanOwed(b.amountMinor, account, c.name);
+        checkDebtPayment(b.amountMinor, account.owedMinor, c.name);
         const byName = await nameOf(tx, req.user.sub);
         const cashMovementId =
           b.method === 'cash'
@@ -835,7 +908,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
                 orgId: req.user.org,
                 locationId: loc.id,
                 amountMinor: b.amountMinor,
-                reason: 'Guest credit paid',
+                reason: CREDIT_PAID_REASON,
                 byName,
               })
             : null;
@@ -891,11 +964,11 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     async (req, reply) => {
       const out = await withTenant(db, req.user.org, async (tx) => {
         const b = req.body;
-        const { customer: c, account } = await accountOf(tx, req.user, req.params.id);
+        const { customer: c, account } = await accountOf(tx, req.user, req.params.id, true);
         wide(req.user, c.businessId);
-        const before = await sentBefore(tx, b.id, c.id);
+        const before = await sentBefore(tx, b.id, c.id, 'write_off', b.amountMinor);
         if (before) return { id: before.id };
-        refuseMoreThanOwed(b.amountMinor, account, c.name);
+        checkDebtPayment(b.amountMinor, account.owedMinor, c.name);
         const today = await businessDay(tx, c.businessId);
         await tx.insert(guestCreditEntries).values({
           id: b.id,
@@ -964,6 +1037,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         await customerIn(tx, businessId, customerId);
         const byName = await nameOf(tx, req.user.sub);
         let today = await businessDay(tx, businessId);
+        let counted = false;
         if (row.kind === 'write_off') {
           wide(req.user, businessId);
           if (!req.user.perms.includes('customers:write_off'))
@@ -972,7 +1046,8 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           const [loc] = await tx.select().from(locations).where(eq(locations.id, row.locationId!));
           assertLocationAccess(req.user, loc!);
           today = tradingDay(new Date(), loc!.timezone, loc!.dayRolloverHour);
-          if (row.cashMovementId)
+          if (row.cashMovementId) counted = !(await drawerStillCounting(tx, row.cashMovementId));
+          if (row.cashMovementId && !counted)
             await takeBackFromDrawer(tx, row.cashMovementId, {
               orgId: row.orgId,
               locationId: row.locationId!,
@@ -981,16 +1056,31 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
               byName,
             });
         }
-        await ledger.reverseSource(
-          tx,
-          businessId,
-          {
-            type: row.kind === 'payment' ? 'guest_credit_payment' : 'guest_credit_write_off',
-            id: row.id,
-          },
-          today > row.entryDate ? today : row.entryDate,
-          `Undone ${row.kind === 'payment' ? 'guest credit payment' : 'guest credit write-off'}: ${req.body.reason}`,
-        );
+        const source = {
+          type: row.kind === 'payment' ? 'guest_credit_payment' : 'guest_credit_write_off',
+          id: row.id,
+        };
+        const entryDate = today > row.entryDate ? today : row.entryDate;
+        const description = `Undone ${row.kind === 'payment' ? 'guest credit payment' : 'guest credit write-off'}: ${req.body.reason}`;
+        if (counted) {
+          // The drawer's count took the cash as received: what was missing showed as short then, and is taken back there.
+          const code = await ledger.accountsByCode(tx, businessId);
+          try {
+            await ledger.postInTx(
+              tx,
+              countedDrawerReversal(
+                await ledger.entryOfSource(tx, businessId, source),
+                entryDate,
+                description,
+                { cashAccountId: code('1000'), overShortAccountId: code('6100') },
+              ),
+            );
+          } catch (error) {
+            if (error instanceof LedgerError)
+              throw conflict(`It cannot be undone now: ${error.message}`, error.code);
+            throw error;
+          }
+        } else await ledger.reverseSource(tx, businessId, source, entryDate, description);
         await tx
           .update(guestCreditEntries)
           .set({ undoneAt: new Date(), undoneByName: byName, undoneReason: req.body.reason })

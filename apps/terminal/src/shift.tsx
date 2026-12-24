@@ -27,6 +27,7 @@ import {
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  BookUser,
   FileText,
   Lock,
   Minus,
@@ -37,6 +38,7 @@ import { useCallback, useContext, useEffect, useState, type ReactNode } from 're
 import { api, ApiError } from './api';
 import { drawer, useQueue } from './offline';
 import { ApprovalDialog } from './approval';
+import { CreditPaymentDialog } from './guest-credit';
 import { Bar, Loading, timeOf } from './payment';
 import { formatMoney } from './selection';
 import { ShellContext, shortName } from './shell';
@@ -220,6 +222,8 @@ export function DrawerScreen({
   const [amount, setAmount] = useState('');
   const [reasonStep, setReasonStep] = useState<'expense' | 'reason' | null>(null);
   const [spent, setSpent] = useState<SpentOn | null>(null);
+  const [collecting, setCollecting] = useState(false);
+  const [taken, setTaken] = useState<string | null>(null);
   const stopMoving = () => {
     setReasonStep(null);
     setSpent(null);
@@ -335,7 +339,25 @@ export function DrawerScreen({
             {error}
           </p>
         ) : null}
+        {taken ? (
+          <p role="status" className="text-body-lg text-success">
+            {taken}
+          </p>
+        ) : null}
         <div className="grid grid-cols-2 gap-1.5">
+          <Button
+            variant="outline"
+            size="lg"
+            className="col-span-2"
+            // Not on a tablet cut off from its Relay: it does not know what they owe.
+            disabled={counted || offline}
+            onClick={() => {
+              setTaken(null);
+              setCollecting(true);
+            }}
+          >
+            <BookUser aria-hidden /> Guest pays what they owe
+          </Button>
           <Button variant="outline" size="lg" disabled={counted} onClick={() => setMoving('in')}>
             <ArrowDownToLine aria-hidden /> Cash in
           </Button>
@@ -358,6 +380,19 @@ export function DrawerScreen({
         </div>
       </main>
 
+      {collecting ? (
+        <CreditPaymentDialog
+          locationId={locationId}
+          shiftId={shift.id}
+          onPaid={(updated, text) => {
+            void drawer.changed(updated);
+            setShift(updated);
+            setTaken(text);
+            setCollecting(false);
+          }}
+          onClose={() => setCollecting(false)}
+        />
+      ) : null}
       <Modal
         open={moving !== null && reasonStep === null}
         onOpenChange={(o) => {

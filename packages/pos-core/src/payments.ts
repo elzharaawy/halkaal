@@ -69,45 +69,148 @@ export function checkCredit(credit: PosCredit | null, amountMinor: number, manag
     );
 }
 
-/** What a bill holds of each kind of money, tips included and refunds taken off; accounts apart, by customer. */
+/** Money for a debt: more than is owed is refused wherever the balance is known. */
+export function checkDebtPayment(amountMinor: number, owedMinor: number, name: string): void {
+  if (amountMinor > owedMinor)
+    throw conflict(
+      'MORE_THAN_OWED',
+      owedMinor > 0 ? `${name} owes ${formatMinor(owedMinor)}, not more` : `${name} owes nothing`,
+    );
+}
+
+/** What a bill still holds of each kind of money, refunds taken off; tips apart, and accounts by customer. */
 export function heldOn(order: Pick<Order, 'payments'>): {
+  /** Cash and card, towards the bill. */
   moneyMinor: number;
+  /** Tips: always paid in money. */
+  tipsMinor: number;
   accounts: Map<string, number>;
 } {
   let moneyMinor = 0;
+  let tipsMinor = 0;
   const accounts = new Map<string, number>();
   for (const p of order.payments) {
-    const n = (p.amountMinor + p.tipMinor) * (p.kind === 'refund' ? -1 : 1);
-    if (p.method === 'account' && p.customerId)
+    const sign = p.kind === 'refund' ? -1 : 1;
+    if (p.method === 'account' && p.customerId) {
+      const n = (p.amountMinor + p.tipMinor) * sign;
       accounts.set(p.customerId, (accounts.get(p.customerId) ?? 0) + n);
-    else moneyMinor += n;
+    } else {
+      moneyMinor += p.amountMinor * sign;
+      tipsMinor += p.tipMinor * sign;
+    }
   }
-  return { moneyMinor, accounts };
+  return { moneyMinor, tipsMinor, accounts };
+}
+
+/** One way a refund goes back: a payment record of its own, with the lines (or parts of them) it gives back. */
+export interface RefundTender {
+  readonly method: PaymentMethod;
+  /** `account`: whose. */
+  readonly customerId: string | null;
+  readonly amountMinor: number;
+  readonly tipMinor: number;
+  readonly parts: readonly RefundPart[];
 }
 
 /**
- * Where a refund goes. Cash or card gives back no more than was paid that way: what is on an account was never paid here,
- * so it goes back to the account (all of a refund may: the guest is then in credit). Returns whose account it is.
+ * Where a refund goes. Nobody gets back more in one way than was paid that way: cash or card first gives back what was
+ * paid in money (tips always are), the rest comes off the accounts the bill is on, each up to its share. To guest credit:
+ * the accounts only, the one asked for first, never more than they hold, so no guest ends up in credit while another who
+ * shared the bill still owes, or while money they paid stays in the till.
  */
-export function refundTarget(
+export function refundTenders(
   order: Pick<Order, 'payments'>,
-  method: PaymentMethod,
-  amountMinor: number,
-): string | null {
-  const { moneyMinor, accounts } = heldOn(order);
-  if (method === 'account') {
-    const [most] = [...accounts].sort((a, b) => b[1] - a[1]);
-    if (!most) throw conflict('NOT_ON_ACCOUNT', 'Nothing of this bill is on guest credit');
-    return most[0];
+  plan: Pick<RefundPlan, 'parts' | 'amountMinor' | 'tipMinor'>,
+  to: { method: PaymentMethod; customerId?: string | null | undefined },
+): RefundTender[] {
+  const { moneyMinor, tipsMinor, accounts } = heldOn(order);
+  const { amountMinor, tipMinor } = plan;
+  const first = (id: string) => (id === to.customerId ? 1 : 0);
+  const owed = [...accounts]
+    .filter(([, n]) => n > 0)
+    .sort(([a, x], [b, y]) => first(b) - first(a) || y - x || a.localeCompare(b));
+  const onAccounts = owed.reduce((n, [, x]) => n + x, 0);
+  type Share = Pick<RefundTender, 'method' | 'customerId' | 'amountMinor' | 'tipMinor'>;
+  const shares: Share[] = [];
+  let left = amountMinor;
+  if (to.method === 'account') {
+    if (accounts.size === 0 || (to.customerId && !accounts.has(to.customerId)))
+      throw conflict('NOT_ON_ACCOUNT', 'Nothing of this bill is on that guest credit account');
+    if (tipMinor > 0)
+      throw conflict('REFUND_TO_MONEY', 'The tips were paid in money: refund to cash or card');
+    if (amountMinor > onAccounts)
+      throw conflict(
+        'REFUND_TO_MONEY',
+        onAccounts > 0
+          ? `Only ${formatMinor(onAccounts)} of this bill is on guest credit. Choose cash or card: the rest still goes back to the account`
+          : 'What was on guest credit has gone back already: refund to cash or card',
+      );
+  } else {
+    const inMoney = Math.max(0, moneyMinor);
+    if (accounts.size > 0 && inMoney + tipMinor === 0)
+      throw conflict(
+        'REFUND_TO_ACCOUNT',
+        tipsMinor > 0
+          ? 'Only the tips were paid in money: refund the bill to the account'
+          : 'This bill is on guest credit: refund it to the account',
+      );
+    // Whatever no account holds goes back in money too.
+    const share = Math.max(Math.min(left, inMoney), left - onAccounts);
+    if (share + tipMinor > 0)
+      shares.push({ method: to.method, customerId: null, amountMinor: share, tipMinor });
+    left -= share;
   }
-  if (accounts.size > 0 && amountMinor > moneyMinor)
-    throw conflict(
-      'REFUND_TO_ACCOUNT',
-      moneyMinor > 0
-        ? `Only ${formatMinor(moneyMinor)} of this bill was paid in money. Refund this to guest credit instead`
-        : 'This bill is on guest credit: refund it to the account',
-    );
-  return null;
+  for (const [customerId, held] of owed) {
+    const share = Math.min(left, held);
+    if (share > 0) shares.push({ method: 'account', customerId, amountMinor: share, tipMinor: 0 });
+    left -= share;
+  }
+  const parts = divideParts(
+    plan.parts,
+    shares.map((s) => s.amountMinor),
+  );
+  return shares.map((s, i) => ({ ...s, parts: parts[i]! }));
+}
+
+/**
+ * The items of a refund divided over amounts that add up to it, in order. An item cut in two shares its net, tax and
+ * discount to the cent; its quantity counts on the last piece only.
+ */
+function divideParts(parts: readonly RefundPart[], amounts: readonly number[]): RefundPart[][] {
+  const queue = parts.filter((p) => p.quantity > 0);
+  return amounts.map((amount, i) => {
+    const mine: RefundPart[] = [];
+    const last = i === amounts.length - 1;
+    let left = amount;
+    while (queue.length > 0) {
+      const p = queue[0]!;
+      const gross = p.netMinor + p.taxMinor;
+      if (last || gross <= left) {
+        mine.push(p);
+        left -= gross;
+        queue.shift();
+        continue;
+      }
+      if (left > 0) {
+        const [net, rest] = allocate(money(p.netMinor), [left, gross - left]);
+        // Rounding may leave a cent more tax than there is: the net takes it.
+        const taxMinor = Math.min(p.taxMinor, Math.max(0, left - net!.amountMinor));
+        const netMinor = left - taxMinor;
+        const [off] = allocate(money(p.discountMinor), [left, gross - left]);
+        const discountMinor = off!.amountMinor;
+        mine.push({ line: p.line, quantity: 0, netMinor, taxMinor, discountMinor });
+        queue[0] = {
+          line: p.line,
+          quantity: p.quantity,
+          netMinor: rest!.amountMinor + net!.amountMinor - netMinor,
+          taxMinor: p.taxMinor - taxMinor,
+          discountMinor: p.discountMinor - discountMinor,
+        };
+      }
+      break;
+    }
+    return mine;
+  });
 }
 
 export interface RefundPart {

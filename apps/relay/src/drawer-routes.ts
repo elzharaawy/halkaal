@@ -5,6 +5,7 @@ import {
   cashMovementInputSchema,
   closeShiftSchema,
   countShiftSchema,
+  CREDIT_PAID_REASON,
   newId,
   openShiftSchema,
   type CashMovement,
@@ -13,6 +14,7 @@ import {
   type ShiftReport,
 } from '@tably/domain';
 import {
+  checkDebtPayment,
   countOutcome,
   drawerTotals,
   shiftReport,
@@ -301,6 +303,12 @@ export function registerDrawerRoutes(
       const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
       if (b.accountId && !category && !queued)
         throw new RelayError(400, 'NOT_AN_EXPENSE_ACCOUNT', 'Choose an expense category in use');
+      if (b.customerId) {
+        const { customers } = auth.hq;
+        const { name } = customers.known(b.customerId);
+        const credit = await customers.credit(w.db, b.customerId, auth.venue().snapshot.location);
+        checkDebtPayment(b.amountMinor, credit?.owedMinor ?? 0, name);
+      }
       const now = await drawerCash(w.db, shift);
       if (b.kind === 'out' && b.amountMinor > now.expectedMinor)
         throw new RelayError(409, 'NOT_ENOUGH_CASH', 'There is not that much cash in the drawer');
@@ -313,7 +321,9 @@ export function registerDrawerRoutes(
         amountMinor: b.amountMinor,
         reason: b.accountId
           ? cashExpenseReason(category?.name ?? 'archived category', b.reason)
-          : b.reason,
+          : b.customerId
+            ? CREDIT_PAID_REASON
+            : b.reason,
         createdByName: nameOf(claims.mid),
         approvedByName: approvedBy,
         createdAt: createdAt.toISOString(),
@@ -335,6 +345,7 @@ export function registerDrawerRoutes(
         shift,
         movement,
         ...(b.accountId ? { expense: { accountId: b.accountId, note: b.reason || null } } : {}),
+        ...(b.customerId ? { credit: { customerId: b.customerId } } : {}),
       });
       return shiftDto(w.db, shift);
     });

@@ -167,7 +167,12 @@ export const posCustomerQuerySchema = z.object({
 });
 export const POS_CUSTOMERS_SHOWN = 12;
 
-const digitsOf = (s: string) => s.replace(/\D/g, '');
+export const digitsOf = (s: string) => s.replace(/\D/g, '');
+/** A phone number to compare: digits only, without the US country code. */
+export const phoneKey = (phone: string): string => {
+  const d = digitsOf(phone);
+  return d.length === 11 && d.startsWith('1') ? d.slice(1) : d;
+};
 export const phoneEndOf = (phone: string | null): string | null =>
   phone ? digitsOf(phone).slice(-4) || null : null;
 
@@ -183,6 +188,34 @@ export function matchesCustomer(
   const digits = digitsOf(query);
   return digits.length >= 3 && digitsOf(c.phone ?? c.phoneEnd ?? '').includes(digits);
 }
+
+const phoneSchema = z
+  .string()
+  .trim()
+  .max(30)
+  .regex(/^[+0-9 ().-]*$/, 'Use digits, spaces and + ( ) . -')
+  .refine((s) => s === '' || digitsOf(s).length >= 7, 'That phone number is too short');
+const consentSchema = z.literal(
+  true,
+  'Ask the customer first: their details are kept only if they agree',
+);
+const customerNameSchema = z.string().trim().min(1, 'Type a name').max(80);
+
+/** Staff add somebody at the till: a name and a phone number. An account and its limit are opened in HQ only. */
+export const tillCustomerInputSchema = z.object({
+  /** Made by the tablet, so the same customer sent twice is added once. */
+  id: uuidSchema,
+  name: customerNameSchema,
+  phone: phoneSchema.refine((s) => s !== '', 'Type a phone number'),
+  consent: consentSchema,
+});
+export type TillCustomerInput = z.infer<typeof tillCustomerInputSchema>;
+export const tillCustomerSchema = z.object({
+  customer: posCustomerSchema,
+  /** That phone number was already a customer's: nobody was added, this is them. */
+  existing: z.boolean(),
+});
+export type TillCustomer = z.infer<typeof tillCustomerSchema>;
 
 // ─── on the Relay ────────────────────────────────────────────────────────────
 
@@ -221,14 +254,8 @@ export type RelayCustomer = NonNullable<RelayCustomers['data']>['customers'][num
 
 // ─── HQ: customers ───────────────────────────────────────────────────────────
 
-const phoneSchema = z
-  .string()
-  .trim()
-  .max(30)
-  .regex(/^[+0-9 ().-]*$/, 'Use digits, spaces and + ( ) . -')
-  .refine((s) => s === '' || digitsOf(s).length >= 7, 'That phone number is too short');
 export const customerInputSchema = z.object({
-  name: z.string().trim().min(1, 'Type a name').max(80),
+  name: customerNameSchema,
   isCompany: z.boolean().default(false),
   phone: phoneSchema.nullish(),
   email: z.union([z.literal(''), z.email('Type a full e-mail address').max(200)]).nullish(),
@@ -239,7 +266,7 @@ export const customerInputSchema = z.object({
 export type CustomerInput = z.infer<typeof customerInputSchema>;
 /** Adding someone needs their word that their details may be kept. */
 export const newCustomerSchema = customerInputSchema.extend({
-  consent: z.literal(true, 'Ask the customer first: their details are kept only if they agree'),
+  consent: consentSchema,
 });
 
 export const CUSTOMER_FILTERS = ['all', 'recent', 'lapsed', 'credit'] as const;

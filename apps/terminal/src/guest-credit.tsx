@@ -2,11 +2,25 @@ import {
   creditProblems,
   creditProblemText,
   formatMinor,
+  newId,
+  parseMajor,
+  toMajor,
   type Order,
   type PosCustomer,
+  type Shift,
 } from '@tably/domain';
-import { Button, Card, cn, Input, Modal, ModalContent, ModalFooter, StatusPill } from '@tably/ui';
-import { Search } from 'lucide-react';
+import {
+  AmountPad,
+  Button,
+  Card,
+  cn,
+  Input,
+  Modal,
+  ModalContent,
+  ModalFooter,
+  StatusPill,
+} from '@tably/ui';
+import { Search, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, ApiError } from './api';
 
@@ -110,7 +124,7 @@ function CustomerPicker({
             : credit
               ? 'No guest credit accounts yet.'
               : 'No customers yet.'}{' '}
-          {credit ? 'Accounts are opened in HQ > Guest Credit.' : 'Customers are added in HQ.'}
+          {credit ? 'Accounts are opened in HQ > Guest Credit.' : 'Add them with New customer.'}
         </p>
       ) : null}
       <div role="radiogroup" aria-label="Customers" className="grid min-h-0 gap-1 overflow-y-auto">
@@ -218,6 +232,16 @@ export function CustomerDialog({
   onClose: () => void;
 }) {
   const [customer, setCustomer] = useState<PosCustomer | null>(null);
+  const [adding, setAdding] = useState(false);
+  if (adding)
+    return (
+      <NewCustomerDialog
+        locationId={order.locationId}
+        onAdded={onChoose}
+        onBack={() => setAdding(false)}
+        onClose={onClose}
+      />
+    );
   return (
     <Modal open onOpenChange={(o) => !o && onClose()}>
       <ModalContent
@@ -233,6 +257,9 @@ export function CustomerDialog({
             onSelect={setCustomer}
           />
         </div>
+        <Button variant="outline" size="lg" onClick={() => setAdding(true)}>
+          <UserPlus aria-hidden /> New customer
+        </Button>
         <ModalFooter>
           {order.customerId ? (
             <Button variant="outline" size="lg" onClick={() => onChoose(null)}>
@@ -245,6 +272,236 @@ export function CustomerDialog({
           <Button size="lg" disabled={!customer} onClick={() => customer && onChoose(customer)}>
             Add to the bill
           </Button>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+/** Somebody new at the till: a name and a phone number, once they agreed. The bill is theirs straight away. */
+function NewCustomerDialog({
+  locationId,
+  onAdded,
+  onBack,
+  onClose,
+}: {
+  locationId: string;
+  onAdded: (c: PosCustomer) => void;
+  onBack: () => void;
+  onClose: () => void;
+}) {
+  // One id for this form: pressed twice, or again after a lost answer, it adds one customer.
+  const [id] = useState(() => newId());
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [known, setKnown] = useState<PosCustomer | null>(null);
+  const ready = name.trim() !== '' && phone.replace(/\D/g, '').length >= 7 && consent;
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.addCustomer(locationId, { id, name, phone, consent: true });
+      if (r.existing) setKnown(r.customer);
+      else onAdded(r.customer);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not add the customer');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open onOpenChange={(o) => !o && onClose()}>
+      <ModalContent
+        title="New customer"
+        description="They are added to this bill and to Customers in HQ. Guest credit is opened in HQ."
+        className="max-w-70 gap-1.5"
+      >
+        {known ? (
+          <p role="status" className="rounded-lg bg-info-soft px-2 py-1.5 text-body-lg text-info">
+            {known.name} is already a customer with this phone number. Nobody was added.
+          </p>
+        ) : (
+          <form
+            id="new-customer"
+            className="grid gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (ready && !busy) void save();
+            }}
+          >
+            <label className="grid gap-0.5 text-body-lg">
+              Name
+              <Input
+                value={name}
+                maxLength={80}
+                autoComplete="off"
+                onChange={(e) => setName(e.target.value)}
+                className="h-7 text-body-lg"
+              />
+            </label>
+            <label className="grid gap-0.5 text-body-lg">
+              Phone
+              <Input
+                type="tel"
+                inputMode="tel"
+                value={phone}
+                maxLength={30}
+                autoComplete="off"
+                onChange={(e) => setPhone(e.target.value.replace(/[^+0-9 ().-]/g, ''))}
+                className="h-7 text-body-lg"
+              />
+            </label>
+            <label className="flex min-h-7 items-center gap-1.5 text-body-lg">
+              <input
+                type="checkbox"
+                className="size-3 shrink-0 accent-primary"
+                checked={consent}
+                onChange={(e) => setConsent(e.target.checked)}
+              />
+              They agreed that we keep their name and phone number
+            </label>
+          </form>
+        )}
+        {error ? (
+          <p role="alert" className="text-body-lg text-danger">
+            {error}
+          </p>
+        ) : null}
+        <ModalFooter>
+          <Button variant="ghost" size="lg" onClick={known ? () => setKnown(null) : onBack}>
+            Back
+          </Button>
+          {known ? (
+            <Button size="lg" onClick={() => onAdded(known)}>
+              Add {shortOf(known)} to the bill
+            </Button>
+          ) : (
+            <Button size="lg" type="submit" form="new-customer" disabled={!ready || busy}>
+              Add customer
+            </Button>
+          )}
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+/** A guest pays cash towards what they owe: whose account, then how much. It goes into the open drawer. */
+export function CreditPaymentDialog({
+  locationId,
+  shiftId,
+  onPaid,
+  onClose,
+}: {
+  locationId: string;
+  shiftId: string;
+  onPaid: (shift: Shift, text: string) => void;
+  onClose: () => void;
+}) {
+  // One id for this payment: pressed twice, or again after a lost answer, the cash is taken once.
+  const [id] = useState(() => newId());
+  const [customer, setCustomer] = useState<PosCustomer | null>(null);
+  const [step, setStep] = useState<'who' | 'amount'>('who');
+  const [amount, setAmount] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const owed = customer?.credit?.owedMinor ?? 0;
+  const amountMinor = parseMajor(amount) ?? 0;
+  const save = async () => {
+    if (!customer) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const shift = await api.cashMovement(shiftId, {
+        kind: 'in',
+        amountMinor,
+        reason: '',
+        id,
+        customerId: customer.id,
+      });
+      onPaid(shift, `${formatMinor(amountMinor)} taken from ${customer.name}`);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not record the payment');
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open onOpenChange={(o) => !o && !busy && onClose()}>
+      <ModalContent
+        title="Guest pays what they owe"
+        description="Cash into this drawer. It pays the oldest bills first and is not a new sale."
+        className="max-w-70 gap-1.5"
+      >
+        {step === 'who' || !customer ? (
+          <div className="flex h-60 flex-col gap-1.5">
+            <CustomerPicker
+              locationId={locationId}
+              credit
+              selected={customer}
+              onSelect={(c) => {
+                setCustomer(c);
+                setAmount('');
+              }}
+            />
+          </div>
+        ) : (
+          <>
+            <div className="flex items-end justify-between gap-2 rounded-lg bg-background px-2 py-1.5">
+              <span className="min-w-0 text-body-lg">
+                <span className="block truncate font-semibold">{customer.name}</span>
+                <span className="text-muted-foreground">Owes {formatMinor(owed)}</span>
+              </span>
+              <span className="text-amount-lg font-bold tabular-nums" aria-label="Cash taken">
+                {formatMinor(amountMinor)}
+              </span>
+            </div>
+            {customer.credit?.mayBeOld ? (
+              <p className="rounded-lg bg-warning-soft px-2 py-1 text-body text-warning">
+                This location is offline, so the balance may be old.
+              </p>
+            ) : null}
+            <Button variant="outline" size="lg" onClick={() => setAmount(toMajor(owed))}>
+              All of it, {formatMinor(owed)}
+            </Button>
+            <AmountPad value={amount} onChange={setAmount} label="Cash taken keypad" />
+            {amountMinor > owed ? (
+              <p className="text-body text-danger">That is more than they owe.</p>
+            ) : null}
+          </>
+        )}
+        {customer && owed <= 0 && step === 'who' ? (
+          <p className="text-body-lg text-muted-foreground">{customer.name} owes nothing.</p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-body-lg text-danger">
+            {error}
+          </p>
+        ) : null}
+        <ModalFooter>
+          <Button
+            variant="ghost"
+            size="lg"
+            disabled={busy}
+            onClick={step === 'amount' ? () => setStep('who') : onClose}
+          >
+            {step === 'amount' ? 'Back' : 'Cancel'}
+          </Button>
+          {step === 'who' ? (
+            <Button size="lg" disabled={!customer || owed <= 0} onClick={() => setStep('amount')}>
+              Next
+            </Button>
+          ) : (
+            <Button
+              size="lg"
+              disabled={busy || amountMinor <= 0 || amountMinor > owed}
+              onClick={() => void save()}
+            >
+              Take {formatMinor(amountMinor)}
+            </Button>
+          )}
         </ModalFooter>
       </ModalContent>
     </Modal>

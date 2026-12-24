@@ -44,11 +44,12 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDb } from '../src/db';
+import { createDb, withTenant } from '../src/db';
 import { type LogMailer } from '../src/mail';
 import { expireEveryOrg } from '../src/online/online-orders';
 import { anonymiseEveryOrg } from '../src/online/retention';
 import { reconcileStock } from '../src/stock/levels';
+import { reconcileGuestCredit, reconcileSales } from '../src/stock/reconcile-job';
 import { createRelayCa } from '../src/relay/certificates';
 import {
   bearer,
@@ -2418,6 +2419,235 @@ describe('expenses and free items on the Relay, taken offline', () => {
       expect(await ok(cloud('GET', `/orders/${id}`))).toEqual(
         await ok(pos('GET', `/orders/${id}`)),
       );
+  });
+
+  it('adds a customer and takes a cash debt at a Relay without internet: each reaches the books once', async () => {
+    const add = async (name: string, phone: string) =>
+      (
+        await ok<{ id: string }>(
+          cloud('POST', `/businesses/${biz}/customers`, { name, phone, consent: true }),
+          201,
+        )
+      ).id;
+    const dana = await add('Dana Whitfield', '(212) 555-0142');
+    const lena = await add('Lena Ortiz', '(212) 555-0188');
+    for (const id of [dana, lena])
+      await ok(cloud('PUT', `/customers/${id}/credit`, { limitMinor: 100_000, dueDays: 30 }));
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    const synced = async () => {
+      expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+      await r.sync.tick();
+    };
+    const owes = async (q = '0142') =>
+      (
+        await ok<{ customers: { credit: { owedMinor: number } | null }[] }>(
+          pos('GET', `/locations/${loc}/customers?q=${q}`),
+        )
+      ).customers[0]?.credit?.owedMinor;
+    const agrees = async () => {
+      const books = await ok<{ tiles: { owedMinor: number }; rows: { owedMinor: number }[] }>(
+        cloud('GET', `/businesses/${biz}/guest-credit?filter=all`),
+      );
+      expect(books).toMatchObject({ matchesBooks: true });
+      expect(books.rows.reduce((n, x) => n + x.owedMinor, 0)).toBe(books.tiles.owedMinor);
+      await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
+        expect([
+          ...(await reconcileSales(tx, biz)),
+          ...(await reconcileGuestCredit(tx, biz)),
+        ]).toEqual([]),
+      );
+    };
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const bill = await trade(pos); // $24.00 and tax
+    const due = 2_612;
+    await ok(
+      pos('POST', `/orders/${bill}/payments`, {
+        method: 'account',
+        customerId: dana,
+        amountMinor: due,
+      }),
+      201,
+    );
+    await synced();
+    // The cloud leaves this drawer to the Relay.
+    const inCloud = await cloud('POST', `/shifts/${shift.id}/cash`, {
+      kind: 'in',
+      id: randomUUID(),
+      amountMinor: 100,
+      customerId: dana,
+    });
+    expect(inCloud.json()).toMatchObject({ error: { code: 'RELAY_OWNED' } });
+
+    net.down = true;
+    const noor = { id: randomUUID(), name: 'Noor Haddad', phone: '917 555 0110', consent: true };
+    const newcomer = `/locations/${loc}/customers`;
+    expect((await pos('POST', newcomer, { ...noor, consent: false })).statusCode).toBe(400);
+    await ok(pos('POST', newcomer, noor), 201);
+    await ok(pos('POST', newcomer, noor), 201);
+    // The same number again, on another tablet: nobody new.
+    const again = await ok(pos('POST', newcomer, { ...noor, id: randomUUID(), name: 'Noor H' }));
+    expect(again).toMatchObject({ existing: true, customer: { id: noor.id, credit: null } });
+    const named = await trade(pos);
+    await ok(pos('PATCH', `/orders/${named}`, { customerId: noor.id }));
+    // Never an account from the till.
+    const refused = await pos('POST', `/orders/${named}/payments`, {
+      method: 'account',
+      customerId: noor.id,
+      amountMinor: due,
+    });
+    expect(refused.json()).toMatchObject({ error: { code: 'NO_CREDIT_ACCOUNT' } });
+    await ok(pos('POST', `/orders/${named}/payments`, { method: 'card', amountMinor: due }), 201);
+
+    const debt = { kind: 'in', id: randomUUID(), customerId: dana, amountMinor: 2_000 };
+    const pays = (body: object) => pos('POST', `/shifts/${shift.id}/cash`, body);
+    expect((await pays({ ...debt, amountMinor: due + 1 })).json()).toMatchObject({
+      error: { code: 'MORE_THAN_OWED' },
+    });
+    await ok(pays(debt));
+    const moved = await ok<{ movements: object[] }>(pays(debt));
+    expect(moved.movements).toMatchObject([
+      { kind: 'in', amountMinor: 2_000, reason: 'Guest credit paid' },
+    ]);
+    expect(await owes()).toBe(due - 2_000);
+    // Meanwhile Dana pays everything by bank, which this Relay cannot know.
+    await ok(
+      cloud('POST', `/customers/${dana}/credit/payments`, {
+        id: randomUUID(),
+        amountMinor: due,
+        paidOn: (await ok<{ today: string }>(cloud('GET', `/customers/${dana}`))).today,
+        method: 'bank',
+        locationId: loc,
+      }),
+      201,
+    );
+
+    // A bill shared by both guests and the drawer, one of two burgers given back, then the rest.
+    const shared = await trade(pos);
+    const part = (body: object) => pos('POST', `/orders/${shared}/payments`, body);
+    const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    await ok(part({ method: 'cash', amountMinor: 700, tenderedMinor: 1_000, tipMinor: 100 }), 201);
+    await ok(part({ method: 'account', customerId: lena, amountMinor: 1_000 }), 201);
+    await ok(part({ method: 'account', customerId: dana, amountMinor: due - 1_700 }), 201);
+    const lines = (await ok<{ lines: { id: string }[] }>(pos('GET', `/orders/${shared}`))).lines;
+    const refund = (body: object) =>
+      ok<{ refunds: { method: string; amountMinor: number }[] }>(
+        pos('POST', `/orders/${shared}/refunds`, { reason: 'Cold', approval, ...body }),
+        201,
+      );
+    const one = await refund({ method: 'cash', lines: [{ lineId: lines[0]!.id, quantity: 1 }] });
+    expect(one.refunds.map((x) => [x.method, x.amountMinor])).toEqual([
+      ['cash', 700],
+      ['account', 606],
+    ]);
+    const rest = await refund({ method: 'cash', includeTips: true });
+    expect(rest.refunds.reduce((n, x) => n + x.amountMinor, 0)).toBe(1_306);
+    expect(await owes('0188')).toBe(0);
+    expect(await owes()).toBe(due - 2_000);
+
+    // Back online, with the answer to the batch lost: sent again, applied once.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    await synced();
+    const entry = `${debt.id}`;
+    expect((await posted('guest_credit_payment')).filter(([id]) => id === entry)).toEqual([
+      [entry, '1000', 2_000],
+      [entry, '1050', -2_000],
+    ]);
+    expect(await posted('cash_movement')).toEqual([]);
+    // Both payments stand: she is in credit by what she paid twice, and HQ sees it.
+    const detail = await ok<Record<string, unknown>>(cloud('GET', `/customers/${dana}`));
+    expect(detail).toMatchObject({
+      credit: { owedMinor: -2_000 },
+      account: {
+        entries: expect.arrayContaining([
+          expect.objectContaining({ id: debt.id, method: 'cash', amountMinor: 2_000 }),
+        ]),
+      },
+    });
+    expect(await owes()).toBe(-2_000);
+    expect(await owes('0188')).toBe(0);
+    expect(await ok(cloud('GET', `/orders/${shared}`))).toEqual(
+      await ok(pos('GET', `/orders/${shared}`)),
+    );
+    await agrees();
+
+    // Noor is in HQ once, with the bill; the Relay's queue no longer holds the name or the number.
+    const list = await ok<{ rows: object[] }>(cloud('GET', `/businesses/${biz}/customers?q=noor`));
+    expect(list.rows).toMatchObject([
+      { id: noor.id, name: 'Noor Haddad', phone: '917 555 0110', visits: 1, credit: null },
+    ]);
+    const queue = await r.db.select().from(sqlite.outbox);
+    expect(JSON.stringify(queue)).not.toMatch(/Haddad|0110/);
+    expect((await ok<{ customerName: string }>(pos('GET', `/orders/${named}`))).customerName).toBe(
+      'Noor Haddad',
+    );
+
+    // Taken for the wrong guest: undone once the Relay's drawer is closed and in.
+    const undo = () => cloud('POST', `/guest-credit-entries/${debt.id}/undo`, { reason: 'Wrong' });
+    expect((await undo()).json()).toMatchObject({ error: { code: 'RELAY_OWNED' } });
+    await ok(pos('POST', `/shifts/${shift.id}/count`, { count: { '10000': 1, '2000': 1 } }));
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+    await synced();
+    await ok(undo());
+    expect(await ok(cloud('GET', `/customers/${dana}`))).toMatchObject({
+      credit: { owedMinor: 0 },
+    });
+    await agrees();
+  });
+
+  it('keeps the money of a customer deleted in HQ in sight when a Relay bill arrives late', async () => {
+    const dana = (
+      await ok<{ id: string }>(
+        cloud('POST', `/businesses/${biz}/customers`, { name: 'Dana Whitfield', consent: true }),
+        201,
+      )
+    ).id;
+    await ok(cloud('PUT', `/customers/${dana}/credit`, { limitMinor: 100_000, dueDays: 30 }));
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    net.down = true;
+    const bill = await trade(pos);
+    await ok(
+      pos('POST', `/orders/${bill}/payments`, {
+        method: 'account',
+        customerId: dana,
+        amountMinor: 2_612,
+      }),
+      201,
+    );
+    await ok(cloud('DELETE', `/customers/${dana}`));
+    net.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const list = await ok(cloud('GET', `/businesses/${biz}/guest-credit?filter=owing`));
+    expect(list).toMatchObject({
+      matchesBooks: true,
+      tiles: { owedMinor: 2_612 },
+      rows: [{ customerId: dana, name: 'Deleted customer', owedMinor: 2_612 }],
+    });
+    // An owner can still settle it, and then it is gone for good.
+    expect(await ok(cloud('GET', `/customers/${dana}`))).toMatchObject({
+      name: 'Deleted customer',
+    });
+    await ok(
+      cloud('POST', `/customers/${dana}/credit/write-offs`, {
+        id: randomUUID(),
+        amountMinor: 2_612,
+        reason: 'Deleted on request',
+      }),
+      201,
+    );
+    expect((await cloud('GET', `/customers/${dana}`)).statusCode).toBe(404);
+    expect(await ok(cloud('GET', `/businesses/${biz}/guest-credit?filter=all`))).toMatchObject({
+      matchesBooks: true,
+      rows: [],
+    });
   });
 
   it('shows HQ a refused offline PIN once, posts nothing, and the bill is paid as usual', async () => {

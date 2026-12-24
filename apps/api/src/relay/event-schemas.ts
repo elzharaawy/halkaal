@@ -226,18 +226,24 @@ export const refundIssuedEventSchema = z.object({
   orderId: uuidSchema,
   version: z.number().int().positive(),
   order: orderStateSchema,
-  refund: paymentRecordSchema.extend({ kind: z.literal('refund'), reason: z.string().min(1) }),
+  refund: paymentRecordSchema.extend({
+    kind: z.literal('refund'),
+    // 0 when only a tip goes back this way (the table checks it).
+    amountMinor: minor,
+    reason: z.string().min(1),
+  }),
   lines: z
     .array(
       z.object({
         orderLineId: uuidSchema,
-        quantity: z.number().int().positive(),
+        quantity: z.number().int().nonnegative(),
         netMinor: minor,
         taxMinor: minor,
         discountMinor: minor.optional(),
       }),
     )
-    .min(1),
+    // None when only a tip goes back this way (the items went back to an account).
+    .max(500),
 });
 
 export const shiftStateSchema = z.object({
@@ -282,6 +288,18 @@ export const cashMovedEventSchema = z.object({
   }),
   /** Cash out for an expense, on this category. */
   expense: z.object({ accountId: uuidSchema, note: z.string().max(200).nullable() }).optional(),
+  /** Cash in from a guest paying what they owe. */
+  credit: z.object({ customerId: uuidSchema }).optional(),
+});
+
+export const customerAddedEventSchema = z.object({
+  ...base,
+  type: z.literal('customer.added'),
+  customer: z.object({
+    id: uuidSchema,
+    name: z.string().min(1).max(80),
+    phone: z.string().min(1).max(30),
+  }),
 });
 
 /** A time entry as the Relay holds it (pos-core `TimeEntryState`; phase 6 slice 3). */
@@ -322,6 +340,7 @@ export const relayEventSchema = z.discriminatedUnion('type', [
   refundIssuedEventSchema,
   shiftEventSchema,
   cashMovedEventSchema,
+  customerAddedEventSchema,
   timeEventSchema,
   approvalRefusedEventSchema,
 ]);

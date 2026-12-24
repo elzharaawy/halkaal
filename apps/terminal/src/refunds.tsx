@@ -149,16 +149,21 @@ export function RefundScreen({
   const { order, setOrder, error } = useOrder(orderId);
   const [qty, setQty] = useState<Record<string, number>>({});
   const [chosenMethod, setMethod] = useState<PaymentMethod | null>(null);
+  const [chosenAccount, setAccount] = useState<string | null>(null);
   const [reference, setReference] = useState('');
   const [includeTips, setIncludeTips] = useState(false);
   const [approving, setApproving] = useState(false);
-  const [done, setDone] = useState<Payment | null>(null);
+  const [done, setDone] = useState<Payment[] | null>(null);
 
   if (!order) return <Loading title="Refund" error={error} onBack={onBack} />;
   // What is on an account was never paid here: it goes back to the account.
   const held = heldOn(order);
-  const onAccount = order.payments.find((p) => p.method === 'account' && p.kind === 'payment');
-  const asMoney = !onAccount || held.moneyMinor > 0;
+  const accounts = [...held.accounts].flatMap(([id, minor]) =>
+    minor > 0
+      ? [{ id, minor, name: order.payments.find((p) => p.customerId === id)?.customerName }]
+      : [],
+  );
+  const asMoney = accounts.length === 0 || held.moneyMinor > 0;
   const method = chosenMethod ?? (asMoney ? 'cash' : 'account');
   const title = `${orderTitle(order)} · #${order.orderNumber}`;
   const live = order.lines.filter((l) => l.status !== 'void' && chargedQuantity(l) > 0);
@@ -182,9 +187,17 @@ export function RefundScreen({
     );
   }, 0);
   const tip = everything && includeTips ? tipsLeft : 0;
+  const total = amount + tip;
+  const onAccounts = accounts.reduce((n, a) => n + a.minor, 0);
+  const account = method === 'account' ? (chosenAccount ?? accounts[0]?.id ?? null) : null;
+  // Cash or card gives back what was paid in money; the rest comes off the accounts (`refundTenders`).
+  const offAccounts =
+    method === 'account' ? amount : Math.min(onAccounts, Math.max(0, amount - held.moneyMinor));
+  const tooMuch = method === 'account' && amount + tip > onAccounts;
 
   if (done) {
-    const total = done.amountMinor + done.tipMinor;
+    const sum = done.reduce((n, p) => n + p.amountMinor + p.tipMinor, 0);
+    const ways = [...new Set(done.map((p) => methodLabel(p).toLowerCase()))].join(' and ');
     return (
       <>
         <Bar title={title} onBack={onBack} />
@@ -194,15 +207,20 @@ export function RefundScreen({
               <Check className="size-3.5" aria-hidden />
             </span>
             <h1 className="text-title font-semibold">
-              {formatMoney(total)} refunded to {methodLabel(done).toLowerCase()}
+              {formatMoney(sum)} refunded to {ways}
             </h1>
-            <p className="text-body-lg text-muted-foreground">
-              {done.method === 'cash'
-                ? `Give ${formatMoney(total)} back from the drawer.`
-                : done.method === 'account'
-                  ? `${done.customerName ?? 'The guest'} owes ${formatMoney(total)} less.`
-                  : `Refund ${formatMoney(total)} to the guest's card on the card machine.`}
-            </p>
+            {done.map((p) => {
+              const back = formatMoney(p.amountMinor + p.tipMinor);
+              return (
+                <p key={p.id} className="text-body-lg text-muted-foreground">
+                  {p.method === 'cash'
+                    ? `Give ${back} back from the drawer.`
+                    : p.method === 'account'
+                      ? `${p.customerName ?? 'The guest'} owes ${back} less.`
+                      : `Refund ${back} to the guest's card on the card machine.`}
+                </p>
+              );
+            })}
           </Card>
           <div className="grid grid-cols-2 gap-1.5">
             <Button variant="outline" size="lg" onClick={onReceipt}>
@@ -308,14 +326,29 @@ export function RefundScreen({
               onClick={() => setMethod('card')}
             />
           </div>
-          {onAccount ? (
+          {accounts.map((a) => (
             <MethodTile
+              key={a.id}
               icon={<BookUser className="size-2.5" aria-hidden />}
               title="Guest credit"
-              detail={`Off what ${onAccount.customerName ?? 'the guest'} owes`}
-              selected={method === 'account'}
-              onClick={() => setMethod('account')}
+              detail={`Off what ${a.name ?? 'the guest'} owes`}
+              selected={account === a.id}
+              onClick={() => {
+                setMethod('account');
+                setAccount(a.id);
+              }}
             />
+          ))}
+          {tooMuch ? (
+            <p className="rounded-lg bg-warning-soft px-2 py-1 text-body text-warning">
+              Only {formatMoney(onAccounts)} of this bill is on guest credit. Choose cash or card:
+              the rest still comes off the account.
+            </p>
+          ) : method !== 'account' && offAccounts > 0 ? (
+            <p className="rounded-lg bg-info-soft px-2 py-1 text-body text-info">
+              {formatMoney(total - offAccounts)} back in {method}, {formatMoney(offAccounts)} off
+              what is owed for this bill.
+            </p>
           ) : null}
           {method === 'card' ? (
             <label
@@ -336,7 +369,7 @@ export function RefundScreen({
             size="lg"
             variant="destructive"
             className="mt-auto"
-            disabled={!online || amount <= 0}
+            disabled={!online || amount <= 0 || tooMuch}
             onClick={() => setApproving(true)}
           >
             <RotateCcw aria-hidden /> Refund {formatMoney(amount + tip)}
@@ -360,11 +393,12 @@ export function RefundScreen({
               lines: everything
                 ? undefined
                 : chosen.map((l) => ({ lineId: l.id, quantity: qty[l.id]! })),
+              customerId: account ?? undefined,
               includeTips: everything && includeTips,
               approval,
             });
             setOrder(result.order);
-            setDone(result.refund);
+            setDone(result.refunds);
             setApproving(false);
           }}
         />

@@ -9,6 +9,7 @@ import {
   giveDiscountSchema,
   newId,
   OTHER_DISCOUNT,
+  phoneEndOf,
   pinLoginRequestSchema,
   posCustomerQuerySchema,
   printReceiptSchema,
@@ -18,6 +19,7 @@ import {
   refundSchema,
   removeDiscountSchema,
   takePaymentSchema,
+  tillCustomerInputSchema,
   tradingDay,
   uncompLineSchema,
   updateLineSchema,
@@ -30,6 +32,7 @@ import {
   type Receipt,
   type StaffListItem,
   type StaffToken,
+  type TillCustomer,
   type VenueInfo,
 } from '@tably/domain';
 import {
@@ -50,7 +53,7 @@ import {
   planComp,
   planDiscount,
   planRefund,
-  refundTarget,
+  refundTenders,
   priceLine,
   receiptOf,
   removalOf,
@@ -903,6 +906,43 @@ export function registerPosRoutes(
     return { customers: await store.read((db) => auth.hq.customers.find(db, query, location)) };
   });
 
+  /** Added here, also without internet; the cloud gets them as an event. An account is only ever opened in HQ. */
+  app.post('/api/v1/locations/:locationId/customers', async (req, reply): Promise<TillCustomer> => {
+    const claims = await auth.pos(req);
+    here(parse(locationParam, req.params).locationId);
+    const b = parse(tillCustomerInputSchema, req.body);
+    const { customers } = auth.hq;
+    const { location } = auth.venue().snapshot;
+    const added = { id: b.id, name: b.name, phone: b.phone };
+    const out = await store.write(auth.venue().identity, async (w) => {
+      const had = customers.sameAs(b);
+      if (had)
+        return {
+          existing: had.id !== b.id,
+          customer: { ...had, credit: await customers.credit(w.db, had.id, location) },
+        };
+      w.emit({
+        type: 'customer.added',
+        occurredAt: new Date().toISOString(),
+        by: actor(claims),
+        customer: added,
+      });
+      return {
+        existing: false,
+        customer: {
+          id: b.id,
+          name: b.name,
+          isCompany: false,
+          phoneEnd: phoneEndOf(b.phone),
+          credit: null,
+        },
+      };
+    });
+    if (out.customer.id === b.id && !customers.nameOf(b.id)) customers.learn(added);
+    void reply.code(out.existing ? 200 : 201);
+    return out;
+  });
+
   app.post('/api/v1/orders/:id/payments', async (req, reply) => {
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
@@ -997,66 +1037,68 @@ export function registerPosRoutes(
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
       const plan = planRefund(orderFor(state, money), b, priorRefunds(money));
-      const customerId = refundTarget(
-        orderFor(state, money),
-        b.method,
-        plan.amountMinor + plan.tipMinor,
-      );
       const now = new Date();
-      const refund: PaymentRecord = {
-        id: newId(),
-        kind: 'refund',
-        method: b.method,
-        amountMinor: plan.amountMinor,
-        tipMinor: plan.tipMinor,
-        tenderedMinor: null,
-        changeMinor: 0,
-        reference: b.method === 'card' ? b.reference || null : null,
-        label: plan.label,
-        shiftId: await drawerFor(w.db, b.method),
-        takenByMembershipId: claims.mid,
-        takenByName: nameOf(claims.mid),
-        reason: b.reason,
-        approvedByName: approvedBy,
-        customerId,
-        createdAt: now.toISOString(),
-      };
-      const lines: RefundLineRecord[] = plan.parts.map((p) => ({
-        orderLineId: p.line.id,
-        quantity: p.quantity,
-        netMinor: p.netMinor,
-        taxMinor: p.taxMinor,
-        discountMinor: p.discountMinor,
-      }));
-      await w.db.insert(livePayments).values({
-        id: refund.id,
-        orderId: state.id,
-        shiftId: refund.shiftId,
-        kind: refund.kind,
-        method: refund.method,
-        amountMinor: refund.amountMinor,
-        tipMinor: refund.tipMinor,
-        data: refund,
-        lines,
-        createdAt: now,
-      });
-      state.version += 1;
-      await saveState(w.db, state);
-      // The cloud posts the reversing entry, dated the day of the refund.
-      w.emit({
-        type: 'refund.issued',
-        occurredAt: refund.createdAt,
-        by: actor(claims),
-        approvedBy: approver,
-        orderId: state.id,
-        version: state.version,
-        order: state,
-        refund,
-        lines,
-      });
+      const given: { record: PaymentRecord; lines: RefundLineRecord[] }[] = [];
+      // One payment record, and one event, for each way it goes back (like the cloud's route).
+      for (const t of refundTenders(orderFor(state, money), plan, b)) {
+        const refund: PaymentRecord = {
+          id: newId(),
+          kind: 'refund',
+          method: t.method,
+          amountMinor: t.amountMinor,
+          tipMinor: t.tipMinor,
+          tenderedMinor: null,
+          changeMinor: 0,
+          reference: t.method === 'card' ? b.reference || null : null,
+          label: plan.label,
+          shiftId: await drawerFor(w.db, t.method),
+          takenByMembershipId: claims.mid,
+          takenByName: nameOf(claims.mid),
+          reason: b.reason,
+          approvedByName: approvedBy,
+          customerId: t.customerId,
+          createdAt: now.toISOString(),
+        };
+        const lines: RefundLineRecord[] = t.parts.map((p) => ({
+          orderLineId: p.line.id,
+          quantity: p.quantity,
+          netMinor: p.netMinor,
+          taxMinor: p.taxMinor,
+          discountMinor: p.discountMinor,
+        }));
+        await w.db.insert(livePayments).values({
+          id: refund.id,
+          orderId: state.id,
+          shiftId: refund.shiftId,
+          kind: refund.kind,
+          method: refund.method,
+          amountMinor: refund.amountMinor,
+          tipMinor: refund.tipMinor,
+          data: refund,
+          lines,
+          createdAt: now,
+        });
+        state.version += 1;
+        await saveState(w.db, state);
+        // The cloud posts the reversing entry, dated the day of the refund.
+        w.emit({
+          type: 'refund.issued',
+          occurredAt: refund.createdAt,
+          by: actor(claims),
+          approvedBy: approver,
+          orderId: state.id,
+          version: state.version,
+          order: state,
+          refund,
+          lines,
+        });
+        given.push({ record: refund, lines });
+      }
+      const refunds = given.map((g) => paymentDto(g.record, auth.hq.customers.nameOf));
       return {
-        order: orderFor(state, [...money, { record: refund, lines }]),
-        refund: paymentDto(refund, auth.hq.customers.nameOf),
+        order: orderFor(state, [...money, ...given]),
+        refund: refunds[0],
+        refunds,
       };
     });
     return reply.code(201).send(result);

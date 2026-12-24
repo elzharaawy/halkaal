@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   CASH_TOLERANCE_MINOR,
+  CREDIT_PAID_REASON,
   cashExpenseReason,
   cashMovementInputSchema,
   closeShiftSchema,
@@ -17,7 +18,13 @@ import {
   type Shift,
   type ShiftReport,
 } from '@tably/domain';
-import { countOutcome, drawerTotals, shiftReport, shiftView } from '@tably/pos-core';
+import {
+  checkDebtPayment,
+  countOutcome,
+  drawerTotals,
+  shiftReport,
+  shiftView,
+} from '@tably/pos-core';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { FastifyRequest } from 'fastify';
@@ -26,10 +33,13 @@ import { z } from 'zod';
 import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
+import { customerIn, loadAccounts, lockAccount } from '../customers/accounts';
+import { postDrawerCredit } from '../customers/till';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
 import { drawerExpenseCategories, postDrawerExpense } from '../drawer-expense';
 import { AppError, forbidden, notFound } from '../errors';
+import { lockBank } from '../finance/bank';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postDrawerClose } from '../ledger/postings';
 import { assertNotRelayOwned } from '../relay/owned';
@@ -357,7 +367,7 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['shifts'],
         summary:
-          'Put cash into the drawer or take it out, with a reason or, for an expense, a category (once per `id`)',
+          'Put cash into the drawer or take it out, with a reason; an expense names its category, a guest paying what they owe their `customerId` (once per `id`)',
         security: bearer,
         params: idParam,
         body: cashMovementInputSchema,
@@ -370,6 +380,11 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       const approvedBy =
         b.kind === 'out' ? await authorise(req, 'shifts:manage', b.approval) : null;
       return withTenant(db, req.user.org, async (tx) => {
+        // Bank, account, then drawer: the same order as a payment taken in HQ.
+        if (b.customerId) {
+          await lockBank(tx, (await getShift(tx, req, req.params.id)).businessId);
+          await lockAccount(tx, b.customerId);
+        }
         const row = await getShift(tx, req, req.params.id, true);
         await assertNotRelayOwned(tx, row.locationId);
         if (b.id) {
@@ -391,6 +406,13 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
           : undefined;
         if (b.accountId && !category)
           throw new AppError(400, 'NOT_AN_EXPENSE_ACCOUNT', 'Choose an expense category in use');
+        if (b.customerId) {
+          const { name } = await customerIn(tx, row.businessId, b.customerId);
+          const account = (await loadAccounts(tx, row.businessId, [b.customerId])).get(
+            b.customerId,
+          );
+          checkDebtPayment(b.amountMinor, account?.owedMinor ?? 0, name);
+        }
         const now = await drawerCash(tx, row);
         if (b.kind === 'out' && b.amountMinor > now.expectedMinor)
           throw conflict('There is not that much cash in the drawer', 'NOT_ENOUGH_CASH');
@@ -403,7 +425,11 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
             shiftId: row.id,
             kind: b.kind,
             amountMinor: b.amountMinor,
-            reason: category ? cashExpenseReason(category.name, b.reason) : b.reason,
+            reason: category
+              ? cashExpenseReason(category.name, b.reason)
+              : b.customerId
+                ? CREDIT_PAID_REASON
+                : b.reason,
             createdByName: byName,
             approvedByName: approvedBy,
           })
@@ -416,6 +442,15 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
             amountMinor: b.amountMinor,
             accountId: category.id,
             note: b.reason || null,
+            byName,
+          });
+        else if (b.customerId)
+          await postDrawerCredit(tx, ledger, {
+            shift: row,
+            ...(await drawerDay(tx, row)),
+            movementId: move!.id,
+            customerId: b.customerId,
+            amountMinor: b.amountMinor,
             byName,
           });
         // Cash in: debit cash on hand, credit cash in transit. Paid out: debit paid outs, credit cash.

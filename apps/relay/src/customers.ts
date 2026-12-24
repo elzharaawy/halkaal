@@ -2,6 +2,8 @@ import { schema } from '@tably/db/sqlite';
 import {
   creditHold,
   matchesCustomer,
+  phoneEndOf,
+  phoneKey,
   POS_CUSTOMERS_SHOWN,
   RELAY_OFFLINE_AFTER_MS,
   tradingDay,
@@ -10,8 +12,8 @@ import {
   type RelayCustomer,
   type RelayCustomers,
 } from '@tably/domain';
-import { type PaymentRecord } from '@tably/pos-core';
-import { and, eq, gt, inArray } from 'drizzle-orm';
+import { type CashMovedEvent, type CustomerAddedEvent, type PaymentRecord } from '@tably/pos-core';
+import { and, eq, gt, inArray, lte } from 'drizzle-orm';
 import { RelayError } from './auth';
 import type { RelayDb } from './db';
 
@@ -30,6 +32,8 @@ const { hqCustomers, outbox } = schema;
 export class CustomerBook {
   private held: Held | null = null;
   private byId = new Map<string, RelayCustomer>();
+  /** Added on this Relay's tablets, until the cloud's copy has them (`customer.added` events still in the outbox). */
+  private added = new Map<string, RelayCustomer & { phone: string }>();
 
   constructor(
     private readonly db: RelayDb,
@@ -48,6 +52,40 @@ export class CustomerBook {
           }
         : null,
     );
+    await this.readAdded();
+  }
+
+  private async readAdded(): Promise<void> {
+    const rows = await this.db
+      .select({ payload: outbox.payload })
+      .from(outbox)
+      .where(and(eq(outbox.kind, 'customer.added'), gt(outbox.seq, this.held?.lastSeq ?? 0)));
+    this.added = new Map();
+    for (const r of rows) this.learn((r.payload as CustomerAddedEvent).customer);
+  }
+
+  /** Somebody a tablet just added (once its event is saved). */
+  learn(c: { id: string; name: string; phone: string }): void {
+    this.added.set(c.id, { ...c, isCompany: false, phoneEnd: phoneEndOf(c.phone), credit: null });
+  }
+
+  /**
+   * Somebody already known by this phone number. This Relay keeps only the last digits of numbers from HQ, so there it
+   * takes the same name too; anybody it misses is only in the list twice, never lost.
+   */
+  sameAs(input: { id: string; name: string; phone: string }): PosCustomer | null {
+    const name = input.name.trim().toLowerCase();
+    const c =
+      this.byId.get(input.id) ??
+      [...this.added.values()].find(
+        (a) => a.id === input.id || phoneKey(a.phone) === phoneKey(input.phone),
+      ) ??
+      this.held?.customers.find(
+        (k) => k.phoneEnd === phoneEndOf(input.phone) && k.name.trim().toLowerCase() === name,
+      );
+    return c
+      ? { id: c.id, name: c.name, isCompany: c.isCompany, phoneEnd: c.phoneEnd, credit: null }
+      : null;
   }
 
   private hold(held: Held | null) {
@@ -60,7 +98,8 @@ export class CustomerBook {
   }
 
   /** The name to show on a bill; null once their details were deleted in HQ. */
-  readonly nameOf = (id: string): string | null => this.byId.get(id)?.name ?? null;
+  readonly nameOf = (id: string): string | null =>
+    (this.byId.get(id) ?? this.added.get(id))?.name ?? null;
 
   /** The cloud's answer: a new copy, or that the one held is still right. */
   async take(answer: RelayCustomers): Promise<void> {
@@ -83,27 +122,63 @@ export class CustomerBook {
         .onConflictDoUpdate({ target: hqCustomers.id, set: row }),
     );
     this.hold({ ...data, version: row.version, lastSeq: row.lastSeq, checkedAt: row.checkedAt });
+    await this.alone(async () => {
+      await this.forgetNames();
+      await this.readAdded();
+    });
+  }
+
+  /** The cloud has them, so their details leave this Relay's outbox (kept a week): HQ can delete them on request. */
+  private async forgetNames(): Promise<void> {
+    const rows = await this.db
+      .select({ id: outbox.id, payload: outbox.payload })
+      .from(outbox)
+      .where(
+        and(
+          eq(outbox.kind, 'customer.added'),
+          eq(outbox.status, 'sent'),
+          lte(outbox.seq, this.held?.lastSeq ?? 0),
+        ),
+      );
+    for (const r of rows) {
+      const { customer, ...event } = r.payload as CustomerAddedEvent;
+      if (customer.name === undefined) continue;
+      await this.db
+        .update(outbox)
+        .set({ payload: { ...event, customer: { id: customer.id } } })
+        .where(eq(outbox.id, r.id));
+    }
   }
 
   async clear(): Promise<void> {
     await this.alone(() => this.db.delete(hqCustomers));
     this.hold(null);
+    this.added.clear();
   }
 
-  /** What this Relay put on accounts (or gave back to them) that the balances held do not count yet. */
+  /** What this Relay put on accounts, gave back to them or took in cash for them that the balances held do not count yet. */
   private async since(db: RelayDb): Promise<Map<string, number>> {
     const rows = await db
       .select({ payload: outbox.payload })
       .from(outbox)
       .where(
         and(
-          inArray(outbox.kind, ['payment.captured', 'refund.issued']),
+          inArray(outbox.kind, ['payment.captured', 'refund.issued', 'cash.moved']),
           gt(outbox.seq, this.held?.lastSeq ?? 0),
         ),
       );
     const own = new Map<string, number>();
     for (const r of rows) {
-      const e = r.payload as { payment?: PaymentRecord; refund?: PaymentRecord };
+      const e = r.payload as {
+        payment?: PaymentRecord;
+        refund?: PaymentRecord;
+        credit?: CashMovedEvent['credit'];
+        movement?: CashMovedEvent['movement'];
+      };
+      if (e.credit && e.movement) {
+        const { customerId } = e.credit;
+        own.set(customerId, (own.get(customerId) ?? 0) - e.movement.amountMinor);
+      }
       const p = e.payment ?? e.refund;
       if (p?.method !== 'account' || !p.customerId) continue;
       const n = (p.amountMinor + p.tipMinor) * (e.refund ? -1 : 1);
@@ -135,7 +210,8 @@ export class CustomerBook {
   ): Promise<PosCustomer[]> {
     const own = await this.since(db);
     const today = tradingDay(new Date(), place.timezone, place.dayRolloverHour);
-    return (this.held?.customers ?? [])
+    const added = [...this.added.values()].filter((c) => !this.byId.has(c.id));
+    return [...(this.held?.customers ?? []), ...added]
       .filter((c) => (query.credit === 'false' || c.credit) && matchesCustomer(c, query.q))
       .slice(0, POS_CUSTOMERS_SHOWN)
       .map((c) => ({
@@ -162,7 +238,7 @@ export class CustomerBook {
   }
 
   known(id: string): RelayCustomer {
-    const c = this.byId.get(id);
+    const c = this.byId.get(id) ?? this.added.get(id);
     if (!c) throw new RelayError(404, 'NOT_FOUND', 'Customer not found');
     return c;
   }

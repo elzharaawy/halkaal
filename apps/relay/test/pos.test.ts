@@ -1001,6 +1001,39 @@ describe('relay terminal API', () => {
     await again.r.app.close();
   });
 
+  it('adds a customer without the cloud, across a restart, and forgets them when the cloud says so', async () => {
+    const { r, dir, call, signIn } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const url = `/api/v1/locations/${L}/customers`;
+    const add = (name: string, phone: string, more: object = {}) =>
+      call('POST', url, {
+        token,
+        body: { id: randomUUID(), name, phone, consent: true, ...more },
+      });
+    expect((await add('Noor Haddad', '')).statusCode).toBe(400);
+    expect((await add('Noor Haddad', '917 555 0110', { consent: false })).statusCode).toBe(400);
+    const res = await add('Noor Haddad', '917 555 0110');
+    expect(res.statusCode, res.body).toBe(201);
+    const noor = res.json().customer as { id: string };
+    expect(noor).toMatchObject({ phoneEnd: '0110', credit: null });
+    // The same number, typed with its country code.
+    const same = (await add('N. Haddad', '+1 (917) 555-0110')).json();
+    expect(same).toMatchObject({ existing: true, customer: { id: noor.id } });
+    await r.app.close();
+
+    const again = await pairedRelay(dir);
+    const { customers } = again.r.hq;
+    expect(customers.nameOf(noor.id)).toBe('Noor Haddad');
+    // The cloud has the event, and HQ deleted them since: nothing of them stays here.
+    await again.r.db.update(schema.outbox).set({ status: 'sent' });
+    await customers.take({ version: 'v9', lastSeq: 99, data: { holdDays: 30, customers: [] } });
+    expect(customers.nameOf(noor.id)).toBeNull();
+    const rows = await again.r.db.select().from(schema.outbox);
+    expect(rows.filter((x) => x.kind === 'customer.added')).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toMatch(/Haddad|0110/);
+    await again.r.app.close();
+  });
+
   it('keeps a bill given free offline open and unpaid when the PIN is refused, and tells every manager', async () => {
     const { r, call, signIn, events } = await pairedRelay();
     const key = (await call('GET', '/api/v1/venue')).json().approvalKey as string;

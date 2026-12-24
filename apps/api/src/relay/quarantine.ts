@@ -152,7 +152,16 @@ export async function replay(
     }
     await tx
       .update(syncQuarantine)
-      .set({ status: 'replayed', lastTriedAt: now, resolvedAt: now, resolvedByName: byName })
+      .set({
+        status: 'replayed',
+        lastTriedAt: now,
+        resolvedAt: now,
+        resolvedByName: byName,
+        // The customer is in the cloud now: their details live there only, where they can be deleted.
+        ...(row.type === 'customer.added'
+          ? { payload: { ...row.payload, customer: { id: row.aggregateId } } }
+          : {}),
+      })
       .where(eq(syncQuarantine.id, row.id));
     replayed += 1;
   }

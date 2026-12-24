@@ -869,6 +869,13 @@
       "when": 1798144599921,
       "tag": "0123_customers_guest_credit_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1798151620814,
+      "tag": "0124_split_refunds",
+      "breakpoints": true
     }
   ]
 }

@@ -279,7 +279,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   managers) follows the member's scope for bills; accounts, holds, settings and write-offs need it business-wide. Delete on request empties the
   details (`erased_at`, "Deleted customer"), 409 `STILL_OWED` unless the balance is 0. **A customer's name never goes into a journal
   entry or a Relay event**, only their id. The till finds them by name or phone (`GET /locations/:id/customers`, `pos:use`): name, last 4
-  digits, credit, never an e-mail. `orders.customer_id` says whose bill it is (`PATCH /orders/:id { customerId }`, offline too).
+  digits, credit, never an e-mail. **Staff add one at the till** (`POST /locations/:id/customers`, `pos:use`: name, phone, their consent; a number already
+  known answers that customer, `existing`), never an account. `orders.customer_id` says whose bill it is (`PATCH /orders/:id { customerId }`, offline too).
 - **Guest credit** = money a guest owes. A payment with `method: 'account'` + `customerId` (no tip) closes the bill like any other: the sale and
   its tax post that day, Dr **1050 Owed by guests**. `payments.due_on` = the day + the account's `due_days`. One `guest_accounts` row per
   customer, valid at every location; the balance is always worked out (`settleCredit`: charges - refunds to the account - `guest_credit_entries` not
@@ -289,13 +290,23 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   is `businesses.credit_hold_days` late (default 30, null = never). Everything about one account queues on `lockAccount`.
 - **Paying** (`POST /customers/:id/credit/payments`: bank 1100, card 1010, cash into the open drawer today; never more than owed) and **write-off**
   (`/credit/write-offs`, `customers:write_off`, owners only, Dr **6600 Guest credit written off**) are insert-only with a form-made id; undo once
-  (`POST /guest-credit-entries/:id/undo`). A refund gives back in cash or card at most what was paid that way
-  (`refundTarget`, 409 `REFUND_TO_ACCOUNT`), the rest to the account.
+  (`POST /guest-credit-entries/:id/undo`).
+  Cash at the till: cash in with a `customerId` (`POST /shifts/:id/cash`, `pos:use`, `postDrawerCredit`; the record's id is the cash
+  movement's). Undoing cash of a drawer counted since settles against 6100 (`countedDrawerReversal`).
+- **A refund goes back the way the bill was paid** (pos-core `refundTenders`, one `payments` row, event and entry per way: `refunds`):
+  cash or card up to what was paid in money, the rest off the accounts, each up to its share; to `account` never more than the
+  accounts hold (409 `REFUND_TO_MONEY`). An item cut in two has quantity 0 on all but its last `refund_lines` piece; a tip going
+  back alone has no lines.
+- The hourly check compares balances with 1050 (`reconcileGuestCredit`). `test/money-agrees.test.ts` does random sales, discounts, refunds,
+  voids, debts and write-offs and compares the reports, books, drawer and balances after each step: **extend it with a new kind of money**.
 - HQ `/guest-credit` (`GET /businesses/:id/guest-credit`): by how late, over the limit (`creditOverLimit` in the nav counts), compared with 1050 (`matchesBooks`).
 - **On a Relay** (`apps/relay/src/customers.ts` `CustomerBook`, SQLite `hq_customers`): the snapshot answer carries `customers` beside the HQ copy (own
   version; `lastSeq` = the Relay's events its balances count; the Relay adds its own later ones). The cloud never refuses such a
   payment for its limit: the account shows as over. No payment on a tablet cut off from its Relay.
-- Not built: monthly statements, invoices, paying a balance in credit back, adding a customer on the terminal, cash for a debt into a Relay location's drawer.
+  Customers added there go up as `customer.added`, **the one event with a name and phone**: emptied from the outbox once the cloud's
+  copy counts it (`forgetNames`), and from the quarantine after a replay. A debt paid in cash is `cash.moved` with `credit`; one paid
+  elsewhere too leaves the guest in credit. A deleted customer whose late bill moved the balance shows as "Deleted customer" until settled.
+- Not built: monthly statements, invoices, paying a balance in credit back, merging two customers (a Relay offline can add somebody HQ already has).
 
 ## Shifts and cash-up
 
