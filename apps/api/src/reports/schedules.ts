@@ -23,8 +23,10 @@ import {
   staffRows,
   statementCsv,
   tradingDay,
+  complimentaryRows,
   voidsRows,
   type BalanceSheetReport,
+  type ComplimentaryReport,
   type CoversReport,
   type InventoryReport,
   type InventoryReportTab,
@@ -123,6 +125,8 @@ async function rowsFor(
       return get<CoversReport>(`${biz}/covers?${q}`, coversRows);
     case 'kitchen-times':
       return get<KitchenReport>(`${biz}/kitchen-times?${q}`, kitchenRows);
+    case 'complimentary':
+      return get<ComplimentaryReport>(`${biz}/complimentary?${q}`, complimentaryRows);
     case 'voids-refunds':
       return get<VoidsRefundsReport>(`${biz}/voids-refunds?${q}`, voidsRows);
     case 'stock-value':

@@ -85,6 +85,7 @@ test('open the drawer, pay out with a manager, close with a blind count and a Z 
   for (const key of ['8', 'Decimal point', '9', '0'])
     await pad.getByRole('button', { name: key, exact: true }).click();
   await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('button', { name: 'Not an expense' }).click();
   const approve = page.getByRole('dialog', { name: 'Manager approval needed' });
   await approve.getByRole('radio', { name: 'Other' }).click();
   await approve.getByLabel('Other reason').fill('Milk');

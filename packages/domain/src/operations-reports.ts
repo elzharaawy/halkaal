@@ -240,3 +240,68 @@ export const voidsRefundsReportSchema = z.object({
   ),
 });
 export type VoidsRefundsReport = z.infer<typeof voidsRefundsReportSchema>;
+
+const compTotal = z.object({
+  name: z.string(),
+  quantity: z.number().int(),
+  /** Menu price before tax. */
+  amountMinor: z.number().int(),
+});
+
+/** What was given free on the bills that closed on the days (neither voids nor discounts). */
+export const complimentaryReportSchema = z.object({
+  ...header,
+  quantity: z.number().int(),
+  bills: z.number().int(),
+  /** At menu price before tax: what the guests would have paid. It is in no sales figure. */
+  amountMinor: z.number().int(),
+  /** What the ingredients cost, from the ledger (5110): nothing before the location's first stock count. */
+  costMinor: z.number().int(),
+  byItem: z.array(compTotal),
+  byReason: z.array(compTotal),
+  /** Who gave it (not who approved it). */
+  byStaff: z.array(compTotal),
+  rows: z.array(
+    z.object({
+      at: z.string(),
+      /** The location's, to show the time as it was there. */
+      timezone: z.string(),
+      orderId: uuidSchema,
+      orderNumber: z.number().int(),
+      item: z.string(),
+      quantity: z.number().int(),
+      amountMinor: z.number().int(),
+      reason: z.string(),
+      byName: z.string(),
+      approvedByName: z.string().nullable(),
+    }),
+  ),
+});
+export type ComplimentaryReport = z.infer<typeof complimentaryReportSchema>;
+
+/** The totals of the report's rows by item, reason and staff member, the most given first. */
+export function complimentarySummary(rows: ComplimentaryReport['rows']) {
+  const by = (key: (r: ComplimentaryReport['rows'][number]) => string) => {
+    const totals = new Map<string, z.infer<typeof compTotal>>();
+    for (const r of rows) {
+      const name = key(r);
+      const t = totals.get(name) ?? { name, quantity: 0, amountMinor: 0 };
+      totals.set(name, {
+        name,
+        quantity: t.quantity + r.quantity,
+        amountMinor: t.amountMinor + r.amountMinor,
+      });
+    }
+    return [...totals.values()].sort(
+      (a, b) => b.amountMinor - a.amountMinor || a.name.localeCompare(b.name),
+    );
+  };
+  return {
+    quantity: rows.reduce((n, r) => n + r.quantity, 0),
+    bills: new Set(rows.map((r) => r.orderId)).size,
+    amountMinor: rows.reduce((n, r) => n + r.amountMinor, 0),
+    byItem: by((r) => r.item),
+    byReason: by((r) => r.reason),
+    byStaff: by((r) => r.byName),
+  };
+}

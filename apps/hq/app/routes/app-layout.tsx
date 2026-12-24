@@ -22,7 +22,7 @@ import {
   SidebarHeader,
 } from '@tably/ui';
 import { LogOut, Menu, Moon, Sun } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Form, Link, Outlet, useFetcher, useLocation, useMatches } from 'react-router';
 import { PlanBanner } from '../components/plan-banner';
 import { RouteError } from '../components/route-error';
@@ -100,6 +100,19 @@ function ThemeToggle() {
     localStorage.setItem('tably-theme', next ? 'dark' : 'light');
     setDark(next);
   };
+  // Paper is white: a page printed in the dark theme would come out in pale text (and codes nobody can scan).
+  useEffect(() => {
+    if (!dark) return;
+    const root = document.documentElement.classList;
+    const light = () => root.remove('dark');
+    const back = () => root.add('dark');
+    window.addEventListener('beforeprint', light);
+    window.addEventListener('afterprint', back);
+    return () => {
+      window.removeEventListener('beforeprint', light);
+      window.removeEventListener('afterprint', back);
+    };
+  }, [dark]);
   return (
     <Button variant="outline" size="icon" onClick={toggle} aria-label="Toggle dark mode">
       {dark ? <Sun /> : <Moon />}
@@ -262,8 +275,8 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
   );
 
   return (
-    <div className="flex h-dvh bg-background">
-      <Sidebar className="max-lg:hidden">
+    <div className="flex h-dvh bg-background print:block print:h-auto">
+      <Sidebar className="max-lg:hidden print:hidden">
         <SidebarHeader>
           <BrandMark />
           <span className="text-title-sm font-bold">Tably</span>
@@ -273,7 +286,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
       </Sidebar>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface px-4 max-lg:px-2">
+        <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface px-4 max-lg:px-2 print:hidden">
           <Sheet open={menuAt === visit} onOpenChange={(open) => setMenuAt(open ? visit : null)}>
             <SheetTrigger asChild>
               <Button
@@ -319,15 +332,17 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
           </div>
         </header>
         {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}
-        <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 max-sm:p-2 [&>*]:shrink-0">
-          {subscription ? (
-            <BillingBanner
-              subscription={subscription}
-              canPay={perms.includes('billing:manage')}
-              canExport={perms.includes('finance:view')}
-            />
-          ) : null}
-          {subscription ? <PlanBanner subscription={subscription} /> : null}
+        <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 max-sm:p-2 [&>*]:shrink-0 print:block print:overflow-visible print:p-0">
+          <div className="contents print:hidden">
+            {subscription ? (
+              <BillingBanner
+                subscription={subscription}
+                canPay={perms.includes('billing:manage')}
+                canExport={perms.includes('finance:view')}
+              />
+            ) : null}
+            {subscription ? <PlanBanner subscription={subscription} /> : null}
+          </div>
           <Outlet />
         </main>
       </div>

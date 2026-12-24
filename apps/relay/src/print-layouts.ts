@@ -70,6 +70,10 @@ export function receipt(r: Receipt, columns: number): Buffer {
   for (const l of r.lines) {
     p.row(`${l.quantity} x ${l.name}`, formatMinor(l.netMinor));
     if (l.modifiers.length) p.text(`  ${l.modifiers.join(', ')}`);
+    if (l.complimentary > 0)
+      p.text(
+        l.complimentary === l.quantity ? '  Complimentary' : `  ${l.complimentary} complimentary`,
+      );
   }
   p.rule();
   p.row('Subtotal', formatMinor(r.subtotalMinor));

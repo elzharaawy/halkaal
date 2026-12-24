@@ -27,13 +27,33 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '5010', name: 'Cost of sales - beverage', type: 'expense' },
   { code: '5020', name: 'Cost of sales - packaging', type: 'expense' },
   { code: '5100', name: 'Waste and spoilage', type: 'expense' },
+  { code: '5110', name: 'Complimentary items', type: 'expense' },
   { code: '6100', name: 'Cash over/short', type: 'expense' },
   { code: '6200', name: 'Paid outs', type: 'expense' },
   { code: '6300', name: 'Cleaning and supplies', type: 'expense' },
   { code: '6400', name: 'Card processing fees', type: 'expense' },
+  { code: '6500', name: 'Rent', type: 'expense' },
+  { code: '6510', name: 'Utilities', type: 'expense' },
+  { code: '6520', name: 'Repairs and maintenance', type: 'expense' },
+  { code: '6530', name: 'Marketing and advertising', type: 'expense' },
+  { code: '6540', name: 'Transport and delivery', type: 'expense' },
+  { code: '6550', name: 'Licenses and permits', type: 'expense' },
   { code: '7000', name: 'Wages and salaries', type: 'expense' },
   { code: '7010', name: 'Employer payroll taxes', type: 'expense' },
   { code: '7020', name: 'Employee benefits', type: 'expense' },
+];
+
+/**
+ * Everyday expense categories a business starts with. Tably never posts to them by itself, so unlike the rest of the
+ * chart they can be archived.
+ */
+export const EXPENSE_CATEGORY_CODES: readonly string[] = [
+  '6500',
+  '6510',
+  '6520',
+  '6530',
+  '6540',
+  '6550',
 ];
 
 /**

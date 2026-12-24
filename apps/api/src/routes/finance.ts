@@ -28,6 +28,7 @@ import {
   balancesNewestFirst,
   lineEffect,
   netTrialBalance,
+  EXPENSE_CATEGORY_CODES,
   US_HOSPITALITY_CHART,
 } from '@tably/ledger';
 import { and, asc, count, desc, eq, gte, lt, lte, sql } from 'drizzle-orm';
@@ -62,8 +63,10 @@ const errors = {
 const bearer = [{ bearerAuth: [] }];
 const businessParam = z.object({ businessId: uuidSchema });
 
-/** Codes Tably posts to by itself (the starter chart): never archived. */
-const BUILT_IN = new Set(US_HOSPITALITY_CHART.map((a) => a.code));
+/** Codes Tably posts to by itself (the starter chart, but for its everyday expense categories): never archived. */
+const BUILT_IN = new Set(
+  US_HOSPITALITY_CHART.map((a) => a.code).filter((c) => !EXPENSE_CATEGORY_CODES.includes(c)),
+);
 
 /** A bigint sum from Postgres (text) as a number of cents. */
 const num = (v: unknown): number => Number(v ?? 0);

@@ -1,6 +1,7 @@
 import {
   PAYMENT_METHODS,
   SALES_CHANNELS,
+  chargedQuantity,
   type ItemSales,
   type SalesChannel,
   type StaffSales,
@@ -188,10 +189,10 @@ export function salesSummary(input: {
     h.netMinor += order.subtotalMinor;
     byHour.set(hour, h);
     for (const l of order.lines) {
-      if (l.status === 'void') continue;
+      if (l.status === 'void' || chargedQuantity(l) === 0) continue;
       const c = catOf(l.menuItemId);
       c.orderIds.add(order.id);
-      c.units += l.quantity;
+      c.units += chargedQuantity(l);
       c.netMinor += l.netMinor;
       c.taxMinor += l.taxMinor;
     }
@@ -227,7 +228,7 @@ export function salesSummary(input: {
   };
 }
 
-/** Menu items sold, after refunds; voids left out. Lines without a menu item are grouped by name. */
+/** Menu items sold, after refunds; voids and what was given free left out. Lines without a menu item are grouped by name. */
 export function salesByItem(input: {
   sales: readonly ReportSale[];
   refunds: readonly ReportRefund[];
@@ -256,9 +257,9 @@ export function salesByItem(input: {
   };
   for (const { order } of input.sales)
     for (const l of order.lines) {
-      if (l.status === 'void') continue;
+      if (l.status === 'void' || chargedQuantity(l) === 0) continue;
       const r = rowOf(l.menuItemId, l.name);
-      r.units += l.quantity;
+      r.units += chargedQuantity(l);
       r.netMinor += l.netMinor;
       r.taxMinor += l.taxMinor;
     }

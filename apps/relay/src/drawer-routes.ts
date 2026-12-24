@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/sqlite';
 import {
   CASH_TOLERANCE_MINOR,
+  cashExpenseReason,
   cashMovementInputSchema,
   closeShiftSchema,
   countShiftSchema,
@@ -27,6 +28,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { RelayError, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
+import { eventTime, OCCURRED_AT_HEADER } from './event-time';
 import { moneyOf, orderOf } from './money';
 import { parse } from './parse';
 import type { Store } from './store';
@@ -189,6 +191,12 @@ export function registerDrawerRoutes(
     });
   });
 
+  app.get('/api/v1/locations/:locationId/expense-categories', async (req) => {
+    await auth.pos(req);
+    here(parse(locationParam, req.params).locationId);
+    return { categories: auth.venue().snapshot.expenseCategories ?? [] };
+  });
+
   app.get('/api/v1/shifts/:id', async (req) => {
     await auth.pos(req);
     const { id } = parse(idParam, req.params);
@@ -242,17 +250,43 @@ export function registerDrawerRoutes(
     const approvedBy = approver?.name ?? null;
     return store.write(auth.venue().identity, async (w) => {
       const shift = await findShift(w.db, id);
+      if (b.id) {
+        const [same] = await w.db
+          .select()
+          .from(liveCashMovements)
+          .where(eq(liveCashMovements.id, b.id));
+        if (same) {
+          if (
+            same.shiftId === shift.id &&
+            same.kind === b.kind &&
+            same.amountMinor === b.amountMinor
+          )
+            return shiftDto(w.db, shift);
+          throw new RelayError(409, 'CASH_EXISTS', 'This was already used for other cash');
+        }
+      }
       if (shift.status !== 'open') throw shiftClosed();
       if (shift.countedAt) throw drawerCounted();
+      const category = b.accountId
+        ? auth.venue().snapshot.expenseCategories?.find((c) => c.id === b.accountId)
+        : undefined;
+      // An expense recorded offline keeps its category even if HQ archived it since (the cloud puts it right).
+      const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
+      if (b.accountId && !category && !queued)
+        throw new RelayError(400, 'NOT_AN_EXPENSE_ACCOUNT', 'Choose an expense category in use');
       const now = await drawerCash(w.db, shift);
       if (b.kind === 'out' && b.amountMinor > now.expectedMinor)
         throw new RelayError(409, 'NOT_ENOUGH_CASH', 'There is not that much cash in the drawer');
-      const createdAt = new Date();
+      // Cash a tablet moved while it was cut off left the drawer then (never before the drawer was opened).
+      const time = eventTime(req);
+      const createdAt = new Date(Math.max(time.at.getTime(), Date.parse(shift.openedAt)));
       const movement: CashMovementRecord = {
-        id: newId(),
+        id: b.id ?? newId(),
         kind: b.kind,
         amountMinor: b.amountMinor,
-        reason: b.reason,
+        reason: b.accountId
+          ? cashExpenseReason(category?.name ?? 'archived category', b.reason)
+          : b.reason,
         createdByName: nameOf(claims.mid),
         approvedByName: approvedBy,
         createdAt: createdAt.toISOString(),
@@ -268,10 +302,12 @@ export function registerDrawerRoutes(
       w.emit({
         type: 'cash.moved',
         occurredAt: movement.createdAt,
+        receivedAt: time.receivedAt.toISOString(),
         by: actor(claims),
         approvedBy: approver,
         shift,
         movement,
+        ...(b.accountId ? { expense: { accountId: b.accountId, note: b.reason || null } } : {}),
       });
       return shiftDto(w.db, shift);
     });

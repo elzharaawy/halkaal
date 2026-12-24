@@ -40,6 +40,14 @@ export const HQ_PAGES = [
     permissions: ['shifts:manage'],
   },
   { key: 'tables', label: 'Tables', path: '/tables', permissions: ['location:manage'] },
+  {
+    key: 'qr-codes',
+    label: 'QR codes',
+    path: '/qr-codes',
+    permissions: ['storefront:manage'],
+    businessWide: true,
+    feature: 'storefront',
+  },
   // Menus
   {
     key: 'menu-items',
@@ -167,6 +175,12 @@ export const HQ_PAGES = [
     key: 'report-voids',
     label: 'Voids & refunds',
     path: '/reports/operations/voids',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-complimentary',
+    label: 'Complimentary',
+    path: '/reports/operations/complimentary',
     permissions: ['reports:read'],
   },
   {

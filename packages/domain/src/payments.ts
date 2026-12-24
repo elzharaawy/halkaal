@@ -48,7 +48,14 @@ export const VOID_REASONS = [
   'Kitchen error',
   'Spilled or dropped',
   'Wrong item rung in',
-  'Comp (manager gift)',
+] as const;
+/** Reasons offered for giving something free. */
+export const COMP_REASONS = [
+  'Service problem',
+  'Long wait',
+  'Regular guest',
+  'Birthday or celebration',
+  'Staff meal',
 ] as const;
 export const REFUND_REASONS = [
   'Customer complaint',
@@ -57,7 +64,7 @@ export const REFUND_REASONS = [
   'Charged twice',
 ] as const;
 
-const reasonSchema = z.string().trim().min(1).max(200);
+export const reasonSchema = z.string().trim().min(1).max(200);
 
 export const voidLineSchema = z.object({
   version: z.number().int().optional(),
@@ -136,6 +143,8 @@ export const receiptSchema = z.object({
       quantity: z.number().int(),
       modifiers: z.array(z.string()),
       netMinor: z.number().int(),
+      /** How many of them were free. */
+      complimentary: z.number().int(),
     }),
   ),
   subtotalMinor: z.number().int(),

@@ -78,6 +78,7 @@ import {
 import { randomToken, sha256 } from '../auth/crypto';
 import { relayOnlineRoutes } from './relay-online';
 import { withTenant, type Db, type Tx } from '../db';
+import { drawerExpenseCategories } from '../drawer-expense';
 import { assertVenue } from '../head-office';
 import { type RelayCertificateIssuer } from '../relay/certificates';
 import { takeoverOf } from '../relay/takeover';
@@ -654,6 +655,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
         })),
         breakPolicy,
         workweekStart,
+        expenseCategories: await drawerExpenseCategories(tx, loc.businessId),
         devices: tablets.map((d) => ({ ...d, kind: d.kind as 'terminal' | 'kds' })),
       };
     });

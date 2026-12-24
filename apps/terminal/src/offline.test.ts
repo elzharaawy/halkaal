@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // The tablet was served by a Relay (remembered like after a reload).
 vi.hoisted(() => localStorage.setItem('tably.onRelay', '1'));
 
+import { newId } from '@tably/domain';
+import type { Shift } from '@tably/domain';
 import { fixtures } from './fixtures';
 import { relayLink, session } from './api';
 import { localDb } from './local-db';
-import { flush, queue, refreshQueue, pos, setActor, dismissFailed } from './offline';
+import { drawer, flush, queue, refreshQueue, pos, setActor, dismissFailed } from './offline';
 
 /**
  * A stand-in for the venue Relay: it keeps orders, and like the real one remembers the first answer for each
@@ -254,5 +256,154 @@ describe('the terminal’s offline queue', () => {
     session.set('fresh-token');
     await flush();
     expect(queue.get().pending).toBe(0);
+  });
+
+  /** This Relay's key pair, and the shift its drawer has open. */
+  async function withDrawer() {
+    const f = fixtures();
+    const relay = fakeRelay(f);
+    const pair = await crypto.subtle.generateKey(
+      {
+        name: 'RSA-OAEP',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-256',
+      },
+      true,
+      ['encrypt', 'decrypt'],
+    );
+    const spki = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
+    localStorage.setItem('tably.onRelay.approvalKey', btoa(String.fromCharCode(...spki)));
+    const open = async (sealed: string) =>
+      JSON.parse(
+        new TextDecoder().decode(
+          await crypto.subtle.decrypt(
+            'RSA-OAEP',
+            pair.privateKey,
+            Uint8Array.from(atob(sealed), (c) => c.charCodeAt(0)),
+          ),
+        ),
+      ) as unknown;
+    const shift = {
+      id: newId(),
+      status: 'open',
+      countedAt: null,
+      paidInMinor: 0,
+      paidOutMinor: 0,
+      movements: [] as { id: string; reason: string }[],
+    };
+    const categories = [{ id: newId(), name: 'Repairs' }];
+    const sent: { path: string; body: Record<string, unknown> }[] = [];
+    let refuse = false;
+    const real = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const path = String(input).replace('/api/v1', '');
+      const json = (status: number, body: unknown) =>
+        new Response(JSON.stringify(body), { status });
+      if (relay.mode === 'up' && path.endsWith('/shift')) return json(200, { shift });
+      if (relay.mode === 'up' && path.endsWith('/expense-categories'))
+        return json(200, { categories });
+      if (relay.mode === 'up' && (path.endsWith('/cash') || path.endsWith('/comps'))) {
+        sent.push({ path, body: JSON.parse(String(init!.body)) });
+        return refuse
+          ? json(403, { error: { code: 'INVALID_PIN', message: 'That PIN is not right' } })
+          : json(200, path.endsWith('/cash') ? shift : { id: path.split('/')[2], status: 'open' });
+      }
+      return real(input, init);
+    });
+    return { f, relay, open, shift, categories, sent, refuse: (on: boolean) => (refuse = on) };
+  }
+  const mia = { membershipId: newId(), pin: '4321', name: 'Mia Manager' };
+
+  it('has the drawer at once when the Relay goes right after it was opened or closed here', async () => {
+    const { f, relay, shift } = await withDrawer();
+    relay.mode = 'down';
+    const opened = { ...shift, locationId: f.locationId } as unknown as Shift;
+    await drawer.changed(opened);
+    expect((await drawer.current(f.locationId))?.id).toBe(shift.id);
+    await drawer.changed({ ...opened, status: 'closed' });
+    expect(await drawer.current(f.locationId)).toBeNull();
+  });
+
+  it('records a cash expense offline, with the PIN sealed, and sends it once when the Relay is back', async () => {
+    const { f, relay, open, categories, sent } = await withDrawer();
+    const now = (await drawer.current(f.locationId))!;
+    await drawer.categories(f.locationId);
+    relay.mode = 'down';
+    const cash = {
+      kind: 'out' as const,
+      amountMinor: 4_500,
+      reason: 'tap washer',
+      category: (await drawer.categories(f.locationId))[0]!,
+      label: 'Expense $45.00',
+      approval: mia,
+      commandId: newId(),
+    };
+    // Nobody's PIN: a manager's own sign-in is not enough offline.
+    await expect(drawer.move(f.locationId, now, { ...cash, approval: null })).rejects.toMatchObject(
+      { code: 'APPROVAL_REQUIRED' },
+    );
+    const after = await drawer.move(f.locationId, now, cash);
+    expect(after.paidOutMinor).toBe(4_500);
+    expect(after.movements[0]).toMatchObject({
+      reason: 'Expense: Repairs · tap washer',
+      approvedByName: 'Mia Manager',
+    });
+    expect((await drawer.current(f.locationId))!.paidOutMinor).toBe(4_500);
+    const [kept] = await localDb.outbox.toArray();
+    expect(JSON.stringify(kept)).not.toContain('4321');
+
+    relay.mode = 'up';
+    await flush();
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body).toMatchObject({
+      id: cash.commandId,
+      amountMinor: 4_500,
+      accountId: categories[0]!.id,
+      reason: 'tap washer',
+    });
+    const { sealed } = sent[0]!.body.approval as { sealed: string };
+    expect(await open(sealed)).toEqual({ m: mia.membershipId, p: '4321', c: cash.commandId });
+    expect(queue.get()).toMatchObject({ pending: 0, failed: [] });
+  });
+
+  it('gives an item free offline; a refused PIN is shown and later changes still go', async () => {
+    const { f, relay, sent, refuse } = await withDrawer();
+    await pos.menu(f.locationId);
+    await pos.floor(f.locationId);
+    relay.mode = 'down';
+    const order = await pos.openOrder({ locationId: f.locationId, type: 'takeaway', covers: 1 });
+    await pos.addLine(order.id, { ...lineBody(f.water.id), quantity: 2 });
+    const { order: before } = await pos.send(order.id, 1);
+    const free = {
+      version: 1,
+      lines: [{ lineId: before.lines[0]!.id, quantity: 1 }],
+      reason: 'Long wait',
+      label: 'Give 1× Water free',
+      approval: mia,
+      commandId: newId(),
+    };
+    const after = await pos.comp(order.id, free);
+    expect(after).toMatchObject({ subtotalMinor: 300, taxMinor: 30, status: 'open' });
+    await pos.addLine(order.id, lineBody(f.water.id));
+    // The whole bill cannot go while something is unsent.
+    await expect(
+      pos.comp(order.id, { ...free, lines: undefined, commandId: newId() }),
+    ).rejects.toMatchObject({ code: 'UNSENT_ITEMS' });
+
+    relay.mode = 'up';
+    refuse(true);
+    const real = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input).endsWith('/send')
+        ? new Response('{"order":{},"ticketIds":[]}', { status: 200 })
+        : real(input, init),
+    );
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(queue.get().failed.map((x) => x.label)).toEqual(['Give 1× Water free']);
+    expect(relay.applied.filter((a) => a.startsWith('line'))).toHaveLength(2);
+    for (const x of queue.get().failed) await dismissFailed(x.id);
   });
 });

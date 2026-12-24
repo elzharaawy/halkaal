@@ -12,36 +12,14 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  QrCode,
 } from '@tably/ui';
 import { Monitor, Tablet } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { encode } from 'uqr';
 import { countdown } from './format';
 
 type Kind = RelayTabletCode['kind'];
 const KIND_LABEL: Record<Kind, string> = { terminal: 'POS', kds: 'Kitchen screen' };
-
-/** The QR code as squares in the text colour on the card (no hard-coded colours). */
-function QrCode({ text, label }: { text: string; label: string }) {
-  const { size, data } = encode(text, { border: 2 });
-  return (
-    <svg
-      role="img"
-      aria-label={label}
-      viewBox={`0 0 ${size} ${size}`}
-      className="size-30 rounded-md bg-surface text-foreground"
-      shapeRendering="crispEdges"
-    >
-      {data.flatMap((row, y) =>
-        row.map((on, x) =>
-          on ? (
-            <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill="currentColor" />
-          ) : null,
-        ),
-      )}
-    </svg>
-  );
-}
 
 function AddTablet({ onPaired }: { onPaired: () => void }) {
   const [name, setName] = useState('');

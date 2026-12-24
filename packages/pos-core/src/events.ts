@@ -70,6 +70,11 @@ export type OrderEventType =
   | 'order.items_removed'
   | 'order.sent'
   | 'order.line_voided'
+  /** Items or the whole bill given free, or charged for again; `paid` when that closed the bill. */
+  | 'order.comped'
+  | 'order.uncomped'
+  /** A bill with nothing left to pay, closed without a payment. */
+  | 'order.closed'
   | 'order.cancelled';
 
 export interface OrderEvent extends Base<OrderEventType> {
@@ -194,6 +199,8 @@ export interface CashMovementRecord {
 export interface CashMovedEvent extends Base<'cash.moved'> {
   shift: ShiftState;
   movement: CashMovementRecord;
+  /** Cash out for an expense: the cloud records it under the movement's id, on this category. */
+  expense?: { accountId: string; note: string | null };
 }
 
 /** A break within a time entry (phase 6 slice 3). */

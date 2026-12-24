@@ -7,6 +7,9 @@ import type {
   Receipt,
   PrintQueued,
   StaffListItem,
+  CashMovementInput,
+  CompRequest,
+  DrawerExpenseCategory,
   RefundRequest,
   StaffToken,
   TakePayment,
@@ -232,6 +235,18 @@ export const api = {
     lineId: string,
     body: { version: number; reason: string; approval?: Approval },
   ) => request<Order>(`/orders/${id}/lines/${lineId}/void`, { method: 'POST', body }),
+  /** Give items (or, with no `lines`, the whole bill) free. */
+  comp: (id: string, body: CompRequest, commandId?: string) =>
+    request<Order>(`/orders/${id}/comps`, { method: 'POST', body, commandId }),
+  uncomp: (id: string, lineId: string, version: number, commandId?: string) =>
+    request<Order>(`/orders/${id}/lines/${lineId}/uncomp`, {
+      method: 'POST',
+      body: { version },
+      commandId,
+    }),
+  /** Close a bill with nothing left to pay. */
+  closeFree: (id: string, version: number, commandId?: string) =>
+    request<Order>(`/orders/${id}/close`, { method: 'POST', body: { version }, commandId }),
   refund: (id: string, body: RefundRequest) =>
     request<{ order: Order; refund: Payment }>(`/orders/${id}/refunds`, {
       method: 'POST',
@@ -244,10 +259,11 @@ export const api = {
       method: 'POST',
       body: { openingFloatMinor },
     }),
-  cashMovement: (
-    shiftId: string,
-    body: { kind: 'in' | 'out'; amountMinor: number; reason: string; approval?: Approval },
-  ) => request<Shift>(`/shifts/${shiftId}/cash`, { method: 'POST', body }),
+  cashMovement: (shiftId: string, body: CashMovementInput, commandId?: string) =>
+    request<Shift>(`/shifts/${shiftId}/cash`, { method: 'POST', body, commandId }),
+  /** What cash out of the drawer can be spent on (the business's expense accounts). */
+  expenseCategories: (locationId: string) =>
+    request<{ categories: DrawerExpenseCategory[] }>(`/locations/${locationId}/expense-categories`),
   shift: (shiftId: string) => request<Shift>(`/shifts/${shiftId}`),
   /** Blind count: saved by the API; a recount needs a manager (`approval`). */
   countShift: (shiftId: string, count: DrawerCount, approval?: Approval) =>

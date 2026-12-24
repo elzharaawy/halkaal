@@ -2,12 +2,12 @@ import { schema } from '@tably/db/sqlite';
 import { newId, type RelaySnapshot } from '@tably/domain';
 import { asc } from 'drizzle-orm';
 import { argon2id } from 'hash-wasm';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { constants, createHash, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadRelayConfig } from '../src/config';
 import { buildRelay } from '../src/server';
 import { fakeCloud, identity, snapshot as baseSnapshot } from './fake-cloud';
@@ -222,6 +222,7 @@ describe('relay terminal API', () => {
       relayName: identity.name,
       locationId: L,
       locationName: identity.locationName,
+      approvalKey: expect.any(String),
     });
     expect((await call('GET', '/api/v1/terminal/staff')).statusCode).toBe(401);
     const staff = (await call('GET', '/api/v1/terminal/staff', { device: TABLET })).json().staff;
@@ -716,6 +717,121 @@ describe('relay terminal API', () => {
       .payload as unknown as Record<string, string>;
     near(last.occurredAt!, Date.now());
     expect(last.receivedAt).toBe(last.occurredAt);
+    await r.app.close();
+  });
+
+  /** What a tablet queues instead of a PIN: sealed for this Relay, manager and change. */
+  const seal = (key: string, membershipId: string, pin: string, command: string) => ({
+    membershipId,
+    sealed: publicEncrypt(
+      {
+        key: `-----BEGIN PUBLIC KEY-----\n${key}\n-----END PUBLIC KEY-----`,
+        padding: constants.RSA_PKCS1_OAEP_PADDING,
+        oaepHash: 'sha256',
+      },
+      Buffer.from(JSON.stringify({ m: membershipId, p: pin, c: command })),
+    ).toString('base64'),
+  });
+
+  it('takes items given free offline once, with the manager’s sealed PIN, also after the sign-in ended', async () => {
+    const { r, call, signIn, events } = await pairedRelay();
+    const key = (await call('GET', '/api/v1/venue')).json().approvalKey as string;
+    // Marco and Ana signed in an hour ago; what follows happened then, and arrives now.
+    const then = Date.now() - 3_600_000;
+    vi.useFakeTimers({ toFake: ['Date'], now: then });
+    const token = await signIn(MARCO, '1234');
+    const anas = await signIn(ANA, '4321');
+    vi.useRealTimers();
+    const at = (minutes: number) => ({
+      'x-occurred-at': new Date(then + minutes * 60_000).toISOString(),
+      'x-tablet-time': new Date().toISOString(),
+    });
+    const orderId = newId();
+    const lineId = newId();
+    const base = `/api/v1/orders/${orderId}`;
+    // Without a time of its own, an ended sign-in is refused as before.
+    expect((await call('POST', '/api/v1/orders', { token, body: {} })).statusCode).toBe(401);
+    const queued = (url: string, minutes: number, body: object, command = randomUUID()) =>
+      call('POST', url, { token, headers: at(minutes), body, command });
+    for (const res of [
+      await queued('/api/v1/orders', 1, {
+        id: orderId,
+        locationId: L,
+        type: 'takeaway',
+        covers: 1,
+      }),
+      await queued(`${base}/lines`, 2, { lineId, menuItemId: LEMONADE, quantity: 3 }),
+      await queued(`${base}/send`, 3, {}),
+    ])
+      expect(res.statusCode, res.body).toBeLessThan(300);
+
+    const comps = `${base}/comps`;
+    const free = { lines: [{ lineId, quantity: 1 }], reason: 'Long wait' };
+    // A manager's own ended sign-in is not an approval, and a sealed PIN is good for one change only.
+    const own = await call('POST', comps, { token: anas, headers: at(4), body: free });
+    expect(own.json().error.code).toBe('APPROVAL_REQUIRED');
+    const command = randomUUID();
+    const approval = seal(key, ANA, '4321', command);
+    const moved = await queued(comps, 4, { ...free, approval }, randomUUID());
+    expect(moved.json().error.code).toBe('APPROVAL_REQUIRED');
+    const wrong = randomUUID();
+    const badPin = await queued(
+      comps,
+      4,
+      { ...free, approval: seal(key, ANA, '9999', wrong) },
+      wrong,
+    );
+    expect(badPin.json().error.code).toBe('INVALID_PIN');
+
+    const first = await queued(comps, 4, { ...free, approval }, command);
+    expect(first.statusCode, first.body).toBe(200);
+    const again = await queued(comps, 4, { ...free, approval }, command);
+    expect(again.headers['x-command-replayed']).toBe('true');
+    expect(first.json()).toMatchObject({ subtotalMinor: 800, taxMinor: 71, status: 'open' });
+    const [line] = first.json().lines;
+    expect(line.comps).toMatchObject([
+      { quantity: 1, reason: 'Long wait', byName: 'Marco Rossi', approvedByName: 'Ana Costa' },
+    ]);
+    expect(Math.abs(Date.parse(line.comps[0].at) - (then + 4 * 60_000))).toBeLessThan(5_000);
+
+    // Then the rest: the bill closes free, at the time it did on the tablet.
+    const bill = randomUUID();
+    const whole = await queued(
+      comps,
+      5,
+      { reason: 'Service problem', approval: seal(key, ANA, '4321', bill) },
+      bill,
+    );
+    expect(whole.json()).toMatchObject({ status: 'paid', totalMinor: 0, taxMinor: 0 });
+    expect((await events()).filter((e) => e.kind === 'order.comped')).toHaveLength(2);
+    // Past the sign-in's own 15 minutes nothing is accepted for it.
+    expect((await queued(`${base}/send`, 30, {})).statusCode).toBe(401);
+    await r.app.close();
+  });
+
+  it('charges again for an item given free, and closes a bill with nothing left to pay', async () => {
+    const { r, call, signIn } = await pairedRelay();
+    const token = await signIn(ANA, '4321');
+    const post = async (url: string, body: object, status = 200) => {
+      const res = await call('POST', `/api/v1${url}`, { token, body });
+      expect(res.statusCode, res.body).toBe(status);
+      return res.json();
+    };
+    const o = await post('/orders', { locationId: L, type: 'takeaway' }, 201);
+    const added = await post(`/orders/${o.id}/lines`, { menuItemId: LEMONADE }, 201);
+    const lineId = added.lines[0].id;
+    await post(`/orders/${o.id}/send`, {});
+    const free = { lines: [{ lineId, quantity: 1 }], reason: 'Regular guest' };
+    expect(await post(`/orders/${o.id}/comps`, free)).toMatchObject({
+      status: 'open',
+      totalMinor: 0,
+    });
+    expect(await post(`/orders/${o.id}/lines/${lineId}/uncomp`, {})).toMatchObject({
+      totalMinor: 436,
+    });
+    expect((await post(`/orders/${o.id}/close`, {}, 409)).error.code).toBe('NOT_PAID');
+    await post(`/orders/${o.id}/comps`, free);
+    expect(await post(`/orders/${o.id}/close`, {})).toMatchObject({ status: 'paid', paidMinor: 0 });
     await r.app.close();
   });
 

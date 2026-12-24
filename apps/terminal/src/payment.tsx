@@ -996,6 +996,13 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
                     {l.modifiers.join(', ')}
                   </div>
                 ) : null}
+                {l.complimentary > 0 ? (
+                  <div className="pl-2 text-body text-muted-foreground">
+                    {l.complimentary === l.quantity
+                      ? 'Complimentary'
+                      : `${l.complimentary} complimentary`}
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>

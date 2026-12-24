@@ -76,7 +76,7 @@ test('reports: star the sales summary on the hub, open it, export it', async ({ 
     await page.getByRole('main').getByRole('link', { name: 'Covers & table turns' }).click();
     await expect(page.getByRole('heading', { name: 'Covers & table turns' })).toBeVisible();
     await expect(page.getByText('Turns per table / day')).toBeVisible();
-    for (const r of ['covers', 'kitchen-times', 'voids-refunds']) {
+    for (const r of ['covers', 'kitchen-times', 'voids-refunds', 'complimentary']) {
       const file = await page.request.get(`/reports/operations/export/${r}?range=7d`);
       expect(file.headers()['content-type']).toContain('text/csv');
     }

@@ -226,6 +226,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   checks the PIN at the terminal's location (same lockout as sign-in, own transaction) and the permission. A wrong
   approval PIN is **403** `INVALID_PIN` (the session is fine; 401 would sign the terminal out). `GET /terminal/staff`
   marks managers with `canApprove`. Terminal: `ApprovalDialog` (reason presets + manager PIN).
+- **Complimentary** (pos-core `comps.ts`, `order_lines.comps`): part of a sent line, or the whole bill, given free with a reason
+  (`orders:void` or a manager's PIN). `POST /orders/:id/comps` (no `lines` = the whole bill, which closes; 409 `HAS_PAYMENTS`),
+  `POST /orders/:id/lines/:lineId/uncomp`, `POST /orders/:id/close` (nothing left to pay). Neither a void nor a discount: **the
+  line stays at $0, so no revenue and no sales tax is posted**; a bill given free posts no sale entry. Its ingredients leave
+  stock like any sale, their cost on **5110 Complimentary items** instead of 5000-5020 (`splitCost`, by quantity). Count what a
+  guest pays for with `chargedQuantity(line)`, never `line.quantity` (refunds, sales units). Every way a bill becomes paid
+  goes through `settleBill` (`ledger/settle.ts`). Report: `GET /businesses/:id/complimentary` (by item, reason, who gave it;
+  bills closed on the days), HQ `/reports/operations/complimentary`; X / Z reports list them apart.
 - Refunds: `POST /orders/:id/refunds` (paid bills, `payments:refund` or approval; reason required; `lines` with quantities
   or everything left; `includeTips` on full refunds). A refund is a new `payments` row with `kind = 'refund'` plus
   `refund_lines` (both insert-only) and a reversing entry from `refundEntry()` dated the day of the refund (debit sales,
@@ -259,6 +267,12 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   **6200 Paid outs** and credits 1000 (source `cash_movement`); at close an over debits 1000 / credits **6100 Cash
   over/short**, a short the reverse (source `shift_close`, nothing when the drawer balances). Migration 0022 adds the
   three accounts to existing charts.
+- **Expenses from the drawer**: cash out with an `accountId` (`GET /locations/:id/expense-categories`: active expense accounts
+  staff may use, `isDrawerExpenseAccount`) is an expense: `postDrawerExpense` writes an `expenses` row with the cash movement's
+  id and `expenseEntry` (Dr the category, Cr 1000), instead of 6200. `id` is the tablet's: the same cash sent twice moves once.
+  From a Relay it never fails: an archived category goes to 6200 with its name, a locked month to the first open day.
+  Starter categories: `EXPENSE_CATEGORY_CODES` (6300, 6500-6550); migration 0110 gives them to older businesses, skipping
+  what they already have under another code or name.
 - **HQ Live shifts** (`/shifts`, `routes/live-shifts.ts`, `GET /businesses/:id/live-shifts`): view only, `shifts:manage` (it shows an
   uncounted drawer's expected cash, like the X report), by scope. Open drawers now; past shifts by the trading day they closed.
 - Not yet: several drawers per location.
@@ -586,6 +600,8 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   (`API_URL`); its server entry sets a per-page nonce CSP (`lib/security.ts`, production builds only), HSTS, no framing.
   HQ `/locations/:id/storefront` (Storefront link on the locations list; `STOREFRONT_URL` for links), "Shown on the
   storefront" on menu items. Pages live at `<storefront site>/<slug>` for now (a per-business subdomain later, §14.17).
+- **QR codes** (HQ `/qr-codes`, `lib/qr.ts`, `QrCode` in `@tably/ui`): the location's opens `/<slug>`, a table's
+  `/<slug>?table=<table id>`, which shows the menu without a basket (no ordering from the table yet).
 - Slice 4 (`@tably/pos-core` `quote.ts`, `@tably/domain` `storefront-quote.ts`): `quoteOnlineOrder` prices a basket from the
   online menu (`priceLine`, tax per line with `computeTax`, totals = sum of lines; fast-check properties), lists lines whose
   item is gone or whose options no longer fit as `problems` (never naming another business's item), and `pickupSlots`:
@@ -703,10 +719,14 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   waiting. The tablet makes order and line ids (`id` on `POST /orders`, `lineId` on add-line; the Relay keeps them,
   409 `ORDER_EXISTS` / `LINE_EXISTS` on a taken one) and queued requests carry no `version`. `flush` sends oldest first
   with the stored command ids (every 3 s, on reconnect, on sign-in), so nothing applies twice; a refusal is marked failed
-  and shown in the top bar until dismissed. A queued change keeps **the tablet's time**: headers `x-occurred-at` /
+  and shown in the top bar until dismissed (a refused `soft` change, e.g. a free item, does not stop the order's later ones). A queued change keeps **the tablet's time**: headers `x-occurred-at` /
   `x-tablet-time`, corrected for the tablet's clock error by `eventTime()` (Relay, `event-time.ts`) into the event time
-  (order opened, line created, ticket sent, trading day, `occurredAt`); events carry the Relay's `receivedAt` alongside. Menu and floor are saved on each read for this. **No payments, refunds,
-  voids of sent items, drawer, closed bills or printing offline.** A new order change must go through `pos.*` and
+  (order opened, line created, ticket sent, trading day, `occurredAt`); events carry the Relay's `receivedAt` alongside. Menu and floor are saved on each read for this. Free items and cash
+  in / out work offline too (`drawer.*`, key `drawer:<location>`), always with a manager's PIN: it is **never stored readable**
+  but sealed (`seal.ts`, RSA-OAEP) with the Relay's key from `GET /venue` for that manager and command id, opened and checked
+  when it arrives (`approval-key.ts`). A queued change is taken under the token it was made with, also when that ended since
+  (`madeInTime`), with `pos:use` only. **No payments, refunds,
+  voids of sent items, drawer count / close, closed bills or printing offline.** A new order change must go through `pos.*` and
   `local-order.ts` to work offline.
 - **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows
   it online): the location's whole HQ copy (menu, revenue accounts, tables, staff with PIN hashes, device token hashes),

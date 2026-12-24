@@ -1,10 +1,22 @@
-import { newId, type ClockState, type Floor, type Order, type PosMenu } from '@tably/domain';
+import {
+  cashExpenseReason,
+  newId,
+  type Approval,
+  type CashMovementInput,
+  type ClockState,
+  type DrawerExpenseCategory,
+  type Floor,
+  type Order,
+  type PosMenu,
+  type Shift,
+} from '@tably/domain';
 import { PosError } from '@tably/pos-core';
 import { useSyncExternalStore } from 'react';
 import { api, ApiError, relayLink, request, session } from './api';
 import { localDb, type OutboxItem } from './local-db';
 import { applyClock, clockAt, ClockRefused, type ClockStep, type LocalClock } from './local-clock';
 import * as local from './local-order';
+import { sealApproval, type SealedApproval } from './seal';
 
 /**
  * The tablet keeps taking orders when its Relay cannot be reached (plan decision 2, phase 2 slice 8):
@@ -12,7 +24,8 @@ import * as local from './local-order';
  * cancelling. Each change is priced and checked here with the same pos-core rules, shown at once, and kept
  * in the IndexedDB outbox under its command id. When the Relay answers again the changes go out oldest
  * first with those ids, so one that already got through (the answer was lost) is answered from the Relay's
- * memory and never applies twice. Money (payments, refunds, voids, the drawer, receipts) always needs the Relay.
+ * memory and never applies twice. Giving items free and cash in or out of the drawer work the same way, with a
+ * manager's PIN sealed for the Relay (`seal.ts`). Payments, refunds, voids, the count and receipts always need the Relay.
  */
 
 /** A change waiting for the Relay: the request as it will be sent, and what to call it on screen. */
@@ -27,6 +40,13 @@ export interface QueuedChange {
   by: string | null;
   /** When it was made, by this tablet's clock: the Relay keeps it as the time of the change. */
   at: string;
+  /** Nothing made after it depends on it: when the Relay refuses it, later changes still go. */
+  soft?: boolean;
+}
+
+/** A manager's approval, with their name for this tablet's copy. */
+export interface GivenApproval extends Approval {
+  name: string;
 }
 
 export interface FailedChange {
@@ -150,10 +170,17 @@ async function change(opts: {
   apply: (base: Order | null) => Order | Promise<Order>;
   online: (commandId: string) => Promise<Order>;
   /** The request to keep, once the change has been applied here. */
-  queued: (next: Order) => Omit<QueuedChange, 'token' | 'by' | 'orderId' | 'at'>;
+  queued: (
+    next: Order,
+    approval?: SealedApproval,
+  ) => Omit<QueuedChange, 'token' | 'by' | 'orderId' | 'at'>;
+  /** The caller's own id when it may ask again after a lost answer. */
+  commandId?: string;
+  /** Offline this needs a manager's PIN, whoever is signed in. */
+  approval?: GivenApproval | null;
 }): Promise<Order> {
   await ready();
-  const commandId = newId();
+  const commandId = opts.commandId ?? newId();
   const waiting = state.orderIds.includes(opts.orderId);
   if (!onRelay() || (!waiting && !unreachable())) {
     try {
@@ -165,6 +192,7 @@ async function change(opts: {
       // The line dropped (twice, the request already sent it again once): keep it, with the same id.
     }
   }
+  const sealed = await sealFor(opts.approval, commandId);
   let next: Order;
   try {
     next = await opts.apply(await opts.base());
@@ -173,7 +201,7 @@ async function change(opts: {
   }
   await cacheOrder(next);
   await enqueueChange(commandId, {
-    ...opts.queued(next),
+    ...opts.queued(next, sealed),
     orderId: opts.orderId,
     token: session.get(),
     by: actor,
@@ -181,6 +209,23 @@ async function change(opts: {
   });
   return next;
 }
+
+/**
+ * `undefined`: no approval is needed for this change. `null`: one is, and nobody gave it (they were allowed to do it
+ * themselves while the Relay answered; by the time it hears of this their sign-in will have ended).
+ */
+async function sealFor(approval: GivenApproval | null | undefined, commandId: string) {
+  if (approval === undefined) return undefined;
+  if (approval === null)
+    throw new ApiError(
+      0,
+      'APPROVAL_REQUIRED',
+      'The Relay can’t be reached. Enter a manager’s PIN to do this offline.',
+    );
+  return sealApproval(approval, commandId);
+}
+const pinOf = (a: GivenApproval | null | undefined): Approval | undefined =>
+  a ? { membershipId: a.membershipId, pin: a.pin } : undefined;
 
 const orWithout = <T extends { version?: number }>(body: T): Omit<T, 'version'> => {
   const { version: _version, ...rest } = body;
@@ -377,6 +422,227 @@ export const pos = {
         label: 'Cancel order',
       }),
     }),
+
+  /** Give items (or, with no `lines`, the whole bill, which closes it) free. `approval` null: none was asked for. */
+  comp: (
+    id: string,
+    body: {
+      version: number;
+      lines?: { lineId: string; quantity: number }[];
+      reason: string;
+      label: string;
+      approval: GivenApproval | null;
+      commandId: string;
+    },
+  ): Promise<Order> =>
+    change({
+      orderId: id,
+      commandId: body.commandId,
+      approval: body.approval,
+      base: () => cachedOrder(id),
+      apply: (o) =>
+        local.compLocal(need(o), body.lines, {
+          reason: body.reason,
+          at: new Date().toISOString(),
+          byName: actor ?? 'This tablet',
+          approvedByName: body.approval?.name ?? null,
+        }),
+      online: (commandId) =>
+        api.comp(
+          id,
+          {
+            version: body.version,
+            lines: body.lines,
+            reason: body.reason,
+            approval: pinOf(body.approval),
+          },
+          commandId,
+        ),
+      queued: (_next, approval) => ({
+        method: 'POST',
+        path: `/orders/${id}/comps`,
+        body: { lines: body.lines, reason: body.reason, approval },
+        label: body.label,
+        soft: true,
+      }),
+    }),
+
+  /** Charge for an item again. */
+  uncomp: (id: string, lineId: string, version: number): Promise<Order> =>
+    change({
+      orderId: id,
+      base: () => cachedOrder(id),
+      apply: (o) => local.uncompLocal(need(o), lineId),
+      online: (commandId) => api.uncomp(id, lineId, version, commandId),
+      queued: () => ({
+        method: 'POST',
+        path: `/orders/${id}/lines/${lineId}/uncomp`,
+        body: {},
+        label: 'Charge for an item again',
+        soft: true,
+      }),
+    }),
+
+  /** Close a bill with nothing left to pay. */
+  closeFree: (id: string, version: number): Promise<Order> =>
+    change({
+      orderId: id,
+      base: () => cachedOrder(id),
+      apply: (o) => local.closeLocal(need(o), new Date().toISOString()),
+      online: (commandId) => api.closeFree(id, version, commandId),
+      queued: () => ({
+        method: 'POST',
+        path: `/orders/${id}/close`,
+        body: {},
+        label: 'Close bill',
+        soft: true,
+      }),
+    }),
+};
+
+// ─── the cash drawer ────────────────────────────────────────────────────────
+
+const drawerKey = (locationId: string) => `drawer:${locationId}`;
+export const isDrawerKey = (key: string) => key.startsWith('drawer:');
+const categoriesKey = (locationId: string) => `expense-categories:${locationId}`;
+
+async function readDrawer(locationId: string): Promise<Shift | null> {
+  const { shift } = await api.currentShift(locationId);
+  await remember(drawerKey(locationId), { shift });
+  return shift;
+}
+
+/**
+ * The drawer as this tablet needs it: the open shift and what cash can be spent on. Both are kept, so cash in and out
+ * goes on while the Relay is out of reach. Counting, closing and reports need the Relay.
+ */
+export const drawer = {
+  /** The location's open drawer, or null. While cash waits to be sent, this tablet's copy. */
+  current: async (locationId: string): Promise<Shift | null> => {
+    await ready();
+    if (!state.orderIds.includes(drawerKey(locationId))) {
+      try {
+        return await readDrawer(locationId);
+      } catch (e) {
+        if (!isNetwork(e) || !onRelay()) throw e;
+      }
+    }
+    const saved = await recall<{ shift: Shift | null }>(drawerKey(locationId));
+    if (!saved) throw noCopy();
+    return saved.shift;
+  },
+
+  /** The drawer was opened, counted or closed here: the copy follows at once, the Relay may be gone the next second. */
+  changed: (shift: Shift): Promise<void> =>
+    remember(drawerKey(shift.locationId), { shift: shift.status === 'open' ? shift : null }).catch(
+      () => undefined,
+    ),
+
+  categories: async (locationId: string): Promise<DrawerExpenseCategory[]> => {
+    try {
+      const { categories } = await api.expenseCategories(locationId);
+      await remember(categoriesKey(locationId), categories);
+      return categories;
+    } catch (e) {
+      const saved =
+        isNetwork(e) && onRelay()
+          ? await recall<DrawerExpenseCategory[]>(categoriesKey(locationId))
+          : null;
+      if (saved) return saved;
+      throw e;
+    }
+  },
+
+  /**
+   * Cash in or out; with a category it is an expense. Its id is the change's, so it moves once however often it is
+   * sent. `approval` null: none was asked for (cash in never needs one).
+   */
+  move: async (
+    locationId: string,
+    shift: Shift,
+    cash: {
+      kind: 'in' | 'out';
+      amountMinor: number;
+      reason: string;
+      category: DrawerExpenseCategory | null;
+      label: string;
+      approval: GivenApproval | null;
+      commandId: string;
+    },
+  ): Promise<Shift> => {
+    await ready();
+    const key = drawerKey(locationId);
+    const path = `/shifts/${shift.id}/cash`;
+    const body: CashMovementInput = {
+      kind: cash.kind,
+      amountMinor: cash.amountMinor,
+      reason: cash.reason,
+      id: cash.commandId,
+      ...(cash.category ? { accountId: cash.category.id } : {}),
+    };
+    if (!onRelay() || (!state.orderIds.includes(key) && !unreachable())) {
+      try {
+        const next = await api.cashMovement(
+          shift.id,
+          { ...body, approval: pinOf(cash.approval) },
+          cash.commandId,
+        );
+        await remember(key, { shift: next });
+        return next;
+      } catch (e) {
+        if (!isNetwork(e) || !onRelay()) throw e;
+      }
+    }
+    const saved = (await recall<{ shift: Shift | null }>(key))?.shift;
+    if (!saved || saved.id !== shift.id)
+      throw new ApiError(409, 'NO_OPEN_SHIFT', 'The cash drawer is not open');
+    if (saved.countedAt)
+      throw new ApiError(409, 'DRAWER_COUNTED', 'The drawer has been counted: no cash moves now');
+    const approval = await sealFor(cash.kind === 'out' ? cash.approval : undefined, cash.commandId);
+    const at = new Date().toISOString();
+    const next: Shift = {
+      ...saved,
+      paidInMinor: saved.paidInMinor + (cash.kind === 'in' ? cash.amountMinor : 0),
+      paidOutMinor: saved.paidOutMinor + (cash.kind === 'out' ? cash.amountMinor : 0),
+      movements: [
+        ...saved.movements,
+        {
+          id: cash.commandId,
+          kind: cash.kind,
+          amountMinor: cash.amountMinor,
+          reason: cash.category ? cashExpenseReason(cash.category.name, cash.reason) : cash.reason,
+          createdByName: actor ?? 'This tablet',
+          approvedByName: cash.approval?.name ?? null,
+          createdAt: at,
+        },
+      ],
+    };
+    await remember(key, { shift: next });
+    await enqueueChange(cash.commandId, {
+      method: 'POST',
+      path,
+      body: { ...body, approval },
+      label: cash.label,
+      orderId: key,
+      token: session.get(),
+      by: actor,
+      at,
+      soft: true,
+    });
+    return next;
+  },
+
+  /** Keep the copies fresh while the Relay answers, so they are there when it does not. */
+  keep: (locationId: string): (() => void) => {
+    const read = () => {
+      if (!onRelay() || unreachable() || state.orderIds.includes(drawerKey(locationId))) return;
+      void readDrawer(locationId).catch(() => undefined);
+      void drawer.categories(locationId).catch(() => undefined);
+    };
+    read();
+    const timer = setInterval(read, 60_000);
+    return () => clearInterval(timer);
+  },
 };
 
 function need(order: Order | null): Order {
@@ -480,12 +746,16 @@ async function run() {
     const outcome = await sendOne(item);
     if (outcome === 'stop') break;
     touched.add(c.orderId);
-    if (outcome === 'refused') dead.add(c.orderId);
+    if (outcome === 'refused' && !c.soft) dead.add(c.orderId);
   }
   await refreshQueue();
   // The Relay's copy is the truth again for orders with nothing left waiting.
   for (const id of touched) {
     if (state.orderIds.includes(id) || isClockKey(id)) continue;
+    if (isDrawerKey(id)) {
+      await readDrawer(id.slice('drawer:'.length)).catch(() => undefined);
+      continue;
+    }
     try {
       await cacheOrder(await api.order(id));
     } catch (e) {

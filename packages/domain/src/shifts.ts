@@ -85,13 +85,37 @@ export const openShiftSchema = z.object({
   drawerName: z.string().trim().min(1).max(40).optional(),
 });
 
-export const cashMovementInputSchema = z.object({
-  kind: z.enum(['in', 'out']),
-  amountMinor: z.number().int().min(1).max(100_000_000),
-  reason: z.string().trim().min(1).max(200),
-  /** Cash out needs shifts:manage, or a manager's PIN. */
-  approval: approvalSchema.optional(),
+export const cashMovementInputSchema = z
+  .object({
+    kind: z.enum(['in', 'out']),
+    amountMinor: z.number().int().min(1).max(100_000_000),
+    /** What it was for. With a category it may be left empty. */
+    reason: z.string().trim().max(200).default(''),
+    /** Made by the tablet: the same cash sent twice moves once. */
+    id: uuidSchema.optional(),
+    /** Cash out: the expense category it was spent on (see `drawerExpenseCategorySchema`); without one, "Paid outs". */
+    accountId: uuidSchema.optional(),
+    /** Cash out needs shifts:manage, or a manager's PIN. */
+    approval: approvalSchema.optional(),
+  })
+  .refine((m) => m.accountId || m.reason, { message: 'Say what the cash is for', path: ['reason'] })
+  .refine((m) => !m.accountId || m.kind === 'out', {
+    message: 'Only cash out is an expense',
+    path: ['accountId'],
+  });
+
+export type CashMovementInput = z.infer<typeof cashMovementInputSchema>;
+
+/** An expense category the drawer can pay. */
+export const drawerExpenseCategorySchema = z.object({ id: uuidSchema, name: z.string() });
+export type DrawerExpenseCategory = z.infer<typeof drawerExpenseCategorySchema>;
+export const drawerExpenseCategoriesSchema = z.object({
+  categories: z.array(drawerExpenseCategorySchema),
 });
+
+/** What the drawer lists for an expense: "Expense: Cleaning and supplies · mop heads". */
+export const cashExpenseReason = (category: string, note: string) =>
+  `Expense: ${category}${note ? ` · ${note}` : ''}`;
 
 export const countShiftSchema = z.object({
   count: drawerCountSchema,
@@ -185,6 +209,20 @@ export const shiftReportSchema = z.object({
         quantity: z.number().int(),
         amountMinor: z.number().int(),
         reason: z.string().nullable(),
+        approvedByName: z.string().nullable(),
+      }),
+    ),
+  }),
+  /** Given free on the bills closed during the shift, at menu price before tax (not in the sales). */
+  comps: z.object({
+    count: z.number().int(),
+    amountMinor: z.number().int(),
+    lines: z.array(
+      z.object({
+        name: z.string(),
+        quantity: z.number().int(),
+        amountMinor: z.number().int(),
+        reason: z.string(),
         approvedByName: z.string().nullable(),
       }),
     ),

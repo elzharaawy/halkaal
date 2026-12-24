@@ -12,7 +12,7 @@ built because of this list; it is for choosing what comes next.
 | Module               | Pages   | Built  | Partly built | Missing | Not needed |
 | -------------------- | ------- | ------ | ------------ | ------- | ---------- |
 | Overview             | 3       | 2      | 0            | 1       | 0          |
-| Restaurant           | 30      | 10     | 7            | 12      | 1          |
+| Restaurant           | 30      | 12     | 7            | 10      | 1          |
 | Storefront           | 3       | 0      | 2            | 1       | 0          |
 | Inventory            | 11      | 4      | 6            | 0       | 1          |
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
@@ -22,7 +22,7 @@ built because of this list; it is for choosing what comes next.
 | Human Resources      | 8       | 7      | 1            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 5      | 3            | 3       | 3          |
-| **Total**            | **119** | **44** | **23**       | **29**  | **23**     |
+| **Total**            | **119** | **46** | **23**       | **27**  | **23**     |
 
 ## Overview
 
@@ -49,12 +49,12 @@ built because of this list; it is for choosing what comes next.
 | Menu Bulk Edit                       | `restaurant/menus/bulk`              | Missing      | —                                            | Design exists (`Menus – Bulk edit.png`)                                                         |
 | Item Availability                    | `restaurant/item-availability`       | Built        | `/menu/availability`                         | Per location; the kitchen display can do it too                                                 |
 | Recipe Changes                       | `restaurant/recipe-changes`          | Partly built | `/recipes/:kind/:id`                         | Each recipe lists its versions; no list across recipes                                          |
-| QR Codes                             | `restaurant/marketing/qr-codes`      | Missing      | —                                            |                                                                                                 |
+| QR Codes                             | `restaurant/marketing/qr-codes`      | Built        | `/qr-codes`                                  | One per location and table, opening the online menu; no ordering from the table yet             |
 | Kitchen › Kitchen Display            | `restaurant/kds`                     | Built        | Kitchen display app (`/kds/`)                | A paired screen, not an HQ page                                                                 |
 | Kitchen › Kitchen Management         | `restaurant/settings/kitchens`       | Built        | `/menu/setup`                                | Stations and courses                                                                            |
 | Settings › General                   | `restaurant/settings/general`        | Partly built | `/locations`, `/settings`                    | Names, time zone and day rollover; no POS options                                               |
 | Settings › Security                  | `restaurant/settings/security`       | Partly built | `/staff`                                     | PINs, unlock and manager approval work; their rules are fixed                                   |
-| Settings › Preset Notes              | `settings/pos/preset-notes`          | Missing      | —                                            | Notes are typed; only void and refund reasons have presets, fixed in the app                    |
+| Settings › Preset Notes              | `settings/pos/preset-notes`          | Missing      | —                                            | Notes are typed; void, refund and free-item reasons have presets, fixed in the app              |
 | Settings › Order Flags               | `settings/pos/order-flags`           | Missing      | —                                            |                                                                                                 |
 | Settings › KPI Targets               | `settings/restaurant-kpis`           | Partly built | `/locations/:id/labour`                      | Labour % target only; kitchen times are fixed                                                   |
 | Sales Report                         | `reports/restaurant/sales`           | Built        | `/reports/sales`                             |                                                                                                 |
@@ -65,7 +65,7 @@ built because of this list; it is for choosing what comes next.
 | Sold-Out Items                       | `reports/restaurant/sold-out`        | Missing      | —                                            |                                                                                                 |
 | Table Order Requests                 | `reports/restaurant/table-orders`    | Missing      | —                                            | Needs ordering from the table (QR Codes)                                                        |
 | Payments                             | `reports/restaurant/payments`        | Built        | `/reports/payments`                          |                                                                                                 |
-| Complimentary                        | `reports/restaurant/complimentary`   | Missing      | —                                            | Free items cannot be recorded as such yet                                                       |
+| Complimentary                        | `reports/restaurant/complimentary`   | Built        | `/reports/operations/complimentary`          | By item, reason and staff member; given on the terminal                                         |
 
 ## Storefront
 

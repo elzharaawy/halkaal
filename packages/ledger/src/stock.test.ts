@@ -6,6 +6,7 @@ import {
   countAdjustmentEntry,
   deductionRerunEntry,
   openingStockEntry,
+  splitCost,
   stockReturnEntry,
   stockSaleEntry,
   supplierCreditEntry,
@@ -355,5 +356,24 @@ describe('slice 7 entries', () => {
         },
       ),
     );
+  });
+});
+
+describe('splitCost()', () => {
+  it('splits what an ingredient cost between sold and free, to the cent (property)', () => {
+    fc.assert(
+      fc.property(
+        fc.nat(10_000_000),
+        fc.integer({ min: 1, max: 1_000_000 }),
+        fc.nat(1_000_000),
+        (value, used, free) => {
+          const { soldMinor, freeMinor } = splitCost(value, used, free);
+          expect(soldMinor + freeMinor).toBe(value);
+          expect(Math.min(soldMinor, freeMinor)).toBeGreaterThanOrEqual(0);
+        },
+      ),
+    );
+    expect(splitCost(100, 4, 1)).toEqual({ soldMinor: 75, freeMinor: 25 });
+    expect(splitCost(100, 4, 4)).toEqual({ soldMinor: 0, freeMinor: 100 });
   });
 });

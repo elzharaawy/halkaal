@@ -19,7 +19,14 @@ import { publicPem, makeRelease } from '@tably/relay/src/release';
 import { buildRelay } from '@tably/relay/src/server';
 import { readUpdateState, writeUpdateState } from '@tably/relay/src/updates';
 import { and, asc, eq } from 'drizzle-orm';
-import { createPublicKey, generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto';
+import {
+  constants,
+  createPublicKey,
+  generateKeyPairSync,
+  publicEncrypt,
+  randomUUID,
+  type KeyObject,
+} from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -495,7 +502,12 @@ function money(r: Relay) {
       });
       return t.grossMinor;
     },
-    async paidOut(shift: ShiftState, at: string, amountMinor: number) {
+    async paidOut(
+      shift: ShiftState,
+      at: string,
+      amountMinor: number,
+      expense?: { accountId: string; note: string | null },
+    ) {
       await emit({
         type: 'cash.moved',
         occurredAt: at,
@@ -510,6 +522,7 @@ function money(r: Relay) {
           approvedByName: 'Mia Manager',
           createdAt: at,
         },
+        ...(expense ? { expense } : {}),
       });
     },
     async close(shift: ShiftState, at: string, expectedMinor: number, countedMinor: number) {
@@ -1990,6 +2003,241 @@ describe('failure drills (slice 7)', () => {
       });
     expect((await signIn(STAFF_PIN)).statusCode).toBe(401);
     expect((await signIn('8642')).statusCode).toBe(200);
+  });
+});
+
+describe('expenses and free items on the Relay, taken offline', () => {
+  const mia = ORG_A.manager!;
+  const accountOf = async (code: string) =>
+    (
+      await owners.db
+        .select()
+        .from(schema.accounts)
+        .where(and(eq(schema.accounts.businessId, biz), eq(schema.accounts.code, code)))
+    )[0]!;
+  const posted = async (sourceType: string) =>
+    (
+      await owners.db
+        .select({
+          code: schema.accounts.code,
+          debit: schema.journalLines.debitMinor,
+          credit: schema.journalLines.creditMinor,
+          sourceId: schema.journalEntries.sourceId,
+        })
+        .from(schema.journalLines)
+        .innerJoin(schema.journalEntries, eq(schema.journalEntries.id, schema.journalLines.entryId))
+        .innerJoin(schema.accounts, eq(schema.accounts.id, schema.journalLines.accountId))
+        .where(eq(schema.journalEntries.sourceType, sourceType))
+        .orderBy(schema.accounts.code)
+    ).map((l) => [l.sourceId, l.code, l.debit - l.credit]);
+
+  /** What a tablet sends for a change it queued: its own time, its command id and the manager's PIN sealed. */
+  async function tablet(r: Relay) {
+    const { accessToken } = await ok<{ accessToken: string }>(
+      r.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      }),
+    );
+    const { approvalKey } = await ok<{ approvalKey: string }>(
+      r.app.inject({ method: 'GET', url: '/api/v1/venue' }),
+    );
+    return (url: string, body: object, command: string = randomUUID(), agoMs = 0) =>
+      r.app.inject({
+        method: 'POST',
+        url: `/api/v1${url}`,
+        headers: {
+          ...bearer(accessToken),
+          'x-device-token': ORG_A.deviceToken,
+          'x-command-id': command,
+          'x-occurred-at': new Date(Date.now() - agoMs).toISOString(),
+          'x-tablet-time': new Date().toISOString(),
+        },
+        payload: {
+          ...body,
+          approval: {
+            membershipId: mia.membershipId,
+            sealed: publicEncrypt(
+              {
+                key: `-----BEGIN PUBLIC KEY-----\n${approvalKey}\n-----END PUBLIC KEY-----`,
+                padding: constants.RSA_PKCS1_OAEP_PADDING,
+                oaepHash: 'sha256',
+              },
+              Buffer.from(JSON.stringify({ m: mia.membershipId, p: MANAGER_PIN, c: command })),
+            ).toString('base64'),
+          },
+        },
+      });
+  }
+
+  it('posts a cash expense once, through a repeat, a lost answer and a dropped line, and the drawer expects it', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 2);
+    const pos = await staffOn(r);
+    const repairs = await accountOf('6520');
+    const { categories } = await ok<{ categories: { id: string; name: string }[] }>(
+      pos('GET', `/locations/${loc}/expense-categories`),
+    );
+    expect(categories).toContainEqual({ id: repairs.id, name: repairs.name });
+    net.down = true;
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const send = await tablet(r);
+    const command = newId();
+    const cash = {
+      id: command,
+      kind: 'out',
+      amountMinor: 4_500,
+      accountId: repairs.id,
+      reason: 'tap washer',
+    };
+    const path = `/shifts/${shift.id}/cash`;
+    await ok(send(path, cash, command));
+    await ok(send(path, cash, command)); // the tablet never heard the first answer
+    // Even under another command id, the same cash moves once.
+    const again = await ok<{ movements: { reason: string; approvedByName: string }[] }>(
+      send(path, cash),
+    );
+    expect(again.movements).toMatchObject([
+      { reason: `Expense: ${repairs.name} · tap washer`, approvedByName: mia.name },
+    ]);
+    const count = await ok<{ expectedMinor: number }>(
+      pos('POST', `/shifts/${shift.id}/count`, { count: { '100': 55 } }),
+    );
+    expect(count.expectedMinor).toBe(5_500);
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    net.failBeforeSend = 1;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    expect(await posted('expense')).toEqual([
+      [command, '1000', -4_500],
+      [command, '6520', 4_500],
+    ]);
+    expect(await posted('cash_movement')).toEqual([]);
+    const rows = await owners.db.select().from(schema.expenses);
+    expect(rows).toMatchObject([
+      { id: command, cashMovementId: command, paidFrom: 'drawer', note: 'tap washer' },
+    ]);
+    const [closed] = await owners.db.select().from(schema.shifts);
+    expect(closed).toMatchObject({ status: 'closed', expectedMinor: 5_500, differenceMinor: 0 });
+  });
+
+  it('keeps an expense whose month was locked or whose category was archived meanwhile', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const m = money(r);
+    const shift = await m.openShift('2026-11-30T17:00:00Z');
+    const marketing = await accountOf('6530');
+    const rent = await accountOf('6500');
+    await m.paidOut(shift, '2026-11-30T18:00:00Z', 700, { accountId: rent.id, note: null });
+    await m.paidOut(shift, '2026-11-30T19:00:00Z', 900, {
+      accountId: marketing.id,
+      note: 'flyers',
+    });
+    await ok(cloud('PATCH', `/accounts/${marketing.id}`, { isActive: false }));
+    await ok(cloud('POST', `/businesses/${biz}/period-locks`, { month: '2026-11' }), 201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect((await posted('expense')).map(([, code, net]) => [code, net])).toEqual([
+      ['1000', -700],
+      ['1000', -900],
+      ['6200', 900],
+      ['6500', 700],
+    ]);
+    const { entries } = await journal();
+    expect(entries.map((e) => [e.entryDate, e.lateOf])).toEqual([
+      ['2026-12-01', '2026-11-30'],
+      ['2026-12-01', '2026-11-30'],
+    ]);
+    const notes = (await owners.db.select().from(schema.expenses)).map((e) => e.note).sort();
+    expect(notes).toEqual([`${marketing.name} · flyers`, null]);
+  });
+
+  it('syncs items and a bill given free offline once: tax, sale and stock cost each right', async () => {
+    const beef = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/stock-items`, {
+        name: 'Beef',
+        category: 'food',
+        baseUnit: 'g',
+      }),
+      201,
+    );
+    const count = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/stock-counts`, { kind: 'first' }),
+      201,
+    );
+    await ok(
+      cloud('PUT', `/stock-counts/${count.id}/lines`, {
+        lines: [{ stockItemId: beef.id, countedMilli: 10_000_000, valueMinor: 10_000 }],
+      }),
+    );
+    await ok(cloud('POST', `/stock-counts/${count.id}/post`));
+    await ok(
+      cloud('POST', `/businesses/${biz}/recipes`, {
+        target: { kind: 'menu_item', id: burger },
+        yieldMilli: 1_000,
+        validFrom: '2026-01-01T00:00:00Z',
+        lines: [{ stockItemId: beef.id, qtyMilli: 150_000 }],
+      }),
+      201,
+    );
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    net.down = true;
+    const send = await tablet(r);
+    const part = await trade(pos); // two burgers each
+    const whole = await trade(pos);
+    const { lines } = await ok<{ lines: { id: string }[] }>(pos('GET', `/orders/${part}`));
+    const command = randomUUID();
+    const free = { lines: [{ lineId: lines[0]!.id, quantity: 1 }], reason: 'Long wait' };
+    const left = await ok<{ balanceMinor: number }>(send(`/orders/${part}/comps`, free, command));
+    await ok(send(`/orders/${part}/comps`, free, command));
+    expect(left.balanceMinor).toBe(1_306); // one burger, $12.00 and $1.06 tax
+    await ok(
+      pos('POST', `/orders/${part}/payments`, { method: 'card', amountMinor: left.balanceMinor }),
+      201,
+    );
+    const given = await ok<{ status: string }>(
+      send(`/orders/${whole}/comps`, { reason: 'Regular guest' }),
+    );
+    expect(given.status).toBe('paid');
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    expect(await posted('order')).toEqual([
+      [part, '1010', 1_306],
+      [part, '2100', -106],
+      [part, '4000', -1_200],
+    ]);
+    const costs = await posted('stock_sale');
+    expect(costs.filter(([id]) => id === part)).toEqual([
+      [part, '1200', -300],
+      [part, '5000', 150],
+      [part, '5110', 150],
+    ]);
+    expect(costs.filter(([id]) => id === whole)).toEqual([
+      [whole, '1200', -300],
+      [whole, '5110', 300],
+    ]);
+    expect(await owners.db.transaction((tx) => reconcileStock(tx, biz))).toEqual([]);
+    const day = (await ok<{ tradingDay: string }>(cloud('GET', `/orders/${part}`))).tradingDay;
+    const report = await ok<{ quantity: number; byReason: { name: string }[] }>(
+      cloud('GET', `/businesses/${biz}/complimentary?from=${day}&to=${day}`),
+    );
+    expect(report).toMatchObject({ quantity: 3, bills: 2, costMinor: 450 });
+    expect(report.byReason.map((x) => x.name)).toEqual(['Regular guest', 'Long wait']);
   });
 });
 

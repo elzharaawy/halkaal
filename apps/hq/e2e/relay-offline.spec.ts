@@ -207,6 +207,12 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       page.getByRole('heading', { name: 'Marco, you are not clocked in' }),
     ).toBeVisible();
     await page.getByRole('button', { name: 'Floor' }).click();
+    // The Relay's own drawer, opened on this tablet.
+    await page.getByRole('button', { name: 'Cash drawer' }).click();
+    await page.getByRole('button', { name: '$150', exact: true }).click();
+    await page.getByRole('button', { name: 'Open drawer' }).click();
+    await expect(page.getByRole('region', { name: 'Drawer' })).toContainText('$150.00');
+    await page.getByRole('button', { name: /^Cash drawer · / }).click();
     await page.getByRole('tab', { name: 'Offline room' }).click();
     await page.getByRole('button', { name: `Table ${tableName}, free` }).click();
     await page.getByRole('button', { name: `Open table ${tableName}` }).click();
@@ -235,6 +241,17 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await page.getByRole('button', { name: /Send to kitchen \(3\)/ }).click();
     await expect(page.getByRole('button', { name: /^Send to kitchen/ })).toBeDisabled();
 
+    // The bruschetta is given free, with Ana's PIN: checked once the Relay is back.
+    const approve = page.getByRole('dialog', { name: 'Manager approval needed' });
+    await order.getByRole('button', { name: new RegExp(items.bruschetta.name) }).click();
+    await page.getByRole('button', { name: 'Give free' }).click();
+    await approve.getByRole('radio', { name: 'Long wait' }).click();
+    await approve.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
+    await page.keyboard.type('4321');
+    await expect(approve).toContainText('the PIN is checked when the Relay is back');
+    await approve.getByRole('button', { name: 'Approve and give free' }).click();
+    await expect(order.getByText('Complimentary', { exact: true })).toBeVisible();
+
     // A second order, a takeaway, started while it is down.
     await page.getByRole('button', { name: 'Floor' }).click();
     await page.getByRole('button', { name: 'Takeaway', exact: true }).click();
@@ -244,9 +261,22 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await tile('tiramisu').click();
     await expect(order.getByText(items.tiramisu.name)).toBeVisible();
     await expect(offline).toContainText('changes waiting');
-    // The Relay's cash drawer is out of reach too.
+    // An expense from the drawer is kept too; counting it needs the Relay.
     await page.getByRole('button', { name: 'Floor' }).click();
-    await expect(page.getByRole('button', { name: 'Cash drawer' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Cash drawer' }).click();
+    await expect(page.getByRole('button', { name: 'Close shift' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Cash out' }).click();
+    const pad = page.getByRole('group', { name: 'Amount keypad' });
+    for (const key of ['1', '2']) await pad.getByRole('button', { name: key, exact: true }).click();
+    await page.getByRole('button', { name: 'Next' }).click();
+    await page.getByRole('radio', { name: 'Repairs and maintenance' }).click();
+    await page.getByRole('button', { name: 'Next' }).click();
+    await approve.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
+    await page.keyboard.type('4321');
+    await approve.getByRole('button', { name: 'Record expense' }).click();
+    const paidOut = 'Paid out (Expense: Repairs and maintenance)−$12.00';
+    await expect(page.getByRole('region', { name: 'Drawer' })).toContainText(paidOut);
+    await page.getByRole('button', { name: /^Cash drawer · / }).click();
     // Clocking in still works: kept on the tablet with its time, sent when the Relay is back.
     await page.getByRole('button', { name: 'Clock in / out' }).click();
     await page.getByRole('button', { name: /^Clock in at / }).click();
@@ -293,6 +323,31 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     expect(takeaways[0].lines).toHaveLength(1);
     expect(takeaways[0].orderNumber).toBeGreaterThan(0);
     expect(takeaways[0].orderNumber).not.toBe(seated.orderNumber);
+
+    // The free bruschetta and the expense reached the Relay once, approved by Ana, at the tablet's time.
+    const free = tableOrder.lines.find((l: { name: string }) => l.name === items.bruschetta.name);
+    expect(free).toMatchObject({
+      grossMinor: 0,
+      comps: [{ quantity: 1, byName: 'Marco Rossi', approvedByName: 'Ana Costa' }],
+    });
+    const { shift } = await (
+      await request.get(`${RELAY}/api/v1/locations/${locationId}/shift`, { headers: tablet(marco) })
+    ).json();
+    expect(shift.movements).toHaveLength(1);
+    expect(shift.movements[0]).toMatchObject({ amountMinor: 1_200, approvedByName: 'Ana Costa' });
+    expect(Date.parse(shift.movements[0].createdAt)).toBeLessThan(backAt);
+    // And the cloud posts the expense once.
+    await expect
+      .poll(
+        async () => {
+          const seen = await (
+            await request.get(`${API}/locations/${locationId}/shift`, { headers: owner })
+          ).json();
+          return seen.shift?.movements?.map((m: { id: string }) => m.id);
+        },
+        { timeout: 60_000 },
+      )
+      .toEqual([shift.movements[0].id]);
 
     // Times are when it happened on the tablet, not when the Relay heard: the kitchen send and the takeaway were
     // all made before the Relay was started again.
@@ -381,6 +436,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
           (await (await fetch(`${RELAY}/relay/status`)).json()).sync?.pending ?? 1;
         await expect.poll(queued, { timeout: 60_000 }).toBe(0);
         const ana = await signInOnRelay('Ana Costa', '4321');
+        await closeOpenDrawer(request, `${RELAY}/api/v1`, tablet(ana), locationId);
         await sweep(request, `${RELAY}/api/v1`, tablet(ana), locationId, created.tableId);
         await expect.poll(queued, { timeout: 60_000 }).toBe(0);
       } catch {

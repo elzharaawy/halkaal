@@ -1,4 +1,5 @@
 import { journalRef } from '@tably/domain';
+import { EXPENSE_CATEGORY_CODES } from '@tably/ledger';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { bearer, createTestApp, loginAs, ORG_A, resetDatabase, STAFF_PIN } from './helpers';
 
@@ -127,7 +128,10 @@ describe('chart of accounts', () => {
     const accounts = await chart();
     const system = accounts.filter((a) => a.isSystem).map((a) => a.code);
     expect(system).toEqual(['1010', '1020', '1200', '1210', '1220', '2200']);
-    expect(accounts.every((a) => a.isBuiltIn)).toBe(true);
+    // Everything Tably posts to by itself; the everyday expense categories are the business's to archive.
+    expect(accounts.filter((a) => !a.isBuiltIn).map((a) => a.code)).toEqual([
+      ...EXPENSE_CATEGORY_CODES,
+    ]);
 
     const tips = accounts.find((a) => a.code === '2200')!;
     const renamed = await api('PATCH', `/accounts/${tips.id}`, owner, { name: 'Gratuities' });
@@ -150,20 +154,20 @@ describe('chart of accounts', () => {
 
   it('adds, archives and restores accounts', async () => {
     const rent = await post(`/businesses/${biz}/accounts`, {
-      code: '6500',
-      name: 'Rent',
+      code: '6560',
+      name: 'Parking',
       type: 'expense',
       reportGroup: 'Occupancy',
     });
     expect(rent).toMatchObject({
-      code: '6500',
+      code: '6560',
       isSystem: false,
       isBuiltIn: false,
       balanceMinor: 0,
     });
     const again = await api('POST', `/businesses/${biz}/accounts`, owner, {
-      code: '6500',
-      name: 'Rent again',
+      code: '6560',
+      name: 'Parking again',
       type: 'expense',
     });
     expect(again.json().error.code).toBe('CODE_TAKEN');

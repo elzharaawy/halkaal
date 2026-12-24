@@ -343,7 +343,7 @@ export function FloorScreen({
               <ReceiptText aria-hidden /> Closed bills
             </Button>
           </div>
-          <Button variant="outline" size="lg" disabled={relayDown} onClick={onDrawer}>
+          <Button variant="outline" size="lg" onClick={onDrawer}>
             <Wallet aria-hidden /> Cash drawer
           </Button>
           <Button variant="outline" size="lg" onClick={onClock}>

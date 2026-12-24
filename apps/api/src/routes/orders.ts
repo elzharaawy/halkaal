@@ -1,6 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
   addLineSchema,
+  closeFreeSchema,
+  compOrderSchema,
   createOrderSchema,
   errorResponseSchema,
   floorSchema,
@@ -15,6 +17,7 @@ import {
   sendOrderSchema,
   sendResultSchema,
   tradingDay,
+  uncompLineSchema,
   updateLineSchema,
   updateOrderSchema,
   uuidSchema,
@@ -34,8 +37,8 @@ import { assertVenue } from '../head-office';
 import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
-import { postRefund, postSale } from '../ledger/postings';
-import { deductForSale } from '../stock/deduct';
+import { postRefund } from '../ledger/postings';
+import { settleBill } from '../ledger/settle';
 import { assertNotRelayOwned } from '../relay/owned';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
@@ -43,15 +46,18 @@ import {
   buildOrder,
   checkCancel,
   checkChange,
+  checkCloseFree,
   checkEditable,
   checkNewOrder,
   checkNotBelowPaid,
   checkPayment,
+  checkUncomp,
   checkVoidable,
   removalOf,
   requireReason,
   ticketsToSend,
   findMenuItem,
+  planComp,
   planRefund,
   priceLine,
   receiptOf,
@@ -138,6 +144,7 @@ export function lineRecord(l: LineRow): LineRecord {
     voidReason: l.voidReason,
     voidedByName: l.voidedByName,
     voidApprovedByName: l.voidApprovedByName,
+    comps: l.comps,
   };
 }
 
@@ -758,9 +765,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             .set({ status: 'paid', closedAt: new Date() })
             .where(eq(orders.id, row.id));
           const paid = (await loadOrders(tx, [row]))[0]!;
-          await postSale(tx, ledger, row, paid, row.tradingDay);
-          // the ingredients leave stock with the sale (a stock problem never stops the sale)
-          await deductForSale(tx, ledger, row, paid, new Date(), row.tradingDay);
+          await settleBill(tx, ledger, row, paid, new Date(), row.tradingDay);
         }
       });
       const payment = order.payments.find((p) => p.id === paymentId)!;
@@ -840,6 +845,94 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           .where(eq(orderLines.id, line.id));
       });
     },
+  );
+
+  // ─── complimentary ─────────────────────────────────────────────────────────
+
+  /** Close a bill nothing is left to pay on (given free, as a whole or what was left of it). */
+  async function closeFree(tx: Tx, row: OrderRow) {
+    const at = new Date();
+    checkCloseFree((await loadOrders(tx, [row]))[0]!);
+    const [closed] = await tx
+      .update(orders)
+      .set({ status: 'paid', closedAt: at })
+      .where(eq(orders.id, row.id))
+      .returning();
+    const order = (await loadOrders(tx, [closed!]))[0]!;
+    await settleBill(tx, ledger, row, order, at, row.tradingDay);
+  }
+
+  app.post(
+    '/orders/:id/comps',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'Give items, or the whole bill (no `lines`: it closes at once), free with a reason; staff need a manager to approve with their PIN',
+        security: bearer,
+        params: idParam,
+        body: compOrderSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const b = req.body;
+      const approvedByName = await authorise(req, 'orders:void', b.approval);
+      return mutate(req, req.params.id, b.version, async (tx, row) => {
+        const order = (await loadOrders(tx, [row]))[0]!;
+        const plan = planComp(
+          { lines: order.lines, hasPayments: order.payments.length > 0 },
+          b.lines,
+          {
+            reason: b.reason,
+            at: new Date().toISOString(),
+            byName: await whoAmI(tx, req.user.mid),
+            approvedByName,
+          },
+        );
+        for (const l of plan.lines)
+          await tx.update(orderLines).set({ comps: l.comps }).where(eq(orderLines.id, l.lineId));
+        if (plan.closes) await closeFree(tx, row);
+      });
+    },
+  );
+
+  app.post(
+    '/orders/:id/lines/:lineId/uncomp',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Charge for a line given free again, while the bill is open',
+        security: bearer,
+        params: lineParam,
+        body: uncompLineSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      mutate(req, req.params.id, req.body.version, async (tx, order) => {
+        const line = await lockLine(tx, order, req.params.lineId);
+        checkUncomp(lineRecord(line));
+        await tx.update(orderLines).set({ comps: [] }).where(eq(orderLines.id, line.id));
+      }),
+  );
+
+  app.post(
+    '/orders/:id/close',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Close a bill with nothing left to pay, without a payment',
+        security: bearer,
+        params: idParam,
+        body: closeFreeSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => mutate(req, req.params.id, req.body.version, closeFree),
   );
 
   app.post(

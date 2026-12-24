@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { paymentSchema } from './payments';
+import { approvalSchema, paymentSchema, reasonSchema } from './payments';
 import { uuidSchema } from './schemas';
 
 export const ORDER_TYPES = ['dine_in', 'takeaway'] as const;
@@ -139,6 +139,28 @@ export const orderLineModifierSchema = z.object({
 });
 export type OrderLineModifier = z.infer<typeof orderLineModifierSchema>;
 
+/**
+ * Part of a line given free (complimentary): neither a void (it was made and served) nor a discount. It is charged
+ * nothing, so it carries no tax; its ingredients still leave stock. Taking it back removes the record.
+ */
+export const lineCompSchema = z.object({
+  /** How many of the line are free. */
+  quantity: z.number().int().positive(),
+  reason: z.string(),
+  at: z.string(),
+  byName: z.string(),
+  /** The manager whose PIN approved it, when the person giving it could not. */
+  approvedByName: z.string().nullable(),
+});
+export type LineComp = z.infer<typeof lineCompSchema>;
+
+type Compable = { quantity: number; comps?: readonly LineComp[] | null | undefined };
+/** How many of a line are free. */
+export const compedQuantity = (line: Compable): number =>
+  (line.comps ?? []).reduce((n, c) => n + c.quantity, 0);
+/** How many of a line the customer pays for. */
+export const chargedQuantity = (line: Compable): number => line.quantity - compedQuantity(line);
+
 export const orderLineSchema = z.object({
   id: uuidSchema,
   menuItemId: uuidSchema.nullable(),
@@ -147,7 +169,7 @@ export const orderLineSchema = z.object({
   /** Per unit, modifiers included, before tax. */
   unitPriceMinor: minorSchema,
   taxRatePpm: z.number().int(),
-  /** Line total before tax: unit price x quantity. */
+  /** Line total before tax: unit price x the quantity charged for (not what was given free). */
   netMinor: minorSchema,
   taxMinor: minorSchema,
   /** What the customer pays for the line: net + tax. */
@@ -163,6 +185,8 @@ export const orderLineSchema = z.object({
   voidReason: z.string().nullable(),
   voidedByName: z.string().nullable(),
   voidApprovedByName: z.string().nullable(),
+  /** What was given free of this line (missing on orders kept from before it existed). */
+  comps: z.array(lineCompSchema).optional(),
   /** How many of this line have been refunded (closed bills). */
   refundedQuantity: z.number().int(),
 });
@@ -243,6 +267,23 @@ export const removeLineQuerySchema = z.object({
   /** Needed when the line was already sent to the kitchen. */
   reason: z.string().trim().min(1).max(200).optional(),
 });
+
+/** Give items, or the whole bill (no `lines`), free. The whole bill closes at once: there is nothing to pay. */
+export const compOrderSchema = z.object({
+  version: z.number().int().optional(),
+  lines: z
+    .array(z.object({ lineId: uuidSchema, quantity: z.number().int().min(1).max(999) }))
+    .min(1)
+    .max(200)
+    .optional(),
+  reason: reasonSchema,
+  approval: approvalSchema.optional(),
+});
+export type CompRequest = z.infer<typeof compOrderSchema>;
+/** Charge for a line again. */
+export const uncompLineSchema = z.object({ version: z.number().int().optional() });
+/** Close a bill with nothing left to pay (what is left was given free). */
+export const closeFreeSchema = z.object({ version: z.number().int().optional() });
 
 export const sendOrderSchema = z.object({ version: z.number().int().optional() });
 

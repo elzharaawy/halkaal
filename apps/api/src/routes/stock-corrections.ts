@@ -18,7 +18,7 @@ import {
   type StockBaseUnit,
   type StockCategory,
 } from '@tably/domain';
-import { deductionRerunEntry, stockReturnEntry, type StockShift } from '@tably/ledger';
+import { deductionRerunEntry, splitCost, stockReturnEntry, type StockShift } from '@tably/ledger';
 import { giveBack, issue, StockError, type StockStep } from '@tably/stock';
 import { and, asc, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
@@ -28,7 +28,7 @@ import { assertLocationAccess, conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
-import { inventoryLiveSince, orderUsage } from '../stock/deduct';
+import { COMPLIMENTARY_ACCOUNT, inventoryLiveSince, orderUsage } from '../stock/deduct';
 import { lockLevel, recordStep } from '../stock/levels';
 import { loadRecipeBook } from '../stock/recipes';
 import { loadOrders } from './orders';
@@ -452,9 +452,12 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
           orderNumber: number;
           stockItemId: string;
           delta: number;
+          /** What the order uses of it by today's recipes, and how much of that was given free. */
+          uses: number;
+          free: number;
         }[] = [];
         rows.forEach((row, i) => {
-          const { usage } = orderUsage(book, full[i]!, now);
+          const { usage, free } = orderUsage(book, full[i]!, now);
           const want = new Map(usage.map((u) => [u.stockItemId, u.qtyMilli]));
           const had = taken.get(row.id) ?? new Map();
           for (const id of new Set([...want.keys(), ...had.keys()])) {
@@ -465,6 +468,8 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
                 orderNumber: row.orderNumber,
                 stockItemId: id,
                 delta,
+                uses: want.get(id) ?? 0,
+                free: free.get(id) ?? 0,
               });
           }
         });
@@ -499,11 +504,17 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
             note: `Re-run of order #${c.orderNumber}`,
           });
           const cat = item.category as StockCategory;
-          shifts.push({
-            expenseAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
-            inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
-            valueMinor: -step.movement.valueMinor,
-          });
+          const cost = splitCost(-step.movement.valueMinor, c.uses, c.free);
+          for (const [code, valueMinor] of [
+            [COST_OF_SALES_ACCOUNT[cat], cost.soldMinor],
+            [COMPLIMENTARY_ACCOUNT, cost.freeMinor],
+          ] as const)
+            if (valueMinor !== 0)
+              shifts.push({
+                expenseAccountId: account(code),
+                inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
+                valueMinor,
+              });
           net -= step.movement.valueMinor;
           changedOrders.add(c.orderId);
         }

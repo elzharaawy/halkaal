@@ -8,6 +8,12 @@ export interface RelayLinkState {
   reachable: boolean;
 }
 
+/** What GET /venue answers on a Relay. */
+interface Venue {
+  mode?: string;
+  approvalKey?: string;
+}
+
 const HEARTBEAT_MS = 5_000;
 
 /**
@@ -30,11 +36,19 @@ export function createRelayLink(apiBase: string, storageKey: string) {
     for (const l of listeners) l();
   };
 
+  /** The Relay's key for sealing a manager's PIN, kept for when the Relay is out of reach. */
+  const keySlot = `${storageKey}.approvalKey`;
+  const keepKey = (venue: Venue | null) => {
+    if (venue?.mode === 'relay' && venue.approvalKey)
+      localStorage.setItem(keySlot, venue.approvalKey);
+  };
+
   async function ping(): Promise<boolean> {
     try {
       const res = await fetch(`${apiBase}/venue`, { signal: AbortSignal.timeout(3_000) });
       if (res.ok) {
-        const body = (await res.json().catch(() => null)) as { mode?: string } | null;
+        const body = (await res.json().catch(() => null)) as Venue | null;
+        keepKey(body);
         return body?.mode === 'relay';
       }
       // 503: a Relay that is not ready (unpaired, or no HQ data yet) cannot take changes either.
@@ -51,6 +65,8 @@ export function createRelayLink(apiBase: string, storageKey: string) {
 
   return {
     get: () => state,
+    /** Null until the Relay has answered once with its key. */
+    approvalKey: (): string | null => localStorage.getItem(keySlot),
     subscribe(fn: () => void) {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -59,7 +75,8 @@ export function createRelayLink(apiBase: string, storageKey: string) {
     async detect(): Promise<RelayLinkState> {
       try {
         const res = await fetch(`${apiBase}/venue`, { signal: AbortSignal.timeout(3_000) });
-        const body = res.ok ? ((await res.json()) as { mode?: string }) : null;
+        const body = res.ok ? ((await res.json()) as Venue) : null;
+        keepKey(body);
         if (body?.mode === 'relay' || res.status === 503) {
           localStorage.setItem(storageKey, '1');
           set({ onRelay: true, reachable: res.ok });

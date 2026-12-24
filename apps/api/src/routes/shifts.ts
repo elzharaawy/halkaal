@@ -1,10 +1,12 @@
 import { schema } from '@tably/db/pg';
 import {
   CASH_TOLERANCE_MINOR,
+  cashExpenseReason,
   cashMovementInputSchema,
   closeShiftSchema,
   countResultSchema,
   countShiftSchema,
+  drawerExpenseCategoriesSchema,
   errorResponseSchema,
   openShiftSchema,
   shiftReportSchema,
@@ -26,7 +28,8 @@ import type { AuthService } from '../auth/service';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
-import { forbidden, notFound } from '../errors';
+import { drawerExpenseCategories, postDrawerExpense } from '../drawer-expense';
+import { AppError, forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postDrawerClose } from '../ledger/postings';
 import { assertNotRelayOwned } from '../relay/owned';
@@ -265,6 +268,25 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
   );
 
   app.get(
+    '/locations/:locationId/expense-categories',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['shifts'],
+        summary: 'Expense categories cash from the drawer can be spent on',
+        security: bearer,
+        params: locationParam,
+        response: { 200: drawerExpenseCategoriesSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const loc = await requireLocation(tx, req, req.params.locationId);
+        return { categories: await drawerExpenseCategories(tx, loc.businessId) };
+      }),
+  );
+
+  app.get(
     '/shifts/:id',
     {
       preHandler: usePos,
@@ -330,7 +352,8 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       preHandler: usePos,
       schema: {
         tags: ['shifts'],
-        summary: 'Put cash into the drawer or take it out (paid out), with a reason',
+        summary:
+          'Put cash into the drawer or take it out, with a reason or, for an expense, a category (once per `id`)',
         security: bearer,
         params: idParam,
         body: cashMovementInputSchema,
@@ -345,32 +368,62 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
       return withTenant(db, req.user.org, async (tx) => {
         const row = await getShift(tx, req, req.params.id, true);
         await assertNotRelayOwned(tx, row.locationId);
+        if (b.id) {
+          const [same] = await tx.select().from(cashMovements).where(eq(cashMovements.id, b.id));
+          if (same) {
+            if (
+              same.shiftId === row.id &&
+              same.kind === b.kind &&
+              same.amountMinor === b.amountMinor
+            )
+              return shiftDto(tx, row);
+            throw conflict('This was already used for other cash', 'CASH_EXISTS');
+          }
+        }
         if (row.status !== 'open') throw conflict('This shift is closed', 'SHIFT_CLOSED');
         if (row.countedAt) throw drawerCounted();
+        const category = b.accountId
+          ? (await drawerExpenseCategories(tx, row.businessId)).find((c) => c.id === b.accountId)
+          : undefined;
+        if (b.accountId && !category)
+          throw new AppError(400, 'NOT_AN_EXPENSE_ACCOUNT', 'Choose an expense category in use');
         const now = await drawerCash(tx, row);
         if (b.kind === 'out' && b.amountMinor > now.expectedMinor)
           throw conflict('There is not that much cash in the drawer', 'NOT_ENOUGH_CASH');
+        const byName = await whoAmI(tx, req.user.mid);
         const [move] = await tx
           .insert(cashMovements)
           .values({
+            id: b.id,
             orgId: row.orgId,
             shiftId: row.id,
             kind: b.kind,
             amountMinor: b.amountMinor,
-            reason: b.reason,
-            createdByName: await whoAmI(tx, req.user.mid),
+            reason: category ? cashExpenseReason(category.name, b.reason) : b.reason,
+            createdByName: byName,
             approvedByName: approvedBy,
           })
           .returning({ id: cashMovements.id });
+        if (category)
+          await postDrawerExpense(tx, ledger, {
+            shift: row,
+            ...(await drawerDay(tx, row)),
+            movementId: move!.id,
+            amountMinor: b.amountMinor,
+            accountId: category.id,
+            note: b.reason || null,
+            byName,
+          });
         // Cash in: debit cash on hand, credit cash in transit. Paid out: debit paid outs, credit cash.
-        await postCashMovement(tx, ledger, {
-          shift: row,
-          ...(await drawerDay(tx, row)),
-          movementId: move!.id,
-          kind: b.kind,
-          amountMinor: b.amountMinor,
-          reason: b.reason,
-        });
+        else
+          await postCashMovement(tx, ledger, {
+            shift: row,
+            ...(await drawerDay(tx, row)),
+            movementId: move!.id,
+            kind: b.kind,
+            amountMinor: b.amountMinor,
+            reason: b.reason,
+          });
         return shiftDto(tx, row);
       });
     },

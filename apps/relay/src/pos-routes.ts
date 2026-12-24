@@ -1,6 +1,8 @@
 import { schema } from '@tably/db/sqlite';
 import {
   addLineSchema,
+  closeFreeSchema,
+  compOrderSchema,
   createOrderSchema,
   newId,
   pinLoginRequestSchema,
@@ -11,6 +13,7 @@ import {
   refundSchema,
   takePaymentSchema,
   tradingDay,
+  uncompLineSchema,
   updateLineSchema,
   updateOrderSchema,
   voidLineSchema,
@@ -25,12 +28,15 @@ import {
 import {
   checkCancel,
   checkChange,
+  checkCloseFree,
   checkEditable,
   checkNewOrder,
   checkNotBelowPaid,
   checkPayment,
+  checkUncomp,
   checkVoidable,
   findMenuItem,
+  planComp,
   planRefund,
   priceLine,
   receiptOf,
@@ -116,7 +122,12 @@ export function menuForSale(
  */
 export function registerPosRoutes(
   app: FastifyInstance,
-  { auth, store, printing }: { auth: RelayAuth; store: Store; printing?: PrintService },
+  {
+    auth,
+    store,
+    printing,
+    approvalKey,
+  }: { auth: RelayAuth; store: Store; printing?: PrintService; approvalKey?: string },
 ) {
   const nameOf = (mid: string) =>
     auth.venue().snapshot.staff.find((m) => m.membershipId === mid)?.displayName ?? 'Staff';
@@ -196,6 +207,7 @@ export function registerPosRoutes(
       relayName: identity.name,
       locationId: identity.locationId,
       locationName: identity.locationName,
+      approvalKey,
     };
   });
 
@@ -606,6 +618,60 @@ export function registerPosRoutes(
         approvedBy: approver,
       };
     });
+  });
+
+  // ─── complimentary (the cloud posts what a bill closed like this comes to) ──
+
+  /** Close a bill nothing is left to pay on. */
+  function closeFree(state: OrderState, money: StoredPayment[], at: Date) {
+    checkCloseFree(orderOf(state, tableName, money));
+    state.status = 'paid';
+    state.closedAt = at.toISOString();
+  }
+
+  app.post('/api/v1/orders/:id/comps', async (req) => {
+    const claims = await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const b = parse(compOrderSchema, req.body);
+    const approver = await auth.authorise(claims, 'orders:void', b.approval);
+    const approvedByName = approver?.name ?? null;
+    return mutate(req, claims, id, b.version, 'order.comped', async (state, _w, money, time) => {
+      const plan = planComp({ lines: state.lines, hasPayments: money.length > 0 }, b.lines, {
+        reason: b.reason,
+        at: time.at.toISOString(),
+        byName: nameOf(claims.mid),
+        approvedByName,
+      });
+      for (const l of plan.lines) findLine(state, l.lineId).comps = l.comps;
+      if (plan.closes) closeFree(state, money, time.at);
+      return {
+        lineIds: plan.lines.map((l) => l.lineId),
+        reason: b.reason,
+        approvedByName,
+        approvedBy: approver,
+      };
+    });
+  });
+
+  app.post('/api/v1/orders/:id/lines/:lineId/uncomp', async (req) => {
+    const claims = await auth.pos(req);
+    const { id, lineId } = parse(lineParam, req.params);
+    const b = parse(uncompLineSchema, req.body ?? {});
+    return mutate(req, claims, id, b.version, 'order.uncomped', async (state) => {
+      const line = findLine(state, lineId);
+      checkUncomp(line);
+      line.comps = [];
+      return { lineIds: [line.id] };
+    });
+  });
+
+  app.post('/api/v1/orders/:id/close', async (req) => {
+    const claims = await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const b = parse(closeFreeSchema, req.body ?? {});
+    return mutate(req, claims, id, b.version, 'order.closed', async (state, _w, money, time) =>
+      closeFree(state, money, time.at),
+    );
   });
 
   // ─── closed bills, payments, receipts and refunds ─────────────────────────

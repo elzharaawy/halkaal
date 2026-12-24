@@ -1,4 +1,4 @@
-export { coversRows, kitchenRows, slotLabel, voidsRows } from '@tably/domain';
+export { complimentaryRows, coversRows, kitchenRows, slotLabel, voidsRows } from '@tably/domain';
 import { day } from './reports';
 
 /** "8 min 40 s", "45 s", "1 h 12 min". */

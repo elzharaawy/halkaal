@@ -19,6 +19,7 @@ export const OPS_TABS = [
   { label: 'Covers & table turns', to: '/reports/operations' },
   { label: 'Kitchen times', to: '/reports/operations/kitchen' },
   { label: 'Voids & refunds', to: '/reports/operations/voids' },
+  { label: 'Complimentary', to: '/reports/operations/complimentary' },
 ] as const;
 
 /** `?…` with some search params changed (null removes one). */

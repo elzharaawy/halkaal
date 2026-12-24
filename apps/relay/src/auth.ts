@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { argon2Verify } from 'hash-wasm';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { EventApprover } from '@tably/pos-core';
+import { eventTime, MAX_BACKDATE_MS, OCCURRED_AT_HEADER } from './event-time';
 import type { HqData } from './hq-data';
 import { getMeta, setMeta } from './meta';
 import type { Store } from './store';
@@ -109,6 +110,10 @@ export interface StaffClaims {
   iat: number;
   exp: number;
 }
+
+/** What a tablet can queue while the Relay is out of reach: order changes, cash in and out, and the clock. */
+const QUEUED_PATHS =
+  /^\/api\/v1\/(orders(\/[^/]+(\/(lines(\/[^/]+(\/uncomp)?)?|send|cancel|comps|close))?)?|shifts\/[^/]+\/cash|terminal\/(clock-in|clock-out|break-start|break-end))$/;
 
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCK_MINUTES = 15;
@@ -240,20 +245,33 @@ export class RelayAuth {
     } catch {
       throw fail();
     }
-    if (
-      claims.typ !== 'staff' ||
-      claims.exp * 1000 <= Date.now() ||
-      claims.lid !== identity.locationId
-    )
-      throw fail();
+    if (claims.typ !== 'staff' || claims.lid !== identity.locationId) throw fail();
+    const expired = claims.exp * 1000 <= Date.now();
+    if (expired && !this.madeInTime(req, claims)) throw fail();
     // A staff token works only on the tablet it was issued to (with that tablet's own token, §12).
     const device = await this.device(req);
     if (claims.did !== device.deviceId) throw fail();
     // Removed in HQ since sign-in (and the copy has caught up): the token stops working.
     const person = this.venue().snapshot.staff.find((m) => m.membershipId === claims.mid);
     if (!person) throw fail();
+    // It says who made the change; what only a manager may do needs a PIN by then (a token kept on a tablet for
+    // days must not open more than that).
+    if (expired) return { ...claims, perms: claims.perms.filter((p) => p === 'pos:use') };
     this.touch(claims.did, person.displayName);
     return claims;
+  }
+
+  /**
+   * A change queued while this Relay was out of reach, sent with the token of whoever made it: the token has run out
+   * since, but had not when they made it. The change is theirs, not whoever's is signed in when it arrives.
+   */
+  private madeInTime(req: FastifyRequest, claims: StaffClaims): boolean {
+    if (req.headers[OCCURRED_AT_HEADER] === undefined) return false;
+    if (!QUEUED_PATHS.test(req.url.split('?')[0] ?? '')) return false;
+    if (Date.now() - claims.exp * 1000 > MAX_BACKDATE_MS) return false;
+    const at = eventTime(req).at.getTime();
+    // A minute either side: the tablet's clock is corrected only as well as the request is quick.
+    return at >= claims.iat * 1000 - 60_000 && at <= claims.exp * 1000 + 60_000;
   }
 
   // ─── the Relay console (plan §12: a manager's PIN) ──────────────────────

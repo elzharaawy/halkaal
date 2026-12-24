@@ -1,6 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
   addDays,
+  complimentaryReportSchema,
+  complimentarySummary,
   computeTax,
   coversReportSchema,
   coversSummary,
@@ -14,19 +16,32 @@ import {
   tradingDay,
   uuidSchema,
   voidsRefundsReportSchema,
+  type ComplimentaryReport,
   type CoversReport,
   type KitchenReport,
   type ReportTicket,
   type VoidsRefundsReport,
 } from '@tably/domain';
-import { and, asc, between, eq, inArray, isNotNull } from 'drizzle-orm';
+import { compsOf } from '@tably/pos-core';
+import { and, asc, between, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { withTenant, type Db, type Tx } from '../db';
+import { COMPLIMENTARY_ACCOUNT } from '../stock/deduct';
 import { scopeOf } from './reports';
 
-const { diningTables, kitchenStations, kitchenTickets, orderLines, orders, payments, refundLines } =
-  schema;
+const {
+  accounts,
+  diningTables,
+  journalEntries,
+  journalLines,
+  kitchenStations,
+  kitchenTickets,
+  orderLines,
+  orders,
+  payments,
+  refundLines,
+} = schema;
 
 const errors = {
   400: errorResponseSchema,
@@ -350,6 +365,87 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
             amountMinor: refunds.reduce((s, r) => s + r.amountMinor, 0),
           },
           approved: rows.filter((r) => r.approvedByName !== null).length,
+          rows,
+        };
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/complimentary',
+    {
+      preHandler: read,
+      schema: {
+        tags: ['reports'],
+        summary:
+          'What was given free, by item, reason and staff member, on the days its bills closed',
+        security: bearer,
+        params,
+        querystring: operationsQuerySchema,
+        response: { 200: complimentaryReportSchema, ...errors },
+      },
+    },
+    async (req): Promise<ComplimentaryReport> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { from, to } = req.query;
+        const locs = await scopeOf(tx, req.user, req.params.businessId, req.query);
+        const ids = locs.map((l) => l.id);
+        const { start, end } = windowOf(from, to);
+        const keep = inRange(locs, from, to);
+        const lines = (
+          await tx
+            .select({
+              locationId: orders.locationId,
+              orderId: orders.id,
+              orderNumber: orders.orderNumber,
+              closedAt: orders.closedAt,
+              line: orderLines,
+            })
+            .from(orderLines)
+            .innerJoin(orders, eq(orders.id, orderLines.orderId))
+            .where(
+              and(
+                inArray(orders.locationId, ids),
+                eq(orders.status, 'paid'),
+                between(orders.closedAt, start, end),
+                ne(orderLines.status, 'void'),
+                sql`jsonb_array_length(${orderLines.comps}) > 0`,
+              ),
+            )
+        ).filter((r) => r.closedAt && keep(r.locationId, r.closedAt));
+        const rows = lines
+          .flatMap(({ line, locationId, orderId, orderNumber }) =>
+            compsOf([line]).map((c) => ({
+              at: c.at,
+              timezone: locs.find((l) => l.id === locationId)!.timezone,
+              orderId,
+              orderNumber,
+              item: c.name,
+              quantity: c.quantity,
+              amountMinor: c.amountMinor,
+              reason: c.reason,
+              byName: c.byName,
+              approvedByName: c.approvedByName,
+            })),
+          )
+          .sort((a, b) => b.at.localeCompare(a.at));
+        const [cost] = await tx
+          .select({
+            minor: sql<string>`coalesce(sum(${journalLines.debitMinor} - ${journalLines.creditMinor}), 0)`,
+          })
+          .from(journalLines)
+          .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+          .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+          .where(
+            and(
+              inArray(journalEntries.locationId, ids),
+              eq(accounts.code, COMPLIMENTARY_ACCOUNT),
+              between(journalEntries.entryDate, from, to),
+            ),
+          );
+        return {
+          ...header(req.params.businessId, locs, from, to),
+          ...complimentarySummary(rows),
+          costMinor: Number(cost?.minor ?? 0),
           rows,
         };
       }),

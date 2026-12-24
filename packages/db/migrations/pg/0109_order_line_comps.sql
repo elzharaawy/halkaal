@@ -1,0 +1,2 @@
+ALTER TABLE "order_lines" ADD COLUMN "comps" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "order_lines" ADD CONSTRAINT "order_lines_comps_check" CHECK (jsonb_typeof("order_lines"."comps") = 'array');

@@ -1,5 +1,10 @@
-import type { CoversReport, KitchenReport, VoidsRefundsReport } from '@tably/domain';
-import { coversRows, kitchenRows, voidsRows } from '../lib/operations-report';
+import type {
+  ComplimentaryReport,
+  CoversReport,
+  KitchenReport,
+  VoidsRefundsReport,
+} from '@tably/domain';
+import { complimentaryRows, coversRows, kitchenRows, voidsRows } from '../lib/operations-report';
 import { csvOf } from '../lib/sales-report';
 import { loadOperations } from '../lib/sales-report.server';
 import type { Route } from './+types/reports-operations-export';
@@ -12,7 +17,7 @@ const csv = (rows: string[][], name: string) =>
     },
   });
 
-/** An operations report as CSV: `covers`, `kitchen-times` or `voids-refunds` (same query as the page). */
+/** An operations report as CSV: `covers`, `kitchen-times`, `voids-refunds` or `complimentary` (same query as the page). */
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   switch (params.report) {
     case 'covers': {
@@ -30,6 +35,14 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
         'voids-refunds',
       );
       return csv(voidsRows(report), `voids-refunds-${report.from}-to-${report.to}`);
+    }
+    case 'complimentary': {
+      const { report } = await loadOperations<ComplimentaryReport>(
+        request,
+        context,
+        'complimentary',
+      );
+      return csv(complimentaryRows(report), `complimentary-${report.from}-to-${report.to}`);
     }
     default:
       throw new Response('Unknown report', { status: 404 });

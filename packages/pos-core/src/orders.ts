@@ -1,4 +1,10 @@
-import { computeTax, type Order, type OrderLine, type Payment } from '@tably/domain';
+import {
+  chargedQuantity,
+  computeTax,
+  type Order,
+  type OrderLine,
+  type Payment,
+} from '@tably/domain';
 
 /** Computed fields of a line (tax and refunds); the rest is stored as it is. */
 type LineComputed = 'netMinor' | 'taxMinor' | 'grossMinor' | 'refundedQuantity';
@@ -20,9 +26,9 @@ type OrderComputed =
   | 'balanceMinor';
 export type OrderRecord = Omit<Order, OrderComputed>;
 
-/** A stored line with its tax worked out (per line, half-even, net + tax = gross to the cent). */
+/** A stored line with its tax worked out on what is charged for (per line, half-even, net + tax = gross to the cent). */
 export function buildLine(line: LineRecord, refundedQuantity = 0): OrderLine {
-  const t = computeTax(line.unitPriceMinor * line.quantity, line.taxRatePpm);
+  const t = computeTax(line.unitPriceMinor * chargedQuantity(line), line.taxRatePpm);
   return {
     ...line,
     netMinor: t.netMinor,

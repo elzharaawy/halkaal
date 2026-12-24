@@ -869,6 +869,19 @@ export const orderLines = pgTable(
     voidedByName: text('voided_by_name'),
     /** The manager whose PIN approved the void, when the person voiding could not. */
     voidApprovedByName: text('void_approved_by_name'),
+    /** What was given free of it (complimentary): how many, why, who and who approved. Empty = all charged for. */
+    comps: jsonb('comps')
+      .$type<
+        {
+          quantity: number;
+          reason: string;
+          at: string;
+          byName: string;
+          approvedByName: string | null;
+        }[]
+      >()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -896,6 +909,7 @@ export const orderLines = pgTable(
     }),
     check('order_lines_quantity_check', sql`${t.quantity} > 0`),
     check('order_lines_price_check', sql`${t.unitPriceMinor} >= 0`),
+    check('order_lines_comps_check', sql`jsonb_typeof(${t.comps}) = 'array'`),
     check('order_lines_status_check', sql`${t.status} in ('pending', 'sent', 'void')`),
     index('order_lines_order_idx').on(t.orderId),
     index('order_lines_ticket_idx').on(t.ticketId),

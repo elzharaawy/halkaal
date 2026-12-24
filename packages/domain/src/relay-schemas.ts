@@ -3,6 +3,7 @@ import { posMenuSchema } from './menu-schemas';
 import { myShiftSchema } from './labour';
 import { diningTableSchema } from './order-schemas';
 import { pinSchema, uuidSchema } from './schemas';
+import { drawerExpenseCategorySchema } from './shifts';
 
 /*
  * Relay pairing (design hq-relay-pairing): the Relay shows a 6-character code, an admin types it into HQ,
@@ -260,6 +261,8 @@ export const relaySnapshotSchema = z.object({
       autoBreakAfterMinutes: z.number().int().nullable(),
     })
     .optional(),
+  /** Expense categories the drawer can pay (missing in a copy from before they existed: none offered). */
+  expenseCategories: z.array(drawerExpenseCategorySchema).optional(),
   /** Tablets and kitchen screens of this location that are not revoked (token hashes only). */
   devices: z.array(
     z.object({
@@ -350,6 +353,11 @@ export const venueInfoSchema = z.object({
   relayName: z.string(),
   locationId: uuidSchema,
   locationName: z.string(),
+  /**
+   * The Relay's public key (RSA-OAEP, SPKI base64) for a manager's PIN typed while the Relay is out of reach: the tablet
+   * keeps only what the Relay can open (`sealApproval` on the terminal, `approval-key.ts` on the Relay).
+   */
+  approvalKey: z.string().optional(),
 });
 export type VenueInfo = z.infer<typeof venueInfoSchema>;
 

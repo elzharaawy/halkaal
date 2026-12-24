@@ -1,4 +1,6 @@
 import {
+  chargedQuantity,
+  compedQuantity,
   computeTax,
   formatMinor,
   type Order,
@@ -54,6 +56,9 @@ export interface RefundPlan {
   readonly label: 'Full refund' | 'Items';
 }
 
+/** How many of a line can still be refunded: what was charged for and not given back yet. */
+export const refundable = (l: OrderLine) => chargedQuantity(l) - l.refundedQuantity;
+
 /**
  * Work out a refund: the lines and quantities asked for (or everything left), never more than is left
  * of a line; the last of a line gives back exactly what is left of its net and tax, so refunds never
@@ -72,21 +77,21 @@ export function planRefund(
   const live = order.lines.filter((l) => l.status !== 'void');
   const wanted =
     input.lines ??
-    live
-      .filter((l) => l.quantity > l.refundedQuantity)
-      .map((l) => ({ lineId: l.id, quantity: l.quantity - l.refundedQuantity }));
+    live.filter((l) => refundable(l) > 0).map((l) => ({ lineId: l.id, quantity: refundable(l) }));
   if (new Set(wanted.map((w) => w.lineId)).size !== wanted.length)
     throw badRequest('DUPLICATE_LINE', 'List each line once');
 
   const parts = wanted.map((w): RefundPart => {
     const line = live.find((l) => l.id === w.lineId);
     if (!line) throw badRequest('UNKNOWN_LINE', 'That item is not on this bill');
-    const remaining = line.quantity - line.refundedQuantity;
+    const remaining = refundable(line);
     if (w.quantity > remaining)
       throw conflict(
         'ALREADY_REFUNDED',
         remaining === 0
-          ? `${line.name} has already been refunded`
+          ? line.refundedQuantity === 0
+            ? `${line.name} was free: there is nothing to give back`
+            : `${line.name} has already been refunded`
           : `Only ${remaining} × ${line.name} can still be refunded`,
       );
     const before = prior.get(line.id) ?? { netMinor: 0, taxMinor: 0 };
@@ -99,7 +104,7 @@ export function planRefund(
   });
   const full = live.every((l) => {
     const p = parts.find((x) => x.line.id === l.id);
-    return l.quantity - l.refundedQuantity - (p?.quantity ?? 0) === 0;
+    return refundable(l) - (p?.quantity ?? 0) === 0;
   });
   if (input.includeTips && !full)
     throw badRequest('TIPS_FULL_REFUND_ONLY', 'Tips can only be given back with a full refund');
@@ -148,6 +153,7 @@ export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
       quantity: l.quantity,
       modifiers: l.modifiers.map((m) => m.name),
       netMinor: l.netMinor,
+      complimentary: compedQuantity(l),
     })),
     subtotalMinor: order.subtotalMinor,
     taxes: [...taxes]

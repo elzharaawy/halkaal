@@ -132,6 +132,10 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 - **Live shifts** (`/shifts`), **Expenses** (`/finance/expenses`, a finance tab) and **Payments** (`/reports/payments`, a tab of
   the sales reports) have no design either: built from the finance and report pages' own bars, tiles and tables. Pictures in
   the same folder (`e2e/money-lists.spec.ts`).
+- **Complimentary** (`/reports/operations/complimentary`, a tab of the operations reports) and **QR codes** (`/qr-codes`) have
+  no design: the report bar with tiles, three totals and a table; a page of printable cards. On the terminal, "Give free" and
+  the expense step of Cash out reuse the manager approval dialog (`terminal-07`). Pictures in the same folder
+  (`e2e/complimentary.spec.ts`, `e2e/storefront.spec.ts`).
 - Later: notifications bell.
 
 **HQ sign-in** (no image): restyled with the shell's brand mark and tokens.

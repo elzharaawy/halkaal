@@ -13,13 +13,19 @@ import type { Route } from './+types/store';
 /** The location page in the guest's own browser for a minute; never in a shared cache. */
 export const PAGE_CACHE = 'private, max-age=60';
 
-export async function loader({ params }: Route.LoaderArgs) {
+export async function loader({ params, request }: Route.LoaderArgs) {
   const found = await loadStorefront(params.slug);
   // Unknown, unpublished and unavailable storefronts look the same (phase 7 §11: no enumeration help).
   if (!found)
     throw data('No such storefront', { status: 404, headers: { 'Cache-Control': 'no-store' } });
   return data(
-    { ...found, today: todayLabel(found.store), humanSiteKey: humanSiteKey() },
+    {
+      ...found,
+      // Opened from a table's QR code: the menu to read. Ordering from the table does not exist yet.
+      atTable: new URL(request.url).searchParams.has('table'),
+      today: todayLabel(found.store),
+      humanSiteKey: humanSiteKey(),
+    },
     // Nothing guest-specific is on the page, so the guest's browser may keep it briefly. Not shared caches: the page
     // carries its own CSP nonce, which must not be handed to every guest (the API's menu is shared-cacheable instead).
     { headers: { 'Cache-Control': PAGE_CACHE } },
@@ -88,7 +94,7 @@ export function headers({ actionHeaders, loaderHeaders, errorHeaders }: Route.He
 export function meta({ data: d }: Route.MetaArgs) {
   if (!d) return [{ title: 'Not found · Tably' }];
   return [
-    { title: `${d.store.name} · Order for pickup` },
+    { title: `${d.store.name} · ${d.atTable ? 'Menu' : 'Order for pickup'}` },
     ...(d.store.description ? [{ name: 'description', content: d.store.description }] : []),
   ];
 }
@@ -105,7 +111,7 @@ const anchor = (id: string) => `c-${id}`;
 
 /** The location page (design `store-menu`): menu by category, today's hours. Text is rendered as text, never HTML. */
 export default function Store({ loaderData }: Route.ComponentProps) {
-  const { store, menu, today, humanSiteKey: siteKey } = loaderData;
+  const { store, menu, today, humanSiteKey: siteKey, atTable } = loaderData;
   const [lines, update] = useBasket(store.slug);
   return (
     <div className="min-h-dvh bg-background text-foreground">
@@ -120,7 +126,8 @@ export default function Store({ loaderData }: Route.ComponentProps) {
           <div className="flex min-w-0 flex-1 flex-col">
             <h1 className="truncate text-xl font-semibold">{store.name}</h1>
             <p className="text-body-sm text-muted-foreground">
-              {store.locationName} · Pickup{store.phone ? ` · ${store.phone}` : ''}
+              {store.locationName} · {atTable ? 'Menu' : 'Pickup'}
+              {store.phone ? ` · ${store.phone}` : ''}
             </p>
           </div>
           <p data-testid="today" className="text-body-sm text-muted-foreground">
@@ -128,7 +135,9 @@ export default function Store({ loaderData }: Route.ComponentProps) {
           </p>
         </div>
       </header>
-      <div className="mx-auto grid max-w-150 gap-3 px-3 py-3 md:grid-cols-[180px_1fr_320px]">
+      <div
+        className={`mx-auto grid max-w-150 gap-3 px-3 py-3 ${atTable ? 'md:grid-cols-[180px_1fr]' : 'md:grid-cols-[180px_1fr_320px]'}`}
+      >
         <nav aria-label="Menu categories" className="hidden md:block">
           <ul className="sticky top-3 flex flex-col gap-0.5">
             {menu.categories.map((c) => (
@@ -144,6 +153,11 @@ export default function Store({ loaderData }: Route.ComponentProps) {
           </ul>
         </nav>
         <main className="flex min-w-0 flex-col gap-4">
+          {atTable ? (
+            <p role="note" className="rounded-md bg-primary-soft px-2 py-1">
+              Have a look at the menu. To order, ask your server. Prices are before tax.
+            </p>
+          ) : null}
           {store.description ? <p className="text-muted-foreground">{store.description}</p> : null}
           {menu.categories.length === 0 ? (
             <p className="text-muted-foreground">
@@ -154,20 +168,22 @@ export default function Store({ loaderData }: Route.ComponentProps) {
               <Category
                 key={c.id}
                 category={c}
-                onAdd={(line) => update((now) => addLine(now, line))}
+                onAdd={atTable ? null : (line) => update((now) => addLine(now, line))}
               />
             ))
           )}
         </main>
-        <aside>
-          <OrderCard
-            store={store}
-            menu={menu}
-            lines={lines}
-            update={update}
-            humanSiteKey={siteKey}
-          />
-        </aside>
+        {atTable ? null : (
+          <aside>
+            <OrderCard
+              store={store}
+              menu={menu}
+              lines={lines}
+              update={update}
+              humanSiteKey={siteKey}
+            />
+          </aside>
+        )}
       </div>
     </div>
   );
@@ -178,7 +194,8 @@ function Category({
   onAdd,
 }: {
   category: PublicMenu['categories'][number];
-  onAdd: (line: BasketLine) => void;
+  /** Null: the menu only. */
+  onAdd: ((line: BasketLine) => void) | null;
 }) {
   return (
     <section
@@ -203,7 +220,8 @@ function MenuItem({
   onAdd,
 }: {
   item: PublicMenu['categories'][number]['items'][number];
-  onAdd: (line: BasketLine) => void;
+  /** Null: the menu only. */
+  onAdd: ((line: BasketLine) => void) | null;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -223,10 +241,13 @@ function MenuItem({
         {open ? (
           <ItemDialog
             item={item}
-            onAdd={(line) => {
-              onAdd(line);
-              setOpen(false);
-            }}
+            onAdd={
+              onAdd &&
+              ((line) => {
+                onAdd(line);
+                setOpen(false);
+              })
+            }
           />
         ) : null}
       </Modal>

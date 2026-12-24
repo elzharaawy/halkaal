@@ -56,10 +56,15 @@ export class LedgerService {
 
   /**
    * For callers already inside withTenant (e.g. a sale that posts its entry atomically). A day in a locked month moves
-   * to the first open one for what the POS and the Relay post, and is refused for anything a person dated (`periods.ts`).
+   * to the first open one for what the POS and the Relay post, and is refused for anything a person dated (`periods.ts`),
+   * unless the caller says it may come late.
    */
-  async postInTx(tx: Tx, asked: JournalEntryDraft): Promise<PostedJournalEntry> {
-    const { draft, lateOf } = await openDayFor(tx, asked);
+  async postInTx(
+    tx: Tx,
+    asked: JournalEntryDraft,
+    opts: { late?: boolean } = {},
+  ): Promise<PostedJournalEntry> {
+    const { draft, lateOf } = await openDayFor(tx, asked, opts.late);
     const entry = post(draft, await this.loadChart(tx, draft.businessId));
     await tx.insert(journalEntries).values({
       id: entry.id,

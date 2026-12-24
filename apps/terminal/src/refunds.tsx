@@ -1,4 +1,5 @@
 import {
+  chargedQuantity,
   computeTax,
   REFUND_REASONS,
   type Order,
@@ -145,10 +146,10 @@ export function RefundScreen({
 
   if (!order) return <Loading title="Refund" error={error} onBack={onBack} />;
   const title = `${orderTitle(order)} · #${order.orderNumber}`;
-  const live = order.lines.filter((l) => l.status !== 'void');
+  const live = order.lines.filter((l) => l.status !== 'void' && chargedQuantity(l) > 0);
   const remaining = (id: string) => {
     const l = live.find((x) => x.id === id)!;
-    return l.quantity - l.refundedQuantity;
+    return chargedQuantity(l) - l.refundedQuantity;
   };
   const chosen = live.filter((l) => (qty[l.id] ?? 0) > 0);
   const everything =
@@ -160,7 +161,9 @@ export function RefundScreen({
     const q = qty[l.id]!;
     return (
       s +
-      (q === l.quantity ? l.grossMinor : computeTax(l.unitPriceMinor * q, l.taxRatePpm).grossMinor)
+      (q === chargedQuantity(l)
+        ? l.grossMinor
+        : computeTax(l.unitPriceMinor * q, l.taxRatePpm).grossMinor)
     );
   }, 0);
   const tip = everything && includeTips ? tipsLeft : 0;
@@ -226,7 +229,7 @@ export function RefundScreen({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-body-lg font-medium">
-                      {l.quantity}× {l.name}
+                      {chargedQuantity(l)}× {l.name}
                     </div>
                     <div className="text-body text-muted-foreground">
                       {formatMoney(l.grossMinor)} with tax

@@ -7,6 +7,7 @@ import {
   parseMajor,
   toMajor,
   type CountResult,
+  type DrawerExpenseCategory,
   type DrawerCount,
   type Shift,
   type ShiftReport,
@@ -16,6 +17,7 @@ import {
   Button,
   Card,
   cn,
+  Input,
   Modal,
   ModalContent,
   ModalFooter,
@@ -32,6 +34,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { api, ApiError } from './api';
+import { drawer, useQueue } from './offline';
 import { ApprovalDialog } from './approval';
 import { Bar, Loading, timeOf } from './payment';
 import { formatMoney } from './selection';
@@ -101,6 +104,98 @@ function AmountEntry({
   );
 }
 
+type SpentOn = { category: DrawerExpenseCategory; note: string };
+
+/** Cash out: what it was spent on. An expense goes to its category's account; anything else is a plain cash out. */
+function ExpenseStep({
+  locationId,
+  amountMinor,
+  onExpense,
+  onOther,
+  onClose,
+}: {
+  locationId: string;
+  amountMinor: number;
+  onExpense: (spent: SpentOn) => void;
+  onOther: () => void;
+  onClose: () => void;
+}) {
+  const [categories, setCategories] = useState<DrawerExpenseCategory[] | null>(null);
+  const [category, setCategory] = useState<DrawerExpenseCategory | null>(null);
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    let live = true;
+    drawer.categories(locationId).then(
+      (c) => live && setCategories(c),
+      () => live && setCategories([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [locationId]);
+  return (
+    <Modal open onOpenChange={(o) => !o && onClose()}>
+      <ModalContent
+        title={`Cash out ${formatMoney(amountMinor)}`}
+        description="What was it spent on?"
+        className="max-w-86 gap-2"
+      >
+        {categories === null ? (
+          <p className="text-body-lg text-muted-foreground">Loading…</p>
+        ) : null}
+        {categories?.length === 0 ? (
+          <p className="text-body-lg text-muted-foreground">
+            No expense categories here yet. Add them in HQ, or take the cash out without one.
+          </p>
+        ) : null}
+        <div
+          role="radiogroup"
+          aria-label="Expense category"
+          className="grid max-h-45 grid-cols-2 gap-1 overflow-auto"
+        >
+          {categories?.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              role="radio"
+              aria-checked={c.id === category?.id}
+              onClick={() => setCategory(c)}
+              className={cn(
+                'flex min-h-6 items-center rounded-lg border-2 px-2 text-left text-body-lg transition-colors',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                c.id === category?.id
+                  ? 'border-primary bg-primary-soft'
+                  : 'border-border bg-surface hover:bg-muted',
+              )}
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+        <Input
+          aria-label="Note"
+          placeholder="Note, e.g. what and from whom (optional)"
+          value={note}
+          maxLength={120}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <ModalFooter className="justify-between">
+          <Button variant="ghost" size="lg" onClick={onOther}>
+            Not an expense
+          </Button>
+          <Button
+            size="lg"
+            disabled={!category}
+            onClick={() => category && onExpense({ category, note: note.trim() })}
+          >
+            Next
+          </Button>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}
+
 /** The cash drawer: open it with a float, then cash in / out, X report and close. */
 export function DrawerScreen({
   locationId,
@@ -113,18 +208,27 @@ export function DrawerScreen({
   onClose: (shiftId: string) => void;
   onReport: (shiftId: string) => void;
 }) {
-  const { me } = useContext(ShellContext);
+  const { me, relayDown } = useContext(ShellContext);
+  const waiting = useQueue().orderIds.includes(`drawer:${locationId}`);
+  const offline = relayDown || waiting;
   const [shift, setShift] = useState<Shift | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [float, setFloat] = useState('150');
   const [busy, setBusy] = useState(false);
   const [moving, setMoving] = useState<'in' | 'out' | null>(null);
   const [amount, setAmount] = useState('');
-  const [reasonStep, setReasonStep] = useState(false);
+  const [reasonStep, setReasonStep] = useState<'expense' | 'reason' | null>(null);
+  const [spent, setSpent] = useState<SpentOn | null>(null);
+  const stopMoving = () => {
+    setReasonStep(null);
+    setSpent(null);
+    setMoving(null);
+    setAmount('');
+  };
 
   const load = useCallback(async () => {
     try {
-      setShift((await api.currentShift(locationId)).shift);
+      setShift(await drawer.current(locationId));
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not load the drawer');
     }
@@ -132,7 +236,8 @@ export function DrawerScreen({
   useEffect(() => {
     const t = setTimeout(() => void load(), 0);
     return () => clearTimeout(t);
-  }, [load]);
+    // Again when waiting cash has gone out: the Relay's copy is the truth.
+  }, [load, waiting]);
 
   if (shift === undefined) return <Loading title="Cash drawer" error={error} onBack={onBack} />;
 
@@ -161,12 +266,14 @@ export function DrawerScreen({
             ) : null}
             <Button
               size="lg"
-              disabled={busy || parseMajor(float) === null}
+              disabled={busy || relayDown || parseMajor(float) === null}
               onClick={async () => {
                 setBusy(true);
                 setError(null);
                 try {
-                  setShift(await api.openShift(locationId, parseMajor(float) ?? 0));
+                  const opened = await api.openShift(locationId, parseMajor(float) ?? 0);
+                  await drawer.changed(opened);
+                  setShift(opened);
                 } catch (e) {
                   setError(e instanceof ApiError ? e.message : 'Could not open the drawer');
                 } finally {
@@ -215,6 +322,12 @@ export function DrawerScreen({
               ? 'The drawer has been counted. Close the shift to take cash again.'
               : 'The expected cash stays hidden until the drawer is counted at close.'}
           </p>
+          {offline ? (
+            <p className="text-body text-warning">
+              Working offline: cash in and out is kept on this tablet and sent when the Relay is
+              back. Counting, closing and reports need the Relay.
+            </p>
+          ) : null}
         </Card>
         {error ? (
           <p role="alert" className="text-body-lg text-danger">
@@ -232,75 +345,88 @@ export function DrawerScreen({
           <Button
             variant="outline"
             size="lg"
-            disabled={!counted && !me?.canManageShifts}
+            disabled={offline || (!counted && !me?.canManageShifts)}
             title={!counted && !me?.canManageShifts ? 'A manager runs the X report' : undefined}
             onClick={() => onReport(shift.id)}
           >
             <FileText aria-hidden /> X report
           </Button>
-          <Button size="lg" onClick={() => onClose(shift.id)}>
+          <Button size="lg" disabled={offline} onClick={() => onClose(shift.id)}>
             <Lock aria-hidden /> Close shift
           </Button>
         </div>
       </main>
 
       <Modal
-        open={moving !== null && !reasonStep}
+        open={moving !== null && reasonStep === null}
         onOpenChange={(o) => {
-          if (!o) {
-            setMoving(null);
-            setAmount('');
-          }
+          if (!o) stopMoving();
         }}
       >
         <ModalContent title={moving === 'in' ? 'Cash in' : 'Cash out'} className="max-w-50">
           <AmountEntry label="Amount" value={amount} onChange={setAmount} />
           <ModalFooter>
-            <Button
-              variant="ghost"
-              size="lg"
-              onClick={() => {
-                setMoving(null);
-                setAmount('');
-              }}
-            >
+            <Button variant="ghost" size="lg" onClick={stopMoving}>
               Cancel
             </Button>
-            <Button size="lg" disabled={amountMinor <= 0} onClick={() => setReasonStep(true)}>
+            <Button
+              size="lg"
+              disabled={amountMinor <= 0}
+              onClick={() => setReasonStep(moving === 'out' ? 'expense' : 'reason')}
+            >
               Next
             </Button>
           </ModalFooter>
         </ModalContent>
       </Modal>
-      {moving && reasonStep ? (
+      {moving === 'out' && reasonStep === 'expense' ? (
+        <ExpenseStep
+          locationId={locationId}
+          amountMinor={amountMinor}
+          onExpense={(s) => {
+            setSpent(s);
+            setReasonStep('reason');
+          }}
+          onOther={() => setReasonStep('reason')}
+          onClose={stopMoving}
+        />
+      ) : null}
+      {moving && reasonStep === 'reason' ? (
         <ApprovalDialog
-          title={`${moving === 'in' ? 'Cash in' : 'Cash out'} ${formatMoney(amountMinor)}`}
+          title={`${moving === 'in' ? 'Cash in' : spent ? 'Expense' : 'Cash out'} ${formatMoney(amountMinor)}`}
           description={shift.drawerName}
           reasons={moving === 'in' ? CASH_IN_REASONS : CASH_OUT_REASONS}
-          needsApproval={moving === 'out' && !me?.canManageShifts}
+          reason={spent ? [spent.category.name, spent.note].filter(Boolean).join(' · ') : undefined}
+          note={
+            spent
+              ? 'Posted to the ledger as an expense and taken off the expected cash.'
+              : undefined
+          }
+          destructive={!spent}
+          offline={offline}
+          needsApproval={moving === 'out' && (offline || !me?.canManageShifts)}
           confirmLabel={
             moving === 'in'
               ? 'Put cash in'
-              : me?.canManageShifts
-                ? 'Take cash out'
-                : 'Approve cash out'
+              : spent
+                ? 'Record expense'
+                : me?.canManageShifts && !offline
+                  ? 'Take cash out'
+                  : 'Approve cash out'
           }
-          onClose={() => {
-            setReasonStep(false);
-            setMoving(null);
-            setAmount('');
-          }}
-          onConfirm={async (reason, approval) => {
-            const updated = await api.cashMovement(shift.id, {
+          onClose={stopMoving}
+          onConfirm={async (reason, approval, commandId) => {
+            const updated = await drawer.move(locationId, shift, {
               kind: moving,
               amountMinor,
-              reason,
-              approval,
+              reason: spent ? spent.note : reason,
+              category: spent?.category ?? null,
+              label: `${moving === 'in' ? 'Cash in' : spent ? 'Expense' : 'Cash out'} ${formatMoney(amountMinor)} (${reason})`,
+              approval: approval ?? null,
+              commandId,
             });
             setShift(updated);
-            setReasonStep(false);
-            setMoving(null);
-            setAmount('');
+            stopMoving();
           }}
         />
       ) : null}
@@ -410,6 +536,7 @@ export function CloseShiftScreen({
     try {
       const r = await api.countShift(shiftId, count, approval);
       const [latest, x] = await Promise.all([api.shift(shiftId), api.shiftReport(shiftId)]);
+      await drawer.changed(latest);
       setResult(r);
       setShift(latest);
       setReport(x);
@@ -425,6 +552,7 @@ export function CloseShiftScreen({
 
   const close = async (approval?: Parameters<typeof api.closeShift>[1]) => {
     const closed = await api.closeShift(shiftId, approval);
+    await drawer.changed(closed.shift);
     onClosed(closed.shift.id);
   };
 
@@ -721,6 +849,27 @@ export function ShiftReportScreen({ shiftId, onDone }: { shiftId: string; onDone
               )}
             </>,
           )}
+          {report.comps.count > 0
+            ? section(
+                'Complimentary (not in sales)',
+                <>
+                  {report.comps.lines.map((c, i) => (
+                    <div key={i}>
+                      {line(`${c.quantity} × ${c.name}`, formatMoney(c.amountMinor))}
+                      <div className="pl-2 text-body text-muted-foreground">
+                        {c.reason}
+                        {c.approvedByName ? ` · approved by ${c.approvedByName}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                  {line(
+                    `Complimentary · ${report.comps.count}`,
+                    formatMoney(report.comps.amountMinor),
+                    'font-semibold',
+                  )}
+                </>,
+              )
+            : null}
           {section(
             'Cash drawer',
             <>

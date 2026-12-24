@@ -66,6 +66,14 @@ export const REPORTS = [
     built: true,
   },
   {
+    key: 'complimentary',
+    section: 'operations',
+    name: 'Complimentary',
+    sub: 'Given free, by item, reason and staff',
+    path: '/reports/operations/complimentary',
+    built: true,
+  },
+  {
     key: 'stock-value',
     section: 'inventory',
     name: 'Stock value',

@@ -2,6 +2,7 @@ import { schema } from '@tably/db/pg';
 import {
   AUDIT_OLD_PIN,
   AUDIT_REMOVED_STAFF,
+  compedQuantity,
   formatMinor,
   tradingDay,
   uuidSchema,
@@ -11,8 +12,9 @@ import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'dr
 import { setAvailability } from '../availability';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
-import { postCashMovement, postDrawerClose, postRefund, postSale } from '../ledger/postings';
-import { deductForSale } from '../stock/deduct';
+import { postDrawerExpense } from '../drawer-expense';
+import { postCashMovement, postDrawerClose, postRefund } from '../ledger/postings';
+import { settleBill } from '../ledger/settle';
 import { wasteOrderSafely } from '../stock/waste';
 import { scrubPosOrders } from '../online/retention';
 import { loadOrders } from '../routes/orders';
@@ -210,7 +212,11 @@ async function applyOrderState(
       voidedAt: at(l.voidedAt),
       voidedByName: l.voidedByName,
       voidApprovedByName: l.voidApprovedByName,
+      // Left out by an older Relay: what the cloud has stays.
+      comps: l.comps,
     };
+    if (compedQuantity(l) > l.quantity)
+      throw new ApplyError('INVALID_EVENT', 'More of a line was given free than was ordered');
     const [kept] = await tx
       .insert(orderLines)
       .values({
@@ -379,6 +385,25 @@ async function applyShiftState(tx: Tx, ctx: ApplyContext, s: ShiftStatePayload) 
   return saved;
 }
 
+/**
+ * The event that closes a bill (the payment that pays it, or giving the rest of it free) posts its sale, once (the
+ * entry's source is the order). Stock deducts with the recipes in force when it happened (the tablet's time), never the
+ * sync time.
+ */
+async function settlePaid(
+  tx: Tx,
+  ctx: ApplyContext,
+  e: { occurredAt: string; order: OrderStatePayload },
+) {
+  const { row, order } = await loadOrder(tx, e.order.id);
+  if (order.balanceMinor !== 0)
+    throw new ApplyError(
+      'UNBALANCED',
+      `The order is marked paid, but ${formatMinor(order.balanceMinor)} is still owed`,
+    );
+  await settleBill(tx, ctx.ledger, row, order, new Date(e.occurredAt), dayOf(ctx, e.occurredAt));
+}
+
 async function applyMoney(
   tx: Tx,
   ctx: ApplyContext,
@@ -391,17 +416,7 @@ async function applyMoney(
   if (e.type === 'payment.captured') {
     await insertPayment(tx, ctx, e.order.id, e.payment);
     if (e.order.status !== 'paid') return;
-    // The payment that pays the bill posts the sale, once (the entry's source is the order).
-    const { row, order } = await loadOrder(tx, e.order.id);
-    if (order.balanceMinor !== 0)
-      throw new ApplyError(
-        'UNBALANCED',
-        `The order is marked paid, but ${formatMinor(order.balanceMinor)} is still owed`,
-      );
-    await postSale(tx, ctx.ledger, row, order, day);
-    // stock deducts with the recipes in force when the sale happened (the tablet's time), never the sync time
-    await deductForSale(tx, ctx.ledger, row, order, new Date(e.occurredAt), day);
-    return;
+    return settlePaid(tx, ctx, e);
   }
   const lineIds = new Set(e.order.lines.map((l) => l.id));
   if (e.lines.some((l) => !lineIds.has(l.orderLineId)))
@@ -468,15 +483,26 @@ async function applyDrawer(
       approvedByName: m.approvedByName,
       createdAt: new Date(m.createdAt),
     });
-    await postCashMovement(tx, ctx.ledger, {
-      shift,
-      currency: ctx.currency,
-      movementId: m.id,
-      kind: m.kind,
-      amountMinor: m.amountMinor,
-      reason: m.reason,
-      entryDate: day,
-    });
+    if (e.expense && m.kind === 'out')
+      await postDrawerExpense(tx, ctx.ledger, {
+        shift,
+        currency: ctx.currency,
+        movementId: m.id,
+        amountMinor: m.amountMinor,
+        ...e.expense,
+        byName: m.createdByName,
+        entryDate: day,
+      });
+    else
+      await postCashMovement(tx, ctx.ledger, {
+        shift,
+        currency: ctx.currency,
+        movementId: m.id,
+        kind: m.kind,
+        amountMinor: m.amountMinor,
+        reason: m.reason,
+        entryDate: day,
+      });
   } else if (e.type === 'shift.closed') {
     await postDrawerClose(tx, ctx.ledger, {
       shift,
@@ -769,6 +795,8 @@ export async function applyEvent(
         throw new ApplyError('INVALID_EVENT', 'The event names another order than it carries');
       await applyOrderState(tx, relay, e.order, e.tickets);
       if (e.type === 'order.cancelled' && e.notCollected) await closeNotCollected(tx, relay, e);
+      if ((e.type === 'order.comped' || e.type === 'order.closed') && e.order.status === 'paid')
+        await settlePaid(tx, relay, e);
       return;
   }
 }

@@ -1,12 +1,15 @@
-import type { Floor, FloorTable, Order, PosMenu } from '@tably/domain';
+import type { Floor, FloorTable, LineComp, Order, PosMenu } from '@tably/domain';
 import {
   badRequest,
   buildOrder,
   checkChange,
+  checkCloseFree,
   checkEditable,
   checkCancel,
+  checkUncomp,
   conflict,
   findMenuItem,
+  planComp,
   priceLine,
   ticketsToSend,
   type LineRecord,
@@ -193,6 +196,44 @@ export function cancelLocal(order: Order, now: Date): Order {
     hasSent: order.lines.some((l) => l.status === 'sent'),
   });
   return rebuild(order, order.lines, { status: 'void', closedAt: now.toISOString() });
+}
+
+/** Items given free, or the whole bill (no `lines`), which closes it. The PIN is checked when the Relay gets it. */
+export function compLocal(
+  order: Order,
+  wanted: readonly { lineId: string; quantity: number }[] | undefined,
+  given: Omit<LineComp, 'quantity'>,
+): Order {
+  checkChange(order);
+  const plan = planComp(
+    { lines: order.lines, hasPayments: order.payments.length > 0 },
+    wanted,
+    given,
+  );
+  const comps = new Map(plan.lines.map((l) => [l.lineId, l.comps]));
+  const next = rebuild(
+    order,
+    order.lines.map((l) => ({ ...l, comps: comps.get(l.id) ?? l.comps })),
+  );
+  if (next.balanceMinor < 0)
+    throw conflict('BELOW_PAID', 'More than that has already been paid on this bill');
+  return plan.closes ? closeLocal(next, given.at) : next;
+}
+
+export function uncompLocal(order: Order, lineId: string): Order {
+  checkChange(order);
+  checkUncomp(findLine(order, lineId));
+  return rebuild(
+    order,
+    order.lines.map((l) => (l.id === lineId ? { ...l, comps: [] } : l)),
+  );
+}
+
+/** A bill with nothing left to pay is closed without a payment. */
+export function closeLocal(order: Order, at: string): Order {
+  checkChange(order);
+  checkCloseFree(order);
+  return rebuild(order, order.lines, { status: 'paid', closedAt: at });
 }
 
 /**

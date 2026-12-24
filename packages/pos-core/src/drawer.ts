@@ -8,6 +8,7 @@ import {
   type Shift,
   type ShiftReport,
 } from '@tably/domain';
+import { compsOf } from './comps';
 import type { ShiftState } from './events';
 import { salesTotals, type ReportMoney } from './sales';
 
@@ -144,6 +145,7 @@ export function shiftReport(input: {
     reason: l.voidReason,
     approvedByName: l.voidApprovedByName,
   }));
+  const comps = input.paid.flatMap((o) => compsOf(o.lines));
   return {
     kind: input.shift.status === 'closed' ? 'Z' : 'X',
     businessName: input.businessName,
@@ -152,11 +154,23 @@ export function shiftReport(input: {
     from: input.from,
     to: input.to,
     shift: input.shift,
-    ...salesTotals(input),
+    // A bill given free is no sale.
+    ...salesTotals({ ...input, paid: input.paid.filter((o) => o.totalMinor > 0) }),
     voids: {
       count: voids.length,
       amountMinor: voids.reduce((s, v) => s + v.amountMinor, 0),
       lines: voids,
+    },
+    comps: {
+      count: comps.length,
+      amountMinor: comps.reduce((s, c) => s + c.amountMinor, 0),
+      lines: comps.map(({ name, quantity, amountMinor, reason, approvedByName }) => ({
+        name,
+        quantity,
+        amountMinor,
+        reason,
+        approvedByName,
+      })),
     },
   };
 }

@@ -1,4 +1,7 @@
 import {
+  chargedQuantity,
+  COMP_REASONS,
+  compedQuantity,
   VOID_REASONS,
   courseName,
   formatRate,
@@ -10,6 +13,7 @@ import {
 import { Badge, Button, cn, Input, Modal, ModalContent, ModalFooter, StatusPill } from '@tably/ui';
 import {
   Check,
+  Gift,
   ChevronLeft,
   Minus,
   Plus,
@@ -215,6 +219,8 @@ function LineDialog({
   courseNames,
   covers,
   onVoid,
+  onComp,
+  onUncomp,
   onClose,
   onSave,
   onRemove,
@@ -224,6 +230,10 @@ function LineDialog({
   covers: number;
   /** Sent lines: ask for a reason (and a manager when needed) to void it. */
   onVoid: () => void;
+  /** Sent lines: give it (or some of it) free. */
+  onComp: () => void;
+  /** Charge for what was given free again. */
+  onUncomp: () => void;
   onClose: () => void;
   onSave: (patch: {
     quantity: number;
@@ -251,9 +261,20 @@ function LineDialog({
         {sent ? (
           <>
             <p className="text-body-lg text-muted-foreground">
-              Already sent to the kitchen: void it with a reason. Staff need a manager&rsquo;s PIN.
+              Already sent to the kitchen. Void it if the guest does not get it, or give it free if
+              they do. Both need a reason, and staff need a manager&rsquo;s PIN.
             </p>
-            <ModalFooter>
+            <ModalFooter className="flex-wrap">
+              {compedQuantity(line) > 0 ? (
+                <Button variant="outline" size="lg" onClick={onUncomp}>
+                  Charge for it again
+                </Button>
+              ) : null}
+              {chargedQuantity(line) > 0 ? (
+                <Button variant="outline" size="lg" onClick={onComp}>
+                  <Gift aria-hidden /> Give free
+                </Button>
+              ) : null}
               <Button variant="destructive" size="lg" onClick={onVoid}>
                 <Trash2 aria-hidden /> Void item
               </Button>
@@ -311,6 +332,7 @@ const LINE_PILL = {
 function LineRow({ line, onClick }: { line: OrderLine; onClick: () => void }) {
   const void_ = line.status === 'void';
   const pill = LINE_PILL[line.status];
+  const free = void_ ? 0 : compedQuantity(line);
   return (
     <li className="border-b">
       <button
@@ -338,11 +360,24 @@ function LineRow({ line, onClick }: { line: OrderLine; onClick: () => void }) {
               {line.voidApprovedByName ? ` · approved by ${line.voidApprovedByName}` : ''}
             </span>
           ) : null}
+          {free > 0
+            ? line.comps?.map((c, i) => (
+                <span key={i} className="text-body text-muted-foreground">
+                  Free: {c.reason}
+                  {c.approvedByName ? ` · approved by ${c.approvedByName}` : ''}
+                </span>
+              ))
+            : null}
           <span className="flex flex-wrap items-center gap-0.5">
             <StatusPill tone={pill.tone}>
               {pill.label}
               {line.status === 'sent' && line.sentAt ? ` ${clock(line.sentAt)}` : ''}
             </StatusPill>
+            {free > 0 ? (
+              <StatusPill tone="success">
+                {free === line.quantity ? 'Complimentary' : `${free} complimentary`}
+              </StatusPill>
+            ) : null}
             {line.seat ? <Badge>Seat {line.seat}</Badge> : null}
           </span>
         </span>
@@ -351,6 +386,72 @@ function LineRow({ line, onClick }: { line: OrderLine; onClick: () => void }) {
         </span>
       </button>
     </li>
+  );
+}
+
+/** Give an item, some of it, or the whole bill free: a reason, and a manager's PIN when needed. */
+function CompDialog({
+  line,
+  order,
+  canComp,
+  offline,
+  onClose,
+  onGive,
+}: {
+  /** Null: the whole bill. */
+  line: OrderLine | null;
+  order: Order;
+  canComp: boolean;
+  offline: boolean;
+  onClose: () => void;
+  onGive: (given: Omit<Parameters<typeof pos.comp>[1], 'version'>, what: string) => Promise<void>;
+}) {
+  const left = line ? chargedQuantity(line) : 0;
+  const [quantity, setQuantity] = useState(left);
+  const what = line ? `${quantity}× ${line.name}` : 'the whole bill';
+  return (
+    <ApprovalDialog
+      title={`Give ${what} free (${formatMoney(line ? line.unitPriceMinor * quantity : order.subtotalMinor)})`}
+      description={line ? 'before tax' : 'before tax · the bill closes with nothing to pay'}
+      reasons={COMP_REASONS}
+      needsApproval={!canComp || offline}
+      offline={offline}
+      destructive={false}
+      confirmLabel={canComp && !offline ? 'Give free' : 'Approve and give free'}
+      note="Nothing is charged and no sales tax is due on it. The ingredients still leave stock, as a complimentary cost, and it is reported with this reason and who gave it."
+      onClose={onClose}
+      onConfirm={(reason, approval, commandId) =>
+        onGive(
+          {
+            lines: line ? [{ lineId: line.id, quantity }] : undefined,
+            reason,
+            label: `Give ${what} free${order.tableName ? `, table ${order.tableName}` : ''}`,
+            approval: approval ?? null,
+            commandId,
+          },
+          what,
+        )
+      }
+    >
+      {left > 1 ? (
+        <div className="flex items-center gap-1 pb-1">
+          <span className="text-title-sm font-semibold">How many</span>
+          {Array.from({ length: Math.min(left, 6) }, (_, i) => (i === 5 ? left : i + 1)).map(
+            (n) => (
+              <Button
+                key={n}
+                variant={n === quantity ? 'primary' : 'outline'}
+                aria-pressed={n === quantity}
+                aria-label={`${n} free`}
+                onClick={() => setQuantity(n)}
+              >
+                {n}
+              </Button>
+            ),
+          )}
+        </div>
+      ) : null}
+    </ApprovalDialog>
   );
 }
 
@@ -380,6 +481,8 @@ export function OrderScreen({
   const [picking, setPicking] = useState<PosItem | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [voiding, setVoiding] = useState<string | null>(null);
+  /** The line being given free, or the whole bill. */
+  const [comping, setComping] = useState<string | 'bill' | null>(null);
   const { relayDown } = useContext(ShellContext);
   const queue = useQueue();
   // Changes made offline are not on the Relay yet: the bill cannot be paid, and when they have all gone
@@ -492,6 +595,8 @@ export function OrderScreen({
 
   const editLine = order.lines.find((l) => l.id === editing) ?? null;
   const voidLine = order.lines.find((l) => l.id === voiding) ?? null;
+  const compLine = order.lines.find((l) => l.id === comping) ?? null;
+  const billable = order.lines.some((l) => l.status === 'sent');
   const covers = order.covers;
   const title = order.tableName ? `Table ${order.tableName}` : 'Takeaway';
   const hasSent = order.lines.some((l) => l.status === 'sent');
@@ -667,6 +772,26 @@ export function OrderScreen({
                 </Button>
               </div>
             ) : null}
+            {order.balanceMinor > 0 && order.paidMinor === 0 && order.pendingCount === 0 ? (
+              <Button variant="ghost" disabled={busy} onClick={() => setComping('bill')}>
+                <Gift aria-hidden /> Give the whole bill free
+              </Button>
+            ) : null}
+            {order.balanceMinor === 0 && billable && order.pendingCount === 0 ? (
+              <Button
+                size="lg"
+                disabled={busy}
+                onClick={() =>
+                  void run(async (v) => {
+                    const closed = await pos.closeFree(order.id, v);
+                    onBack();
+                    return closed;
+                  })
+                }
+              >
+                <Check aria-hidden /> Close bill · nothing to pay
+              </Button>
+            ) : null}
             {order.balanceMinor > 0 && (relayDown || unsynced) ? (
               <p className="text-body text-muted-foreground">
                 {relayDown
@@ -784,6 +909,14 @@ export function OrderScreen({
             }
             setVoiding(editLine.id);
           }}
+          onComp={() => {
+            setEditing(null);
+            setComping(editLine.id);
+          }}
+          onUncomp={() => {
+            setEditing(null);
+            void run((v) => pos.uncomp(order.id, editLine.id, v), `Charging for ${editLine.name}`);
+          }}
           onClose={() => setEditing(null)}
           onSave={(patch) => {
             setEditing(null);
@@ -792,6 +925,25 @@ export function OrderScreen({
           onRemove={() => {
             setEditing(null);
             void run((v) => pos.removeLine(order.id, editLine.id, v));
+          }}
+        />
+      ) : null}
+      {comping === 'bill' || compLine ? (
+        <CompDialog
+          line={compLine}
+          order={order}
+          canComp={me.canVoid}
+          offline={relayDown || unsynced}
+          onClose={() => setComping(null)}
+          onGive={async (given, what) => {
+            const updated = await pos.comp(order.id, { ...given, version: order.version });
+            setComping(null);
+            if (updated.status !== 'open') {
+              onBack();
+              return;
+            }
+            setOrder(updated);
+            setInfo(`Gave ${what} free`);
           }}
         />
       ) : null}

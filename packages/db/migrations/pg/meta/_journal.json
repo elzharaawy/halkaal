@@ -764,6 +764,20 @@
       "when": 1798073110769,
       "tag": "0108_expenses_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1798077080920,
+      "tag": "0109_order_line_comps",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1798077092461,
+      "tag": "0110_expense_categories",
+      "breakpoints": true
     }
   ]
 }

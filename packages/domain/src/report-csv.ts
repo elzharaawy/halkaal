@@ -1,6 +1,11 @@
 import type { SalesTaxReport } from './bank';
 import { formatMinor } from './money';
-import type { CoversReport, KitchenReport, VoidsRefundsReport } from './operations-reports';
+import type {
+  ComplimentaryReport,
+  CoversReport,
+  KitchenReport,
+  VoidsRefundsReport,
+} from './operations-reports';
 import { formatQuantity, type StockCategory } from './quantity';
 import {
   SALES_CHANNEL_LABEL,
@@ -166,6 +171,33 @@ export function coversRows(r: CoversReport): string[][] {
       String(d.tableOrders),
       d.averageTableSeconds === null ? '' : String(d.averageTableSeconds),
     ]),
+  ];
+}
+
+export function complimentaryRows(r: ComplimentaryReport): string[][] {
+  const total = (label: string, rows: ComplimentaryReport['byItem']) => [
+    [],
+    [label, 'Quantity', 'Menu price before tax'],
+    ...rows.map((t) => [t.name, String(t.quantity), csvAmount(t.amountMinor)]),
+  ];
+  return [
+    ['When', 'Order', 'Item', 'Quantity', 'Menu price before tax', 'Reason', 'By', 'Approved by'],
+    ...r.rows.map((x) => [
+      x.at,
+      String(x.orderNumber),
+      x.item,
+      String(x.quantity),
+      csvAmount(x.amountMinor),
+      x.reason,
+      x.byName,
+      x.approvedByName ?? '',
+    ]),
+    ['All', '', '', String(r.quantity), csvAmount(r.amountMinor), '', '', ''],
+    ...total('Item', r.byItem),
+    ...total('Reason', r.byReason),
+    ...total('Staff', r.byStaff),
+    [],
+    ['Cost of ingredients', '', csvAmount(r.costMinor)],
   ];
 }
 

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './api';
 import { ClockScreen } from './clock';
 import { FloorScreen } from './floor';
-import { setActor, startReplay, useQueue } from './offline';
+import { drawer, setActor, startReplay, useQueue } from './offline';
 import { OnlineOrdersScreen } from './online';
 import { OnlineContext, useOnlineFeed } from './online-feed';
 import { OrderScreen } from './order-screen';
@@ -217,6 +217,10 @@ export function App() {
 
   // Changes made while the Relay was out of reach go out when it answers (also after a reload).
   useEffect(() => startReplay(), []);
+
+  // The drawer's copy on this tablet: cash out is recorded from it while the Relay is out of reach.
+  const drawerAt = me && device ? device.locationId : null;
+  useEffect(() => (drawerAt ? drawer.keep(drawerAt) : undefined), [drawerAt]);
 
   const loadDevice = useCallback(async () => {
     if (!deviceToken.get()) {

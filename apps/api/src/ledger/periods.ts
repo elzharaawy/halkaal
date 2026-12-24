@@ -12,7 +12,8 @@ const { accountingPeriods } = schema;
  *
  * What the POS, the Relay and the stock they move post is dated by when it happened, and may only reach the cloud days
  * later: in a locked month it posts on the first open day instead and says which day it belongs to (`late_of`). Anything
- * a person dated is refused, so they can choose another day.
+ * a person dated is refused, so they can choose another day. An expense can be either: one paid from the drawer on a
+ * terminal is posted with `late: true`, one dated in HQ is not.
  */
 const POSTS_LATE = new Set([
   'order',
@@ -55,11 +56,12 @@ export async function lockedThrough(tx: Tx, businessId: string): Promise<string 
 export async function openDayFor(
   tx: Tx,
   draft: JournalEntryDraft,
+  late = false,
 ): Promise<{ draft: JournalEntryDraft; lateOf: string | null }> {
   await holdBooksOpen(tx, draft.businessId);
   const through = await lockedThrough(tx, draft.businessId);
   if (!through || draft.entryDate > through) return { draft, lateOf: null };
-  if (!POSTS_LATE.has(draft.sourceType ?? '') || draft.reversesEntryId)
+  if (!(late || POSTS_LATE.has(draft.sourceType ?? '')) || draft.reversesEntryId)
     throw conflict(
       `The books are locked up to ${through}. Choose a later day, or unlock the month first.`,
       'PERIOD_LOCKED',

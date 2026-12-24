@@ -90,7 +90,10 @@ export function orderOf(
     refunded.set(l.orderLineId, (refunded.get(l.orderLineId) ?? 0) + l.quantity);
   return buildOrder({
     order: record,
-    lines: sorted.map(({ revenueAccountId: _r, createdAt: _c, voidedAt: _v, ...line }) => line),
+    lines: sorted.map(({ revenueAccountId: _r, createdAt: _c, voidedAt: _v, ...line }) => ({
+      ...line,
+      comps: line.comps ?? [],
+    })),
     payments: money.map((m) => paymentDto(m.record)),
     refundedQuantity: refunded,
     tableName: state.tableId ? tableName(state.tableId) : null,

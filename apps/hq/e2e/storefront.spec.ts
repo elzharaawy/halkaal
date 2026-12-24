@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Response } from '@playwright/test';
+import path from 'node:path';
 
 const OWNER = {
   email: 'owner@harbour.test',
@@ -186,6 +187,37 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   await expect(page.getByText('Prices are before tax; tax is added at checkout.')).toBeVisible();
   await expect(page.locator('body')).not.toContainText('owner@harbour.test');
   expect(csp).toEqual([]);
+
+  // HQ > QR codes: one for the location and one per table. A table's opens the menu only: nothing to order with.
+  await page.goto('/qr-codes');
+  await expect(page.getByRole('heading', { name: 'QR codes', exact: true })).toBeVisible();
+  const codes = page.getByRole('list', { name: 'QR codes' }).getByRole('listitem');
+  await expect(codes.first().getByRole('img', { name: 'QR code: Camden High St' })).toBeVisible();
+  await expect(codes.first().getByRole('link')).toHaveAttribute('href', `${STOREFRONT}/${SLUG}`);
+  const tableCode = codes.nth(1).getByRole('link');
+  await expect(tableCode).toHaveAttribute('href', new RegExp(`/${SLUG}\\?table=[0-9a-f-]{36}$`));
+  await page.getByRole('button', { name: 'Location', exact: true }).click();
+  await expect(codes).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Print 1 code' })).toBeVisible();
+  await page.getByRole('button', { name: 'All', exact: true }).click();
+  // On paper: the codes, without HQ around them, dark on white also from the dark theme.
+  await page.emulateMedia({ media: 'print' });
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeHidden();
+  await expect(codes.first()).toBeVisible();
+  await page.emulateMedia({ media: null });
+  if (process.env.SIDEBAR_SHOTS)
+    await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'qr-codes.png') });
+  await page.goto((await tableCode.getAttribute('href'))!);
+  await expect(page.getByRole('note')).toContainText('To order, ask your server.');
+  await page.getByTestId('menu-item').first().getByRole('button').click();
+  await expect(page.getByRole('dialog')).toContainText('To order, ask your server.');
+  await expect(page.getByRole('dialog').getByRole('button', { name: /Add to order/ })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole('button', { name: 'Checkout' })).toHaveCount(0);
+  if (process.env.SIDEBAR_SHOTS)
+    await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'table-menu.png') });
+  await page.goto(`${STOREFRONT}/${SLUG}`);
 
   // Slice 4: the basket. An item into it through its dialog, priced by the server with tax; it stays after a reload.
   await page.getByTestId('menu-item').first().getByRole('button').click();

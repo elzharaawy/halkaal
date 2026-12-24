@@ -1,4 +1,4 @@
-import type { CurrencyCode } from '@tably/domain';
+import { allocate, money, type CurrencyCode } from '@tably/domain';
 import { LedgerError } from './errors';
 import type { JournalEntryDraft } from './types';
 
@@ -72,6 +72,21 @@ export interface StockOutAmount {
   readonly valueMinor: number;
 }
 
+/**
+ * A stock item's cost shared between what was sold and what was given free, by the quantity each used. The parts add
+ * up to the cost to the cent.
+ */
+export function splitCost(
+  valueMinor: number,
+  usedMilli: number,
+  freeMilli: number,
+): { soldMinor: number; freeMinor: number } {
+  if (freeMilli <= 0 || usedMilli <= 0) return { soldMinor: valueMinor, freeMinor: 0 };
+  if (freeMilli >= usedMilli) return { soldMinor: 0, freeMinor: valueMinor };
+  const [sold, free] = allocate(money(valueMinor), [usedMilli - freeMilli, freeMilli]);
+  return { soldMinor: sold!.amountMinor, freeMinor: free!.amountMinor };
+}
+
 function stockOut(
   input: StockEntryBase,
   head: { sourceType: string; sourceId: string; description: string },
@@ -111,11 +126,14 @@ export interface StockSaleInput extends StockEntryBase {
   readonly sourceType: 'stock_sale' | 'stock_shortfall';
   readonly sourceId: string;
   readonly label: string;
-  /** Per category: cost of sales 5000 / 5010 / 5020 against inventory 1200 / 1210 / 1220. */
+  /**
+   * Per category: cost of sales 5000 / 5010 / 5020 (or 5110 for what was given free) against inventory 1200 / 1210 /
+   * 1220.
+   */
   readonly amounts: readonly StockOutAmount[];
 }
 
-/** Cost of sales: debit cost of sales, credit inventory. Nothing worth money posts nothing (null). */
+/** Cost of sales: debit cost of sales (complimentary items their own account), credit inventory. Nothing worth money posts nothing (null). */
 export function stockSaleEntry(input: StockSaleInput): JournalEntryDraft | null {
   return stockOut(
     input,

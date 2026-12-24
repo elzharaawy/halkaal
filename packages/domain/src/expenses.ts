@@ -20,6 +20,20 @@ export const OVER_SHORT_CODE = '6100';
 export const isExpenseAccount = (a: { type: string; code: string }): boolean =>
   a.type === 'expense' && !a.code.startsWith('5');
 
+/**
+ * Whether staff may put cash from the drawer on it: not cost of sales, the drawer's own accounts (over/short, and
+ * "Paid outs", which is a cash out without a category), card fees or payroll.
+ */
+export const isDrawerExpenseAccount = (a: {
+  type: string;
+  code: string;
+  isActive: boolean;
+}): boolean =>
+  a.isActive &&
+  isExpenseAccount(a) &&
+  ![OVER_SHORT_CODE, '6200', '6400'].includes(a.code) &&
+  !a.code.startsWith('7');
+
 export const EXPENSE_PAID_FROM = ['bank', 'drawer'] as const;
 export type ExpensePaidFrom = (typeof EXPENSE_PAID_FROM)[number];
 

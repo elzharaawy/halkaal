@@ -11,6 +11,7 @@ import pkg from '../package.json' with { type: 'json' };
 import type { RelayConfig } from './config';
 import { openRelayDb } from './db';
 import { clearPairing, CloudClient, CloudError, loadKeys, loadPairing } from './cloud';
+import { ApprovalKey, registerSealedApprovals } from './approval-key';
 import { consoleOnly, RelayAuth, RelayError, requireDevice } from './auth';
 import { HqData } from './hq-data';
 import { pruneCommands, registerCommands } from './commands';
@@ -250,9 +251,11 @@ export async function buildRelay(
   // Command ids: a tablet's repeat of a change gets the first answer back (commands.ts).
   registerCommands(app, store);
   await pruneCommands(store);
+  const approvalKey = await store.alone(() => ApprovalKey.load(db));
+  registerSealedApprovals(app, approvalKey);
   // Printing to network printers on the LAN (kitchen tickets, receipts, test pages); works offline.
   const printing = new PrintService(store, app.log, opts.printing);
-  registerPosRoutes(app, { auth, store, printing });
+  registerPosRoutes(app, { auth, store, printing, approvalKey: approvalKey.publicKey });
   online = registerOnlineRoutes(app, { auth, store, printing, link: () => onlineLink });
   // Guest data of online orders is cleared after 90 days (plan §12), online or not: at start, then every hour.
   const forgetGuests = () =>

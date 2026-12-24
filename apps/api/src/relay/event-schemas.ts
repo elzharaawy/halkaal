@@ -55,6 +55,18 @@ export const relayLineSchema = z.object({
   voidReason: z.string().nullable(),
   voidedByName: z.string().nullable(),
   voidApprovedByName: z.string().nullable(),
+  /** Relays from before complimentary items leave it out. */
+  comps: z
+    .array(
+      z.object({
+        quantity: z.number().int().positive(),
+        reason: z.string().min(1),
+        at: iso,
+        byName: z.string().min(1),
+        approvedByName: z.string().nullable(),
+      }),
+    )
+    .optional(),
   revenueAccountId: uuidSchema.nullable(),
   createdAt: iso,
   voidedAt: iso.nullable(),
@@ -101,6 +113,9 @@ const ORDER_EVENT_TYPES = [
   'order.items_removed',
   'order.sent',
   'order.line_voided',
+  'order.comped',
+  'order.uncomped',
+  'order.closed',
   'order.cancelled',
 ] as const;
 
@@ -243,6 +258,8 @@ export const cashMovedEventSchema = z.object({
     approvedByName: z.string().nullable(),
     createdAt: iso,
   }),
+  /** Cash out for an expense, on this category. */
+  expense: z.object({ accountId: uuidSchema, note: z.string().max(200).nullable() }).optional(),
 });
 
 /** A time entry as the Relay holds it (pos-core `TimeEntryState`; phase 6 slice 3). */

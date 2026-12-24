@@ -1,12 +1,13 @@
 import { schema } from '@tably/db/pg';
 import {
+  compedQuantity,
   COST_OF_SALES_ACCOUNT,
   INVENTORY_ACCOUNT,
   type CurrencyCode,
   type Order,
   type StockCategory,
 } from '@tably/domain';
-import { stockSaleEntry, type StockOutAmount } from '@tably/ledger';
+import { splitCost, stockSaleEntry, type StockOutAmount } from '@tably/ledger';
 import { explode, issue, ONE_PORTION, type RecipePart } from '@tably/stock';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Tx } from '../db';
@@ -20,6 +21,9 @@ import { lockLevel, recordStep } from './levels';
 import { asRecipe, loadRecipeBook, type RecipeBook } from './recipes';
 
 const { stockCounts, stockDeductionIssues, stockItems, stockMovements } = schema;
+
+/** What the ingredients of items given free cost. */
+export const COMPLIMENTARY_ACCOUNT = '5110';
 
 type IssueRow = typeof stockDeductionIssues.$inferInsert;
 
@@ -45,6 +49,20 @@ export async function inventoryLiveSince(tx: Tx, locationId: string): Promise<Da
  * so the caller can record them.
  */
 export function orderUsage(book: RecipeBook, order: Order, at: Date) {
+  const { usage, noRecipe } = usageOf(book, order, at);
+  // How much of each item went into what was given free: its cost is not a cost of sales.
+  const free = new Map<string, number>();
+  if (order.lines.some((l) => compedQuantity(l) > 0)) {
+    const gifts = {
+      ...order,
+      lines: order.lines.map((l) => ({ ...l, quantity: compedQuantity(l) })),
+    };
+    for (const u of usageOf(book, gifts, at).usage) free.set(u.stockItemId, u.qtyMilli);
+  }
+  return { usage, noRecipe, free };
+}
+
+function usageOf(book: RecipeBook, order: Order, at: Date) {
   const parts: RecipePart[] = [];
   const noRecipe: Order['lines'] = [];
   for (const line of order.lines) {
@@ -157,7 +175,7 @@ async function deduct(
   base: Omit<IssueRow, 'kind' | 'name'>,
 ) {
   const book = await loadRecipeBook(tx, row.businessId);
-  const { usage, noRecipe } = orderUsage(book, order, at);
+  const { usage, noRecipe, free } = orderUsage(book, order, at);
   const issues: IssueRow[] = noRecipe.map((line) => ({
     ...base,
     kind: 'no_recipe',
@@ -212,11 +230,19 @@ async function deduct(
       note: `Order #${row.orderNumber}`,
     });
     const category = item.category as StockCategory;
+    const inventoryAccountId = account(INVENTORY_ACCOUNT[category]);
+    const cost = splitCost(-step.movement.valueMinor, u.qtyMilli, free.get(item.id) ?? 0);
     amounts.push({
       expenseAccountId: account(COST_OF_SALES_ACCOUNT[category]),
-      inventoryAccountId: account(INVENTORY_ACCOUNT[category]),
-      valueMinor: -step.movement.valueMinor,
+      inventoryAccountId,
+      valueMinor: cost.soldMinor,
     });
+    if (cost.freeMinor > 0)
+      amounts.push({
+        expenseAccountId: account(COMPLIMENTARY_ACCOUNT),
+        inventoryAccountId,
+        valueMinor: cost.freeMinor,
+      });
   }
 
   const entry = stockSaleEntry({
