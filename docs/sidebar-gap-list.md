@@ -16,13 +16,13 @@ built because of this list; it is for choosing what comes next.
 | Storefront           | 3       | 0      | 2            | 1       | 0          |
 | Inventory            | 11      | 7      | 3            | 0       | 1          |
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
-| CRM & Loyalty        | 5       | 0      | 0            | 5       | 0          |
+| CRM & Loyalty        | 5       | 2      | 0            | 3       | 0          |
 | Services             | 2       | 0      | 0            | 0       | 2          |
-| Finance              | 37      | 16     | 4            | 7       | 10         |
+| Finance              | 37      | 18     | 5            | 3       | 11         |
 | Human Resources      | 8       | 7      | 1            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
-| Settings             | 14      | 6      | 2            | 3       | 3          |
-| **Total**            | **119** | **57** | **16**       | **23**  | **23**     |
+| Settings             | 14      | 7      | 2            | 2       | 3          |
+| **Total**            | **119** | **62** | **17**       | **16**  | **24**     |
 
 ## Overview
 
@@ -100,13 +100,13 @@ built because of this list; it is for choosing what comes next.
 
 ## CRM & Loyalty
 
-| Rayso page         | Rayso address              | Status  | Tably page | Note                                                                                                                                         |
-| ------------------ | -------------------------- | ------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Customer Directory | `crm/directory`            | Missing | —          | Guest details on online orders are deleted after 90 days, so this needs its own consent; mockups in `docs/design/09 customers and discounts` |
-| Customer Segments  | `crm/segments`             | Missing | —          |                                                                                                                                              |
-| Loyalty Settings   | `crm/loyalty/settings`     | Missing | —          |                                                                                                                                              |
-| Customer cards     | `crm/cards`                | Missing | —          |                                                                                                                                              |
-| Credit Management  | `restaurant/guests-credit` | Missing | —          | House credit is not built; mockups in `docs/design/09 customers and discounts`                                                               |
+| Rayso page         | Rayso address              | Status  | Tably page      | Note                                                                                |
+| ------------------ | -------------------------- | ------- | --------------- | ----------------------------------------------------------------------------------- |
+| Customer Directory | `crm/directory`            | Built   | `/customers`    | Added by staff with the person’s consent; guests of online orders are not copied in |
+| Customer Segments  | `crm/segments`             | Missing | —               |                                                                                     |
+| Loyalty Settings   | `crm/loyalty/settings`     | Missing | —               |                                                                                     |
+| Customer cards     | `crm/cards`                | Missing | —               |                                                                                     |
+| Credit Management  | `restaurant/guests-credit` | Built   | `/guest-credit` | Limits, holds and payments; a bill goes on an account on the terminal               |
 
 ## Services
 
@@ -132,11 +132,11 @@ built because of this list; it is for choosing what comes next.
 | Payables › Expenses                                | `accounting/expenses`                    | Built        | `/finance/expenses`                            | Everything on the expense accounts, cost of sales aside                                       |
 | Payables › Record Expense                          | `accounting/expenses/new`                | Built        | `/finance/expenses`                            | With a receipt photo; paid from the bank or the open drawer                                   |
 | Receivables › Quotations                           | `accounting/quotations`                  | Not needed   | —                                              | Guests pay at the till. Revisit with catering                                                 |
-| Receivables › Invoices                             | `accounting/invoices`                    | Missing      | —                                              | Comes with house credit                                                                       |
-| Receivables › Customer Ledger                      | `reports/financial/customer-ledger`      | Missing      | —                                              | Comes with house credit                                                                       |
-| Receivables › Credit Balance                       | `reports/financial/credit-balance`       | Missing      | —                                              | Comes with house credit                                                                       |
-| Receivables › Employee A/R                         | `reports/financial/employee-ar`          | Missing      | —                                              | Comes with house credit                                                                       |
-| Receivables › Write-Off Register                   | `reports/financial/debt-writeoff`        | Missing      | —                                              | Comes with house credit                                                                       |
+| Receivables › Invoices                             | `accounting/invoices`                    | Missing      | —                                              | Bills go on an account; no separate invoices and no monthly statements yet                    |
+| Receivables › Customer Ledger                      | `reports/financial/customer-ledger`      | Built        | `/customers/:id`                               | The Guest credit tab: bills, payments and write-offs                                          |
+| Receivables › Credit Balance                       | `reports/financial/credit-balance`       | Built        | `/guest-credit`                                | By how late it is, compared with the books                                                    |
+| Receivables › Employee A/R                         | `reports/financial/employee-ar`          | Not needed   | —                                              | Decided 2026-12-24: no staff credit taken off wages                                           |
+| Receivables › Write-Off Register                   | `reports/financial/debt-writeoff`        | Partly built | `/customers/:id`, `/finance/ledger`            | Per customer, and account 6600; no one list                                                   |
 | Receivables › Receivable Alignment                 | `reports/financial/receivable-alignment` | Not needed   | —                                              | Tably checks stock and sales against the ledger every hour; receivables would join that check |
 | Credit Transfers › Transfer Register               | `accounting/credit-transfers`            | Not needed   | —                                              | Read as moving customer credit between accounts. Revisit with house credit                    |
 | Credit Transfers › New Transfer                    | `accounting/credit-transfers/new`        | Not needed   | —                                              | As above                                                                                      |
@@ -191,7 +191,7 @@ built because of this list; it is for choosing what comes next.
 | Payment Methods   | `settings/payment-methods` | Partly built | Terminal: cash and card                   | Fixed; no page to add or switch off a method                  |
 | Payment Providers | `settings/payments`        | Missing      | —                                         | Postponed: online card payments are switched off              |
 | SMS Credit        | `settings/sms`             | Not needed   | —                                         | Guests get e-mail                                             |
-| Debt Write-Off    | `settings/debt-writeoff`   | Missing      | —                                         | Comes with house credit                                       |
+| Debt Write-Off    | `settings/debt-writeoff`   | Built        | `/customers/:id`                          | Owners only                                                   |
 | Tax Settings      | `settings/tax`             | Built        | `/menu/setup`                             |                                                               |
 | Currency          | `settings/currency`        | Not needed   | —                                         | US dollars only, shown on `/settings`                         |
 | Time Zone         | `settings/timezone`        | Built        | `/locations`                              | Per location                                                  |

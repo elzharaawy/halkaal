@@ -8,6 +8,7 @@ import {
   type PageViewer,
 } from '@tably/domain';
 import {
+  BookUser,
   ChartColumn,
   Landmark,
   LayoutDashboard,
@@ -62,6 +63,12 @@ export const NAV: readonly Module[] = [
       'menu-setup',
       'discounts',
     ],
+  },
+  {
+    key: 'customers',
+    label: 'Customers',
+    icon: BookUser,
+    items: ['customers', 'guest-credit'],
   },
   {
     key: 'inventory',
@@ -153,6 +160,8 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'menu-bulk': 'prices many items price increase percent tax station',
   'menu-setup': 'stations courses kitchen alcohol',
   discounts: 'promotions staff limit percent off regular guest manager',
+  customers: 'crm guests regulars contacts loyalty visits',
+  'guest-credit': 'house account tab debt owes receivable pay later limit',
   'stock-items': 'ingredients low stock',
   'stock-transfers': 'stock sent received between locations',
   'recipe-changes': 'history versions ingredients',
@@ -191,6 +200,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
 /** Which live count sits beside which page, and its unit. Low stock says so, as a bare number would not. */
 const COUNTS: Partial<Record<HqPageKey, { of: keyof NavCounts; unit: string; show: boolean }>> = {
   'stock-items': { of: 'lowStock', unit: 'low', show: true },
+  'guest-credit': { of: 'creditOverLimit', unit: 'over the limit', show: false },
   'online-orders': { of: 'ordersToReview', unit: 'to review', show: false },
   devices: { of: 'offlineDevices', unit: 'offline', show: false },
 };

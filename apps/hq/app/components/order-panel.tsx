@@ -395,7 +395,7 @@ function Taken({ payment: p, order }: { payment: Payment; order: OrderDetails })
     <li className="grid gap-0.25 border-b py-1.5 first:pt-0">
       <div className="flex justify-between gap-2 font-medium">
         <span>
-          {[METHOD_LABEL[p.method], p.label].filter(Boolean).join(' · ')}
+          {[METHOD_LABEL[p.method], p.customerName, p.label].filter(Boolean).join(' · ')}
           {p.reference ? (
             <span className="font-normal text-muted-foreground"> · code {p.reference}</span>
           ) : null}

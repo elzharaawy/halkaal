@@ -31,6 +31,7 @@ export * from './report-table';
 export * from './report-csv';
 export * from './expenses';
 export * from './payment-list';
+export * from './customers';
 export * from './statement-lines';
 export * from './month-end';
 export * from './accountant-export';

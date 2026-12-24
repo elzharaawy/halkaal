@@ -127,7 +127,7 @@ describe('chart of accounts', () => {
   it('marks system and built-in accounts and guards them', async () => {
     const accounts = await chart();
     const system = accounts.filter((a) => a.isSystem).map((a) => a.code);
-    expect(system).toEqual(['1010', '1020', '1200', '1210', '1220', '2200']);
+    expect(system).toEqual(['1010', '1020', '1050', '1200', '1210', '1220', '2200']);
     // Everything Tably posts to by itself; the everyday expense categories are the business's to archive.
     expect(accounts.filter((a) => !a.isBuiltIn).map((a) => a.code)).toEqual([
       ...EXPENSE_CATEGORY_CODES,

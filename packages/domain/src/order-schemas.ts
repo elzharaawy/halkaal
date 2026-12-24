@@ -220,6 +220,9 @@ export const orderSchema = z.object({
   closedAt: z.string().nullable(),
   /** The discount on the whole bill (missing on orders kept from before it existed, like the amounts below). */
   discount: givenDiscountSchema.nullish(),
+  /** The customer whose bill it is, when staff said so. */
+  customerId: uuidSchema.nullish(),
+  customerName: z.string().nullish(),
   lines: z.array(orderLineSchema),
   /** Everything off, items' and the bill's, before tax. `subtotalMinor` is after it: see `menuSubtotal`. */
   discountMinor: minorSchema.optional(),
@@ -260,6 +263,8 @@ export const updateOrderSchema = z.object({
   note: z.string().trim().max(200).nullable().optional(),
   /** The guests asked for the bill. Adding an item takes it back. */
   billRequested: z.boolean().optional(),
+  /** Whose bill it is; null takes the name off. */
+  customerId: uuidSchema.nullable().optional(),
 });
 
 export const addLineSchema = z.object({

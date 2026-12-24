@@ -270,7 +270,32 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   paid. Orders carry `refundedMinor`, `refundedTipsMinor` and per line `refundedQuantity`. `GET /locations/:id/orders`
   lists the day's closed bills (terminal: Closed bills > Refund screen).
 - Offline: on a Relay location the same payment, refund and drawer routes run on the Relay (Relay slice 6).
-- Not yet: mobile/house credit.
+- Not yet: mobile payments. Guest credit: below.
+
+## Customers and guest credit
+
+- **Customers** (`routes/customers.ts`, `customers/accounts.ts`, `@tably/domain` `customers.ts`; HQ `/customers`, `/customers/:id`): per business, added in HQ
+  with consent (`consentOn`; `offers_ok_on` apart). Guests of online orders are **never** copied in. `customers:manage` (owners,
+  managers) follows the member's scope for bills; accounts, holds, settings and write-offs need it business-wide. Delete on request empties the
+  details (`erased_at`, "Deleted customer"), 409 `STILL_OWED` unless the balance is 0. **A customer's name never goes into a journal
+  entry or a Relay event**, only their id. The till finds them by name or phone (`GET /locations/:id/customers`, `pos:use`): name, last 4
+  digits, credit, never an e-mail. `orders.customer_id` says whose bill it is (`PATCH /orders/:id { customerId }`, offline too).
+- **Guest credit** = money a guest owes. A payment with `method: 'account'` + `customerId` (no tip) closes the bill like any other: the sale and
+  its tax post that day, Dr **1050 Owed by guests**. `payments.due_on` = the day + the account's `due_days`. One `guest_accounts` row per
+  customer, valid at every location; the balance is always worked out (`settleCredit`: charges - refunds to the account - `guest_credit_entries` not
+  undone, oldest due first), never stored.
+- **A manager is needed** (403 `APPROVAL_REQUIRED`: a PIN, or somebody with `customers:manage` signed in; pos-core `checkCredit`) when the account is on hold, the bill goes
+  over the limit, or the Relay has not heard from the cloud for 2 min (`mayBeOld`). On hold = by hand, or `creditHold`: the oldest unpaid bill
+  is `businesses.credit_hold_days` late (default 30, null = never). Everything about one account queues on `lockAccount`.
+- **Paying** (`POST /customers/:id/credit/payments`: bank 1100, card 1010, cash into the open drawer today; never more than owed) and **write-off**
+  (`/credit/write-offs`, `customers:write_off`, owners only, Dr **6600 Guest credit written off**) are insert-only with a form-made id; undo once
+  (`POST /guest-credit-entries/:id/undo`). A refund gives back in cash or card at most what was paid that way
+  (`refundTarget`, 409 `REFUND_TO_ACCOUNT`), the rest to the account.
+- HQ `/guest-credit` (`GET /businesses/:id/guest-credit`): by how late, over the limit (`creditOverLimit` in the nav counts), compared with 1050 (`matchesBooks`).
+- **On a Relay** (`apps/relay/src/customers.ts` `CustomerBook`, SQLite `hq_customers`): the snapshot answer carries `customers` beside the HQ copy (own
+  version; `lastSeq` = the Relay's events its balances count; the Relay adds its own later ones). The cloud never refuses such a
+  payment for its limit: the account shows as over. No payment on a tablet cut off from its Relay.
+- Not built: monthly statements, invoices, paying a balance in credit back, adding a customer on the terminal, cash for a debt into a Relay location's drawer.
 
 ## Shifts and cash-up
 
@@ -471,7 +496,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (each by its own trading day). HQ `/reports/operations`, `/kitchen`, `/voids`, CSV at `/reports/operations/export/:report`.
 - **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only** (and `finance:approve`, slice 5; `finance:close`, slice 8); owners and the
   **bookkeeper** role (all four + `reports:read`; only `finance:manage` may grant it). `accounts.report_group`, `accounts.is_system`
-  (`SYSTEM_ACCOUNT_CODES` 1010, 1020, 1200-1220, 2200: no rename, archive or manual lines); starter-chart codes are never
+  (`SYSTEM_ACCOUNT_CODES` 1010, 1020, 1050, 1200-1220, 2200: no rename, archive or manual lines); starter-chart codes are never
   archived (Tably posts to them by code); archive needs a zero balance and no category / open order using it. A trigger
   keeps code, type and system accounts; `tably_app` cannot DELETE accounts. API: `/businesses/:id/accounts|journal|
 general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id` (source label from its record).

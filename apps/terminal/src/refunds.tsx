@@ -6,9 +6,18 @@ import {
   type Payment,
   type PaymentMethod,
 } from '@tably/domain';
-import { shareOf } from '@tably/pos-core';
+import { heldOn, shareOf } from '@tably/pos-core';
 import { Button, Card, cn, Input, StatusPill } from '@tably/ui';
-import { Banknote, Check, CreditCard, Minus, Plus, Printer, RotateCcw } from 'lucide-react';
+import {
+  Banknote,
+  BookUser,
+  Check,
+  CreditCard,
+  Minus,
+  Plus,
+  Printer,
+  RotateCcw,
+} from 'lucide-react';
 import { useContext, useEffect, useState } from 'react';
 import { api, ApiError } from './api';
 import { ApprovalDialog } from './approval';
@@ -126,7 +135,7 @@ function QuantityPicker({
   );
 }
 
-/** Refund a closed bill, fully or by item, to cash or card (a manager approves when needed). */
+/** Refund a closed bill, fully or by item, to cash, card or guest credit (a manager approves when needed). */
 export function RefundScreen({
   orderId,
   onBack,
@@ -139,13 +148,18 @@ export function RefundScreen({
   const { me, online } = useContext(ShellContext);
   const { order, setOrder, error } = useOrder(orderId);
   const [qty, setQty] = useState<Record<string, number>>({});
-  const [method, setMethod] = useState<PaymentMethod>('cash');
+  const [chosenMethod, setMethod] = useState<PaymentMethod | null>(null);
   const [reference, setReference] = useState('');
   const [includeTips, setIncludeTips] = useState(false);
   const [approving, setApproving] = useState(false);
   const [done, setDone] = useState<Payment | null>(null);
 
   if (!order) return <Loading title="Refund" error={error} onBack={onBack} />;
+  // What is on an account was never paid here: it goes back to the account.
+  const held = heldOn(order);
+  const onAccount = order.payments.find((p) => p.method === 'account' && p.kind === 'payment');
+  const asMoney = !onAccount || held.moneyMinor > 0;
+  const method = chosenMethod ?? (asMoney ? 'cash' : 'account');
   const title = `${orderTitle(order)} · #${order.orderNumber}`;
   const live = order.lines.filter((l) => l.status !== 'void' && chargedQuantity(l) > 0);
   const remaining = (id: string) => {
@@ -185,7 +199,9 @@ export function RefundScreen({
             <p className="text-body-lg text-muted-foreground">
               {done.method === 'cash'
                 ? `Give ${formatMoney(total)} back from the drawer.`
-                : `Refund ${formatMoney(total)} to the guest's card on the card machine.`}
+                : done.method === 'account'
+                  ? `${done.customerName ?? 'The guest'} owes ${formatMoney(total)} less.`
+                  : `Refund ${formatMoney(total)} to the guest's card on the card machine.`}
             </p>
           </Card>
           <div className="grid grid-cols-2 gap-1.5">
@@ -276,7 +292,7 @@ export function RefundScreen({
               Give back the {formatMoney(tipsLeft)} tips too
             </label>
           ) : null}
-          <div className="grid grid-cols-2 gap-1">
+          <div className={cn('grid grid-cols-2 gap-1', !asMoney && 'hidden')}>
             <MethodTile
               icon={<Banknote className="size-2.5" aria-hidden />}
               title="Cash"
@@ -292,6 +308,15 @@ export function RefundScreen({
               onClick={() => setMethod('card')}
             />
           </div>
+          {onAccount ? (
+            <MethodTile
+              icon={<BookUser className="size-2.5" aria-hidden />}
+              title="Guest credit"
+              detail={`Off what ${onAccount.customerName ?? 'the guest'} owes`}
+              selected={method === 'account'}
+              onClick={() => setMethod('account')}
+            />
+          ) : null}
           {method === 'card' ? (
             <label
               className="grid gap-0.5 text-body-sm text-muted-foreground"

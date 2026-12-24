@@ -137,7 +137,13 @@ beforeAll(async () => {
         userId: id(143),
         displayName: 'Ana Costa',
         roleKey: 'manager',
-        permissions: ['pos:use', 'orders:void', 'orders:discount', 'devices:manage'],
+        permissions: [
+          'pos:use',
+          'orders:void',
+          'orders:discount',
+          'customers:manage',
+          'devices:manage',
+        ],
         pinHash: await pinHash('4321'),
       },
     ],
@@ -906,6 +912,93 @@ describe('relay terminal API', () => {
       totalMinor: 1_089,
     });
     await r.app.close();
+  });
+
+  it('puts bills on guest credit: within the limit by staff, else and offline with a manager', async () => {
+    const { r, dir, call, signIn, events } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const DANA = id(190);
+    const book = (owedMinor: number, lastSeq: number) => ({
+      version: `v${lastSeq}`,
+      lastSeq,
+      data: {
+        holdDays: 30,
+        customers: [
+          {
+            id: DANA,
+            name: 'Dana Whitfield',
+            isCompany: false,
+            phoneEnd: '0142',
+            credit: { owedMinor, limitMinor: 1_000, heldByHand: false, oldestDueOn: null },
+          },
+          { id: id(191), name: 'Mei Tanaka', isCompany: false, phoneEnd: null, credit: null },
+        ],
+      },
+    });
+    await r.hq.customers.take(book(0, 0));
+    const post = (url: string, body: object) => call('POST', `/api/v1${url}`, { token, body });
+    const onAccount = async (extra: object = {}) => {
+      const o = (await post('/orders', { locationId: L, type: 'takeaway', covers: 1 })).json();
+      await post(`/orders/${o.id}/lines`, { menuItemId: LEMONADE, quantity: 1 });
+      await post(`/orders/${o.id}/send`, {});
+      const pay = (more: object = {}) =>
+        post(`/orders/${o.id}/payments`, {
+          method: 'account',
+          customerId: DANA,
+          amountMinor: 436,
+          ...extra,
+          ...more,
+        });
+      return { orderId: o.id as string, pay };
+    };
+    const owes = async () =>
+      (await call('GET', `/api/v1/locations/${L}/customers?q=dana&credit=true`, { token })).json()
+        .customers[0].credit;
+
+    const first = await (await onAccount()).pay();
+    expect(first.statusCode, first.body).toBe(201);
+    expect(first.json().order).toMatchObject({ status: 'paid', customerName: 'Dana Whitfield' });
+    // Counted before the cloud has it, and only once when the cloud's balance includes it.
+    expect(await owes()).toEqual({
+      owedMinor: 436,
+      limitMinor: 1_000,
+      hold: null,
+      mayBeOld: false,
+    });
+    await (await onAccount()).pay();
+    expect(await owes()).toMatchObject({ owedMinor: 872 });
+    const seq = (await events()).at(-1)!.seq!;
+    await r.hq.customers.take(book(872, seq));
+    expect(await owes()).toMatchObject({ owedMinor: 872 });
+
+    const third = await onAccount();
+    expect((await third.pay()).json().error.code).toBe('APPROVAL_REQUIRED');
+    const approved = await third.pay({ approval: { membershipId: ANA, pin: '4321' } });
+    expect(approved.json().payment).toMatchObject({ approvedByName: 'Ana Costa' });
+    expect((await (await onAccount({ customerId: id(191) })).pay()).json().error.code).toBe(
+      'NO_CREDIT_ACCOUNT',
+    );
+
+    // The cloud was last heard more than two minutes ago: the balance may be old.
+    await r.hq.customers.take(book(0, (await events()).at(-1)!.seq!));
+    await r.db.update(schema.hqCustomers).set({ checkedAt: new Date(Date.now() - 180_000) });
+    await r.hq.customers.load();
+    expect(await owes()).toMatchObject({ owedMinor: 0, mayBeOld: true });
+    const old = await onAccount();
+    expect((await old.pay()).json().error.message).toContain('the balance may be old');
+    expect((await old.pay({ approval: { membershipId: ANA, pin: '4321' } })).statusCode).toBe(201);
+
+    // The name stays on this PC: the event carries only whose id it is.
+    const sent = await r.db.select().from(schema.outbox);
+    const captured = sent.filter((e) => e.kind === 'payment.captured');
+    expect(captured).toHaveLength(4);
+    expect(JSON.stringify(sent)).not.toContain('Whitfield');
+    expect(captured[0]!.payload).toMatchObject({ payment: { customerId: DANA } });
+    await r.app.close();
+    // After a restart without internet the accounts are still known.
+    const again = await pairedRelay(dir);
+    expect(again.r.hq.customers.nameOf(DANA)).toBe('Dana Whitfield');
+    await again.r.app.close();
   });
 
   it('keeps a bill given free offline open and unpaid when the PIN is refused, and tells every manager', async () => {

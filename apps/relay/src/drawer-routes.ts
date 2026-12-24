@@ -69,7 +69,10 @@ async function saveShift(db: RelayDb, shift: ShiftState): Promise<void> {
  * The open drawer a payment or refund joins (as in the cloud): cash needs one that is not counted yet;
  * card joins it when there is one.
  */
-export async function drawerFor(db: RelayDb, method: 'cash' | 'card'): Promise<string | null> {
+export async function drawerFor(
+  db: RelayDb,
+  method: PaymentRecord['method'],
+): Promise<string | null> {
   const shift = await openShiftOf(db);
   if (!shift && method === 'cash')
     throw new RelayError(

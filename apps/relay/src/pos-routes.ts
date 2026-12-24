@@ -10,6 +10,7 @@ import {
   newId,
   OTHER_DISCOUNT,
   pinLoginRequestSchema,
+  posCustomerQuerySchema,
   printReceiptSchema,
   type PrintQueued,
   removeLineQuerySchema,
@@ -34,6 +35,7 @@ import {
 import {
   checkCancel,
   checkChange,
+  checkCredit,
   checkCloseFree,
   checkEditable,
   checkNewOrder,
@@ -48,6 +50,7 @@ import {
   planComp,
   planDiscount,
   planRefund,
+  refundTarget,
   priceLine,
   receiptOf,
   removalOf,
@@ -145,6 +148,8 @@ export function registerPosRoutes(
     auth.venue().snapshot.staff.find((m) => m.membershipId === mid)?.displayName ?? 'Staff';
   const tableName = (id: string) =>
     auth.venue().snapshot.tables.find((t) => t.id === id)?.name ?? null;
+  const orderFor = (state: OrderState, money?: readonly StoredPayment[]): Order =>
+    orderOf(state, tableName, money, auth.hq.customers.nameOf);
   const actor = (c: StaffClaims): EventActor => ({
     membershipId: c.mid,
     name: nameOf(c.mid),
@@ -187,7 +192,7 @@ export function registerPosRoutes(
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
       const extra = (await change(state, w, money, time)) ?? {};
       state.version += 1;
-      const order = orderOf(state, tableName, money);
+      const order = orderFor(state, money);
       checkNotBelowPaid(order);
       await saveState(w.db, state);
       w.emit({
@@ -313,7 +318,7 @@ export function registerPosRoutes(
         rows.map((r) => r.id),
       ),
     );
-    const open = rows.map((r) => orderOf(r.data as OrderState, tableName, money.get(r.id)));
+    const open = rows.map((r) => orderFor(r.data as OrderState, money.get(r.id)));
     const byTable = new Map(open.filter((o) => o.tableId).map((o) => [o.tableId!, o]));
     const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     return {
@@ -428,7 +433,7 @@ export function registerPosRoutes(
         version: state.version,
         order: state,
       });
-      return orderOf(state, tableName);
+      return orderFor(state);
     });
     return reply.code(201).send(order);
   });
@@ -440,7 +445,7 @@ export function registerPosRoutes(
       const state = await loadState(db, id);
       if (!state || state.locationId !== auth.venue().identity.locationId)
         throw notFound('Order not found');
-      return orderOf(state, tableName, (await moneyOf(db, [id])).get(id));
+      return orderFor(state, (await moneyOf(db, [id])).get(id));
     });
   });
 
@@ -451,6 +456,8 @@ export function registerPosRoutes(
     return mutate(req, claims, id, b.version, 'order.updated', async (state, _w, _money, time) => {
       if (b.covers !== undefined) state.covers = b.covers;
       if (b.note !== undefined) state.note = b.note;
+      if (b.customerId !== undefined)
+        state.customerId = b.customerId ? auth.hq.customers.known(b.customerId).id : null;
       if (b.billRequested !== undefined)
         state.billRequestedAt = b.billRequested
           ? (state.billRequestedAt ?? time.at.toISOString())
@@ -652,7 +659,7 @@ export function registerPosRoutes(
 
   /** Close a bill nothing is left to pay on. */
   function closeFree(state: OrderState, money: StoredPayment[], at: Date) {
-    checkCloseFree(orderOf(state, tableName, money));
+    checkCloseFree(orderFor(state, money));
     state.status = 'paid';
     state.closedAt = at.toISOString();
   }
@@ -681,7 +688,7 @@ export function registerPosRoutes(
           lines: state.lines.map((l) => ({ ...l, comps: comps.get(l.id) ?? l.comps })),
         };
         amountMinor =
-          orderOf(state, tableName, money).totalMinor - orderOf(free, tableName, money).totalMinor;
+          orderFor(state, money).totalMinor - orderOf(free, tableName, money).totalMinor;
       } catch {
         // The bill changed since: it could not have been given either way.
       }
@@ -883,22 +890,45 @@ export function registerPosRoutes(
       );
       return {
         day,
-        orders: rows.map((r) => orderOf(r.data as OrderState, tableName, money.get(r.id))),
+        orders: rows.map((r) => orderFor(r.data as OrderState, money.get(r.id))),
       };
     });
+  });
+
+  app.get('/api/v1/locations/:locationId/customers', async (req) => {
+    await auth.pos(req);
+    here(parse(locationParam, req.params).locationId);
+    const query = parse(posCustomerQuerySchema, req.query);
+    const { location } = auth.venue().snapshot;
+    return { customers: await store.read((db) => auth.hq.customers.find(db, query, location)) };
   });
 
   app.post('/api/v1/orders/:id/payments', async (req, reply) => {
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(takePaymentSchema, req.body);
-    const { identity } = auth.venue();
+    const { identity, snapshot } = auth.venue();
+    // Checked before the change (the PIN takes its own turn); without a PIN `checkCredit` says whether one is needed.
+    const approver =
+      b.method === 'account' && b.approval
+        ? await auth.authorise(claims, 'customers:manage', b.approval)
+        : null;
     const result = await store.write(identity, async (w) => {
       const state = await loadState(w.db, id);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       checkChange(state, b.version);
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
-      const plan = checkPayment(orderOf(state, tableName, money), b);
+      const plan = checkPayment(orderFor(state, money), b);
+      const customerId = b.method === 'account' ? b.customerId : null;
+      if (customerId) {
+        checkCredit(
+          await auth.hq.customers.credit(w.db, customerId, snapshot.location),
+          b.amountMinor,
+          approver !== null || claims.perms.includes('customers:manage'),
+        );
+        // Whose bill it is, unless staff already said so.
+        state.customerId ??= customerId;
+      }
       const now = new Date();
       const payment: PaymentRecord = {
         id: newId(),
@@ -914,7 +944,8 @@ export function registerPosRoutes(
         takenByMembershipId: claims.mid,
         takenByName: nameOf(claims.mid),
         reason: null,
-        approvedByName: null,
+        approvedByName: approver?.name ?? null,
+        customerId,
         createdAt: now.toISOString(),
       };
       await w.db.insert(livePayments).values({
@@ -940,14 +971,15 @@ export function registerPosRoutes(
         type: 'payment.captured',
         occurredAt: payment.createdAt,
         by: actor(claims),
+        ...(approver ? { approvedBy: approver } : {}),
         orderId: state.id,
         version: state.version,
         order: state,
         payment,
       });
       return {
-        order: orderOf(state, tableName, [...money, { record: payment, lines: [] }]),
-        payment: paymentDto(payment),
+        order: orderFor(state, [...money, { record: payment, lines: [] }]),
+        payment: paymentDto(payment, auth.hq.customers.nameOf),
       };
     });
     return reply.code(201).send(result);
@@ -964,7 +996,12 @@ export function registerPosRoutes(
       const state = await loadState(w.db, id);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
-      const plan = planRefund(orderOf(state, tableName, money), b, priorRefunds(money));
+      const plan = planRefund(orderFor(state, money), b, priorRefunds(money));
+      const customerId = refundTarget(
+        orderFor(state, money),
+        b.method,
+        plan.amountMinor + plan.tipMinor,
+      );
       const now = new Date();
       const refund: PaymentRecord = {
         id: newId(),
@@ -981,6 +1018,7 @@ export function registerPosRoutes(
         takenByName: nameOf(claims.mid),
         reason: b.reason,
         approvedByName: approvedBy,
+        customerId,
         createdAt: now.toISOString(),
       };
       const lines: RefundLineRecord[] = plan.parts.map((p) => ({
@@ -1017,8 +1055,8 @@ export function registerPosRoutes(
         lines,
       });
       return {
-        order: orderOf(state, tableName, [...money, { record: refund, lines }]),
-        refund: paymentDto(refund),
+        order: orderFor(state, [...money, { record: refund, lines }]),
+        refund: paymentDto(refund, auth.hq.customers.nameOf),
       };
     });
     return reply.code(201).send(result);
@@ -1027,7 +1065,7 @@ export function registerPosRoutes(
     const { snapshot, identity } = auth.venue();
     const state = await loadState(db, id);
     if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
-    const order = orderOf(state, tableName, (await moneyOf(db, [id])).get(id));
+    const order = orderFor(state, (await moneyOf(db, [id])).get(id));
     return receiptOf(order, {
       businessName: snapshot.business.name,
       legalName: snapshot.business.legalName,

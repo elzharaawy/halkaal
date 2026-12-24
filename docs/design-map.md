@@ -470,9 +470,21 @@ Boards (HTML in `source/`, PNG at 2x in `screens/`) drawn in slice 0 of `docs/ph
 
 ## Customers and discounts (`docs/design/09 customers and discounts/`)
 
-**Approved 2026-12-24, with HQ's own sidebar. The three discount boards are built (2026-12-25); customers and guest credit are not yet.**
-Eight boards: `terminal-discount`, `terminal-discount-approval`,
-`terminal-discount-applied`, `terminal-guest-credit`, `customers`, `customer-profile`, `guest-credit`, `guest-credit-payment`. What
+**Approved 2026-12-24, with HQ's own sidebar. All eight boards are built (2026-12-25).**
+
+| Image                        | App      | Route / screen                |
+| ---------------------------- | -------- | ----------------------------- |
+| `terminal-discount`          | terminal | Order screen > Discount       |
+| `terminal-discount-approval` | terminal | `ApprovalDialog`              |
+| `terminal-discount-applied`  | terminal | Order screen                  |
+| `terminal-guest-credit`      | terminal | Payment screen > Guest credit |
+| `customers`                  | hq       | `/customers`                  |
+| `customer-profile`           | hq       | `/customers/:id`              |
+| `guest-credit`               | hq       | `/guest-credit`               |
+| `guest-credit-payment`       | hq       | `/customers/:id?pay=1`        |
+
+Deliberate differences: the sidebar module is **Customers**, not CRM; an account on hold can be chosen on the terminal, because a
+manager's PIN lets it through; a profile adds Write off (owners), Delete customer and, on the terminal, a Customer row on the order. What
 they assume, and the questions they leave, are in that folder's README; the discount rules are in `docs/promotions-plan.md`.
 
 ## Subscriptions and the storefront (phase 7, `docs/design/07 storefront/`)

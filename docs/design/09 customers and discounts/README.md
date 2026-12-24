@@ -1,6 +1,6 @@
 # Tably customers and discounts: mockups for approval
 
-**Approved 2026-12-24. The discount boards are built; the others are next.** Eight pictures of staff discounts, customers and guest credit, drawn like the other boards (same tokens, HQ
+**Approved 2026-12-24 and built 2026-12-25.** Eight pictures of staff discounts, customers and guest credit, drawn like the other boards (same tokens, HQ
 shell and terminal). Every person and amount is made up. Money is US dollars, with tax added on top.
 
 ## Boards
@@ -22,19 +22,20 @@ shell and terminal). Every person and amount is made up. Money is US dollars, wi
   10% and at most $10.00. Discounts a manager approved also show in the order audit inbox.
 - **Guest credit is money a guest owes you**, not a gift card or money paid in advance. The sale and its tax count on the day of
   the bill, against a new account "Owed by guests"; a later payment only moves money, with no new sale or tax.
-- **A limit per account.** A bill over it, or an account on hold, is refused unless a manager approves.
+- **A limit per account.** A bill over it, or an account on hold, needs a manager's PIN; so does any bill where the location is offline, as its balance may be old.
 - **Bills are due after 30 days**, set per account.
 - **A customer is added by staff, with the person's consent.** Guests of online orders are not copied in: their details are still
   deleted after 90 days. A customer's details can be deleted on request once nothing is owed.
 - **Offline**: guest credit needs the Relay, like every payment, so one account cannot be used past its limit on two tablets.
 
-## Questions to answer with the approval
+## The owner's answers (2026-12-24)
 
-1. May staff put a bill on guest credit themselves, or only a manager? The picture lets staff, within the limit.
-2. Is one account valid at every location of the business? The pictures say yes.
-3. Should a late account be put on hold by itself, and after how many days?
-4. Is staff credit (meals taken off wages) wanted? It is left out: payroll deductions have their own rules.
-5. Should customers get a monthly statement by e-mail? It is not drawn.
+1. Staff may put a bill on guest credit themselves, within the limit.
+2. One account is valid at every location of the business.
+3. A late account goes on hold by itself at 30 days late; HQ settings change it. On hold means a manager's PIN, everywhere.
+4. No staff credit taken off wages.
+5. Monthly statements by e-mail: later.
+6. Staff discounts: 10%, at most $10.00, changeable in HQ.
 
 ## Files
 

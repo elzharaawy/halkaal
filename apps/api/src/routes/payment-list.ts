@@ -1,7 +1,7 @@
 import {
   errorResponseSchema,
+  methodsShown,
   netTaken,
-  PAYMENT_METHODS,
   paymentListQuerySchema,
   paymentListSchema,
   uuidSchema,
@@ -123,19 +123,21 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           select x.taken_by_membership_id as id, max(x.taken_by_name) as name
           from ${all} group by 1 order by 2`);
 
-        const totals = PAYMENT_METHODS.map((m): PaymentTotal => {
-          const of = (k: PaymentRow['kind']) =>
-            sums.rows.find((r) => r.method === m && r.kind === k && !r.bill_open);
-          const [paid, back] = [of('payment'), of('refund')];
-          return {
-            method: m,
-            payments: Number(paid?.n ?? 0),
-            amountMinor: Number(paid?.amount ?? 0),
-            tipMinor: Number(paid?.tip ?? 0),
-            refunds: Number(back?.n ?? 0),
-            refundedMinor: Number(back?.amount ?? 0) + Number(back?.tip ?? 0),
-          };
-        });
+        const totals = methodsShown((m) => sums.rows.some((r) => r.method === m)).map(
+          (m): PaymentTotal => {
+            const of = (k: PaymentRow['kind']) =>
+              sums.rows.find((r) => r.method === m && r.kind === k && !r.bill_open);
+            const [paid, back] = [of('payment'), of('refund')];
+            return {
+              method: m,
+              payments: Number(paid?.n ?? 0),
+              amountMinor: Number(paid?.amount ?? 0),
+              tipMinor: Number(paid?.tip ?? 0),
+              refunds: Number(back?.n ?? 0),
+              refundedMinor: Number(back?.amount ?? 0) + Number(back?.tip ?? 0),
+            };
+          },
+        );
         const open = sums.rows.filter((r) => r.bill_open);
 
         let matchesSales: boolean | null = null;
@@ -148,11 +150,11 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
               const paid = s.totals.payments.find((p) => p.method === t.method);
               const back = s.totals.refunds.byMethod.find((p) => p.method === t.method);
               return (
-                paid?.count === t.payments &&
-                paid.amountMinor === t.amountMinor &&
-                paid.tipMinor === t.tipMinor &&
-                back?.count === t.refunds &&
-                back.amountMinor === t.refundedMinor
+                (paid?.count ?? 0) === t.payments &&
+                (paid?.amountMinor ?? 0) === t.amountMinor &&
+                (paid?.tipMinor ?? 0) === t.tipMinor &&
+                (back?.count ?? 0) === t.refunds &&
+                (back?.amountMinor ?? 0) === t.refundedMinor
               );
             }) && taken(totals) === s.netMinor + s.taxMinor + s.tipsMinor;
         }

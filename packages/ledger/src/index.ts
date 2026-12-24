@@ -12,3 +12,4 @@ export * from './statements';
 export * from './bank';
 export * from './payroll';
 export * from './expense';
+export * from './guest-credit';

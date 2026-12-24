@@ -104,6 +104,10 @@ export const businesses = pgTable(
     /** What staff may give off a bill without a manager: a share (parts per million) and at most this much. */
     discountStaffPpm: integer('discount_staff_ppm').notNull().default(100_000),
     discountStaffMaxMinor: minor('discount_staff_max_minor').notNull().default(1_000),
+    /** Guest credit: what a new account starts with, and how late a bill puts its account on hold (null = never). */
+    creditLimitMinor: minor('credit_limit_minor').notNull().default(20_000),
+    creditDueDays: integer('credit_due_days').notNull().default(30),
+    creditHoldDays: integer('credit_hold_days').default(30),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -112,6 +116,10 @@ export const businesses = pgTable(
     check(
       'businesses_discount_limit',
       sql`${t.discountStaffPpm} BETWEEN 0 AND 999999 AND ${t.discountStaffMaxMinor} >= 0`,
+    ),
+    check(
+      'businesses_guest_credit',
+      sql`${t.creditLimitMinor} >= 0 AND ${t.creditDueDays} BETWEEN 0 AND 365 AND ${t.creditHoldDays} BETWEEN 1 AND 365`,
     ),
     check('businesses_fiscal_year_start_month', sql`${t.fiscalYearStartMonth} BETWEEN 1 AND 12`),
     index('businesses_org_idx').on(t.orgId),
@@ -591,6 +599,82 @@ export const discounts = pgTable(
   ],
 );
 
+// ─── customers and guest credit ──────────────────────────────────────────────
+
+/**
+ * People and companies staff added with their consent (guests of online orders are never copied in). Rows are not
+ * deleted: on request the name and contact details are (`erased_at`), while their bills and amounts stay.
+ */
+export const customers = pgTable(
+  'customers',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    isCompany: boolean('is_company').notNull().default(false),
+    phone: text('phone'),
+    email: text('email'),
+    note: text('note'),
+    /** The day they agreed that their details are kept, and (when they did) to offers by e-mail. */
+    consentOn: date('consent_on', { mode: 'string' }).notNull(),
+    offersOkOn: date('offers_ok_on', { mode: 'string' }),
+    addedByName: text('added_by_name').notNull(),
+    erasedAt: timestamp('erased_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('customers_id_org_unique').on(t.id, t.orgId),
+    businessFk('customers_business_fk', t),
+    check(
+      'customers_erased_check',
+      sql`${t.erasedAt} is null or (${t.phone} is null and ${t.email} is null and ${t.note} is null and ${t.offersOkOn} is null)`,
+    ),
+    index('customers_business_idx').on(t.businessId, t.name),
+  ],
+);
+
+const customerFk = (name: string, t: { customerId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.customerId, t.orgId],
+    foreignColumns: [customers.id, customers.orgId],
+  });
+
+/** A customer's guest credit account: one, good at every location of the business. What they owe is worked out. */
+export const guestAccounts = pgTable(
+  'guest_accounts',
+  {
+    customerId: uuid('customer_id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    limitMinor: minor('limit_minor').notNull(),
+    /** For the bills put on it from now on; each keeps the day it was due. */
+    dueDays: integer('due_days').notNull(),
+    /** Put on hold by somebody. A late bill holds it too, without a row here. */
+    heldAt: timestamp('held_at', { withTimezone: true }),
+    heldByName: text('held_by_name'),
+    holdReason: text('hold_reason'),
+    openedByName: text('opened_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('guest_accounts_business_fk', t),
+    customerFk('guest_accounts_customer_fk', t),
+    check(
+      'guest_accounts_terms_check',
+      sql`${t.limitMinor} >= 0 and ${t.dueDays} between 0 and 365`,
+    ),
+    check(
+      'guest_accounts_hold_check',
+      sql`(${t.heldAt} is null) = (${t.heldByName} is null) and (${t.heldAt} is null) = (${t.holdReason} is null)`,
+    ),
+    index('guest_accounts_business_idx').on(t.businessId),
+  ],
+);
+
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 
 /**
@@ -861,6 +945,8 @@ export const orders = pgTable(
     billRequestedAt: timestamp('bill_requested_at', { withTimezone: true }),
     /** The discount on the whole bill as it was given (a snapshot); its amount is worked out from the bill. */
     discount: jsonb('discount').$type<GivenDiscount>(),
+    /** The customer whose bill it is, when staff said so or it went on their account. */
+    customerId: uuid('customer_id'),
     closedAt: timestamp('closed_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -873,6 +959,10 @@ export const orders = pgTable(
       .on(t.tableId)
       .where(sql`${t.status} = 'open' and ${t.tableId} is not null`),
     businessFk('orders_business_fk', t),
+    customerFk('orders_customer_fk', t),
+    index('orders_customer_idx')
+      .on(t.customerId)
+      .where(sql`${t.customerId} is not null`),
     foreignKey({
       name: 'orders_location_fk',
       columns: [t.locationId, t.orgId],
@@ -1134,10 +1224,21 @@ export const payments = pgTable(
     /** Refunds: why, and the manager who approved it. */
     reason: text('reason'),
     approvedByName: text('approved_by_name'),
+    /** Guest credit (`account`): whose account it went on (or a refund went back to), and when it is due. */
+    customerId: uuid('customer_id'),
+    dueOn: date('due_on', { mode: 'string' }),
     createdAt: createdAt(),
   },
   (t) => [
     unique('payments_id_org_unique').on(t.id, t.orgId),
+    customerFk('payments_customer_fk', t),
+    check(
+      'payments_account_check',
+      sql`(${t.method} = 'account') = (${t.customerId} is not null) and (${t.method} = 'account' and ${t.kind} = 'payment') = (${t.dueOn} is not null) and (${t.method} <> 'account' or ${t.kind} = 'refund' or ${t.tipMinor} = 0)`,
+    ),
+    index('payments_customer_idx')
+      .on(t.customerId)
+      .where(sql`${t.customerId} is not null`),
     businessFk('payments_business_fk', t),
     foreignKey({
       name: 'payments_location_fk',
@@ -1160,14 +1261,14 @@ export const payments = pgTable(
       columns: [t.takenByMembershipId, t.orgId],
       foreignColumns: [memberships.id, memberships.orgId],
     }),
-    check('payments_method_check', sql`${t.method} in ('cash', 'card')`),
+    check('payments_method_check', sql`${t.method} in ('cash', 'card', 'account')`),
     check('payments_kind_check', sql`${t.kind} in ('payment', 'refund')`),
     check('payments_refund_reason', sql`${t.kind} = 'payment' or ${t.reason} is not null`),
     check('payments_amount_positive', sql`${t.amountMinor} > 0`),
     check('payments_tip_non_negative', sql`${t.tipMinor} >= 0`),
     check(
       'payments_cash_change',
-      sql`(${t.kind} = 'refund' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0) or (${t.kind} = 'payment' and ${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.tipMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.kind} = 'payment' and ${t.method} = 'card' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
+      sql`(${t.kind} = 'refund' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0) or (${t.kind} = 'payment' and ${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.tipMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.kind} = 'payment' and ${t.method} in ('card', 'account') and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
     ),
     index('payments_order_idx').on(t.orderId),
   ],
@@ -2605,6 +2706,51 @@ const undoableRecord = () => ({
 });
 const bankRecord = () => ({ ...undoableRecord(), reference: text('reference') });
 
+/**
+ * What lowers a guest's debt besides a refund: a payment (Dr 1100, 1010 or 1000, Cr 1050) or a write-off (Dr 6600, Cr
+ * 1050). Which bills it pays is worked out, oldest first. Never changed, undone once.
+ */
+export const guestCreditEntries = pgTable(
+  'guest_credit_entries',
+  {
+    ...bankRecord(),
+    customerId: uuid('customer_id').notNull(),
+    kind: text('kind', { enum: ['payment', 'write_off'] }).notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    /** Payments: how, and where it was taken. */
+    method: text('method', { enum: ['bank', 'card', 'cash'] }),
+    locationId: uuid('location_id'),
+    cashMovementId: uuid('cash_movement_id'),
+    /** Write-offs: why. */
+    reason: text('reason'),
+  },
+  (t) => [
+    businessFk('guest_credit_entries_business_fk', t),
+    customerFk('guest_credit_entries_customer_fk', t),
+    foreignKey({
+      name: 'guest_credit_entries_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'guest_credit_entries_cash_fk',
+      columns: [t.cashMovementId, t.orgId],
+      foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    check('guest_credit_entries_amount_check', sql`${t.amountMinor} > 0`),
+    check(
+      'guest_credit_entries_kind_check',
+      sql`(${t.kind} = 'payment' and ${t.method} in ('bank', 'card', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'write_off' and ${t.method} is null and ${t.reason} is not null)`,
+    ),
+    check(
+      'guest_credit_entries_cash_check',
+      sql`(${t.method} = 'cash') is not distinct from (${t.cashMovementId} is not null) or (${t.method} is null and ${t.cashMovementId} is null)`,
+    ),
+    index('guest_credit_entries_customer_idx').on(t.customerId),
+    index('guest_credit_entries_business_idx').on(t.businessId, t.entryDate),
+  ],
+);
+
 /** Cash taken to the bank (Dr 1100, Cr 1020), and the closed drawers it came from. */
 export const bankDeposits = pgTable(
   'bank_deposits',
@@ -3822,6 +3968,9 @@ export const onlineOrderMails = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'customers',
+  'guest_accounts',
+  'guest_credit_entries',
   'discounts',
   'photos',
   'printer_commands',

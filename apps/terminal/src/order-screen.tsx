@@ -31,6 +31,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { api, ApiError } from './api';
 import { ApprovalDialog } from './approval';
 import { AppliedDiscounts, DiscountDialog } from './discount';
+import { CustomerDialog } from './guest-credit';
 import { clock } from './floor';
 import { pos, useQueue } from './offline';
 import { photos, usePhoto } from './photos';
@@ -512,7 +513,8 @@ export function OrderScreen({
   /** The line being given free, or the whole bill. */
   const [comping, setComping] = useState<string | 'bill' | null>(null);
   const [discounting, setDiscounting] = useState(false);
-  const { relayDown } = useContext(ShellContext);
+  const [naming, setNaming] = useState(false);
+  const { relayDown, online } = useContext(ShellContext);
   const queue = useQueue();
   // Changes made offline are not on the Relay yet: the bill cannot be paid, and when they have all gone
   // out this tablet takes the Relay's copy of the order again (its version, numbers and kitchen tickets).
@@ -714,6 +716,22 @@ export function OrderScreen({
               </span>
             </div>
           ) : null}
+          <button
+            type="button"
+            disabled={busy || !online}
+            onClick={() => setNaming(true)}
+            className="flex h-6 shrink-0 items-center justify-between gap-1 border-b px-2 text-body-lg text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary disabled:opacity-60"
+          >
+            Customer
+            <span
+              className={cn(
+                'truncate',
+                order.customerName ? 'font-medium text-foreground' : 'text-primary',
+              )}
+            >
+              {order.customerName ?? (order.customerId ? 'Added' : 'Add')}
+            </span>
+          </button>
 
           <div className="min-h-12 flex-1 overflow-auto" aria-label="Order lines">
             {order.lines.length === 0 ? (
@@ -1032,6 +1050,24 @@ export function OrderScreen({
             }
             setOrder(updated);
             setInfo(`Gave ${what} free`);
+          }}
+        />
+      ) : null}
+      {naming ? (
+        <CustomerDialog
+          order={order}
+          onClose={() => setNaming(false)}
+          onChoose={(c) => {
+            setNaming(false);
+            void run(
+              (v) =>
+                pos.updateOrder(
+                  order.id,
+                  { version: v, customerId: c?.id ?? null },
+                  c?.name ?? null,
+                ),
+              c ? `This is ${c.name}'s bill` : 'Took the name off',
+            );
           }}
         />
       ) : null}

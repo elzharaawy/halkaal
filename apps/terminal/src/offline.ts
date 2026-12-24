@@ -331,12 +331,20 @@ export const pos = {
 
   updateOrder: (
     id: string,
-    body: { version: number; covers?: number; note?: string | null; billRequested?: boolean },
+    body: {
+      version: number;
+      covers?: number;
+      note?: string | null;
+      billRequested?: boolean;
+      customerId?: string | null;
+    },
+    /** The chosen customer's name, to show while the change waits to be sent. */
+    customerName: string | null = null,
   ): Promise<Order> =>
     change({
       orderId: id,
       base: () => cachedOrder(id),
-      apply: (o) => local.updateOrderLocal(need(o), body, new Date()),
+      apply: (o) => local.updateOrderLocal(need(o), { ...body, customerName }, new Date()),
       online: (commandId) => api.updateOrder(id, body, commandId),
       queued: () => ({
         method: 'PATCH',
@@ -349,7 +357,9 @@ export const pos = {
               ? body.billRequested
                 ? 'Bill requested'
                 : 'Bill no longer requested'
-              : 'Order note',
+              : body.customerId !== undefined
+                ? 'Customer'
+                : 'Order note',
       }),
     }),
 

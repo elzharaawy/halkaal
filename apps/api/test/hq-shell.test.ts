@@ -83,6 +83,8 @@ const DATA: Record<HqPageKey, string[] | null> = {
   orders: [`/businesses/${biz}/orders?${days}`],
   'order-audit': [`/businesses/${biz}/order-audit`],
   tables: [`/locations/${loc}/tables`],
+  customers: [`/businesses/${biz}/customers`],
+  'guest-credit': [`/businesses/${biz}/guest-credit`],
   'qr-codes': [`/locations/${loc}/storefront`, `/locations/${loc}/tables`],
   'item-availability': [`/locations/${loc}/item-availability`],
   'menu-items': [`/businesses/${biz}/menu`],
@@ -217,7 +219,12 @@ describe('live counts', () => {
   it('counts stock below par, orders waiting and silent devices, per location and in all', async () => {
     const { db } = owners;
     await db.delete(schema.devices).where(eq(schema.devices.orgId, org));
-    expect(await counts(owner)).toEqual({ lowStock: 0, ordersToReview: 0, offlineDevices: 0 });
+    expect(await counts(owner)).toEqual({
+      lowStock: 0,
+      ordersToReview: 0,
+      offlineDevices: 0,
+      creditOverLimit: 0,
+    });
 
     // Stock: below par, at par, no par, archived.
     const item = (name: string, parMilli: number | null, isActive = true) => ({
@@ -313,13 +320,20 @@ describe('live counts', () => {
       lowStock: 1,
       ordersToReview: 1,
       offlineDevices: 1,
+      creditOverLimit: 0,
     });
     expect(await counts(owner, otherLocation)).toEqual({
       lowStock: 1,
       ordersToReview: 0,
       offlineDevices: 0,
+      creditOverLimit: 0,
     });
-    expect(await counts(owner)).toEqual({ lowStock: 2, ordersToReview: 1, offlineDevices: 1 });
+    expect(await counts(owner)).toEqual({
+      lowStock: 2,
+      ordersToReview: 1,
+      offlineDevices: 1,
+      creditOverLimit: 0,
+    });
 
     // The Devices page says the same: the tablet behind the Relay is marked, not called offline.
     const listed = (await get(owner, '/devices')).json().devices as Device[];
@@ -338,17 +352,20 @@ describe('live counts', () => {
       lowStock: null,
       ordersToReview: null,
       offlineDevices: null,
+      creditOverLimit: null,
     });
     expect(await counts(tokens.staff!)).toEqual({
       lowStock: null,
       ordersToReview: 1,
       offlineDevices: null,
+      creditOverLimit: null,
     });
     // Someone of one location gets that location's, and is refused another's.
     expect(await counts(tokens['location manager']!)).toEqual({
       lowStock: 1,
       ordersToReview: 1,
       offlineDevices: 1,
+      creditOverLimit: 0,
     });
     const url = (id: string) => `/me/nav-counts?locationId=${id}`;
     expect((await get(tokens['location manager']!, url(otherLocation))).statusCode).toBe(403);

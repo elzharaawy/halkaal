@@ -143,7 +143,7 @@ export class RelayAuth {
 
   constructor(
     private readonly store: Store,
-    private readonly hq: HqData,
+    readonly hq: HqData,
     private readonly identity: () => RelayIdentity | null,
   ) {}
 

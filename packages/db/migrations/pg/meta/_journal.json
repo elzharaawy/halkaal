@@ -855,6 +855,20 @@
       "when": 1798142070234,
       "tag": "0121_staff_discounts_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1798144590964,
+      "tag": "0122_customers_guest_credit",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1798144599921,
+      "tag": "0123_customers_guest_credit_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -32,7 +32,7 @@ type OrderComputed =
   | 'refundedMinor'
   | 'refundedTipsMinor'
   | 'balanceMinor';
-export type OrderRecord = Omit<Order, OrderComputed>;
+export type OrderRecord = Omit<Order, OrderComputed | 'customerName'>;
 
 /**
  * A stored line with its tax worked out on what is charged for, after its discounts (per line, half-even, net + tax =
@@ -71,6 +71,7 @@ export function buildOrder(input: {
   /** Quantity refunded so far, per line id. */
   refundedQuantity?: ReadonlyMap<string, number>;
   tableName?: string | null;
+  customerName?: string | null;
 }): Order {
   const off = discountsOf(input.lines, input.order.discount);
   const lines = input.lines.map((l) =>
@@ -85,6 +86,7 @@ export function buildOrder(input: {
   return {
     ...input.order,
     tableName: input.order.tableId ? (input.tableName ?? null) : null,
+    customerName: input.order.customerId ? (input.customerName ?? null) : null,
     lines,
     subtotalMinor: net,
     discountMinor: live.reduce((s, l) => s + (l.discountMinor ?? 0), 0),

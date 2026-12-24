@@ -105,6 +105,8 @@ export const orderStateSchema = z.object({
   billRequestedAt: iso.nullable().optional(),
   closedAt: iso.nullable(),
   discount: givenDiscountSchema.nullish(),
+  /** Missing from a Relay older than 0.1.6. */
+  customerId: uuidSchema.nullish(),
   lines: z.array(relayLineSchema),
 });
 export type OrderStatePayload = z.infer<typeof orderStateSchema>;
@@ -188,7 +190,9 @@ export const pinLockedEventSchema = z.object({
 export const paymentRecordSchema = z.object({
   id: uuidSchema,
   kind: z.enum(['payment', 'refund']),
-  method: z.enum(['cash', 'card']),
+  method: z.enum(['cash', 'card', 'account']),
+  /** Guest credit: whose account. */
+  customerId: uuidSchema.nullish(),
   amountMinor: z.number().int().positive(),
   tipMinor: minor,
   tenderedMinor: minor.nullable(),

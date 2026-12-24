@@ -197,6 +197,7 @@ export async function statesOf(
       billRequestedAt: iso(o.billRequestedAt),
       closedAt: iso(o.closedAt),
       discount: o.discount,
+      customerId: o.customerId,
       lines: lines
         .filter((l) => l.orderId === o.id)
         .map((l): RelayLine => ({
@@ -232,6 +233,7 @@ export async function statesOf(
             changeMinor: p.changeMinor,
             reference: p.reference,
             label: p.label,
+            customerId: p.customerId,
             shiftId: p.shiftId,
             takenByMembershipId: p.takenByMembershipId,
             takenByName: p.takenByName,

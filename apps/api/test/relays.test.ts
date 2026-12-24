@@ -246,7 +246,13 @@ describe('HQ data for the Relay (snapshot)', () => {
       relay.privateKey,
       `/api/v1/relay/snapshot?since=${version}`,
     );
-    expect(same.json()).toEqual({ changed: false, version, orderCounters: [] });
+    expect(same.json()).toEqual({
+      changed: false,
+      version,
+      orderCounters: [],
+      // Beside the HQ copy, with a version of its own.
+      customers: { version: expect.any(String), lastSeq: 0, data: { holdDays: 30, customers: [] } },
+    });
 
     // A price change in HQ and a revoked tablet show up as a new version.
     await hq('PATCH', `/menu-items/${burger.id}`, { basePriceMinor: 1350 });

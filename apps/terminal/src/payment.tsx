@@ -1,7 +1,9 @@
 import {
   changeDue,
+  type Approval,
   formatRate,
   menuSubtotal,
+  METHOD_LABEL,
   parseMajor,
   quickTenders,
   splitBill,
@@ -13,6 +15,8 @@ import {
   type Order,
   type Payment,
   type PaymentMethod,
+  type PosCustomer,
+  type TakePayment,
   type Receipt,
 } from '@tably/domain';
 import {
@@ -30,9 +34,11 @@ import {
 } from '@tably/ui';
 import {
   Banknote,
+  BookUser,
   Check,
   ChevronLeft,
   CreditCard,
+  Info,
   Minus,
   Plus,
   Printer,
@@ -41,6 +47,8 @@ import {
 } from 'lucide-react';
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, ApiError, relayLink } from './api';
+import { ApprovalDialog } from './approval';
+import { AccountPanel, creditReason } from './guest-credit';
 import { useLogo } from './photos';
 import { formatMoney } from './selection';
 import { ShellContext, TopBar } from './shell';
@@ -72,7 +80,7 @@ const taxLabelOf = (order: Order) => {
   return rates.length === 1 ? `Tax ${formatRate(rates[0]!)}` : 'Tax';
 };
 
-export const methodLabel = (p: Pick<Payment, 'method'>) => (p.method === 'cash' ? 'Cash' : 'Card');
+export const methodLabel = (p: Pick<Payment, 'method'>) => METHOD_LABEL[p.method];
 
 export function useOrder(orderId: string) {
   const [order, setOrder] = useState<Order | null>(null);
@@ -247,9 +255,13 @@ export function PaymentScreen({
   onReceipt: () => void;
   onDone: () => void;
 }) {
-  const { online } = useContext(ShellContext);
+  const { online, me } = useContext(ShellContext);
   const { order, setOrder, error: loadError } = useOrder(orderId);
   const [method, setMethod] = useState<PaymentMethod>('cash');
+  /** Guest credit that needs a manager: whose account, and why. */
+  const [approving, setApproving] = useState<{ customer: PosCustomer; reason: string } | null>(
+    null,
+  );
   const [typed, setTyped] = useState('');
   const [reference, setReference] = useState('');
   const [busy, setBusy] = useState(false);
@@ -266,48 +278,52 @@ export function PaymentScreen({
   const tipBase =
     order.subtotalMinor > 0 ? Math.round((due * menuSubtotal(order)) / order.subtotalMinor) : due;
   const tip =
-    tipChoice.kind === 'percent'
-      ? tipForPercent(tipBase, tipChoice.percent)
-      : tipChoice.kind === 'custom'
-        ? tipChoice.minor
-        : 0;
+    method === 'account'
+      ? 0
+      : tipChoice.kind === 'percent'
+        ? tipForPercent(tipBase, tipChoice.percent)
+        : tipChoice.kind === 'custom'
+          ? tipChoice.minor
+          : 0;
   const toCollect = due + tip;
   const tendered = parseMajor(typed) ?? 0;
   // Part payments in cash only without a tip: a tip goes with paying the amount due in full.
   const amount = method === 'cash' && tip === 0 ? Math.min(tendered, due) : due;
   const change = method === 'cash' ? changeDue(tendered, toCollect) : 0;
   const enoughCash = tip === 0 ? tendered > 0 : tendered >= toCollect;
-  const canPay = online && !busy && due > 0 && amount > 0 && (method === 'card' || enoughCash);
+  const canPay = online && !busy && due > 0 && amount > 0 && (method !== 'cash' || enoughCash);
 
-  const complete = async () => {
+  const label = target?.label ?? null;
+  const take = async (body: TakePayment) => {
+    const result = await api.pay(order.id, body);
+    setOrder(result.order);
+    setTaken(result.payment);
+  };
+  const account = (customer: PosCustomer, approval?: Approval): TakePayment => ({
+    method: 'account',
+    approval,
+    version: order.version,
+    amountMinor: due,
+    customerId: customer.id,
+    tipMinor: 0,
+    label,
+  });
+  const putOnAccount = (customer: PosCustomer) => {
+    const reason = me?.canCredit ? null : creditReason(customer, due);
+    if (reason) setApproving({ customer, reason });
+    else void complete(account(customer), customer);
+  };
+
+  const complete = async (body: TakePayment, customer?: PosCustomer) => {
     setBusy(true);
     setError(null);
     try {
-      const label = target?.label ?? null;
-      const result = await api.pay(
-        order.id,
-        method === 'cash'
-          ? {
-              method,
-              version: order.version,
-              amountMinor: amount,
-              tipMinor: tip,
-              tenderedMinor: tendered,
-              label,
-            }
-          : {
-              method,
-              version: order.version,
-              amountMinor: amount,
-              tipMinor: tip,
-              reference: reference.trim() || null,
-              label,
-            },
-      );
-      setOrder(result.order);
-      setTaken(result.payment);
+      await take(body);
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') {
+      // The account changed since it was looked up: somebody put another bill on it, or it went on hold.
+      if (customer && e instanceof ApiError && e.code === 'APPROVAL_REQUIRED')
+        setApproving({ customer, reason: e.message });
+      else if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') {
         setOrder(await api.order(order.id).catch(() => order));
         setError('This order changed on another device. Check the amount and try again.');
       } else {
@@ -317,6 +333,24 @@ export function PaymentScreen({
       setBusy(false);
     }
   };
+  const payCash = () =>
+    complete({
+      method: 'cash',
+      version: order.version,
+      amountMinor: amount,
+      tipMinor: tip,
+      tenderedMinor: tendered,
+      label,
+    });
+  const payCard = () =>
+    complete({
+      method: 'card',
+      version: order.version,
+      amountMinor: amount,
+      tipMinor: tip,
+      reference: reference.trim() || null,
+      label,
+    });
 
   if (taken) {
     const paidInFull = order.status === 'paid';
@@ -329,7 +363,9 @@ export function PaymentScreen({
               <Check className="size-3.5" aria-hidden />
             </span>
             <h1 className="text-title font-semibold">
-              {formatMoney(taken.amountMinor)} paid by {methodLabel(taken).toLowerCase()}
+              {taken.method === 'account'
+                ? `${formatMoney(taken.amountMinor)} put on ${taken.customerName ?? 'the'}${taken.customerName ? "'s" : ''} account`
+                : `${formatMoney(taken.amountMinor)} paid by ${methodLabel(taken).toLowerCase()}`}
             </h1>
             {taken.tipMinor > 0 ? (
               <p className="text-body-lg text-muted-foreground">
@@ -346,7 +382,9 @@ export function PaymentScreen({
             ) : null}
             <p className="text-body-lg text-muted-foreground">
               {paidInFull
-                ? `${orderTitle(order)} is paid in full.`
+                ? taken.method === 'account'
+                  ? `${orderTitle(order)} is closed. Print the receipt for the guest to sign.`
+                  : `${orderTitle(order)} is paid in full.`
                 : `${formatMoney(order.balanceMinor)} left to pay on ${orderTitle(order)}.`}
             </p>
           </Card>
@@ -411,7 +449,7 @@ export function PaymentScreen({
               ) : null}
             </dl>
           </Card>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-3 gap-1.5">
             <MethodTile
               icon={<Banknote className="size-3" aria-hidden />}
               title="Cash"
@@ -426,8 +464,34 @@ export function PaymentScreen({
               selected={method === 'card'}
               onClick={() => setMethod('card')}
             />
+            <MethodTile
+              icon={<BookUser className="size-3" aria-hidden />}
+              title="Guest credit"
+              detail="Pay later, on an account"
+              selected={method === 'account'}
+              onClick={() => setMethod('account')}
+            />
           </div>
-          <Card className="grid gap-1.5 p-2.5" role="group" aria-label="Tip">
+          {method === 'account' ? (
+            <>
+              <p className="flex gap-1 rounded-lg bg-info-soft px-2 py-1.5 text-body-lg">
+                <Info className="mt-0.25 size-2.5 shrink-0 text-info" aria-hidden />
+                {due === order.balanceMinor
+                  ? 'This closes the bill and frees the table. The sale and its tax count today; the guest owes the money until they pay.'
+                  : 'This part of the bill goes on the account. The guest owes the money until they pay.'}
+              </p>
+              <p className="text-body text-muted-foreground">
+                No tip on guest credit: take a tip in cash or by card. The guest signs the printed
+                receipt.
+              </p>
+            </>
+          ) : null}
+          <Card
+            className="grid gap-1.5 p-2.5"
+            role="group"
+            aria-label="Tip"
+            hidden={method === 'account'}
+          >
             <h2 className="text-title-sm font-semibold">Tip</h2>
             <div className="grid grid-cols-5 gap-1.5">
               <TipButton
@@ -479,8 +543,14 @@ export function PaymentScreen({
           ) : null}
         </section>
 
+        {method === 'account' ? (
+          <AccountPanel order={order} amountMinor={due} canPay={canPay} onPay={putOnAccount} />
+        ) : null}
         <Card
-          className="flex w-58 shrink-0 flex-col gap-1.5 p-2.5"
+          className={cn(
+            'flex w-58 shrink-0 flex-col gap-1.5 p-2.5',
+            method === 'account' && 'hidden',
+          )}
           aria-label={method === 'cash' ? 'Cash' : 'Card'}
         >
           {method === 'cash' ? (
@@ -519,7 +589,7 @@ export function PaymentScreen({
                   )}
                 </span>
               </div>
-              <Button size="lg" disabled={!canPay} onClick={() => void complete()}>
+              <Button size="lg" disabled={!canPay} onClick={() => void payCash()}>
                 {tendered > 0 && tendered < toCollect && tip === 0
                   ? `Take ${formatMoney(tendered)} cash`
                   : 'Complete payment'}
@@ -560,7 +630,7 @@ export function PaymentScreen({
                 size="lg"
                 className="mt-auto"
                 disabled={!canPay}
-                onClick={() => void complete()}
+                onClick={() => void payCard()}
               >
                 <Check aria-hidden /> Card approved
               </Button>
@@ -568,6 +638,22 @@ export function PaymentScreen({
           )}
         </Card>
       </main>
+      {approving ? (
+        <ApprovalDialog
+          title={`Put ${formatMoney(due)} on ${approving.customer.name}'s account`}
+          description={orderTitle(order)}
+          reason={approving.reason}
+          needsApproval
+          destructive={false}
+          confirmLabel="Approve"
+          note="The guest owes this money until they pay. The bill keeps who approved it."
+          onClose={() => setApproving(null)}
+          onConfirm={async (_reason, approval) => {
+            await take(account(approving.customer, approval));
+            setApproving(null);
+          }}
+        />
+      ) : null}
     </>
   );
 }

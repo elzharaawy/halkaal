@@ -59,6 +59,19 @@ export const HQ_PAGES = [
     businessWide: true,
     feature: 'storefront',
   },
+  // Customers
+  {
+    key: 'customers',
+    label: 'Customers',
+    path: '/customers',
+    permissions: ['customers:manage'],
+  },
+  {
+    key: 'guest-credit',
+    label: 'Guest credit',
+    path: '/guest-credit',
+    permissions: ['customers:manage'],
+  },
   // Menus
   {
     key: 'menu-items',
@@ -475,5 +488,7 @@ export const navCountsSchema = z.object({
   lowStock: z.number().int().nullable(),
   ordersToReview: z.number().int().nullable(),
   offlineDevices: z.number().int().nullable(),
+  /** Guest credit accounts over their limit. */
+  creditOverLimit: z.number().int().nullable(),
 });
 export type NavCounts = z.infer<typeof navCountsSchema>;

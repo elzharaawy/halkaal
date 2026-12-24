@@ -41,6 +41,7 @@ const rebuild = (order: Order, lines: readonly LineRecord[], patch: Partial<Orde
     lines,
     payments: order.payments,
     tableName: order.tableName,
+    customerName: patch.customerName === undefined ? order.customerName : patch.customerName,
   });
 
 const findLine = (order: Order, lineId: string) => {
@@ -183,7 +184,13 @@ export function removeLineLocal(order: Order, lineId: string): Order {
 
 export function updateOrderLocal(
   order: Order,
-  fields: { covers?: number; note?: string | null; billRequested?: boolean },
+  fields: {
+    covers?: number;
+    note?: string | null;
+    billRequested?: boolean;
+    customerId?: string | null;
+    customerName?: string | null;
+  },
   now: Date,
 ): Order {
   checkChange(order);
@@ -192,6 +199,9 @@ export function updateOrderLocal(
     ...(fields.note !== undefined ? { note: fields.note } : {}),
     ...(fields.billRequested !== undefined
       ? { billRequestedAt: fields.billRequested ? now.toISOString() : null }
+      : {}),
+    ...(fields.customerId !== undefined
+      ? { customerId: fields.customerId, customerName: fields.customerName ?? null }
       : {}),
   });
 }

@@ -40,6 +40,7 @@ import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
 import { makeAuthorise } from '../approval';
+import { chargeAccount, customerIn, lockAccount } from '../customers/accounts';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postRefund } from '../ledger/postings';
@@ -68,6 +69,7 @@ import {
   planComp,
   planDiscount,
   planRefund,
+  refundTarget,
   priceLine,
   receiptOf,
   type LineRecord,
@@ -86,6 +88,7 @@ const {
   shifts,
   refundLines,
   businesses,
+  customers,
   locations,
   memberships,
   users,
@@ -117,7 +120,7 @@ type OrderRow = typeof orders.$inferSelect;
 type LineRow = typeof orderLines.$inferSelect;
 type PaymentRow = typeof payments.$inferSelect;
 
-function paymentDto(p: PaymentRow): Payment {
+function paymentDto(p: PaymentRow, nameOf: ReadonlyMap<string, string>): Payment {
   return {
     id: p.id,
     kind: p.kind as Payment['kind'],
@@ -131,6 +134,8 @@ function paymentDto(p: PaymentRow): Payment {
     takenByName: p.takenByName,
     reason: p.reason,
     approvedByName: p.approvedByName,
+    customerId: p.customerId,
+    customerName: p.customerId ? (nameOf.get(p.customerId) ?? null) : null,
     createdAt: p.createdAt.toISOString(),
   };
 }
@@ -191,6 +196,19 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
           ),
         )
     : [];
+  const customerIds = [...rows, ...paymentRows].flatMap((x) =>
+    x.customerId ? [x.customerId] : [],
+  );
+  const customerName = new Map(
+    customerIds.length
+      ? (
+          await tx
+            .select({ id: customers.id, name: customers.name })
+            .from(customers)
+            .where(inArray(customers.id, customerIds))
+        ).map((c) => [c.id, c.name])
+      : [],
+  );
   const refundedQty = new Map<string, number>();
   for (const r of refunds) refundedQty.set(r.lineId, (refundedQty.get(r.lineId) ?? 0) + r.quantity);
 
@@ -213,11 +231,15 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
         billRequestedAt: iso(o.billRequestedAt),
         closedAt: iso(o.closedAt),
         discount: o.discount,
+        customerId: o.customerId,
       },
       lines: lineRows.filter((l) => l.orderId === o.id).map(lineRecord),
-      payments: paymentRows.filter((p) => p.orderId === o.id).map(paymentDto),
+      payments: paymentRows
+        .filter((p) => p.orderId === o.id)
+        .map((p) => paymentDto(p, customerName)),
       refundedQuantity: refundedQty,
       tableName: o.tableId ? tableName.get(o.tableId) : null,
+      customerName: o.customerId ? customerName.get(o.customerId) : null,
     }),
   );
 }
@@ -485,7 +507,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       preHandler: usePos,
       schema: {
         tags: ['orders'],
-        summary: 'Change covers or the order note, or say that the guests asked for the bill',
+        summary:
+          'Change covers, the order note or the customer, or say that the guests asked for the bill',
         security: bearer,
         params: idParam,
         body: updateOrderSchema,
@@ -501,6 +524,10 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           set.billRequestedAt = req.body.billRequested
             ? (order.billRequestedAt ?? new Date())
             : null;
+        if (req.body.customerId !== undefined) {
+          if (req.body.customerId) await customerIn(tx, order.businessId, req.body.customerId);
+          set.customerId = req.body.customerId;
+        }
         if (Object.keys(set).length > 0)
           await tx.update(orders).set(set).where(eq(orders.id, order.id));
       }),
@@ -805,7 +832,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['orders'],
         summary:
-          'Take a payment: cash (with change) or card (taken on the card machine). The order closes when paid in full.',
+          "Take a payment: cash (with change), card (taken on the card machine) or guest credit (put on a customer's account; over its limit or on hold a manager must approve with their PIN). The order closes when paid in full.",
         security: bearer,
         params: idParam,
         body: takePaymentSchema,
@@ -815,9 +842,26 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     async (req, reply) => {
       const b = req.body;
       let paymentId = '';
+      // A PIN is asked for only when the account needs one, so without it `chargeAccount` decides.
+      const approvedByName =
+        b.method === 'account' && b.approval
+          ? await authorise(req, 'customers:manage', b.approval)
+          : null;
       const order = await mutate(req, req.params.id, b.version, async (tx, row) => {
         const plan = checkPayment((await loadOrders(tx, [row]))[0]!, b);
         const label = b.label ?? null;
+        const now = new Date();
+        const loc = await locationOf(tx, row.locationId);
+        const account =
+          b.method === 'account'
+            ? await chargeAccount(tx, {
+                businessId: row.businessId,
+                customerId: b.customerId,
+                amountMinor: b.amountMinor,
+                day: tradingDay(now, loc.timezone, loc.dayRolloverHour),
+                manager: approvedByName !== null || req.user.perms.includes('customers:manage'),
+              })
+            : null;
 
         const [payment] = await tx
           .insert(payments)
@@ -834,10 +878,16 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             changeMinor: plan.changeMinor,
             reference: b.method === 'card' ? b.reference || null : null,
             label,
+            customerId: b.method === 'account' ? b.customerId : null,
+            dueOn: account?.dueOn ?? null,
+            approvedByName,
             takenByMembershipId: req.user.mid,
             takenByName: await whoAmI(tx, req.user.mid),
           })
           .returning({ id: payments.id });
+        // Whose bill it is, unless staff already said so.
+        if (b.method === 'account' && !row.customerId)
+          await tx.update(orders).set({ customerId: b.customerId }).where(eq(orders.id, row.id));
         paymentId = payment!.id;
 
         if (plan.closesOrder) {
@@ -1107,7 +1157,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['orders'],
         summary:
-          'Refund a paid bill, fully or by item, to cash or card: a new reversing payment and ledger entry',
+          'Refund a paid bill, fully or by item, to cash, card or the guest credit account it was put on: a new reversing payment and ledger entry',
         security: bearer,
         params: idParam,
         body: refundSchema,
@@ -1147,6 +1197,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           }
         }
         const { parts, amountMinor: amount, tipMinor: tip, label } = planRefund(current, b, prior);
+        const customerId = refundTarget(current, b.method, amount + tip);
+        if (customerId) await lockAccount(tx, customerId);
 
         const [refund] = await tx
           .insert(payments)
@@ -1166,6 +1218,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             label,
             reason: b.reason,
             approvedByName: approvedBy,
+            customerId,
             takenByMembershipId: req.user.mid,
             takenByName: await whoAmI(tx, req.user.mid),
           })

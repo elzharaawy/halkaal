@@ -26,6 +26,15 @@ export async function payFromDrawer(
   return addMovement(tx, shift.id, 'out', input);
 }
 
+/** Cash HQ takes into a location's open drawer (a guest paying what they owe): the same rules, and its count sees it. */
+export async function payIntoDrawer(tx: Tx, input: DrawerCash): Promise<string> {
+  await assertNotRelayOwned(tx, input.locationId);
+  const shift = await openDrawer(tx, input.locationId);
+  if (!shift) throw conflict('Open the cash drawer first to take cash', 'NO_OPEN_SHIFT');
+  if (shift.countedAt) throw drawerCounted();
+  return addMovement(tx, shift.id, 'in', input);
+}
+
 /** Whether the drawer a payment came from is still open and not counted, so its cash can go back (locks it). */
 export async function drawerStillCounting(tx: Tx, movementId: string): Promise<boolean> {
   const [out] = await tx
@@ -36,11 +45,29 @@ export async function drawerStillCounting(tx: Tx, movementId: string): Promise<b
   return shift?.status === 'open' && shift.countedAt === null;
 }
 
+interface DrawerCash {
+  orgId: string;
+  locationId: string;
+  amountMinor: number;
+  reason: string;
+  byName: string;
+}
+
 /** Puts cash HQ paid out back into the same drawer, while it is still open and not counted. */
-export async function returnToDrawer(
+export async function returnToDrawer(tx: Tx, movementId: string, input: DrawerCash) {
+  await moveBack(tx, movementId, 'in', input);
+}
+
+/** Takes cash HQ put in out of the same drawer again, while it is still open, not counted and holds that much. */
+export async function takeBackFromDrawer(tx: Tx, movementId: string, input: DrawerCash) {
+  await moveBack(tx, movementId, 'out', input);
+}
+
+async function moveBack(
   tx: Tx,
   movementId: string,
-  input: { orgId: string; locationId: string; amountMinor: number; reason: string; byName: string },
+  kind: 'in' | 'out',
+  input: DrawerCash,
 ): Promise<void> {
   await assertNotRelayOwned(tx, input.locationId);
   const [out] = await tx
@@ -54,7 +81,9 @@ export async function returnToDrawer(
       'SHIFT_CLOSED',
     );
   if (shift.countedAt) throw drawerCounted();
-  await addMovement(tx, shift.id, 'in', input);
+  if (kind === 'out' && input.amountMinor > (await drawerCash(tx, shift)).expectedMinor)
+    throw conflict('There is not that much cash in the drawer', 'NOT_ENOUGH_CASH');
+  await addMovement(tx, shift.id, kind, input);
 }
 
 async function openDrawer(tx: Tx, locationId: string) {

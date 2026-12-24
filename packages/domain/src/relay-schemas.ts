@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { relayCustomersSchema } from './customers';
 import { posMenuSchema } from './menu-schemas';
 import { myShiftSchema } from './labour';
 import { diningTableSchema } from './order-schemas';
@@ -399,7 +400,11 @@ export const relaySnapshotSchema = z.object({
 });
 export type RelaySnapshot = z.infer<typeof relaySnapshotSchema>;
 
-export const relaySnapshotQuerySchema = z.object({ since: z.string().max(64).optional() });
+export const relaySnapshotQuerySchema = z.object({
+  since: z.string().max(64).optional(),
+  /** The version of the customers it holds (`relayCustomersSchema`); left out by a Relay older than 0.1.6. */
+  customers: z.string().max(64).optional(),
+});
 
 // ─── HTTPS on the venue network (plan §12) ───────────────────────────────────
 
@@ -460,12 +465,14 @@ export const relaySnapshotResponseSchema = z.discriminatedUnion('changed', [
     changed: z.literal(false),
     version: z.string(),
     orderCounters: relayOrderCountersSchema,
+    customers: relayCustomersSchema.optional(),
   }),
   z.object({
     changed: z.literal(true),
     version: z.string(),
     snapshot: relaySnapshotSchema,
     orderCounters: relayOrderCountersSchema,
+    customers: relayCustomersSchema.optional(),
     takeover: relayTakeoverSchema.optional(),
   }),
 ]);

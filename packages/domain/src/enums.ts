@@ -18,6 +18,10 @@ export const PERMISSIONS = [
   'orders:void',
   /** Give a discount above what staff may, or one typed by hand (docs/promotions-plan.md). */
   'orders:discount',
+  /** Customers and guest credit: their details, limits, payments; approves a bill over a limit or on hold. */
+  'customers:manage',
+  /** Give up on what a guest owes (owners only). */
+  'customers:write_off',
   'payments:take',
   'payments:refund',
   'shifts:manage',

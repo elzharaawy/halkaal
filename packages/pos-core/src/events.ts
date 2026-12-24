@@ -123,7 +123,9 @@ export interface PinLockedEvent extends Base<'pin.locked'> {
 export interface PaymentRecord {
   id: string;
   kind: 'payment' | 'refund';
-  method: 'cash' | 'card';
+  method: 'cash' | 'card' | 'account';
+  /** Guest credit: whose account (their name stays out of events: it can be deleted on request). */
+  customerId?: string | null;
   /** Towards the bill (refunds: given back from it). */
   amountMinor: number;
   tipMinor: number;

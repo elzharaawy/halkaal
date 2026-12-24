@@ -2320,6 +2320,106 @@ describe('expenses and free items on the Relay, taken offline', () => {
     ).toMatchObject({ givenMinor: 1_440, refundedMinor: 600, amountMinor: 840, ledgerMinor: 840 });
   });
 
+  it('puts bills on guest credit at a Relay: a manager once it is offline, and an account over its limit is flagged', async () => {
+    const dana = (
+      await ok<{ id: string }>(
+        cloud('POST', `/businesses/${biz}/customers`, {
+          name: 'Dana Whitfield',
+          phone: '(212) 555-0142',
+          consent: true,
+        }),
+        201,
+      )
+    ).id;
+    await ok(cloud('PUT', `/customers/${dana}/credit`, { limitMinor: 6_000, dueDays: 30 }));
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    const find = async () =>
+      (
+        await ok<{ customers: { credit: Record<string, unknown> }[] }>(
+          pos('GET', `/locations/${loc}/customers?q=0142&credit=true`),
+        )
+      ).customers[0]!.credit;
+    expect(await find()).toEqual({
+      owedMinor: 0,
+      limitMinor: 6_000,
+      hold: null,
+      mayBeOld: false,
+    });
+    const charge = async (id: string, extra: object = {}) => {
+      const { balanceMinor } = await ok<{ balanceMinor: number }>(pos('GET', `/orders/${id}`));
+      return pos('POST', `/orders/${id}/payments`, {
+        method: 'account',
+        customerId: dana,
+        amountMinor: balanceMinor,
+        ...extra,
+      });
+    };
+    // Online and within the limit: staff do it themselves. $24.00 and its tax: $26.12 with the lines rounded apart.
+    const [a, b, c] = [await trade(pos), await trade(pos), await trade(pos)];
+    const first = await ok<{ order: { status: string; customerName: string } }>(charge(a), 201);
+    expect(first.order).toMatchObject({ status: 'paid', customerName: 'Dana Whitfield' });
+    const each = (await find()).owedMinor as number;
+    // The cloud has it now: counted once, not twice.
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    await r.sync.tick();
+    expect((await find()).owedMinor).toBe(each);
+
+    // Out of reach of the cloud: the balance may be old, so every bill needs a manager, also below the limit.
+    net.down = true;
+    const book = r.hq.customers as unknown as { held: { checkedAt: Date } };
+    book.held.checkedAt = new Date(Date.now() - 3 * 60_000);
+    expect(await find()).toMatchObject({ mayBeOld: true });
+    const refused = await charge(b);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json()).toMatchObject({
+      error: { code: 'APPROVAL_REQUIRED', message: expect.stringContaining('may be old') },
+    });
+    const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    for (const id of [b, c]) await ok(charge(id, { approval }), 201);
+    expect((await find()).owedMinor).toBe(3 * each);
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // The sales stand, each once, and HQ is told that the account is over its limit.
+    expect((await posted('order')).filter(([, code]) => code === '1050')).toEqual(
+      expect.arrayContaining([a, b, c].map((id) => [id, '1050', each])),
+    );
+    const credit = await ok<{ rows: Record<string, unknown>[] }>(
+      cloud('GET', `/businesses/${biz}/guest-credit?filter=over`),
+    );
+    expect(credit).toMatchObject({ matchesBooks: true, tiles: { overLimit: 1 } });
+    expect(credit.rows).toMatchObject([
+      { customerId: dana, owedMinor: 3 * each, limitMinor: 6_000, overLimit: true },
+    ]);
+    expect(await ok(cloud('GET', '/me/nav-counts'))).toMatchObject({ creditOverLimit: 1 });
+    const detail = await ok<{ account: { bills: { approvedByName: string | null }[] } }>(
+      cloud('GET', `/customers/${dana}`),
+    );
+    expect(detail.account.bills.map((x) => x.approvedByName).sort()).toEqual(
+      [mia.name, mia.name, null].sort(),
+    );
+
+    // Given back: it was never paid in money, so it goes to the account.
+    const refund = { reason: 'Cold', approval };
+    const cash = await pos('POST', `/orders/${b}/refunds`, { method: 'card', ...refund });
+    expect(cash.json()).toMatchObject({ error: { code: 'REFUND_TO_ACCOUNT' } });
+    await ok(pos('POST', `/orders/${b}/refunds`, { method: 'account', ...refund }), 201);
+    expect((await find()).owedMinor).toBe(2 * each);
+    await r.sync.tick();
+    await r.sync.tick();
+    expect((await find()).owedMinor).toBe(2 * each);
+    expect(await ok(cloud('GET', '/me/nav-counts'))).toMatchObject({ creditOverLimit: 0 });
+    for (const id of [a, b])
+      expect(await ok(cloud('GET', `/orders/${id}`))).toEqual(
+        await ok(pos('GET', `/orders/${id}`)),
+      );
+  });
+
   it('shows HQ a refused offline PIN once, posts nothing, and the bill is paid as usual', async () => {
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
     const r = await pairedRelay(net, 2);

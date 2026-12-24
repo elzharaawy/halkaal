@@ -8,6 +8,7 @@ import {
 } from '@tably/domain';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { CloudClient, RelayKeys } from './cloud';
+import { CustomerBook } from './customers';
 import type { RelayDb } from './db';
 
 interface Held {
@@ -22,12 +23,16 @@ interface Held {
  */
 export class HqData {
   private held: Held | null = null;
+  /** Beside the copy, not in it: what guests owe changes all day. */
+  readonly customers: CustomerBook;
 
   constructor(
     private readonly db: RelayDb,
     /** Writes take their turn with the live data's transactions (Store.alone). */
     private readonly alone: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn(),
-  ) {}
+  ) {
+    this.customers = new CustomerBook(db, alone);
+  }
 
   /** Load what was stored, at start-up. */
   async load(): Promise<void> {
@@ -35,6 +40,7 @@ export class HqData {
     this.held = row
       ? { version: row.version, snapshot: row.data as RelaySnapshot, receivedAt: row.receivedAt }
       : null;
+    await this.customers.load();
   }
 
   get snapshot(): RelaySnapshot | null {
@@ -71,15 +77,20 @@ export class HqData {
     signedBy: { keys: RelayKeys; credential: string },
   ): Promise<boolean> {
     const known = await this.alone(() => this.settledAvailability());
-    const since = this.held ? `?since=${encodeURIComponent(this.held.version)}` : '';
+    const asked = new URLSearchParams();
+    if (this.held) asked.set('since', this.held.version);
+    if (this.customers.version) asked.set('customers', this.customers.version);
     const res = relaySnapshotResponseSchema.parse(
-      await cloud.request('GET', `/relay/snapshot${since}`, { signedBy }),
+      await cloud.request('GET', `/relay/snapshot${asked.size ? `?${asked}` : ''}`, {
+        signedBy,
+      }),
     );
     // First answer: take over the cloud's live data before keeping the copy, so a failure asks again.
     if (res.changed && res.takeover && this.onTakeover)
       await this.onTakeover(res.takeover as unknown as RelayTakeover);
     const locationId = res.changed ? res.snapshot.location.id : this.held?.snapshot.location.id;
     if (locationId) await this.numberOnFrom(locationId, res.orderCounters);
+    if (res.customers) await this.customers.take(res.customers);
     if (!res.changed) {
       await this.dropAvailability(known);
       return false;
@@ -158,6 +169,7 @@ export class HqData {
   /** Forget it (the Relay was revoked or paired elsewhere). */
   async clear(): Promise<void> {
     await this.alone(() => this.db.delete(schema.hqSnapshot));
+    await this.customers.clear();
     this.held = null;
   }
 }

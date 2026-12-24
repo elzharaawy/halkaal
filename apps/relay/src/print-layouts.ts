@@ -2,7 +2,10 @@ import {
   courseName,
   DEFAULT_RECEIPT_FOOTER,
   formatMinor,
+  METHOD_LABEL,
+  settledLine,
   type KitchenTicket,
+  type Payment,
   type Receipt,
   type ReceiptLogo,
 } from '@tably/domain';
@@ -59,7 +62,10 @@ export function kitchenTicket(
 }
 
 const rate = (ppm: number) => `${(ppm / 10_000).toFixed(3).replace(/\.?0+$/, '')}%`;
-const method = (m: 'cash' | 'card') => (m === 'cash' ? 'Cash' : 'Card');
+const method = (p: Payment) =>
+  p.method === 'account'
+    ? ['Guest credit', p.customerName].filter(Boolean).join(', ')
+    : METHOD_LABEL[p.method];
 
 const printLogo = (p: EscPos, l: ReceiptLogo) =>
   p
@@ -98,7 +104,7 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
   for (const pay of r.payments) {
     if (pay.kind === 'refund') {
       p.row(
-        ['Refund', method(pay.method), pay.reference ? `approval ${pay.reference}` : null]
+        ['Refund', method(pay), pay.reference ? `approval ${pay.reference}` : null]
           .filter(Boolean)
           .join(' - '),
         `-${formatMinor(pay.amountMinor + pay.tipMinor)}`,
@@ -107,7 +113,7 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
       continue;
     }
     p.row(
-      [method(pay.method), pay.label, pay.reference ? `approval ${pay.reference}` : null]
+      [method(pay), pay.label, pay.reference ? `approval ${pay.reference}` : null]
         .filter(Boolean)
         .join(' - '),
       formatMinor(
@@ -120,9 +126,10 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
     if (pay.method === 'cash' && pay.changeMinor > 0)
       p.row('Change', formatMinor(pay.changeMinor), 2);
   }
+  const settled = settledLine(r);
   p.bold(true);
   if (r.balanceMinor > 0) p.row('Balance due', formatMinor(r.balanceMinor));
-  else p.row('Paid in full', formatMinor(r.paidMinor));
+  else p.row(settled.label, formatMinor(settled.amountMinor));
   p.bold(false);
   if (r.tipsMinor > 0) {
     p.row('Tips', formatMinor(r.tipsMinor));
@@ -134,6 +141,13 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
     p.bold(true)
       .row('Refunded', `-${formatMinor(r.refundedMinor + r.refundedTipsMinor)}`)
       .bold(false);
+  // The slip the guest signs; the venue keeps it.
+  const account = r.payments.find((x) => x.method === 'account' && x.kind === 'payment');
+  if (account)
+    p.rule()
+      .feed(2)
+      .text(`Signed: ${'_'.repeat(Math.max(8, columns - 8))}`)
+      .text(account.customerName ?? '');
   p.rule().align('center');
   for (const line of (r.footer ?? DEFAULT_RECEIPT_FOOTER).split(/\r?\n/)) p.text(line);
   p.feed(3).cut();

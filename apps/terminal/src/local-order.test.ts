@@ -166,4 +166,16 @@ describe('the floor with this tablet’s own orders on it', () => {
     const gone = mergeLocalFloor(merged, [cancelLocal(order, now)]);
     expect(gone.tables.find((t) => t.id === f.tables.one)?.order).toBeNull();
   });
+
+  it('keeps whose bill it is, and takes the name off again', () => {
+    const { order } = open();
+    const dana = { customerId: newId(), customerName: 'Dana Whitfield' };
+    const named = updateOrderLocal(order, dana, now);
+    expect(named).toMatchObject(dana);
+    expect(updateOrderLocal(named, { covers: 3 }, now)).toMatchObject({ ...dana, covers: 3 });
+    expect(updateOrderLocal(named, { customerId: null }, now)).toMatchObject({
+      customerId: null,
+      customerName: null,
+    });
+  });
 });

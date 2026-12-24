@@ -5,6 +5,7 @@ import type {
   Order,
   PairedDevice,
   Payment,
+  PosCustomers,
   PosMenu,
   Receipt,
   PrintQueued,
@@ -223,6 +224,11 @@ export const api = {
     }),
   cancel: (id: string, version: number, commandId?: string) =>
     request<Order>(`/orders/${id}/cancel`, { method: 'POST', body: { version }, commandId }),
+  /** The venue's customers by name or phone; `credit`: only those with an account. */
+  customers: (locationId: string, q: string, credit: boolean) =>
+    request<PosCustomers>(
+      `/locations/${locationId}/customers?q=${encodeURIComponent(q)}&credit=${credit}`,
+    ),
   pay: (id: string, body: TakePayment) =>
     request<{ order: Order; payment: Payment }>(`/orders/${id}/payments`, {
       method: 'POST',

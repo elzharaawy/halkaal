@@ -48,6 +48,7 @@ import {
   type RelayIdentity,
   type RelaySnapshot,
 } from '@tably/domain';
+import { relayCustomers } from '../customers/accounts';
 import { workweekOf } from '@tably/labour';
 import {
   and,
@@ -696,8 +697,16 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           .orderBy(desc(orderCounters.tradingDay))
           .limit(2),
       );
+      const people = await withTenant(db, relay.orgId, async (tx) => {
+        // Before the balances: an event applied in between is counted twice for a moment, never missed.
+        const [stream] = await tx
+          .select({ lastSeq: relayStreams.lastSeq })
+          .from(relayStreams)
+          .where(eq(relayStreams.deviceId, relay.deviceId));
+        return relayCustomers(tx, relay.businessId, stream?.lastSeq ?? 0, req.query.customers);
+      });
       if (req.query.since === version)
-        return { changed: false as const, version, orderCounters: counters };
+        return { changed: false as const, version, orderCounters: counters, customers: people };
       // The first answer (no copy yet) also hands over the live data the Relay takes over.
       const takeover =
         req.query.since === undefined
@@ -705,7 +714,14 @@ export const relayRoutes: FastifyPluginAsyncZod<{
               takeoverOf(tx, relay.locationId, relay.deviceId),
             )) as unknown as RelayTakeoverWire)
           : undefined;
-      return { changed: true as const, version, snapshot, orderCounters: counters, takeover };
+      return {
+        changed: true as const,
+        version,
+        snapshot,
+        orderCounters: counters,
+        customers: people,
+        takeover,
+      };
     },
   );
 

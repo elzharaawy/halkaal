@@ -4,6 +4,7 @@ import {
   countTotal,
   DENOMINATIONS,
   formatRate,
+  METHOD_LABEL,
   parseMajor,
   toMajor,
   type CountResult,
@@ -755,7 +756,6 @@ export function ShiftReportScreen({ shiftId, onDone }: { shiftId: string; onDone
       <span>{value}</span>
     </div>
   );
-  const methodName = (m: string) => (m === 'cash' ? 'Cash' : 'Card');
 
   return (
     <>
@@ -799,7 +799,7 @@ export function ShiftReportScreen({ shiftId, onDone }: { shiftId: string; onDone
             'Payments',
             report.payments.map((p) => (
               <div key={p.method}>
-                {line(`${methodName(p.method)} · ${p.count}`, formatMoney(p.amountMinor))}
+                {line(`${METHOD_LABEL[p.method]} · ${p.count}`, formatMoney(p.amountMinor))}
                 {p.tipMinor > 0
                   ? line('  tips', formatMoney(p.tipMinor), 'pl-2 text-muted-foreground')
                   : null}
@@ -813,7 +813,7 @@ export function ShiftReportScreen({ shiftId, onDone }: { shiftId: string; onDone
                 .filter((r) => r.count > 0)
                 .map((r) => (
                   <div key={r.method}>
-                    {line(`${methodName(r.method)} · ${r.count}`, signed(-r.amountMinor))}
+                    {line(`${METHOD_LABEL[r.method]} · ${r.count}`, signed(-r.amountMinor))}
                   </div>
                 ))}
               {line(

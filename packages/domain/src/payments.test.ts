@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   changeDue,
   quickTenders,
+  settledLine,
   splitBill,
   splitBySeat,
   splitEvenly,
@@ -136,5 +137,19 @@ describe('drawer count', () => {
   it('adds up notes and coins', () => {
     expect(countTotal({ '10000': 1, '5000': 2, '2000': 9, '25': 14, '1': 40 })).toBe(38_390);
     expect(countTotal({})).toBe(0);
+  });
+});
+
+describe('what a closed bill says under its total', () => {
+  const pay = (method: string, amountMinor: number, kind = 'payment') =>
+    ({ kind, method, amountMinor }) as never;
+  it('never calls money that is still owed paid', () => {
+    expect(settledLine({ payments: [pay('card', 500)], paidMinor: 500 })).toEqual({
+      label: 'Paid in full',
+      amountMinor: 500,
+    });
+    expect(
+      settledLine({ payments: [pay('cash', 200), pay('account', 300)], paidMinor: 500 }),
+    ).toEqual({ label: 'To pay later', amountMinor: 300 });
   });
 });

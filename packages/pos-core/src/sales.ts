@@ -1,5 +1,5 @@
 import {
-  PAYMENT_METHODS,
+  methodsShown,
   SALES_CHANNELS,
   chargedQuantity,
   type ItemSales,
@@ -52,7 +52,7 @@ export function salesTotals(input: {
       .map(([ratePpm, t]) => ({ ratePpm, taxMinor: t })),
     grossSalesMinor: netSalesMinor + taxMinor,
     tipsMinor: taken.reduce((s, p) => s + p.tipMinor, 0),
-    payments: PAYMENT_METHODS.map((method) => {
+    payments: methodsShown((m) => taken.some((p) => p.method === m)).map((method) => {
       const of = taken.filter((p) => p.method === method);
       return {
         method,
@@ -68,7 +68,7 @@ export function salesTotals(input: {
       discountMinor: input.refundParts.reduce((s, r) => s + (r.discountMinor ?? 0), 0),
       tipMinor: given.reduce((s, p) => s + p.tipMinor, 0),
       amountMinor: given.reduce((s, p) => s + p.amountMinor + p.tipMinor, 0),
-      byMethod: PAYMENT_METHODS.map((method) => {
+      byMethod: methodsShown((m) => given.some((p) => p.method === m)).map((method) => {
         const of = given.filter((p) => p.method === method);
         return {
           method,
@@ -446,7 +446,9 @@ export function mergeSummaries(
     taxes,
     grossSalesMinor: netSalesMinor + taxMinor,
     tipsMinor: sum(t, (x) => x.tipsMinor),
-    payments: PAYMENT_METHODS.map((method) => {
+    payments: methodsShown((m) =>
+      t.some((x) => x.payments.some((p) => p.method === m && p.count > 0)),
+    ).map((method) => {
       const of = t.flatMap((x) => x.payments.filter((p) => p.method === method));
       return {
         method,
@@ -462,7 +464,9 @@ export function mergeSummaries(
       discountMinor: sum(t, (x) => x.refunds.discountMinor ?? 0),
       tipMinor: sum(t, (x) => x.refunds.tipMinor),
       amountMinor: sum(t, (x) => x.refunds.amountMinor),
-      byMethod: PAYMENT_METHODS.map((method) => {
+      byMethod: methodsShown((m) =>
+        t.some((x) => x.refunds.byMethod.some((p) => p.method === m && p.count > 0)),
+      ).map((method) => {
         const of = t.flatMap((x) => x.refunds.byMethod.filter((p) => p.method === method));
         return {
           method,

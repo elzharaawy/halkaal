@@ -67,6 +67,18 @@ export const hqSnapshot = sqliteTable('hq_snapshot', {
   receivedAt: integer('received_at', { mode: 'timestamp_ms' }).notNull(),
 });
 
+/**
+ * Customers and what they owe, as the cloud last said (one row; `relayCustomersSchema`): `checkedAt` tells how old the
+ * balances may be, `lastSeq` which of this Relay's own events they count.
+ */
+export const hqCustomers = sqliteTable('hq_customers', {
+  id: integer('id').primaryKey(),
+  version: text('version').notNull(),
+  lastSeq: integer('last_seq').notNull(),
+  data: text('data', { mode: 'json' }).notNull(),
+  checkedAt: integer('checked_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
 // ─── live data (the Relay is the only writer for its location, plan §2) ─────────────────────────
 
 /**
@@ -203,7 +215,7 @@ export const livePayments = sqliteTable(
     orderId: text('order_id').notNull(),
     shiftId: text('shift_id'),
     kind: text('kind', { enum: ['payment', 'refund'] }).notNull(),
-    method: text('method', { enum: ['cash', 'card'] }).notNull(),
+    method: text('method', { enum: ['cash', 'card', 'account'] }).notNull(),
     amountMinor: integer('amount_minor').notNull(),
     tipMinor: integer('tip_minor').notNull(),
     data: text('data', { mode: 'json' }).notNull(),

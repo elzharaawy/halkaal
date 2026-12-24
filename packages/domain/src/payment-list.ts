@@ -93,7 +93,7 @@ export type PaymentList = z.infer<typeof paymentListSchema>;
 export const netTaken = (t: Pick<PaymentTotal, 'amountMinor' | 'tipMinor' | 'refundedMinor'>) =>
   t.amountMinor + t.tipMinor - t.refundedMinor;
 
-export const METHOD_LABEL = { cash: 'Cash', card: 'Card' } as const;
+export const METHOD_LABEL = { cash: 'Cash', card: 'Card', account: 'Guest credit' } as const;
 
 export function paymentTables(list: PaymentList): ReportTable[] {
   const sign = (r: PaymentRow) => (r.kind === 'refund' ? -1 : 1);

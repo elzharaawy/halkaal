@@ -78,6 +78,13 @@
       "when": 1798111066009,
       "tag": "0010_photos_and_printers",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798144607906,
+      "tag": "0011_hq_customers",
+      "breakpoints": true
     }
   ]
 }

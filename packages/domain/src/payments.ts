@@ -6,9 +6,13 @@ import { uuidSchema } from './schemas';
 /**
  * Payments. Cash keeps what was handed over and the change; card payments are taken on a separate
  * card machine and recorded with, at most, its approval code. Card numbers are never stored.
+ * `account` is guest credit: the bill closes, and the customer owes it.
  */
-export const PAYMENT_METHODS = ['cash', 'card'] as const;
+export const PAYMENT_METHODS = ['cash', 'card', 'account'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+/** Methods a report lists: guest credit only where some was used. */
+export const methodsShown = (used: (m: PaymentMethod) => boolean): PaymentMethod[] =>
+  PAYMENT_METHODS.filter((m) => m !== 'account' || used(m));
 
 const amountSchema = z.number().int().min(1).max(10_000_000);
 
@@ -29,9 +33,25 @@ export const paymentSchema = z.object({
   takenByName: z.string(),
   reason: z.string().nullable(),
   approvedByName: z.string().nullable(),
+  /** Guest credit: whose account. */
+  customerId: uuidSchema.nullish(),
+  customerName: z.string().nullish(),
   createdAt: z.string(),
 });
 export type Payment = z.infer<typeof paymentSchema>;
+
+/** What a closed bill says under its total: money put on an account is settled for the till, not paid. */
+export function settledLine(r: { payments: readonly Payment[]; paidMinor: number }): {
+  label: string;
+  amountMinor: number;
+} {
+  const later = r.payments
+    .filter((p) => p.kind === 'payment' && p.method === 'account')
+    .reduce((n, p) => n + p.amountMinor, 0);
+  return later > 0
+    ? { label: 'To pay later', amountMinor: later }
+    : { label: 'Paid in full', amountMinor: r.paidMinor };
+}
 
 // ─── voids, refunds and manager approval ──────────────────────────────────────
 
@@ -120,6 +140,18 @@ export const takePaymentSchema = z.discriminatedUnion('method', [
     label: z.string().trim().min(1).max(40).nullish(),
     /** Tip on top of the amount. */
     tipMinor: z.number().int().min(0).max(10_000_000).default(0),
+  }),
+  z.object({
+    /** Guest credit: put on a customer's account, to pay later. */
+    method: z.literal('account'),
+    version: z.number().int().optional(),
+    amountMinor: amountSchema,
+    customerId: uuidSchema,
+    label: z.string().trim().min(1).max(40).nullish(),
+    /** No tips on guest credit: staff would be owed money nobody has paid. */
+    tipMinor: z.literal(0).default(0),
+    /** A manager's PIN: the account is on hold, goes over its limit, or its balance may be old. */
+    approval: approvalSchema.optional(),
   }),
 ]);
 export type TakePayment = z.infer<typeof takePaymentSchema>;

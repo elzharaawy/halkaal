@@ -305,6 +305,7 @@ export function registerOnlineRoutes(
       state,
       () => null,
       (await store.read((db) => moneyOf(db, [state.id]))).get(state.id) ?? [],
+      auth.hq.customers.nameOf,
     );
   }
 
@@ -367,6 +368,7 @@ export function registerOnlineRoutes(
         state,
         () => null,
         (await store.read((db) => moneyOf(db, [state.id]))).get(state.id) ?? [],
+        auth.hq.customers.nameOf,
       );
       return { onlineOrder: withOrder(answer.onlineOrder, order), order };
     }

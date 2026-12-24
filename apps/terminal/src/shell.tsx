@@ -13,6 +13,8 @@ export interface Staff {
   canVoid: boolean;
   /** Any discount without a manager's PIN. */
   canDiscount: boolean;
+  /** May put a bill on an account that is on hold or over its limit without a manager's PIN. */
+  canCredit: boolean;
   canRefund: boolean;
   /** Cash out and closing outside the tolerance without a manager's PIN. */
   canManageShifts: boolean;

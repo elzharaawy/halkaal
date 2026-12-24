@@ -31,7 +31,7 @@ export const isDrawerExpenseAccount = (a: {
 }): boolean =>
   a.isActive &&
   isExpenseAccount(a) &&
-  ![OVER_SHORT_CODE, '6200', '6400'].includes(a.code) &&
+  ![OVER_SHORT_CODE, '6200', '6400', '6600'].includes(a.code) &&
   !a.code.startsWith('7');
 
 export const EXPENSE_PAID_FROM = ['bank', 'drawer'] as const;

@@ -3,6 +3,8 @@ import {
   chargedQuantity,
   compedQuantity,
   computeTax,
+  creditProblems,
+  creditProblemText,
   DEFAULT_RECEIPT_FOOTER,
   DEFAULT_RECEIPT_SETTINGS,
   formatMinor,
@@ -10,12 +12,14 @@ import {
   money,
   type Order,
   type OrderLine,
+  type PaymentMethod,
+  type PosCredit,
   type Receipt,
   type ReceiptSettings,
   type TakePayment,
 } from '@tably/domain';
 import { discountRows } from './discounts';
-import { badRequest, conflict } from './errors';
+import { badRequest, conflict, PosError } from './errors';
 
 export interface PaymentPlan {
   /** Cash: what is handed back. Card: 0. */
@@ -44,6 +48,66 @@ export function checkPayment(order: Order, input: TakePayment): PaymentPlan {
       input.method === 'cash' ? input.tenderedMinor - input.amountMinor - input.tipMinor : 0,
     closesOrder: input.amountMinor === order.balanceMinor,
   };
+}
+
+/**
+ * Putting a bill on a customer's account: staff may, within the limit. On hold, over the limit, or with a balance that
+ * may be old (the location is offline) it takes a manager.
+ */
+export function checkCredit(credit: PosCredit | null, amountMinor: number, manager: boolean): void {
+  if (!credit)
+    throw conflict(
+      'NO_CREDIT_ACCOUNT',
+      'This customer has no guest credit account: open one in HQ',
+    );
+  const problems = creditProblems(credit, amountMinor);
+  if (problems.length && !manager)
+    throw new PosError(
+      403,
+      'APPROVAL_REQUIRED',
+      `A manager must approve this: ${problems.map((p) => creditProblemText(p, credit)).join(', and ')}`,
+    );
+}
+
+/** What a bill holds of each kind of money, tips included and refunds taken off; accounts apart, by customer. */
+export function heldOn(order: Pick<Order, 'payments'>): {
+  moneyMinor: number;
+  accounts: Map<string, number>;
+} {
+  let moneyMinor = 0;
+  const accounts = new Map<string, number>();
+  for (const p of order.payments) {
+    const n = (p.amountMinor + p.tipMinor) * (p.kind === 'refund' ? -1 : 1);
+    if (p.method === 'account' && p.customerId)
+      accounts.set(p.customerId, (accounts.get(p.customerId) ?? 0) + n);
+    else moneyMinor += n;
+  }
+  return { moneyMinor, accounts };
+}
+
+/**
+ * Where a refund goes. Cash or card gives back no more than was paid that way: what is on an account was never paid here,
+ * so it goes back to the account (all of a refund may: the guest is then in credit). Returns whose account it is.
+ */
+export function refundTarget(
+  order: Pick<Order, 'payments'>,
+  method: PaymentMethod,
+  amountMinor: number,
+): string | null {
+  const { moneyMinor, accounts } = heldOn(order);
+  if (method === 'account') {
+    const [most] = [...accounts].sort((a, b) => b[1] - a[1]);
+    if (!most) throw conflict('NOT_ON_ACCOUNT', 'Nothing of this bill is on guest credit');
+    return most[0];
+  }
+  if (accounts.size > 0 && amountMinor > moneyMinor)
+    throw conflict(
+      'REFUND_TO_ACCOUNT',
+      moneyMinor > 0
+        ? `Only ${formatMinor(moneyMinor)} of this bill was paid in money. Refund this to guest credit instead`
+        : 'This bill is on guest credit: refund it to the account',
+    );
+  return null;
 }
 
 export interface RefundPart {

@@ -1,4 +1,11 @@
-import { formatMinor, formatRate, METHOD_LABEL, type Receipt } from '@tably/domain';
+import {
+  formatMinor,
+  formatRate,
+  METHOD_LABEL,
+  settledLine,
+  type Payment,
+  type Receipt,
+} from '@tably/domain';
 import type { ReactNode } from 'react';
 import { cn } from '../lib/cn';
 
@@ -8,6 +15,11 @@ const row = (left: ReactNode, right: ReactNode, className?: string) => (
     <span>{right}</span>
   </div>
 );
+
+const methodOf = (p: Payment) =>
+  p.method === 'account' && p.customerName
+    ? `${METHOD_LABEL.account}, ${p.customerName}`
+    : METHOD_LABEL[p.method];
 
 /** A customer's receipt as it looks on paper: the terminal's receipt screen, and the preview in Settings > Receipts. */
 export function ReceiptPaper({
@@ -21,6 +33,9 @@ export function ReceiptPaper({
   label?: string;
 }) {
   const muted = 'text-body text-muted-foreground';
+  /** Put on an account: the guest signs, the venue keeps it. */
+  const onAccount = receipt.payments.find((p) => p.method === 'account' && p.kind === 'payment');
+  const settled = settledLine(receipt);
   const when = new Date(receipt.closedAt ?? receipt.openedAt).toLocaleString('en-US', {
     timeZone: receipt.timezone,
     dateStyle: 'medium',
@@ -88,7 +103,7 @@ export function ReceiptPaper({
           p.kind === 'refund' ? (
             <div key={p.id}>
               {row(
-                ['Refund', METHOD_LABEL[p.method], p.reference ? `approval ${p.reference}` : null]
+                ['Refund', methodOf(p), p.reference ? `approval ${p.reference}` : null]
                   .filter(Boolean)
                   .join(' · '),
                 `−${formatMinor(p.amountMinor + p.tipMinor)}`,
@@ -102,7 +117,7 @@ export function ReceiptPaper({
           ) : (
             <div key={p.id}>
               {row(
-                [METHOD_LABEL[p.method], p.label, p.reference ? `approval ${p.reference}` : null]
+                [methodOf(p), p.label, p.reference ? `approval ${p.reference}` : null]
                   .filter(Boolean)
                   .join(' · '),
                 formatMinor(
@@ -120,7 +135,7 @@ export function ReceiptPaper({
         )}
         {receipt.balanceMinor > 0
           ? row('Balance due', formatMinor(receipt.balanceMinor), 'font-semibold')
-          : row('Paid in full', formatMinor(receipt.paidMinor), 'font-semibold')}
+          : row(settled.label, formatMinor(settled.amountMinor), 'font-semibold')}
         {receipt.tipsMinor > 0 ? (
           <>
             {row('Tips', formatMinor(receipt.tipsMinor))}
@@ -139,6 +154,11 @@ export function ReceiptPaper({
             )
           : null}
       </div>
+      {onAccount ? (
+        <div className={cn('mt-4 border-t border-foreground pt-0.5', muted)}>
+          Signed{onAccount.customerName ? `: ${onAccount.customerName}` : ''}
+        </div>
+      ) : null}
       <footer className={cn('whitespace-pre-line border-t border-dashed pt-1 text-center', muted)}>
         {receipt.footer}
       </footer>

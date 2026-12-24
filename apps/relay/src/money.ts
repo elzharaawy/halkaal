@@ -41,8 +41,11 @@ export async function moneyOf(
   return byOrder;
 }
 
+/** A customer's name by id, or null once their details were deleted. */
+export type CustomerName = (id: string) => string | null;
+
 /** The payment as the POS sees it (the cloud's `Payment`). */
-export function paymentDto(p: PaymentRecord): Payment {
+export function paymentDto(p: PaymentRecord, customerName?: CustomerName): Payment {
   return {
     id: p.id,
     kind: p.kind,
@@ -56,6 +59,8 @@ export function paymentDto(p: PaymentRecord): Payment {
     takenByName: p.takenByName,
     reason: p.reason,
     approvedByName: p.approvedByName,
+    customerId: p.customerId ?? null,
+    customerName: p.customerId ? (customerName?.(p.customerId) ?? null) : null,
     createdAt: p.createdAt,
   };
 }
@@ -79,6 +84,7 @@ export function orderOf(
   state: OrderState,
   tableName: (id: string) => string | null,
   money: readonly StoredPayment[] = [],
+  customerName?: CustomerName,
 ): Order {
   const {
     orgId: _o,
@@ -96,14 +102,15 @@ export function orderOf(
   for (const l of money.flatMap((m) => m.lines))
     refunded.set(l.orderLineId, (refunded.get(l.orderLineId) ?? 0) + l.quantity);
   return buildOrder({
-    order: { ...record, discount: record.discount ?? null },
+    order: { ...record, discount: record.discount ?? null, customerId: record.customerId ?? null },
     lines: sorted.map(({ revenueAccountId: _r, createdAt: _c, voidedAt: _v, ...line }) => ({
       ...line,
       comps: line.comps ?? [],
       discount: line.discount ?? null,
     })),
-    payments: money.map((m) => paymentDto(m.record)),
+    payments: money.map((m) => paymentDto(m.record, customerName)),
     refundedQuantity: refunded,
     tableName: state.tableId ? tableName(state.tableId) : null,
+    customerName: state.customerId ? (customerName?.(state.customerId) ?? null) : null,
   });
 }

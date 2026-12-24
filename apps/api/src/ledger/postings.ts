@@ -21,8 +21,9 @@ const { orderLines } = schema;
 /** Discounts given: a revenue account that carries a debit, so it lowers sales. */
 export const DISCOUNT_ACCOUNT = '4900';
 
-/** Cash goes to the drawer (1000), card to card clearing (1010). */
-export const tenderAccount = (method: string) => (method === 'cash' ? '1000' : '1010');
+/** Cash goes to the drawer (1000), card to card clearing (1010), guest credit to what guests owe (1050). */
+export const tenderAccount = (method: string) =>
+  method === 'cash' ? '1000' : method === 'account' ? '1050' : '1010';
 
 /** The order row fields an entry needs. */
 export interface OrderRef {

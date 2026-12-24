@@ -11,6 +11,7 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '1000', name: 'Cash on hand', type: 'asset' },
   { code: '1010', name: 'Card clearing', type: 'asset' },
   { code: '1020', name: 'Cash in transit', type: 'asset' },
+  { code: '1050', name: 'Owed by guests', type: 'asset' },
   { code: '1100', name: 'Bank checking account', type: 'asset' },
   { code: '1200', name: 'Inventory - food', type: 'asset' },
   { code: '1210', name: 'Inventory - beverage', type: 'asset' },
@@ -39,6 +40,7 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '6530', name: 'Marketing and advertising', type: 'expense' },
   { code: '6540', name: 'Transport and delivery', type: 'expense' },
   { code: '6550', name: 'Licenses and permits', type: 'expense' },
+  { code: '6600', name: 'Guest credit written off', type: 'expense' },
   { code: '7000', name: 'Wages and salaries', type: 'expense' },
   { code: '7010', name: 'Employer payroll taxes', type: 'expense' },
   { code: '7020', name: 'Employee benefits', type: 'expense' },
@@ -59,12 +61,13 @@ export const EXPENSE_CATEGORY_CODES: readonly string[] = [
 
 /**
  * Accounts only Tably's own flows may post to (phase 5 decision 5): card clearing and cash in transit (cleared by
- * settlements and deposits), inventory (stock movements) and tips payable (tip payouts). Manual entries cannot touch
+ * settlements and deposits), what guests owe (bills put on their accounts), inventory (stock movements) and tips payable (tip payouts). Manual entries cannot touch
  * them, and HQ cannot rename or archive them, so their reconciliations stay meaningful.
  */
 export const SYSTEM_ACCOUNT_CODES: readonly string[] = [
   '1010',
   '1020',
+  '1050',
   '1200',
   '1210',
   '1220',

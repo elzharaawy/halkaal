@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/pg';
 import {
+  addDays,
   AUDIT_OLD_PIN,
   AUDIT_REMOVED_STAFF,
   compedQuantity,
@@ -49,6 +50,8 @@ const {
   locations,
   businesses,
   onlineOrders,
+  customers,
+  guestAccounts,
 } = schema;
 
 /** The Relay a batch came from: every event must be about its own location. */
@@ -129,6 +132,17 @@ function sameLocation(relay: RelayScope, state: { locationId: string }) {
     );
 }
 
+/** The customer an order names, or nobody when their details were deleted in HQ since. */
+async function keptCustomer(tx: Tx, relay: RelayScope, id: string): Promise<string | null> {
+  const [c] = await tx
+    .select({ erasedAt: customers.erasedAt, businessId: customers.businessId })
+    .from(customers)
+    .where(eq(customers.id, id));
+  if (c?.businessId !== relay.businessId)
+    throw new ApplyError('UNKNOWN_CUSTOMER', 'The customer of the order is not in the cloud');
+  return c.erasedAt ? null : id;
+}
+
 /**
  * Write the order as the event says it now is (events carry the resulting state, so applying one is an
  * overwrite). Lines no longer in the state were pending lines removed on the Relay: they go here too.
@@ -155,6 +169,7 @@ async function applyOrderState(
     closedAt: at(s.closedAt),
     // Left out by a Relay from before discounts: what the cloud has stays (here and on the lines).
     discount: s.discount,
+    customerId: s.customerId ? await keptCustomer(tx, relay, s.customerId) : s.customerId,
   };
   let tableArea = s.tableArea ?? null;
   if (s.tableArea === undefined && s.tableId) {
@@ -339,6 +354,25 @@ async function insertPayment(tx: Tx, ctx: ApplyContext, orderId: string, p: Paym
       throw new ApplyError('UNKNOWN_SHIFT', 'The drawer shift of the payment is not in the cloud');
   } else if (p.method === 'cash')
     throw new ApplyError('NO_OPEN_SHIFT', 'A cash payment must belong to a drawer shift');
+  // The bill closed at the venue whatever the account stood at: it counts, and HQ shows an account over its limit.
+  let dueOn: string | null = null;
+  if (p.method === 'account') {
+    const [account] = p.customerId
+      ? await tx
+          .select()
+          .from(guestAccounts)
+          .where(
+            and(
+              eq(guestAccounts.customerId, p.customerId),
+              eq(guestAccounts.businessId, ctx.businessId),
+            ),
+          )
+          .for('update')
+      : [];
+    if (!account)
+      throw new ApplyError('UNKNOWN_CUSTOMER', 'The guest credit account is not in the cloud');
+    if (p.kind === 'payment') dueOn = addDays(dayOf(ctx, p.createdAt), account.dueDays);
+  }
   await tx.insert(payments).values({
     id: p.id,
     orgId: ctx.orgId,
@@ -358,6 +392,8 @@ async function insertPayment(tx: Tx, ctx: ApplyContext, orderId: string, p: Paym
     takenByName: p.takenByName,
     reason: p.reason,
     approvedByName: p.approvedByName,
+    customerId: p.method === 'account' ? p.customerId : null,
+    dueOn,
     createdAt: new Date(p.createdAt),
   });
 }

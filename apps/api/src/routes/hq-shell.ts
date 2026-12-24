@@ -9,12 +9,13 @@ import {
   uuidSchema,
   type HqPageKey,
 } from '@tably/domain';
-import { and, asc, count, eq, exists, gt, isNull, lt, not, or } from 'drizzle-orm';
+import { and, asc, count, eq, exists, gt, isNull, lt, not, or, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { and2, assertLocationAccess, locationScope } from '../authz';
-import { withTenant, type Db } from '../db';
+import { loadAccounts } from '../customers/accounts';
+import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
 
 const { devices, locations, onlineOrders, pageFavourites, stockItems, stockLevels } = schema;
@@ -26,6 +27,18 @@ const errors = {
   404: errorResponseSchema,
 };
 
+/** Guest credit accounts over their limit in the businesses of these locations (an account works at all of them). */
+async function overLimit(tx: Tx, where: SQL | undefined): Promise<number> {
+  const rows = await tx
+    .selectDistinct({ businessId: locations.businessId })
+    .from(locations)
+    .where(where);
+  let n = 0;
+  for (const { businessId } of rows)
+    for (const a of (await loadAccounts(tx, businessId)).values()) if (a.overLimit) n++;
+  return n;
+}
+
 /** What HQ's sidebar needs beside `/me`: the live counts on its pages and the pages someone starred. */
 export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
   app.get(
@@ -35,7 +48,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       schema: {
         tags: ['hq'],
         summary:
-          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline (null = no permission)',
+          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit (null = no permission)',
         security: bearer,
         querystring: z.object({ locationId: uuidSchema.optional() }),
         response: { 200: navCountsSchema, ...errors },
@@ -116,7 +129,10 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
                 ),
             )
           : null;
-        return { lowStock, ordersToReview, offlineDevices };
+        const creditOverLimit = c.perms.includes('customers:manage')
+          ? await overLimit(tx, where)
+          : null;
+        return { lowStock, ordersToReview, offlineDevices, creditOverLimit };
       }),
   );
 
