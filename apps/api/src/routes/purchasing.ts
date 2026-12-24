@@ -1089,8 +1089,8 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
   app.post(
     '/supplier-bills/:id/payments',
     {
+      // Not marked with the plan's feature: after a downgrade what is already owed can still be paid.
       preHandler: manage,
-      config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
         summary:

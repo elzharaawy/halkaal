@@ -16,6 +16,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { localTime } from '@tably/pos-core';
 import { assertNotRelayOwned } from '../relay/owned';
+import { setAvailability } from '../availability';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER, type DeviceContext } from '../plugins/auth';
@@ -396,19 +397,11 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
           .from(menuItems)
           .where(and(eq(menuItems.id, req.params.id), eq(menuItems.businessId, d.businessId)));
         if (!item) throw notFound('Item not found');
-        await tx
-          .insert(itemLocationOverrides)
-          .values({
-            orgId: d.orgId,
-            businessId: d.businessId,
-            itemId: item.id,
-            locationId: d.locationId,
-            isAvailable: req.body.isAvailable,
-          })
-          .onConflictDoUpdate({
-            target: [itemLocationOverrides.itemId, itemLocationOverrides.locationId],
-            set: { isAvailable: req.body.isAvailable, updatedAt: sql`now()` },
-          });
+        await setAvailability(
+          tx,
+          { orgId: d.orgId, businessId: d.businessId, locationId: d.locationId, itemId: item.id },
+          req.body.isAvailable,
+        );
         const found = (await kitchenItems(tx, d)).find((i) => i.id === item.id);
         if (!found) throw notFound('Item not found');
         return found;

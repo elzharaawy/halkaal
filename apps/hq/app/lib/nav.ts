@@ -38,13 +38,13 @@ export const NAV: readonly Module[] = [
     key: 'operations',
     label: 'Operations',
     icon: LayoutDashboard,
-    items: ['overview', 'online-orders'],
+    items: ['overview', 'online-orders', 'tables'],
   },
   {
     key: 'menus',
     label: 'Menus',
     icon: Utensils,
-    items: ['menu-items', 'menu-modifiers', 'menu-setup'],
+    items: ['menu-items', 'item-availability', 'menu-modifiers', 'menu-setup'],
   },
   {
     key: 'inventory',
@@ -97,7 +97,7 @@ export const NAV: readonly Module[] = [
     key: 'settings',
     label: 'Settings',
     icon: Settings2,
-    items: ['settings', 'locations', 'storefront', 'labour-rules', 'plan'],
+    items: ['settings', 'locations', 'storefront', 'labour-rules', 'plan', 'profile'],
   },
 ];
 
@@ -105,6 +105,8 @@ export const NAV: readonly Module[] = [
 const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   overview: 'dashboard home',
   'online-orders': 'pickup',
+  tables: 'floor plan areas seats',
+  'item-availability': 'sold out 86 out of stock',
   'menu-items': 'dishes prices recipes',
   'menu-setup': 'stations courses kitchen',
   'stock-items': 'ingredients low stock transfer',
@@ -127,6 +129,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   storefront: 'website pickup hours',
   'labour-rules': 'labor overtime minimum wage breaks',
   plan: 'subscription invoices upgrade',
+  profile: 'my account name change password',
 };
 
 /** Which live count sits beside which page, and its unit. Low stock says so, as a bare number would not. */

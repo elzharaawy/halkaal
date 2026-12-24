@@ -5,7 +5,7 @@ import type { Config } from '../config';
 import { withTenant, type Db } from '../db';
 import { AppError, forbidden, unauthorized } from '../errors';
 import type { AccessClaims } from './claims';
-import { burnVerifyTime, randomToken, sha256, verifySecret } from './crypto';
+import { burnVerifyTime, hashSecret, randomToken, sha256, verifySecret } from './crypto';
 
 const { memberships, roles, sessions, users } = schema;
 
@@ -52,24 +52,37 @@ export class AuthService {
     return this.app.jwt.sign(claims, { expiresIn: ttlSeconds });
   }
 
+  /**
+   * A new session and its tokens. `epoch` is the person's session epoch when they proved who they are: the row is
+   * locked against a password change, and a change made since then refuses the session.
+   */
   private async issueUserTokens(
-    userId: string,
+    { id: userId, sessionEpoch: epoch }: Pick<typeof users.$inferSelect, 'id' | 'sessionEpoch'>,
     rows: MembershipRow[],
     m: MembershipRow,
     userAgent?: string,
   ) {
     const refreshToken = randomToken();
     const expiresAt = new Date(Date.now() + this.config.refreshTokenTtlDays * 86_400_000);
-    const [session] = await this.db
-      .insert(sessions)
-      .values({
-        userId,
-        orgId: m.org_id,
-        refreshTokenHash: sha256(refreshToken),
-        expiresAt,
-        userAgent: userAgent?.slice(0, 500) ?? null,
-      })
-      .returning({ id: sessions.id });
+    const [session] = await this.db.transaction(async (tx) => {
+      const [now] = await tx
+        .select({ epoch: users.sessionEpoch })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for('share');
+      if (now?.epoch !== epoch)
+        throw unauthorized('Your password was changed: sign in again', 'SESSION_ENDED');
+      return tx
+        .insert(sessions)
+        .values({
+          userId,
+          orgId: m.org_id,
+          refreshTokenHash: sha256(refreshToken),
+          expiresAt,
+          userAgent: userAgent?.slice(0, 500) ?? null,
+        })
+        .returning({ id: sessions.id });
+    });
 
     const orgIds = [...new Set(rows.map((r) => r.org_id))];
     const organisations = orgIds.map((id) => {
@@ -90,6 +103,7 @@ export class AuthService {
             lid: m.location_id,
             role: m.role_key,
             perms: m.permissions,
+            ep: epoch,
           },
           this.config.accessTokenTtlSeconds,
         ),
@@ -107,7 +121,42 @@ export class AuthService {
     if (!user?.isActive) throw unauthorized('Account disabled', 'INVALID_CREDENTIALS');
     const rows = await this.membershipsOf(user.id);
     const m = this.pickMembership(rows, orgId);
-    return (await this.issueUserTokens(user.id, rows, m, userAgent)).tokens;
+    return (await this.issueUserTokens(user, rows, m, userAgent)).tokens;
+  }
+
+  /**
+   * Change your own HQ password. Every session of yours ends (raising the epoch ends their access tokens too) and a
+   * new one starts for the browser that asked. A wrong current password is 403, as the session itself is fine.
+   */
+  async changePassword(
+    who: { userId: string; orgId: string },
+    currentPassword: string,
+    newPassword: string,
+    userAgent?: string,
+  ) {
+    const [found] = await this.db.select().from(users).where(eq(users.id, who.userId));
+    if (!found?.passwordHash || !(await verifySecret(found.passwordHash, currentPassword)))
+      throw forbidden('Your current password is not right', 'WRONG_PASSWORD');
+    if (currentPassword === newPassword)
+      throw new AppError(400, 'SAME_PASSWORD', 'Choose a password you are not using now');
+    const passwordHash = await hashSecret(newPassword);
+    const user = await this.db.transaction(async (tx) => {
+      const [changed] = await tx
+        .update(users)
+        .set({ passwordHash, sessionEpoch: sql`${users.sessionEpoch} + 1` })
+        // Two changes at once: the second one checked a password that is no longer the current one.
+        .where(and(eq(users.id, found.id), eq(users.passwordHash, found.passwordHash!)))
+        .returning();
+      if (!changed) throw forbidden('Your current password is not right', 'WRONG_PASSWORD');
+      await tx
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(sessions.userId, found.id), isNull(sessions.revokedAt)));
+      return changed;
+    });
+    const rows = await this.membershipsOf(user.id);
+    const m = this.pickMembership(rows, who.orgId);
+    return (await this.issueUserTokens(user, rows, m, userAgent)).tokens;
   }
 
   async login(email: string, password: string, orgId: string | undefined, userAgent?: string) {
@@ -125,7 +174,7 @@ export class AuthService {
     }
     const rows = await this.membershipsOf(user.id);
     const m = this.pickMembership(rows, orgId);
-    return (await this.issueUserTokens(user.id, rows, m, userAgent)).tokens;
+    return (await this.issueUserTokens(user, rows, m, userAgent)).tokens;
   }
 
   /** Rotate a refresh token. Reusing an already-rotated token revokes every session of that user. */
@@ -136,6 +185,9 @@ export class AuthService {
       .where(eq(sessions.refreshTokenHash, sha256(refreshToken)))
       .limit(1);
     if (!session) throw unauthorized('Invalid refresh token', 'INVALID_REFRESH_TOKEN');
+    // Ended by signing out or a password change, never replaced: old, but nobody stole it.
+    if (session.revokedAt && !session.replacedById)
+      throw unauthorized('This session has ended: sign in again', 'INVALID_REFRESH_TOKEN');
     if (session.revokedAt) {
       await this.db
         .update(sessions)
@@ -152,7 +204,7 @@ export class AuthService {
     const rows = await this.membershipsOf(user.id);
     const m = this.pickMembership(rows, session.orgId);
 
-    const { sessionId, tokens } = await this.issueUserTokens(user.id, rows, m, userAgent);
+    const { sessionId, tokens } = await this.issueUserTokens(user, rows, m, userAgent);
     const revoked = await this.db
       .update(sessions)
       .set({ revokedAt: new Date(), replacedById: sessionId })

@@ -6,7 +6,7 @@ import {
   type RelaySnapshot,
   type RelayStatus,
 } from '@tably/domain';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { CloudClient, RelayKeys } from './cloud';
 import type { RelayDb } from './db';
 
@@ -70,6 +70,7 @@ export class HqData {
     cloud: CloudClient,
     signedBy: { keys: RelayKeys; credential: string },
   ): Promise<boolean> {
+    const known = await this.alone(() => this.settledAvailability());
     const since = this.held ? `?since=${encodeURIComponent(this.held.version)}` : '';
     const res = relaySnapshotResponseSchema.parse(
       await cloud.request('GET', `/relay/snapshot${since}`, { signedBy }),
@@ -79,7 +80,10 @@ export class HqData {
       await this.onTakeover(res.takeover as unknown as RelayTakeover);
     const locationId = res.changed ? res.snapshot.location.id : this.held?.snapshot.location.id;
     if (locationId) await this.numberOnFrom(locationId, res.orderCounters);
-    if (!res.changed) return false;
+    if (!res.changed) {
+      await this.dropAvailability(known);
+      return false;
+    }
     const receivedAt = new Date();
     await this.alone(() =>
       this.db
@@ -91,7 +95,45 @@ export class HqData {
         }),
     );
     this.held = { version: res.version, snapshot: res.snapshot, receivedAt };
+    await this.dropAvailability(known);
     return true;
+  }
+
+  /**
+   * Items sold out (or back) on this Relay whose change the cloud has already confirmed. An HQ copy asked for after
+   * this knows of them, and of anything decided in HQ since: from then on the copy counts, not this Relay's row.
+   */
+  private async settledAvailability() {
+    const { itemAvailability: a, outbox } = schema;
+    const waiting = new Set(
+      (
+        await this.db
+          .select({ id: outbox.aggregateId })
+          .from(outbox)
+          .where(and(eq(outbox.kind, 'item.availability_set'), ne(outbox.status, 'sent')))
+      ).map((r) => r.id),
+    );
+    return (await this.db.select().from(a)).filter((r) => !waiting.has(r.itemId));
+  }
+
+  /** Drop those rows, except one a kitchen screen has changed again in the meantime. */
+  private async dropAvailability(
+    rows: Awaited<ReturnType<HqData['settledAvailability']>>,
+  ): Promise<void> {
+    const { itemAvailability: a } = schema;
+    if (rows.length === 0) return;
+    await this.alone(async () => {
+      for (const r of rows)
+        await this.db
+          .delete(a)
+          .where(
+            and(
+              eq(a.itemId, r.itemId),
+              eq(a.updatedAt, r.updatedAt),
+              eq(a.isAvailable, r.isAvailable),
+            ),
+          );
+    });
   }
 
   /**

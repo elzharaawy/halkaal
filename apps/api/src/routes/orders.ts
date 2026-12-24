@@ -2,8 +2,6 @@ import { schema } from '@tably/db/pg';
 import {
   addLineSchema,
   createOrderSchema,
-  diningTableInputSchema,
-  diningTableSchema,
   errorResponseSchema,
   floorSchema,
   orderSchema,
@@ -60,6 +58,7 @@ import {
   type LineRecord,
 } from '@tably/pos-core';
 import { loadPosMenu } from './menu';
+import { tableDto } from './tables';
 
 /** Cash refused after the blind count: the drawer's cash is fixed until the shift closes. */
 export const drawerCounted = () =>
@@ -211,7 +210,6 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     if (!req.user.perms.includes('pos:use'))
       throw forbidden('Missing permission pos:use', 'MISSING_PERMISSION');
   };
-  const manageLocations = app.requirePermission('location:manage');
 
   async function requireLocation(tx: Tx, req: FastifyRequest, locationId: string) {
     const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
@@ -298,97 +296,6 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     },
   );
 
-  // ─── tables (HQ) ───────────────────────────────────────────────────────────
-
-  const tableDto = (t: typeof diningTables.$inferSelect) => ({
-    id: t.id,
-    name: t.name,
-    area: t.area,
-    seats: t.seats,
-    posX: t.posX,
-    posY: t.posY,
-    isActive: t.isActive,
-  });
-
-  app.post(
-    '/locations/:locationId/tables',
-    {
-      preHandler: manageLocations,
-      schema: {
-        tags: ['floor'],
-        summary: 'Add a table to the floor plan',
-        security: bearer,
-        params: locationParam,
-        body: diningTableInputSchema,
-        response: { 201: diningTableSchema, ...errors },
-      },
-    },
-    async (req, reply) => {
-      try {
-        const row = await withTenant(db, req.user.org, async (tx) => {
-          const loc = await requireLocation(tx, req, req.params.locationId);
-          await assertVenue(tx, loc.id);
-          const [t] = await tx
-            .insert(diningTables)
-            .values({
-              ...req.body,
-              orgId: req.user.org,
-              businessId: loc.businessId,
-              locationId: loc.id,
-            })
-            .returning();
-          return t!;
-        });
-        return reply.code(201).send(tableDto(row));
-      } catch (err) {
-        if (isUniqueViolation(err))
-          throw conflict('A table with that name already exists', 'DUPLICATE_NAME');
-        throw err;
-      }
-    },
-  );
-
-  app.patch(
-    '/tables/:id',
-    {
-      preHandler: manageLocations,
-      schema: {
-        tags: ['floor'],
-        summary: 'Edit, move or retire a table',
-        security: bearer,
-        params: idParam,
-        body: diningTableInputSchema.partial(),
-        response: { 200: diningTableSchema, ...errors },
-      },
-    },
-    async (req) => {
-      try {
-        return await withTenant(db, req.user.org, async (tx) => {
-          const [found] = await tx
-            .select()
-            .from(diningTables)
-            .where(eq(diningTables.id, req.params.id));
-          if (!found) throw notFound('Table not found');
-          await requireLocation(tx, req, found.locationId);
-          const set = Object.fromEntries(
-            Object.entries(req.body).filter(([, v]) => v !== undefined),
-          );
-          if (Object.keys(set).length === 0) return tableDto(found);
-          const [t] = await tx
-            .update(diningTables)
-            .set(set)
-            .where(eq(diningTables.id, found.id))
-            .returning();
-          return tableDto(t!);
-        });
-      } catch (err) {
-        if (isUniqueViolation(err))
-          throw conflict('A table with that name already exists', 'DUPLICATE_NAME');
-        throw err;
-      }
-    },
-  );
-
   // ─── floor plan ────────────────────────────────────────────────────────────
 
   app.get(
@@ -409,12 +316,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         const tables = await tx
           .select()
           .from(diningTables)
-          .where(
-            and(
-              eq(diningTables.locationId, req.params.locationId),
-              eq(diningTables.isActive, true),
-            ),
-          )
+          .where(eq(diningTables.locationId, req.params.locationId))
           .orderBy(asc(diningTables.area), asc(diningTables.name));
         const openRows = await tx
           .select()
@@ -424,23 +326,26 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         const open = await loadOrders(tx, openRows);
         const byTable = new Map(open.filter((o) => o.tableId).map((o) => [o.tableId!, o]));
         return {
-          tables: tables.map((t) => {
-            const o = byTable.get(t.id);
-            return {
-              ...tableDto(t),
-              order: o
-                ? {
-                    id: o.id,
-                    orderNumber: o.orderNumber,
-                    covers: o.covers,
-                    totalMinor: o.totalMinor,
-                    openedAt: o.openedAt,
-                    openedByName: o.openedByName,
-                    allSent: o.lines.length > 0 && o.pendingCount === 0,
-                  }
-                : null,
-            };
-          }),
+          // A removed table stays until its bill is closed (one taken on a Relay HQ had not heard from).
+          tables: tables
+            .filter((t) => t.isActive || byTable.has(t.id))
+            .map((t) => {
+              const o = byTable.get(t.id);
+              return {
+                ...tableDto(t),
+                order: o
+                  ? {
+                      id: o.id,
+                      orderNumber: o.orderNumber,
+                      covers: o.covers,
+                      totalMinor: o.totalMinor,
+                      openedAt: o.openedAt,
+                      openedByName: o.openedByName,
+                      allSent: o.lines.length > 0 && o.pendingCount === 0,
+                    }
+                  : null,
+              };
+            }),
           takeaways: open.filter((o) => !o.tableId),
         };
       }),
@@ -472,7 +377,9 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             const [table] = await tx
               .select()
               .from(diningTables)
-              .where(and(eq(diningTables.id, b.tableId), eq(diningTables.locationId, loc.id)));
+              .where(and(eq(diningTables.id, b.tableId), eq(diningTables.locationId, loc.id)))
+              // Against its removal in HQ at the same moment (`tables.ts`).
+              .for('share');
             if (!table || !table.isActive) throw notFound('Table not found');
             const [existing] = await tx
               .select({ id: orders.id })

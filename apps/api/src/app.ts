@@ -73,6 +73,8 @@ import { shiftRoutes } from './routes/shifts';
 import { caIssuer } from './relay/certificates';
 import { relayRoutes } from './routes/relays';
 import { orderRoutes } from './routes/orders';
+import { tableRoutes } from './routes/tables';
+import { availabilityRoutes } from './routes/availability';
 
 export const API_PREFIX = '/api/v1';
 
@@ -256,7 +258,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       api.addHook('preHandler', readOnlyGuard(db));
       await api.register(healthRoutes, { health });
       await api.register(authRoutes, { auth });
-      await api.register(meRoutes, { db });
+      await api.register(meRoutes, { db, auth });
       await api.register(hqShellRoutes, { db });
       await api.register(locationRoutes, { db });
       await api.register(staffRoutes, { db });
@@ -315,6 +317,8 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
         };
       }
       await api.register(orderRoutes, { db, ledger, auth });
+      await api.register(tableRoutes, { db });
+      await api.register(availabilityRoutes, { db });
       await api.register(kitchenRoutes, { db, guestMail });
       await api.register(shiftRoutes, { db, auth, ledger });
       await api.register(relayRoutes, {

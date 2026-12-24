@@ -8,6 +8,7 @@ import {
   type RelayEventEnvelope,
 } from '@tably/domain';
 import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
+import { setAvailability } from '../availability';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postCashMovement, postDrawerClose, postRefund, postSale } from '../ledger/postings';
@@ -31,7 +32,6 @@ const {
   orderLines,
   orderCounters,
   kitchenTickets,
-  itemLocationOverrides,
   menuItems,
   devices,
   memberships,
@@ -61,6 +61,8 @@ export interface ApplyContext extends RelayScope {
   dayRolloverHour: number;
   currency: string;
   ledger: LedgerService;
+  /** Cloud clock minus the Relay's (ms), measured on the batch being applied. */
+  clockOffsetMs?: number;
 }
 
 /** The apply context of a Relay's event at a location (for replays from HQ). */
@@ -723,19 +725,18 @@ export async function applyEvent(
         .from(menuItems)
         .where(and(eq(menuItems.id, e.itemId), eq(menuItems.businessId, relay.businessId)));
       if (!item) throw new ApplyError('UNKNOWN_ITEM', 'That menu item is not in this business');
-      await tx
-        .insert(itemLocationOverrides)
-        .values({
+      // When it happened by the cloud's clock; a later change made in HQ stays.
+      await setAvailability(
+        tx,
+        {
           orgId: relay.orgId,
           businessId: relay.businessId,
-          itemId: item.id,
           locationId: relay.locationId,
-          isAvailable: e.isAvailable,
-        })
-        .onConflictDoUpdate({
-          target: [itemLocationOverrides.itemId, itemLocationOverrides.locationId],
-          set: { isAvailable: e.isAvailable, updatedAt: sql`now()` },
-        });
+          itemId: item.id,
+        },
+        e.isAvailable,
+        new Date(Date.parse(e.occurredAt) + (relay.clockOffsetMs ?? 0)),
+      );
       return;
     }
     case 'device.paired':

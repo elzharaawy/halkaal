@@ -30,7 +30,9 @@ export function PlanBanner({
             ? 'Guests cannot order online now. You can view everything here, answer orders already placed and unpublish the page.'
             : feature === 'payroll'
               ? 'You can view and export pay runs, and finish or reverse one already made; a new one needs a plan that includes it.'
-              : 'You can view and export what is here; changing it needs a plan that includes it.'}
+              : feature === 'inventory'
+                ? 'You can view and export what is here, and record payments on supplier bills you already have. Anything else needs a plan that includes it.'
+                : 'You can view and export what is here; changing it needs a plan that includes it.'}
         </p>
       </div>
       <Button asChild variant="outline">

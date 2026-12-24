@@ -33,6 +33,7 @@ import {
   conflict,
   isUniqueViolation,
 } from '../authz';
+import { setAvailability } from '../availability';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 
@@ -1044,24 +1045,23 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
             and(eq(locations.id, req.params.locationId), eq(locations.businessId, item.businessId)),
           );
         if (!loc) throw notFound('Location not found in this business');
-        await tx
+        const { priceMinor, isAvailable } = req.body;
+        const place = {
+          orgId: req.user.org,
+          businessId: item.businessId,
+          itemId: item.id,
+          locationId: loc.id,
+        };
+        const [row] = await tx
           .insert(itemLocationOverrides)
-          .values({
-            orgId: req.user.org,
-            businessId: item.businessId,
-            itemId: item.id,
-            locationId: loc.id,
-            priceMinor: req.body.priceMinor,
-            isAvailable: req.body.isAvailable,
-          })
+          .values({ ...place, priceMinor })
           .onConflictDoUpdate({
             target: [itemLocationOverrides.itemId, itemLocationOverrides.locationId],
-            set: {
-              priceMinor: req.body.priceMinor,
-              isAvailable: req.body.isAvailable,
-              updatedAt: sql`now()`,
-            },
-          });
+            set: { priceMinor, updatedAt: sql`now()` },
+          })
+          .returning();
+        // Only a change counts as a decision: saving a price must not outdate one made on a Relay offline.
+        if (row!.isAvailable !== isAvailable) await setAvailability(tx, place, isAvailable);
         return itemDto(tx, item.id);
       }),
   );
@@ -1082,13 +1082,26 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
       withTenant(db, req.user.org, async (tx) => {
         const [found] = await tx.select().from(menuItems).where(eq(menuItems.id, req.params.id));
         const item = manageable(req.user, found, 'Item');
-        await tx
-          .delete(itemLocationOverrides)
-          .where(
-            and(
-              eq(itemLocationOverrides.itemId, item.id),
-              eq(itemLocationOverrides.locationId, req.params.locationId),
-            ),
+        // Back to the base price and on sale. The row stays: it dates that decision for a Relay's late changes.
+        const mine = and(
+          eq(itemLocationOverrides.itemId, item.id),
+          eq(itemLocationOverrides.locationId, req.params.locationId),
+        );
+        const [row] = await tx
+          .update(itemLocationOverrides)
+          .set({ priceMinor: null, updatedAt: sql`now()` })
+          .where(mine)
+          .returning();
+        if (row && !row.isAvailable)
+          await setAvailability(
+            tx,
+            {
+              orgId: row.orgId,
+              businessId: row.businessId,
+              itemId: row.itemId,
+              locationId: row.locationId,
+            },
+            true,
           );
         return itemDto(tx, item.id);
       }),

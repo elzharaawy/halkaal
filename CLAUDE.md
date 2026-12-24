@@ -96,6 +96,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
 - **Auth:** HQ = email + argon2id password, 15 min JWT + rotating refresh token (reuse revokes all sessions).
+  Changing your own password (`POST /me/password`, HQ `/settings/profile`) raises `users.session_epoch`, carried as `ep` in user
+  tokens and checked by `requireAuth`, and revokes every session; the caller gets new tokens. **Anything that signs a `typ: 'user'`
+  token must set `ep`.** A revoked refresh token counts as stolen only when it had been replaced.
   Terminals = registered device token + tap-your-name + PIN (hashed per membership, 5 failures locks 15 min).
 - **POS rules live in `@tably/pos-core`** (pure, no I/O): the API and the Relay load records, call it, and save the
   result. A rule that both need goes there, not into a route. It throws `PosError(status, code, message)`, which
@@ -165,6 +168,12 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   can override an item's price or availability (`item_location_overrides`). Prices are integer cents and **before tax**; sales tax is added on top.
 - Managing the menu needs `menu:manage` **business-wide** (location-scoped managers get 403). POS devices read the
   resolved menu from `GET /locations/:id/menu` (archived and unavailable things removed).
+- **Item availability** (`routes/availability.ts`, HQ `/menu/availability`): `GET /locations/:id/item-availability`, `PUT
+/locations/:id/items/:itemId/availability` (`menu:manage`, **the location's own manager too**; allowed at a Relay location). Every
+  writer (HQ, KDS, price override, Relay event) goes through `setAvailability` (`availability.ts`): the latest decision wins, by
+  `item_location_overrides.availability_at`; a Relay event older than it (cloud clock, `clockOffsetMs`) changes nothing. On the
+  Relay a row of `item_availability` counts only until its event is confirmed and an HQ copy asked for afterwards is in
+  (`HqData.pull`). The terminal reads the menu again every 15 s while an order is open.
 - Courses: order lines store a course number; `businesses.course_names` names them (default Starters, Mains, Desserts,
   at most `MAX_COURSE`). `PUT /businesses/:id/course-names` (`menu:manage`); POS menu and KDS board carry `courseNames`;
   show them with `courseName(names, n)` (falls back to "Course n").
@@ -176,6 +185,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - Tables: `dining_tables` per location (`posX/posY` are 0-100 % of the floor area). Orders: `orders` (one open per table,
   enforced by a partial unique index), `order_lines` (name, price, tax rate, modifiers are **snapshots**),
   `kitchen_tickets` (one per station per send), `order_counters` (numbers restart each trading day).
+- **Tables in HQ** (`routes/tables.ts`, `/tables`, `location:manage`): `GET|POST /locations/:id/tables`, `PATCH /tables/:id`, `POST
+/locations/:id/areas|areas/rename|areas/remove`. An area is the text its tables carry. Removing = `is_active: false` (names are
+  unique among active tables only), 409 `TABLE_IN_USE` with an open order; opening an order share-locks the table row, so the
+  two cannot cross. A table removed while the Relay had an unsynced order stays on both floors until that bill is closed, and an
+  order queued on a tablet offline is still taken for it.
 - The server prices every line from the location's POS menu and validates modifier min/max; clients never send prices.
 - `orders.version` bumps on every change; clients send it back and get 409 `VERSION_CONFLICT` when stale.
 - Pending lines are freely editable/removable; sent lines can only be voided (`orders:void` + reason) and stay on record.
@@ -529,7 +543,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - **Plan guard** (`billing/plan-guard.ts`): a route that belongs to a plan's feature is marked `config: { feature }`. HQ
   sign-ins get 403 `NOT_IN_PLAN` for changes, and for reads too unless the organisation has records there
   (`hasFeatureData`: after a downgrade they can still be viewed and exported; `SubscriptionView.keptFeatures`). Left open on
-  purpose: answering online orders already placed, unpublishing, and finishing or reversing a pay run already made. **A new inventory, purchasing, payroll or storefront
+  purpose: answering online orders already placed, paying a supplier bill already entered, unpublishing, and finishing or reversing a pay run already made. **A new inventory, purchasing, payroll or storefront
   route must be marked** (`test/plan-guard.test.ts` sweeps every documented route).
 - Slice 2 (`apps/api/src/billing/`): `PaymentProcessor` (`processor.ts`) with two adapters picked by `processors.ts` from
   `PAYMENT_PROCESSOR`: `fake.ts` (default; in memory, its own hosted pages at `/api/v1/fake-processor/*` and webhooks

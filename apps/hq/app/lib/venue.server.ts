@@ -1,0 +1,13 @@
+import type { Location } from '@tably/domain';
+import { apiOrThrow, type Ctx } from './api.server';
+import { readLocationId } from './session.server';
+
+/** The venue a page about one location works on: the selected one, else the first (never a head office). */
+export async function loadVenue(request: Request, context: Ctx) {
+  const { locations } = await apiOrThrow<{ locations: Location[] }>(context, '/locations');
+  const saved = await readLocationId(request);
+  const venues = locations.filter((l) => l.kind === 'venue');
+  const venue = venues.find((l) => l.id === saved) ?? venues[0];
+  if (!venue) throw new Response('Add a location first', { status: 404 });
+  return { id: venue.id, name: venue.name, timezone: venue.timezone };
+}

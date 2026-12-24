@@ -27,14 +27,91 @@ export const diningTableSchema = z.object({
 });
 export type DiningTable = z.infer<typeof diningTableSchema>;
 
+const tableNameSchema = z.string().trim().min(1, 'Give the table a name or number').max(40);
+const areaNameSchema = z.string().trim().min(1, 'Give the area a name').max(60);
+const seatsSchema = z.number().int().min(1).max(50, 'A table has 1 to 50 seats');
+/** 0-100 % of the area's floor. */
+const positionSchema = z.number().int().min(0).max(100);
+
 export const diningTableInputSchema = z.object({
-  name: z.string().trim().min(1).max(40),
-  area: z.string().trim().min(1).max(60).default('Main'),
-  seats: z.number().int().min(1).max(50).default(2),
-  posX: z.number().int().min(0).max(100).default(0),
-  posY: z.number().int().min(0).max(100).default(0),
+  name: tableNameSchema,
+  area: areaNameSchema.default('Main'),
+  seats: seatsSchema.default(2),
+  /** Left out: the first free spot of the area. */
+  posX: positionSchema.optional(),
+  posY: positionSchema.optional(),
+});
+
+/** Only what is sent changes (no defaults here: moving a table must not reset its area). */
+export const diningTableUpdateSchema = z.object({
+  name: tableNameSchema.optional(),
+  area: areaNameSchema.optional(),
+  seats: seatsSchema.optional(),
+  posX: positionSchema.optional(),
+  posY: positionSchema.optional(),
+  /** False removes it from the floor; refused while it has an open order. */
   isActive: z.boolean().optional(),
 });
+
+/** How a location's tablets hear of a change made in HQ: straight away, or through its Relay. */
+export const venueLinkSchema = z.enum(['cloud', 'relay', 'relay_offline']);
+export type VenueLink = z.infer<typeof venueLinkSchema>;
+
+/** The tables HQ manages at one location. */
+export const tablePlanSchema = z.object({
+  tables: z.array(
+    diningTableSchema.extend({
+      /** Its open order's number: such a table cannot be removed. */
+      openOrderNumber: z.number().int().nullable(),
+    }),
+  ),
+  link: venueLinkSchema,
+});
+export type TablePlan = z.infer<typeof tablePlanSchema>;
+
+/** A new area comes with its first tables, named prefix + number ("P1", "P2"). */
+export const areaInputSchema = z.object({
+  name: areaNameSchema,
+  tables: z.number().int().min(1).max(30, 'Add up to 30 tables at a time'),
+  seats: seatsSchema.default(4),
+  prefix: z.string().trim().max(10).default(''),
+});
+export const areaRenameSchema = z.object({ from: areaNameSchema, to: areaNameSchema });
+/** `moveTo`: keep the tables, in that area; null removes them. */
+export const areaRemoveSchema = z.object({
+  area: areaNameSchema,
+  moveTo: areaNameSchema.nullable(),
+});
+
+interface Spot {
+  posX: number;
+  posY: number;
+}
+/** Free places on an area's floor for `n` more tables, left to right, clear of the ones already there. */
+export function freeSpots(taken: readonly Spot[], n: number): Spot[] {
+  const used = [...taken];
+  const out: Spot[] = [];
+  const clear = (s: Spot, gapX: number, gapY: number) =>
+    !used.some((u) => Math.abs(u.posX - s.posX) < gapX && Math.abs(u.posY - s.posY) < gapY);
+  for (let i = 0; i < n; i++) {
+    let spot: Spot | undefined;
+    // A crowded floor gets a tighter grid rather than two tables on one spot.
+    for (const [gapX, gapY] of [
+      [18, 24],
+      [10, 14],
+      [4, 6],
+    ] as const) {
+      for (let posY = 8; posY <= 80 && !spot; posY += gapY)
+        for (let posX = 10; posX <= 90 && !spot; posX += gapX)
+          if (clear({ posX, posY }, gapX, gapY)) spot = { posX, posY };
+      if (spot) break;
+    }
+    spot ??= { posX: 50, posY: 40 };
+    used.push(spot);
+    out.push(spot);
+  }
+  return out;
+}
 
 /** A table on the floor plan with its open order, if any. */
 export const floorTableSchema = diningTableSchema.extend({
@@ -241,6 +318,20 @@ export const kitchenItemSchema = z.object({
 export type KitchenItem = z.infer<typeof kitchenItemSchema>;
 
 export const kitchenItemAvailabilitySchema = z.object({ isAvailable: z.boolean() });
+
+/** What a location sells and what is sold out there (HQ > Item availability). */
+export const itemAvailabilitySchema = z.object({
+  items: z.array(
+    kitchenItemSchema.extend({
+      /** Offered on the storefront when available. */
+      online: z.boolean(),
+      /** When it last sold out or came back; null = never. */
+      changedAt: z.string().nullable(),
+    }),
+  ),
+  link: venueLinkSchema,
+});
+export type ItemAvailability = z.infer<typeof itemAvailabilitySchema>;
 
 /** Minutes after which a ticket is late (amber) and over target (red) on the kitchen display. */
 export const KITCHEN_WARN_MINUTES = 10;

@@ -148,6 +148,8 @@ export const users = pgTable(
     email: text('email'),
     displayName: text('display_name').notNull(),
     passwordHash: text('password_hash'),
+    /** Raised by a password change: access tokens carrying an older number stop working at once. */
+    sessionEpoch: integer('session_epoch').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -596,6 +598,8 @@ export const itemLocationOverrides = pgTable(
     locationId: uuid('location_id').notNull(),
     priceMinor: minor('price_minor'),
     isAvailable: boolean('is_available').notNull().default(true),
+    /** When it last sold out or came back: a Relay's older change that syncs late never undoes a newer one. */
+    availabilityAt: timestamp('availability_at', { withTimezone: true }),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -709,7 +713,10 @@ export const diningTables = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    unique('dining_tables_location_name_unique').on(t.locationId, t.name),
+    // Only tables in use: a removed one stays for its old orders and frees its name.
+    uniqueIndex('dining_tables_active_name_unique')
+      .on(t.locationId, t.name)
+      .where(sql`${t.isActive}`),
     unique('dining_tables_id_org_unique').on(t.id, t.orgId),
     businessFk('dining_tables_business_fk', t),
     foreignKey({

@@ -1,4 +1,4 @@
-import type { PageViewer } from '@tably/domain';
+import { canOpenPage, hqPage, type PageViewer } from '@tably/domain';
 import { cn, Input, Label, TabNav, tabNavItemActiveClass, tabNavItemClass } from '@tably/ui';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { NavLink, useRouteLoaderData } from 'react-router';
@@ -105,18 +105,20 @@ function Tabs({
   );
 }
 
-/** Sub-navigation shared by the menu builder screens. */
+/** Sub-navigation shared by the menu builder screens; one location's manager has only its availability. */
 export function MenuTabs() {
-  return (
-    <Tabs
-      label="Menu sections"
-      tabs={[
-        { to: '/menu', label: 'Items', end: true },
-        { to: '/menu/modifiers', label: 'Modifiers' },
-        { to: '/menu/setup', label: 'Categories & tax' },
-      ]}
-    />
-  );
+  const viewer = useViewer();
+  const tabs = (
+    [
+      { page: 'menu-items', label: 'Items', end: true },
+      { page: 'item-availability', label: 'Availability' },
+      { page: 'menu-modifiers', label: 'Modifiers' },
+      { page: 'menu-setup', label: 'Categories & tax' },
+    ] as const
+  )
+    .filter((t) => canOpenPage(hqPage(t.page), viewer))
+    .map((t) => ({ ...t, to: hqPage(t.page).path }));
+  return tabs.length > 1 ? <Tabs label="Menu sections" tabs={tabs} /> : null;
 }
 
 /** Settings sections (design: Taxes & currency, Roles & permissions, Locations, Payments, Receipts). */
@@ -130,6 +132,7 @@ export function SettingsTabs() {
     { to: '/locations', label: 'Locations', permission: 'location:manage' },
     // Everyone signed in to HQ may see the plan (phase 7 §8); only owners will change it.
     { to: '/settings/plan', label: 'Plan & billing', permission: null },
+    { to: '/settings/profile', label: 'Your profile', permission: null },
   ].filter((t) => t.permission === null || permissions.includes(t.permission));
   return <Tabs label="Settings sections" tabs={tabs} />;
 }

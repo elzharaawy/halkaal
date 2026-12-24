@@ -61,6 +61,15 @@ async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: strin
     } catch {
       throw unauthorized();
     }
+    // A password change signs out the person's other HQ sessions at once, not when their token runs out.
+    if (req.user.typ === 'user') {
+      const [user] = await opts.db
+        .select({ epoch: schema.users.sessionEpoch })
+        .from(schema.users)
+        .where(eq(schema.users.id, req.user.sub));
+      if (!user || user.epoch !== (req.user.ep ?? 0))
+        throw unauthorized('Your password was changed: sign in again', 'SESSION_ENDED');
+    }
   });
 
   app.decorate('requireUser', async (req: FastifyRequest) => {

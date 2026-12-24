@@ -1214,7 +1214,8 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           .from(relayStreams)
           .where(eq(relayStreams.deviceId, relay.deviceId))
           .for('update');
-        const ctx = await applyContext(tx, relay);
+        const clockOffsetMs = receivedAt.getTime() - Date.parse(sentAt);
+        const ctx = { ...(await applyContext(tx, relay)), clockOffsetMs };
         let last = stream!.lastSeq;
         const first = events[0];
         if (first && first.seq > last + 1)
@@ -1252,7 +1253,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
             lastSeq: last,
             lastBatchAt: receivedAt,
             ...(applied || quarantined ? { lastAppliedAt: receivedAt } : {}),
-            clockOffsetMs: receivedAt.getTime() - Date.parse(sentAt),
+            clockOffsetMs,
             queuePending: queue.pending,
             queueOldestAt: queue.oldestAt ? new Date(queue.oldestAt) : null,
             ...(software ? { softwareVersion: software.version, software } : {}),

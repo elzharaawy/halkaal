@@ -47,11 +47,13 @@ describe('the sidebar', () => {
       'online-orders',
       'leave',
       'plan',
+      'profile',
     ]);
     expect(labels({ permissions: ['finance:view'] })).toContain('journal');
     // A manager of one location: the menu, finance and the storefront need the whole business.
     const local = labels({ locationId: 'v1' });
     expect(local).toContain('stock-items');
+    expect(local).toEqual(expect.arrayContaining(['tables', 'item-availability']));
     for (const k of ['menu-items', 'journal', 'payroll', 'storefront'])
       expect(local).not.toContain(k);
     expect(page('storefront', { venueId: null })).toBeUndefined();
@@ -96,6 +98,8 @@ describe('the sidebar', () => {
       ['/locations', 'locations'],
       ['/locations/019b2a00/storefront', 'storefront'],
       ['/settings/plan', 'plan'],
+      ['/settings/profile', 'profile'],
+      ['/menu/availability', 'item-availability'],
       ['/nowhere', null],
     ];
     for (const [path, key] of cases) expect(currentPage(path), path).toBe(key);
@@ -105,6 +109,8 @@ describe('the sidebar', () => {
     const find = (q: string) => searchPages(nav(), q).map((p) => p.key);
     expect(find('jour')).toEqual(['journal']);
     expect(find('schedule')).toEqual(['rota']);
+    expect(find('sold out')).toEqual(['item-availability']);
+    expect(find('password')).toEqual(['profile']);
     expect(find('sales')[0]).toBe('report-sales');
     expect(find('finance tax')).toEqual(['sales-tax', 'bank', 'bank-match', 'tips']);
     expect(find('zzz')).toEqual([]);

@@ -29,6 +29,9 @@ import { orderRef, shortName, ShellContext, TopBar, type Staff } from './shell';
 import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
 /** Course numbers to offer: every named course, plus the line's own if it has no name. */
+/** How often an open order looks for items sold out or back on sale. */
+const MENU_POLL_MS = 15_000;
+
 const courseOptions = (names: readonly string[], current?: number) => {
   const n = Math.max(names.length, 1, current ?? 1);
   return Array.from({ length: n }, (_, i) => i + 1);
@@ -408,6 +411,16 @@ export function OrderScreen({
     };
   }, [orderId, device.locationId]);
 
+  // An item sold out (or back) in HQ or the kitchen while this order is open; offline, the menu stays as it is.
+  const refreshMenu = useCallback(
+    () => pos.menu(device.locationId).then(setMenu, () => undefined),
+    [device.locationId],
+  );
+  useEffect(() => {
+    const timer = setInterval(() => void refreshMenu(), MENU_POLL_MS);
+    return () => clearInterval(timer);
+  }, [refreshMenu]);
+
   /** Run a change against the current version; recover cleanly when another device got there first. */
   const run = useCallback(
     async (change: (version: number) => Promise<Order>, done?: string) => {
@@ -428,12 +441,13 @@ export function OrderScreen({
           onBack();
         } else {
           setError(e instanceof ApiError ? e.message : 'Something went wrong');
+          void refreshMenu();
         }
       } finally {
         setBusy(false);
       }
     },
-    [order, orderId, onBack],
+    [order, orderId, onBack, refreshMenu],
   );
 
   const category = menu?.categories.find((c) => c.id === categoryId) ?? menu?.categories[0];

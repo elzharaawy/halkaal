@@ -32,6 +32,7 @@ export const HQ_PAGES = [
     permissions: ['pos:use'],
     feature: 'storefront',
   },
+  { key: 'tables', label: 'Tables', path: '/tables', permissions: ['location:manage'] },
   // Menus
   {
     key: 'menu-items',
@@ -53,6 +54,13 @@ export const HQ_PAGES = [
     path: '/menu/setup',
     permissions: ['menu:manage'],
     businessWide: true,
+  },
+  // One location's: a manager of that location only may say what is sold out there.
+  {
+    key: 'item-availability',
+    label: 'Item availability',
+    path: '/menu/availability',
+    permissions: ['menu:manage'],
   },
   // Inventory
   {
@@ -314,6 +322,7 @@ export const HQ_PAGES = [
     permissions: ['location:manage', 'payroll:run'],
   },
   { key: 'plan', label: 'Plan & billing', path: '/settings/plan', permissions: [] },
+  { key: 'profile', label: 'Your profile', path: '/settings/profile', permissions: [] },
 ] as const satisfies readonly HqPage[];
 
 export type HqPageKey = (typeof HQ_PAGES)[number]['key'];

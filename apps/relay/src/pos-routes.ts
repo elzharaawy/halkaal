@@ -52,7 +52,7 @@ import { z } from 'zod';
 import { RelayError, STAFF_TOKEN_TTL_SECONDS, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
 import { drawerFor } from './drawer-routes';
-import { eventTime } from './event-time';
+import { eventTime, OCCURRED_AT_HEADER } from './event-time';
 import { moneyOf, orderOf, paymentDto, priorRefunds, type StoredPayment } from './money';
 import { kitchenTicketOf } from './tickets';
 import { receipt as receiptLayout } from './print-layouts';
@@ -88,7 +88,7 @@ async function saveState(db: RelayDb, state: OrderState): Promise<void> {
     .where(eq(liveOrders.id, state.id));
 }
 
-/** Items 86'd on this Relay's kitchen screens, which win over the HQ copy. */
+/** Items 86'd (or brought back) on this Relay's kitchen screens that the HQ copy does not know of yet (`HqData.pull`). */
 export async function localAvailability(db: RelayDb): Promise<Map<string, boolean>> {
   const rows = await db.select().from(itemAvailability);
   return new Map(rows.map((r) => [r.itemId, r.isAvailable]));
@@ -286,7 +286,8 @@ export function registerPosRoutes(
     const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     return {
       tables: snapshot.tables
-        .filter((t) => t.isActive)
+        // A table removed in HQ stays until its bill here is closed.
+        .filter((t) => t.isActive || byTable.has(t.id))
         .sort((a, b) => cmp(a.area, b.area) || cmp(a.name, b.name))
         .map((t) => {
           const o = byTable.get(t.id);
@@ -319,7 +320,9 @@ export function registerPosRoutes(
     const { identity, snapshot } = auth.venue();
     if (b.tableId) {
       const table = snapshot.tables.find((t) => t.id === b.tableId);
-      if (!table?.isActive) throw notFound('Table not found');
+      // An order taken while the tablet was offline is kept, even if HQ removed its table since.
+      const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
+      if (!table || !(table.isActive || queued)) throw notFound('Table not found');
     }
     const order = await store.write(identity, async (w) => {
       if (b.tableId) {

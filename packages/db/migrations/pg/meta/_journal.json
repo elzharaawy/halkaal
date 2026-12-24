@@ -743,6 +743,13 @@
       "when": 1798053510260,
       "tag": "0105_page_favourites_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1798068274141,
+      "tag": "0106_public_wiccan",
+      "breakpoints": true
     }
   ]
 }

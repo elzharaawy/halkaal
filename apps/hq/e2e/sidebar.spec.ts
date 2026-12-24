@@ -130,6 +130,8 @@ test('live counts, locks outside the plan, and the menu on a phone', async ({ pa
     relay: randomUUID(),
     item: randomUUID(),
     storefront: randomUUID(),
+    supplier: randomUUID(),
+    bill: randomUUID(),
   };
   const own = [org, venue.businessId, venue.id];
   const { rows: plan } = await asOwner((q) =>
@@ -240,6 +242,27 @@ test('live counts, locks outside the plan, and the menu on a phone', async ({ pa
     await expect(dialog.getByRole('alert')).toContainText('is not in the Core plan');
     await page.keyboard.press('Escape');
 
+    // A bill from before can still be paid, but no new one or credit note is offered.
+    await asOwner(async (q) => {
+      await q.query(
+        `insert into suppliers (id, org_id, business_id, name, expense_only)
+         values ($3, $1, $2, 'E2E sidebar supplier', true)`,
+        [org, venue.businessId, ids.supplier],
+      );
+      await q.query(
+        `insert into supplier_bills (id, org_id, business_id, location_id, supplier_id, kind, description, bill_date,
+           due_date, total_minor)
+         values ($4, $1, $2, $3, $5, 'expense', 'Cleaning', current_date, current_date, 4500)`,
+        [...own, ids.bill, ids.supplier],
+      );
+    });
+    await page.goto('/purchasing/bills');
+    await expect(content.getByText('record payments on supplier bills')).toBeVisible();
+    const bill = page.getByRole('row').filter({ hasText: 'E2E sidebar supplier' });
+    await expect(bill.getByRole('button', { name: 'Pay' })).toBeVisible();
+    await expect(content.getByRole('button', { name: 'Credit note' })).toHaveCount(0);
+    await expect(content.getByRole('button', { name: 'Bill for supplies' })).toHaveCount(0);
+
     // Nothing there from before: the upgrade page, with the sidebar around it, on every page of the feature.
     const { rows: kept } = await asOwner((q) =>
       q.query('select id from storefronts where org_id = $1', [org]),
@@ -264,6 +287,8 @@ test('live counts, locks outside the plan, and the menu on a phone', async ({ pa
         org,
         plan[0].plan_key,
       ]);
+      await q.query('delete from supplier_bills where id = $1', [ids.bill]);
+      await q.query('delete from suppliers where id = $1', [ids.supplier]);
       await q.query('delete from stock_levels where stock_item_id = $1', [ids.item]);
       await q.query('delete from stock_items where id = $1', [ids.item]);
       await q.query('delete from devices where id = any($1)', [[ids.device, ids.relay]]);
@@ -287,19 +312,18 @@ test('a role sees only its pages, and typing the address of another is refused',
 
   await signIn(page, email, PASSWORD);
   const nav = main(page);
-  // One page left in Staff and in Settings: shown as the page itself.
-  await expect(nav.getByRole('link')).toHaveText([
-    'Overview',
-    'Online orders',
-    'Leave',
-    'Plan & billing',
-  ]);
+  // One page left in Staff: shown as the page itself.
+  await expect(nav.getByRole('link')).toHaveText(['Overview', 'Online orders', 'Leave']);
+  await nav.getByRole('button', { name: 'Settings' }).click();
+  await expect(nav.getByRole('link')).toHaveText(['Leave', 'Plan & billing', 'Your profile']);
   await expect(nav.getByRole('button', { name: 'Finance' })).toHaveCount(0);
   await shot(page, 'staff-role');
   for (const path of [
     '/settings',
     '/locations',
     '/menu',
+    '/menu/availability',
+    '/tables',
     '/finance/journal',
     '/staff',
     '/devices',

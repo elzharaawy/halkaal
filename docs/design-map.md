@@ -125,6 +125,10 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   favourites on top, live counts, a lock on pages outside the plan (the page then opens
   as an upgrade page, or to view and export what is kept there), and below 1024px the sidebar is a panel behind a menu
   button. Pictures of the built sidebar: `docs/design/08 sidebar/` (taken by `e2e/sidebar.spec.ts` with `SIDEBAR_SHOTS`).
+- Pages without a design of their own, built from the shell's parts: **Tables** (`/tables`: area tabs, a floor drawn like
+  `terminal` floor plan with tables to drag or move with the arrow keys, the list beside it), **Item availability**
+  (`/menu/availability`, a tab of the menu builder) and **Your profile** (`/settings/profile`, a tab of Settings, also behind
+  the name at the foot of the sidebar). Pictures beside the sidebar's (`e2e/floor-setup.spec.ts`).
 - Later: notifications bell.
 
 **HQ sign-in** (no image): restyled with the shell's brand mark and tokens.

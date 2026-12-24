@@ -28,6 +28,7 @@ const WINDING_DOWN = [
   'POST /pay-runs/{id}/results',
   'POST /pay-runs/{id}/post',
   'POST /pay-runs/{id}/reverse',
+  'POST /supplier-bills/{id}/payments',
 ];
 const BY_TAG: Record<string, Feature> = {
   inventory: 'inventory',
@@ -118,6 +119,20 @@ describe('what the plan leaves out', () => {
       baseUnit: 'g',
     });
     expect(item.statusCode, item.body).toBe(201);
+    const supplier = await call('POST', `/businesses/${biz}/suppliers`, owner, {
+      name: 'Sparkle',
+      expenseOnly: true,
+    });
+    expect(supplier.statusCode, supplier.body).toBe(201);
+    const newBill = () =>
+      call('POST', `/locations/${loc}/supplier-bills`, owner, {
+        supplierId: supplier.json().id,
+        description: 'Cleaning',
+        amountMinor: 4500,
+        invoiceNumber: null,
+      });
+    const bill = await newBill();
+    expect(bill.statusCode, bill.body).toBe(201);
     const { db } = owners;
     await db.insert(schema.storefronts).values({
       orgId: org,
@@ -188,6 +203,25 @@ describe('what the plan leaves out', () => {
       'payroll',
       'storefront',
     ]);
+    // What was already owed can still be paid; a new bill and a credit note are refused.
+    const pay = (id: string) =>
+      call('POST', `/supplier-bills/${id}/payments`, owner, { method: 'bank', amountMinor: 1500 });
+    const paid = await pay(bill.json().id);
+    expect(paid.statusCode, paid.body).toBe(201);
+    expect(paid.json()).toMatchObject({ paidMinor: 1500, balanceMinor: 3000 });
+    const refusedBill = await newBill();
+    expect(refusedBill.statusCode).toBe(403);
+    expect(refusedBill.json().error.code).toBe('NOT_IN_PLAN');
+    const credit = await call('POST', `/supplier-bills/${bill.json().id}/credits`, owner, {
+      amountMinor: 100,
+      reason: 'Short',
+      stockItemId: null,
+      qtyMilli: 0,
+      creditNumber: null,
+    });
+    expect(credit.json().error.code).toBe('NOT_IN_PLAN');
+    const { bills } = (await call('GET', `/locations/${loc}/supplier-bills`)).json();
+    expect(bills).toHaveLength(1);
     // Nothing changed on the way.
     const rename = await call('PATCH', `/stock-items/${item.json().id}`, owner, { name: 'Rice' });
     expect(rename.json().error).toMatchObject({

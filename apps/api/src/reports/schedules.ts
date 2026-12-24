@@ -174,6 +174,7 @@ export async function sendSchedule(
       .select({
         membershipId: memberships.id,
         userId: users.id,
+        epoch: users.sessionEpoch,
         name: users.displayName,
         email: users.email,
         active: sql<boolean>`${memberships.isActive} and ${users.isActive}`,
@@ -212,6 +213,7 @@ export async function sendSchedule(
       lid: p.locationId,
       role: p.roleKey,
       perms: p.permissions,
+      ep: p.epoch,
     };
     try {
       const allowed =

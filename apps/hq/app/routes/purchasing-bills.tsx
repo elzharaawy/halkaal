@@ -18,7 +18,7 @@ import {
 } from '@tably/ui';
 import { FileMinus, HandCoins, Plus } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useFetcher, useSearchParams } from 'react-router';
+import { Link, useFetcher, useRouteLoaderData, useSearchParams } from 'react-router';
 import {
   Field,
   FormError,
@@ -36,7 +36,7 @@ import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
 import { poNumber, shortDate } from '../lib/purchasing';
 import { COUNT_UNIT, readQuantity } from '../lib/quantity';
-import type { PageHandle } from './app-layout';
+import type { loader as appLoader, PageHandle } from './app-layout';
 import type { Route } from './+types/purchasing-bills';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Bills · Tably HQ' }];
@@ -329,6 +329,9 @@ const FILTERS = [
 export default function Bills({ loaderData }: Route.ComponentProps) {
   const { locationId, locationName, bills, suppliers, items } = loaderData;
   const canManage = usePermissions().includes('inventory:manage');
+  // Outside the plan (a downgrade) what is owed can still be paid; new bills and credit notes are refused.
+  const subscription = useRouteLoaderData<typeof appLoader>('routes/app-layout')?.subscription;
+  const canAdd = canManage && (subscription?.plan.features.includes('inventory') ?? true);
   const [params, setParams] = useSearchParams();
   const [seen] = useState(() => Date.now());
   const filter = params.get('show') ?? 'unpaid';
@@ -360,7 +363,7 @@ export default function Bills({ loaderData }: Route.ComponentProps) {
       <PageHeader
         description={`What ${locationName} owes its suppliers, and what has been paid.`}
         actions={
-          canManage ? <ExpenseDialog locationId={locationId} suppliers={suppliers} /> : undefined
+          canAdd ? <ExpenseDialog locationId={locationId} suppliers={suppliers} /> : undefined
         }
       />
       <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
@@ -453,7 +456,7 @@ export default function Bills({ loaderData }: Route.ComponentProps) {
               <TableCell className="text-right">
                 {canManage && b.balanceMinor > 0 ? (
                   <span className="inline-flex gap-0.5">
-                    <CreditDialog bill={b} items={items} />
+                    {canAdd ? <CreditDialog bill={b} items={items} /> : null}
                     <PayDialog bill={b} />
                   </span>
                 ) : null}

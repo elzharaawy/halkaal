@@ -3231,3 +3231,176 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     expect(sale.map((e) => e.sourceType)).toEqual(['order']);
   });
 });
+
+describe('tables and availability changed in HQ at a Relay location', () => {
+  const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  type Floor = { tables: { id: string; name: string; order: { id: string } | null }[] };
+
+  const setup = async () => {
+    const line = net();
+    const table = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/tables`, { name: 'T1', area: 'Main' }),
+      201,
+    );
+    const { code } = await ok<{ code: string }>(
+      cloud('POST', '/devices/pairing-codes', { locationId: loc, kind: 'kds', name: 'Pass' }),
+      201,
+    );
+    const { deviceToken } = await ok<{ deviceToken: string }>(
+      ctx.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } }),
+    );
+    const r = await pairedRelay(line);
+    const pos = await staffOn(r);
+    /** The kitchen screen on the Relay marks the burger. */
+    const kitchen = (isAvailable: boolean) =>
+      ok(
+        r.app.inject({
+          method: 'PUT',
+          url: `/api/v1/kds/items/${burger}/availability`,
+          headers: { 'x-device-token': deviceToken },
+          payload: { isAvailable },
+        }),
+      );
+    const hq = (isAvailable: boolean) =>
+      ok(cloud('PUT', `/locations/${loc}/items/${burger}/availability`, { isAvailable }));
+    const sellable = (menu: { categories: { items: { id: string }[] }[] }) =>
+      menu.categories.some((c) => c.items.some((i) => i.id === burger));
+    return {
+      r,
+      line,
+      pos,
+      table,
+      kitchen,
+      hq,
+      onRelay: async () => sellable(await ok(pos('GET', `/locations/${loc}/menu`))),
+      inHq: async () => {
+        const res = await ok<{ items: { id: string; isAvailable: boolean }[] }>(
+          cloud('GET', `/locations/${loc}/item-availability`),
+        );
+        return res.items.find((i) => i.id === burger)!.isAvailable;
+      },
+      floor: async () => (await ok<Floor>(pos('GET', `/locations/${loc}/floor`))).tables,
+    };
+  };
+  const later = () => new Promise((done) => setTimeout(done, 15));
+
+  it('an item sold out in HQ while the Relay was offline is sold out there once it is back', async () => {
+    const v = await setup();
+    v.line.down = true;
+    await v.hq(false);
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(true);
+    v.line.down = false;
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(false);
+    await v.hq(true);
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(true);
+  });
+
+  it('HQ can bring back what the kitchen sold out on the Relay', async () => {
+    const v = await setup();
+    await v.kitchen(false);
+    expect(await v.onRelay()).toBe(false);
+    await v.r.sync.tick();
+    expect(await v.inHq()).toBe(false);
+    // Confirmed, and still sold out on the Relay from the HQ copy.
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(false);
+    await later();
+    await v.hq(true);
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(true);
+    expect(await v.inHq()).toBe(true);
+  });
+
+  it('after an outage the later change wins, whichever side made it', async () => {
+    const v = await setup();
+    // The kitchen first, then HQ: the kitchen's change arrives late and does not undo HQ's.
+    v.line.down = true;
+    await v.kitchen(false);
+    await later();
+    await v.hq(true);
+    v.line.down = false;
+    await v.r.sync.tick();
+    await v.r.sync.tick();
+    expect([await v.inHq(), await v.onRelay()]).toEqual([true, true]);
+    // HQ first, then the kitchen.
+    v.line.down = true;
+    await v.hq(true);
+    await later();
+    await v.kitchen(false);
+    v.line.down = false;
+    await v.r.sync.tick();
+    await v.r.sync.tick();
+    expect([await v.inHq(), await v.onRelay()]).toEqual([false, false]);
+  });
+
+  it("a kitchen change is not dropped for the Relay's slow clock", async () => {
+    const v = await setup();
+    await v.hq(true);
+    vi.stubGlobal('Date', RelayDate);
+    try {
+      relayClock.offsetMs = -3 * 60_000;
+      await v.kitchen(false);
+      await v.r.sync.tick();
+    } finally {
+      relayClock.offsetMs = 0;
+      vi.unstubAllGlobals();
+    }
+    expect(await v.inHq()).toBe(false);
+  });
+
+  it('a table removed in HQ stays on the Relay until its bill there is closed', async () => {
+    const v = await setup();
+    v.line.down = true;
+    const seat = { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2 };
+    const order = await ok<{ id: string; version: number }>(v.pos('POST', '/orders', seat), 201);
+    // HQ has not heard of the order.
+    await ok(cloud('PATCH', `/tables/${v.table.id}`, { isActive: false }));
+    await ok(cloud('POST', `/locations/${loc}/tables`, { name: 'T1', area: 'Patio' }), 201);
+    v.line.down = false;
+    await v.r.sync.tick();
+    const during = await v.floor();
+    expect(during).toHaveLength(2);
+    expect(during.find((t) => t.id === v.table.id)?.order?.id).toBe(order.id);
+    // The cloud took the order all the same, and shows its table too.
+    const { orders } = await cloudState();
+    expect(orders).toMatchObject([{ id: order.id, tableId: v.table.id, status: 'open' }]);
+    const terminal = await cloudTerminal();
+    const inCloud = await ok<Floor>(terminal('GET', `/locations/${loc}/floor`));
+    expect(inCloud.tables.map((t) => t.id)).toContain(v.table.id);
+    const held = await owners.db.select().from(schema.syncQuarantine);
+    expect(held).toEqual([]);
+
+    await ok(v.pos('POST', `/orders/${order.id}/cancel`, { version: order.version }));
+    expect((await v.floor()).map((t) => t.id)).not.toContain(v.table.id);
+    expect((await v.pos('POST', '/orders', seat)).statusCode).toBe(404);
+  });
+
+  it('keeps an order a tablet took offline on a table HQ removed meanwhile', async () => {
+    const v = await setup();
+    await ok(cloud('PATCH', `/tables/${v.table.id}`, { isActive: false }));
+    await v.r.sync.tick();
+    const signIn = await v.r.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    });
+    const now = new Date().toISOString();
+    const queued = await v.r.app.inject({
+      method: 'POST',
+      url: '/api/v1/orders',
+      headers: {
+        ...bearer(signIn.json().accessToken),
+        'x-device-token': ORG_A.deviceToken,
+        'x-occurred-at': now,
+        'x-tablet-time': now,
+      },
+      payload: { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2, id: newId() },
+    });
+    expect(queued.statusCode, queued.body).toBe(201);
+    expect((await v.floor()).map((t) => t.id)).toContain(v.table.id);
+  });
+});

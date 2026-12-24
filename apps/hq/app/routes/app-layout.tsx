@@ -23,7 +23,7 @@ import {
 } from '@tably/ui';
 import { LogOut, Menu, Moon, Sun } from 'lucide-react';
 import { useState } from 'react';
-import { Form, Outlet, useFetcher, useLocation, useMatches } from 'react-router';
+import { Form, Link, Outlet, useFetcher, useLocation, useMatches } from 'react-router';
 import { PlanBanner } from '../components/plan-banner';
 import { RouteError } from '../components/route-error';
 import { AppNav, useNavCounts } from '../components/app-nav';
@@ -238,13 +238,19 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
           />
         ) : null}
         <div className="flex items-center gap-1">
-          <Avatar name={me.user.displayName} />
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate font-medium">{me.user.displayName}</div>
-            <div className="truncate text-caption capitalize text-muted-foreground">
-              {me.membership.role.replace('_', ' ')}
-            </div>
-          </div>
+          <Link
+            to="/settings/profile"
+            aria-label={`${me.user.displayName}, your profile`}
+            className="flex min-w-0 flex-1 items-center gap-1 rounded-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <Avatar name={me.user.displayName} />
+            <span className="min-w-0 flex-1 leading-tight">
+              <span className="block truncate font-medium">{me.user.displayName}</span>
+              <span className="block truncate text-caption capitalize text-muted-foreground">
+                {me.membership.role.replace('_', ' ')}
+              </span>
+            </span>
+          </Link>
           <Form method="post" action="/logout">
             <Button variant="ghost" size="icon" type="submit" aria-label="Sign out">
               <LogOut className="text-muted-foreground" />

@@ -21,6 +21,15 @@ export const loginRequestSchema = z.object({
 });
 export type LoginRequest = z.infer<typeof loginRequestSchema>;
 
+/** Your own profile: the name colleagues, tablets and records show. */
+export const updateProfileSchema = z.object({
+  displayName: z.string().trim().min(1, 'Enter your name').max(120),
+});
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Enter your current password').max(200),
+  newPassword: passwordSchema,
+});
+
 export const refreshRequestSchema = z.object({ refreshToken: z.string().min(20) });
 export type RefreshRequest = z.infer<typeof refreshRequestSchema>;
 

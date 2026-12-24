@@ -223,6 +223,8 @@ describe('scope sweep over every documented route (review)', () => {
         'GET /api/v1/plans',
         'GET /api/v1/me/subscription',
         'GET /api/v1/relays/status',
+        // Your own name.
+        'PATCH /api/v1/me',
       ].sort(),
     );
   });

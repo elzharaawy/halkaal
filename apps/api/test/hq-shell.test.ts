@@ -78,6 +78,8 @@ const days = 'from=2026-12-01&to=2026-12-07';
 const DATA: Record<HqPageKey, string[] | null> = {
   overview: null,
   'online-orders': [`/locations/${loc}/online-orders`],
+  tables: [`/locations/${loc}/tables`],
+  'item-availability': [`/locations/${loc}/item-availability`],
   'menu-items': [`/businesses/${biz}/menu`],
   'menu-modifiers': [`/businesses/${biz}/menu`],
   'menu-setup': [`/businesses/${biz}/menu`],
@@ -128,6 +130,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
   storefront: [`/locations/${loc}/storefront`],
   'labour-rules': [`/locations/${loc}/labour-settings`],
   plan: null,
+  profile: null,
 };
 
 describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
