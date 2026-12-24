@@ -2,11 +2,13 @@ import type { Location, StockCatalogue, StockLevels, Suppliers } from '@tably/do
 import { apiOrThrow, type Ctx } from './api.server';
 import { readLocationId } from './session.server';
 
-/** The business whose stock HQ is showing: the selected location's, else the first one's. */
+/** The business whose stock HQ is showing: `?location=` (a link for one venue), the selected location's, or the first's. */
 export async function loadInventoryContext(request: Request, context: Ctx) {
   const { locations } = await apiOrThrow<{ locations: Location[] }>(context, '/locations');
+  const asked = new URL(request.url).searchParams.get('location');
   const saved = await readLocationId(request);
-  const location = locations.find((l) => l.id === saved) ?? locations[0];
+  const location =
+    locations.find((l) => l.id === asked) ?? locations.find((l) => l.id === saved) ?? locations[0];
   if (!location) throw new Response('Add a location first', { status: 404 });
   const businessId = location.businessId;
   const catalogue = await apiOrThrow<StockCatalogue>(

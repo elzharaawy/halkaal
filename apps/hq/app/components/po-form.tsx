@@ -23,19 +23,44 @@ export function PurchaseOrderForm({
   items,
   suppliers,
   order,
+  startWith,
   error,
 }: {
   items: StockItem[];
   suppliers: Supplier[];
   order?: PurchaseOrder;
+  /** A new order's first line: this item, enough whole units of it to cover what is missing. */
+  startWith?: { stockItemId: string; needMilli: number };
   error?: string | null;
 }) {
   const navigation = useNavigation();
   const buyable = suppliers.filter((s) => s.isActive && !s.expenseOnly);
   const stockItems = items.filter((i) => i.isActive && !i.isPrepared && i.units.length > 0);
-  const [supplierId, setSupplierId] = useState(order?.supplierId ?? buyable[0]?.id ?? '');
+  const [supplierId, setSupplierId] = useState(
+    order?.supplierId ??
+      buyable.find((s) => s.items.some((i) => i.stockItemId === startWith?.stockItemId))?.id ??
+      buyable[0]?.id ??
+      '',
+  );
   const supplier = buyable.find((s) => s.id === supplierId);
   const [next, setNext] = useState(100);
+  /** A line for an item, in the unit the supplier sells it in, at its last price. */
+  const lineFor = (key: number, pick: StockItem, needMilli = 0): Row => {
+    const sold = supplier?.items.filter((i) => i.stockItemId === pick.id) ?? [];
+    const unit =
+      pick.units.find((u) => sold.some((i) => i.unitId === u.id)) ??
+      pick.units.find((u) => u.isDefault) ??
+      pick.units[0]!;
+    const price = sold.find((i) => i.unitId === unit.id)?.priceMinor;
+    return {
+      key,
+      stockItemId: pick.id,
+      unitId: unit.id,
+      qty: String(Math.max(1, Math.ceil(needMilli / unit.factorMilli))),
+      price: price != null ? toMajor(price) : '',
+    };
+  };
+  const wanted = stockItems.find((i) => i.id === startWith?.stockItemId);
   const [rows, setRows] = useState<Row[]>(
     order
       ? order.lines.map((l, i) => ({
@@ -45,7 +70,9 @@ export function PurchaseOrderForm({
           qty: unitsText(l.orderedMilli),
           price: toMajor(l.unitPriceMinor),
         }))
-      : [],
+      : wanted
+        ? [lineFor(0, wanted, startWith?.needMilli)]
+        : [],
   );
 
   const lastPrice = (r: Row) =>
@@ -62,25 +89,7 @@ export function PurchaseOrderForm({
       stockItems.find((i) => !used.has(i.id)) ??
       stockItems[0];
     if (!pick) return;
-    const unit =
-      supplier?.items.find(
-        (i) => i.stockItemId === pick.id && pick.units.some((u) => u.id === i.unitId),
-      )?.unitId ??
-      pick.units.find((u) => u.isDefault)?.id ??
-      pick.units[0]!.id;
-    const price = supplier?.items.find(
-      (i) => i.stockItemId === pick.id && i.unitId === unit,
-    )?.priceMinor;
-    setRows((rs) => [
-      ...rs,
-      {
-        key: next,
-        stockItemId: pick.id,
-        unitId: unit,
-        qty: '1',
-        price: price != null ? toMajor(price) : '',
-      },
-    ]);
+    setRows((rs) => [...rs, lineFor(next, pick)]);
     setNext(next + 1);
   };
 

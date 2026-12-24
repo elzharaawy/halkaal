@@ -26,7 +26,7 @@ async function signIn(page: Page, email = OWNER.email, password = OWNER.password
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 }
 
 const main = (page: Page) => page.getByRole('navigation', { name: 'Main' });
@@ -52,7 +52,7 @@ test('groups: one open at a time, three levels, the current page highlighted', a
   const nav = main(page);
   // The stars beside the pages are buttons too: groups are the ones that expand.
   const group = (name: string) => nav.locator('button[aria-expanded]', { hasText: name });
-  await expect(current(page)).toHaveText('Overview');
+  await expect(current(page)).toHaveText('Dashboard');
 
   await openPage(page, 'Finance', 'Journal', 'Books');
   await expect(page.getByRole('heading', { name: 'Journal', exact: true })).toBeVisible();
@@ -313,7 +313,7 @@ test('a role sees only its pages, and typing the address of another is refused',
   await signIn(page, email, PASSWORD);
   const nav = main(page);
   // One page left in Staff: shown as the page itself.
-  await expect(nav.getByRole('link')).toHaveText(['Overview', 'Online orders', 'Leave']);
+  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'Online orders', 'Leave']);
   await nav.getByRole('button', { name: 'Settings' }).click();
   await expect(nav.getByRole('link')).toHaveText(['Leave', 'Plan & billing', 'Your profile']);
   await expect(nav.getByRole('button', { name: 'Finance' })).toHaveCount(0);

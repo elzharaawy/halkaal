@@ -47,7 +47,7 @@ test('clock in and out on the terminal, seen in HQ', async ({ page, request }) =
   await hq.getByLabel('Email').fill(OWNER.email);
   await hq.getByLabel('Password').fill(OWNER.password);
   await hq.getByRole('button', { name: 'Sign in' }).click();
-  await expect(hq.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(hq.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   // HQ on the terminal's location, Camden High St (with one location there is no picker: it is the one).
   const picker = hq.getByRole('combobox', { name: 'Location' });
   if ((await picker.count()) > 0 && !(await picker.innerText()).includes('Camden High St')) {

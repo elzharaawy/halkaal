@@ -22,6 +22,7 @@ import { StockError } from '@tably/stock';
 import authPlugin from './plugins/auth';
 import { startQueues, type Queues } from './queues';
 import { stockReportRoutes } from './routes/stock-reports';
+import { dashboardRoutes } from './routes/dashboard';
 import { reportRoutes } from './routes/reports';
 import { operationsReportRoutes } from './routes/operations-reports';
 import { financeRoutes } from './routes/finance';
@@ -277,6 +278,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(stockWasteRoutes, { db, ledger });
       await api.register(stockCorrectionRoutes, { db, ledger });
       await api.register(stockReportRoutes, { db });
+      await api.register(dashboardRoutes, { db });
       await api.register(reportRoutes, { db });
       await api.register(operationsReportRoutes, { db });
       await api.register(paymentListRoutes, { db });

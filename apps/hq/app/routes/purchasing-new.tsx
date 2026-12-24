@@ -14,7 +14,15 @@ export const handle: PageHandle = { section: 'Purchasing', title: 'New purchase 
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   const data = await loadInventoryContext(request, context);
+  // Reorder on the dashboard names an item: the order starts with enough of it to reach its par level.
+  const item = data.items.find(
+    (i) => i.id === new URL(request.url).searchParams.get('item') && i.isActive && !i.isPrepared,
+  );
+  const held = data.levels.find((l) => l.stockItemId === item?.id)?.qtyMilli ?? 0;
   return {
+    startWith: item
+      ? { stockItemId: item.id, needMilli: Math.max(0, (item.parMilli ?? 0) - held) }
+      : undefined,
     locationId: data.locationId,
     locationName: data.locationName,
     items: data.items,
@@ -49,6 +57,7 @@ export default function NewPurchaseOrder({ loaderData, actionData }: Route.Compo
       <PurchaseOrderForm
         items={loaderData.items}
         suppliers={loaderData.suppliers}
+        startWith={loaderData.startWith}
         error={actionData?.error}
       />
     </>

@@ -151,6 +151,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`routes/hq-shell.ts`; low stock, online orders waiting, devices silent for 2 min; tablets behind an active Relay are not
   counted), polled through `/nav-counts`. Favourites: `page_favourites`, per membership. In e2e, move with `openPage`
   (`e2e/nav.ts`) and scope in-page links to `getByRole('main')`. What Rayso has and Tably lacks: `docs/sidebar-gap-list.md`.
+- **Dashboard** (`/`, `routes/overview.tsx`, `GET /businesses/:id/dashboard`, `routes/dashboard.ts`, `reports/dashboard.ts`): each
+  part is null without its permission. Current figures are `loadSalesSummary`'s, so they equal the sales report's; the
+  comparison is the same weekdays whole weeks earlier (`comparisonShift`), cut at the same local time on each location's clock
+  (`planOf`; a silent Relay's last sync instead of now). "Closed today" comes from the storefront's hours. Getting started
+  (`SETUP_STEPS`) shows until the location's first sale.
 - Dialog forms use `useFetcher` + `useDialogState` (closes on success, no setState-in-effect).
 - e2e (`pnpm test:e2e`) starts the real API and HQ; it needs `pnpm db:up && pnpm db:migrate && pnpm db:seed`.
   `e2e/inventory.spec.ts` makes its own locations, items and suppliers and **removes them again, with their stock, bills and

@@ -110,7 +110,7 @@ export const NAV: readonly Module[] = [
 
 /** Other words people type for a page. */
 const KEYWORDS: Partial<Record<HqPageKey, string>> = {
-  overview: 'dashboard home',
+  overview: 'overview home',
   'live-shifts': 'cash drawer cash-up till float over short',
   'online-orders': 'pickup',
   tables: 'floor plan areas seats',

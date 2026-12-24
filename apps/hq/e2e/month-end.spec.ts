@@ -13,7 +13,7 @@ async function signIn(page: Page) {
   await page.getByLabel('Email').fill(OWNER.email);
   await page.getByLabel('Password').fill(OWNER.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 }
 
 // Phase 5 slice 8: last month's checklist, its export files, locking it, a manual entry refused in it, and unlocking

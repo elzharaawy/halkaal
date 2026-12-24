@@ -41,3 +41,4 @@ export * from './storefront-quote';
 export * from './online-orders';
 export * from './hq-pages';
 export * from './approval-alerts';
+export * from './dashboard';

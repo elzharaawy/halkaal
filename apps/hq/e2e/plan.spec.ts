@@ -12,7 +12,7 @@ test('plan & billing: the Pro trial, its locations and prices not set yet', asyn
   await page.getByLabel('Email').fill(OWNER.email);
   await page.getByLabel('Password').fill(OWNER.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 
   await page.goto('/settings');
   await page.getByRole('main').getByRole('link', { name: 'Plan & billing' }).click();

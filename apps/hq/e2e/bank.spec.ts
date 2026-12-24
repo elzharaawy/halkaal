@@ -66,7 +66,7 @@ test('finance: card payout, deposit, bank match, tips and sales tax', async ({ p
     await page.getByLabel('Email').fill(OWNER.email);
     await page.getByLabel('Password').fill(OWNER.password);
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
     await openPage(page, 'Finance', 'Chart of accounts', 'Books');
     await page.getByRole('main').getByRole('link', { name: 'Bank, tax & tips' }).click();
     await expect(page.getByRole('heading', { name: 'Bank & payouts' })).toBeVisible();

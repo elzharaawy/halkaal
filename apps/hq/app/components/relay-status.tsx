@@ -6,7 +6,7 @@ import { Link, useFetcher } from 'react-router';
 
 type Tone = 'success' | 'warning' | 'danger' | 'neutral';
 
-const STATE: Record<RelaySyncState, { label: string; tone: Tone }> = {
+export const RELAY_STATE: Record<RelaySyncState, { label: string; tone: Tone }> = {
   synced: { label: 'Synced', tone: 'success' },
   pending: { label: 'Pending sync', tone: 'warning' },
   offline: { label: 'Offline', tone: 'neutral' },
@@ -85,6 +85,11 @@ export function useRelayStatus(initial: { relays: RelayLocationStatus[]; now: nu
   return fetcher.data ?? initial;
 }
 
+/** The same states where the layout already keeps them fresh. */
+export function useLatestRelayStatus(initial: { relays: RelayLocationStatus[]; now: number }) {
+  return useFetcher<typeof initial>({ key: 'relay-status' }).data ?? initial;
+}
+
 function MaybeLink({
   to,
   children,
@@ -113,7 +118,7 @@ export function RelayCard({
   now: number;
   linkTo: string | null;
 }) {
-  const state = STATE[relay.state];
+  const state = RELAY_STATE[relay.state];
   return (
     <MaybeLink
       to={linkTo}

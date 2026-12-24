@@ -118,7 +118,7 @@ test('give an item and a bill free, pay an expense from the drawer, and see both
     await page.getByLabel('Email').fill(OWNER.email);
     await page.getByLabel('Password').fill(OWNER.password);
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
     await page.goto('/reports/operations/complimentary?range=7d');
     await expect(page.getByRole('heading', { name: 'Complimentary', exact: true })).toBeVisible();
     const row = page.getByRole('row').filter({ hasText: `#${order.orderNumber}` });

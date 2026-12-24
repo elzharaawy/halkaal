@@ -24,7 +24,7 @@ export interface HqPage {
 
 export const HQ_PAGES = [
   // Operations
-  { key: 'overview', label: 'Overview', path: '/', permissions: [] },
+  { key: 'overview', label: 'Dashboard', path: '/', permissions: [] },
   {
     key: 'online-orders',
     label: 'Online orders',

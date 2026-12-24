@@ -62,7 +62,7 @@ test('payroll: CSV out, results in, posted to the books', async ({ page, request
   await page.getByLabel('Email').fill(OWNER.email);
   await page.getByLabel('Password').fill(OWNER.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 
   await page.goto('/payroll');
   const row = page.getByRole('row').filter({ hasText: 'Jan 6 – Jan 12' });

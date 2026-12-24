@@ -15,7 +15,7 @@ test('plan & billing: subscribe through the processor, a failed payment, pay it 
   await page.getByLabel('Email').fill(OWNER.email);
   await page.getByLabel('Password').fill(OWNER.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 
   await page.goto('/settings/plan');
   await page.getByRole('button', { name: 'Change plan' }).click();

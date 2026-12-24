@@ -74,9 +74,11 @@ async function entriesOf(tx: Tx, scope: SalesScope, sourceType: 'order' | 'refun
     );
 }
 
-type Sale = ReportSale & { locationId: string };
+/** `at` = when the bill was paid or the refund given. */
+type Sale = ReportSale & { locationId: string; at: Date };
 type Refund = ReportRefund & {
   locationId: string;
+  at: Date;
   parts: readonly { taxRatePpm: number; netMinor: number; taxMinor: number }[];
 };
 
@@ -117,13 +119,17 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
   }
   const channelOf = (orderId: string): SalesChannel => (online.has(orderId) ? 'online' : 'venue');
 
-  const sales: Sale[] = loaded.map((order) => ({
-    order,
-    locationId: order.locationId,
-    day: dayOfOrder.get(order.id) ?? scope.from,
-    hour: hourAt.get(order.locationId)?.(new Date(order.closedAt ?? order.openedAt)) ?? 0,
-    channel: channelOf(order.id),
-  }));
+  const sales: Sale[] = loaded.map((order) => {
+    const at = new Date(order.closedAt ?? order.openedAt);
+    return {
+      order,
+      locationId: order.locationId,
+      at,
+      day: dayOfOrder.get(order.id) ?? scope.from,
+      hour: hourAt.get(order.locationId)?.(at) ?? 0,
+      channel: channelOf(order.id),
+    };
+  });
 
   const partRows = refundRows.length
     ? await tx
@@ -147,6 +153,7 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
     : [];
   const refunds: Refund[] = refundRows.map((r) => ({
     locationId: r.locationId,
+    at: r.createdAt,
     day: dayOfRefund.get(r.id) ?? scope.from,
     channel: channelOf(r.orderId),
     method: r.method as PaymentMethod,
@@ -212,6 +219,21 @@ export async function salesTaxLines(tx: Tx, scope: SalesScope) {
 export async function freshSalesSummary(tx: Tx, scope: SalesScope): Promise<SalesSummary> {
   const data = await loadSalesData(tx, scope);
   return salesSummary({ ...data, days: daysBetween(scope.from, scope.to) });
+}
+
+/** The scope's days as a whole, and only what had been paid or refunded by `cut` (the dashboard's comparison). */
+export async function salesSummaryUpTo(tx: Tx, scope: SalesScope, cut: Date) {
+  const { sales, refunds, categoryOf } = await loadSalesData(tx, scope);
+  const days = daysBetween(scope.from, scope.to);
+  return {
+    full: salesSummary({ sales, refunds, categoryOf, days }),
+    upTo: salesSummary({
+      sales: sales.filter((s) => s.at <= cut),
+      refunds: refunds.filter((r) => r.at <= cut),
+      categoryOf,
+      days,
+    }),
+  };
 }
 
 const keyOf = (locationId: string, day: string) => `${locationId}|${day}`;

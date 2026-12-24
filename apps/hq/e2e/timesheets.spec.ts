@@ -106,7 +106,7 @@ test('close a forgotten clock-in from the timesheet, with a reason kept on recor
   await page.getByLabel('Email').fill(OWNER.email);
   await page.getByLabel('Password').fill(OWNER.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   const picker = page.getByRole('combobox', { name: 'Location' });
   if ((await picker.count()) > 0 && !(await picker.innerText()).includes('Camden High St')) {
     await picker.click();
