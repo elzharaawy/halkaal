@@ -24,7 +24,7 @@ import { sealApproval, type SealedApproval } from './seal';
  * cancelling. Each change is priced and checked here with the same pos-core rules, shown at once, and kept
  * in the IndexedDB outbox under its command id. When the Relay answers again the changes go out oldest
  * first with those ids, so one that already got through (the answer was lost) is answered from the Relay's
- * memory and never applies twice. Giving items free and cash in or out of the drawer work the same way, with a
+ * memory and never applies twice. Giving items free, discounts above the staff limit and cash in or out of the drawer work the same way, with a
  * manager's PIN sealed for the Relay (`seal.ts`). Payments, refunds, voids, the count and receipts always need the Relay.
  */
 
@@ -511,6 +511,70 @@ export const pos = {
         path: `/orders/${id}/lines/${lineId}/uncomp`,
         body: {},
         label: 'Charge for an item again',
+        soft: true,
+      }),
+    }),
+
+  /**
+   * A discount on an item or the whole bill. `approval`: left out within the staff limit; above it a manager's, or null
+   * when they give it themselves (offline their PIN is asked for too).
+   */
+  discount: async (
+    id: string,
+    body: local.WantedDiscount & {
+      version: number;
+      reason: string | null;
+      label: string;
+      approval: GivenApproval | null | undefined;
+      commandId: string;
+    },
+  ): Promise<Order> => {
+    const { lineId, discountId, kind, value, reason } = body;
+    const wanted = { lineId, discountId, kind, value };
+    return change({
+      orderId: id,
+      commandId: body.commandId,
+      approval: body.approval,
+      base: () => cachedOrder(id),
+      apply: async (o) => {
+        const order = need(o);
+        const menu = await recall<PosMenu>(`menu:${order.locationId}`);
+        if (!menu) throw noCopy();
+        return local.discountLocal(order, menu, wanted, {
+          manager: Boolean(body.approval),
+          reason,
+          byName: actor ?? 'This tablet',
+          approvedByName: body.approval?.name ?? null,
+          now: new Date(),
+        });
+      },
+      online: (commandId) =>
+        api.discount(
+          id,
+          { ...wanted, version: body.version, reason, approval: pinOf(body.approval) },
+          commandId,
+        ),
+      queued: (_next, approval) => ({
+        method: 'POST',
+        path: `/orders/${id}/discount`,
+        body: { ...wanted, reason, approval },
+        label: body.label,
+        soft: true,
+      }),
+    });
+  },
+
+  undiscount: (id: string, lineId: string | null, version: number): Promise<Order> =>
+    change({
+      orderId: id,
+      base: () => cachedOrder(id),
+      apply: (o) => local.undiscountLocal(need(o), lineId),
+      online: (commandId) => api.undiscount(id, lineId, version, commandId),
+      queued: () => ({
+        method: 'POST',
+        path: `/orders/${id}/discount/remove`,
+        body: { lineId },
+        label: 'Discount taken off',
         soft: true,
       }),
     }),

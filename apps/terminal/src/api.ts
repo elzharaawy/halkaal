@@ -1,6 +1,7 @@
 import type {
   ApprovalAlert,
   Floor,
+  GiveDiscount,
   Order,
   PairedDevice,
   Payment,
@@ -243,6 +244,14 @@ export const api = {
     request<Order>(`/orders/${id}/lines/${lineId}/uncomp`, {
       method: 'POST',
       body: { version },
+      commandId,
+    }),
+  discount: (id: string, body: GiveDiscount, commandId?: string) =>
+    request<Order>(`/orders/${id}/discount`, { method: 'POST', body, commandId }),
+  undiscount: (id: string, lineId: string | null, version: number, commandId?: string) =>
+    request<Order>(`/orders/${id}/discount/remove`, {
+      method: 'POST',
+      body: { version, lineId },
       commandId,
     }),
   /** Close a bill with nothing left to pay. */

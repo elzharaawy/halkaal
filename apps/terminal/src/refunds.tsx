@@ -6,6 +6,7 @@ import {
   type Payment,
   type PaymentMethod,
 } from '@tably/domain';
+import { shareOf } from '@tably/pos-core';
 import { Button, Card, cn, Input, StatusPill } from '@tably/ui';
 import { Banknote, Check, CreditCard, Minus, Plus, Printer, RotateCcw } from 'lucide-react';
 import { useContext, useEffect, useState } from 'react';
@@ -163,7 +164,7 @@ export function RefundScreen({
       s +
       (q === chargedQuantity(l)
         ? l.grossMinor
-        : computeTax(l.unitPriceMinor * q, l.taxRatePpm).grossMinor)
+        : computeTax(shareOf(l, l.netMinor, q), l.taxRatePpm).grossMinor)
     );
   }, 0);
   const tip = everything && includeTips ? tipsLeft : 0;

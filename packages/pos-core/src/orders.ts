@@ -5,9 +5,16 @@ import {
   type OrderLine,
   type Payment,
 } from '@tably/domain';
+import { discountsOf, type LineDiscount } from './discounts';
 
 /** Computed fields of a line (tax and refunds); the rest is stored as it is. */
-type LineComputed = 'netMinor' | 'taxMinor' | 'grossMinor' | 'refundedQuantity';
+type LineComputed =
+  | 'netMinor'
+  | 'taxMinor'
+  | 'grossMinor'
+  | 'refundedQuantity'
+  | 'discountMinor'
+  | 'billDiscountMinor';
 export type LineRecord = Omit<OrderLine, LineComputed>;
 
 /** Computed fields of an order; the rest is stored on the order row. */
@@ -15,6 +22,7 @@ type OrderComputed =
   | 'tableName'
   | 'lines'
   | 'subtotalMinor'
+  | 'discountMinor'
   | 'taxMinor'
   | 'totalMinor'
   | 'pendingCount'
@@ -26,14 +34,27 @@ type OrderComputed =
   | 'balanceMinor';
 export type OrderRecord = Omit<Order, OrderComputed>;
 
-/** A stored line with its tax worked out on what is charged for (per line, half-even, net + tax = gross to the cent). */
-export function buildLine(line: LineRecord, refundedQuantity = 0): OrderLine {
-  const t = computeTax(line.unitPriceMinor * chargedQuantity(line), line.taxRatePpm);
+/**
+ * A stored line with its tax worked out on what is charged for, after its discounts (per line, half-even, net + tax =
+ * gross to the cent).
+ */
+export function buildLine(
+  line: LineRecord,
+  refundedQuantity = 0,
+  { itemMinor, billMinor }: LineDiscount = { itemMinor: 0, billMinor: 0 },
+): OrderLine {
+  const discountMinor = itemMinor + billMinor;
+  const t = computeTax(
+    line.unitPriceMinor * chargedQuantity(line) - discountMinor,
+    line.taxRatePpm,
+  );
   return {
     ...line,
     netMinor: t.netMinor,
     taxMinor: t.taxMinor,
     grossMinor: t.grossMinor,
+    discountMinor,
+    billDiscountMinor: billMinor,
     refundedQuantity,
   };
 }
@@ -51,7 +72,10 @@ export function buildOrder(input: {
   refundedQuantity?: ReadonlyMap<string, number>;
   tableName?: string | null;
 }): Order {
-  const lines = input.lines.map((l) => buildLine(l, input.refundedQuantity?.get(l.id) ?? 0));
+  const off = discountsOf(input.lines, input.order.discount);
+  const lines = input.lines.map((l) =>
+    buildLine(l, input.refundedQuantity?.get(l.id) ?? 0, off.get(l.id)),
+  );
   const live = lines.filter((l) => l.status !== 'void');
   const net = live.reduce((s, l) => s + l.netMinor, 0);
   const tax = live.reduce((s, l) => s + l.taxMinor, 0);
@@ -63,6 +87,7 @@ export function buildOrder(input: {
     tableName: input.order.tableId ? (input.tableName ?? null) : null,
     lines,
     subtotalMinor: net,
+    discountMinor: live.reduce((s, l) => s + (l.discountMinor ?? 0), 0),
     taxMinor: tax,
     totalMinor: net + tax,
     pendingCount: lines.filter((l) => l.status === 'pending').length,

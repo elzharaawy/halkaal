@@ -10,6 +10,10 @@ export function findMenuItem(menu: PosMenu, menuItemId: string): PosMenuItem {
   return item;
 }
 
+/** Whether an item is in a category marked as alcohol, as its line will remember. */
+export const isAlcohol = (menu: PosMenu, menuItemId: string): boolean =>
+  menu.categories.some((c) => c.alcohol && c.items.some((i) => i.id === menuItemId));
+
 /**
  * Price a line from the menu, never from the client: checks each modifier group's min/max, that every
  * chosen option belongs to the item, and returns the unit price (before tax) and modifier snapshots.

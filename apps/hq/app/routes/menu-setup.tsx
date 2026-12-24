@@ -62,6 +62,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
     body.ratePpm = percentToPpm(pct);
   }
   if (id) body.isActive = form.get('isActive') === 'on';
+  if (id && kind === 'category') body.isAlcohol = form.get('isAlcohol') === 'on';
   const result = id
     ? await api(context, `/${paths.edit}/${id}`, { method: 'PATCH', body })
     : await api(context, `/businesses/${text(form, 'businessId')}/${paths.create}`, {
@@ -77,12 +78,15 @@ function EditRow({
   name,
   isActive,
   percent,
+  isAlcohol,
 }: {
   kind: keyof typeof PATHS;
   id: string;
   name: string;
   isActive: boolean;
   percent?: number;
+  /** Categories: a discount only takes money off alcohol when it says so. */
+  isAlcohol?: boolean;
 }) {
   const fetcher = useFetcher<typeof action>();
   return (
@@ -104,6 +108,17 @@ function EditRow({
           inputMode="decimal"
           className="h-5 w-8 rounded-md border bg-surface px-1.5 text-sm"
         />
+      ) : null}
+      {isAlcohol !== undefined ? (
+        <label className="flex items-center gap-0.5 text-xs">
+          <input
+            type="checkbox"
+            name="isAlcohol"
+            defaultChecked={isAlcohol}
+            className="size-2 accent-primary"
+          />
+          Alcohol
+        </label>
       ) : null}
       <label className="flex items-center gap-0.5 text-xs">
         <input
@@ -222,10 +237,20 @@ export default function MenuSetup({ loaderData }: Route.ComponentProps) {
         <Card>
           <CardHeader>
             <CardTitle>Categories</CardTitle>
+            <p className="text-body text-muted-foreground">
+              Mark the ones that sell alcohol: discounts skip them unless you turn alcohol on.
+            </p>
           </CardHeader>
           <CardContent className="grid gap-1.5">
             {menu.categories.map((c) => (
-              <EditRow key={c.id} kind="category" id={c.id} name={c.name} isActive={c.isActive} />
+              <EditRow
+                key={c.id}
+                kind="category"
+                id={c.id}
+                name={c.name}
+                isActive={c.isActive}
+                isAlcohol={c.isAlcohol}
+              />
             ))}
             <AddRow kind="category" businessId={businessId} label="New category" />
           </CardContent>

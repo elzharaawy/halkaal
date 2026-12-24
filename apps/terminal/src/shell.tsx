@@ -11,6 +11,8 @@ export interface Staff {
   membershipId: string;
   displayName: string;
   canVoid: boolean;
+  /** Any discount without a manager's PIN. */
+  canDiscount: boolean;
   canRefund: boolean;
   /** Cash out and closing outside the tolerance without a manager's PIN. */
   canManageShifts: boolean;

@@ -270,7 +270,7 @@ describe('the order audit inbox', () => {
       .returning();
 
     const now = await inbox();
-    expect(now.waiting).toEqual({ void: 1, refund: 1, sync: 1, flag: 1 });
+    expect(now.waiting).toEqual({ discount: 0, void: 1, refund: 1, sync: 1, flag: 1 });
     expect(now.total).toBe(4);
     const row = (kind: string) => now.rows.find((r) => r.kind === kind)!;
     expect(row('void')).toMatchObject({

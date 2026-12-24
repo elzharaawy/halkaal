@@ -1,6 +1,6 @@
 # Tably customers and discounts: mockups for approval
 
-**Nothing here is built.** Eight pictures of staff discounts, customers and guest credit, drawn like the other boards (same tokens, HQ
+**Approved 2026-12-24. The discount boards are built; the others are next.** Eight pictures of staff discounts, customers and guest credit, drawn like the other boards (same tokens, HQ
 shell and terminal). Every person and amount is made up. Money is US dollars, with tax added on top.
 
 ## Boards

@@ -10,6 +10,7 @@ import {
   orderAuditSignOffInputSchema,
   orderListQuerySchema,
   orderListSchema,
+  discountLabel,
   relayEventLabel,
   uuidSchema,
   type OrderAudit,
@@ -18,7 +19,9 @@ import {
   type OrderList,
   type OrderListRow,
   type OrderListStatus,
+  type GivenDiscount,
 } from '@tably/domain';
+import { discountRows } from '@tably/pos-core';
 import { eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -111,6 +114,21 @@ function auditItems(locationIds: readonly string[]) {
     join orders o on o.id = p.order_id
     where p.location_id in (${at}) and p.kind = 'refund'
       and (${recent(sql`p.created_at`)} or ${signed('refund', sql`p.id`)})
+    union all
+    select 'discount', (d.given->>'id')::uuid, (d.given->>'at')::timestamptz, o.location_id, o.id, o.order_number,
+      d.given::text, null, null, null, null, d.given->>'reason', d.given->>'byName', null,
+      d.given->>'approvedByName', false
+    from orders o
+    cross join lateral (
+      select o.discount as given
+      union all
+      select ol.discount from order_lines ol where ol.order_id = o.id and ol.status <> 'void'
+    ) d
+    where o.location_id in (${at}) and o.status <> 'void' and d.given is not null
+      and jsonb_typeof(d.given) = 'object'
+      and (jsonb_typeof(d.given->'limit') = 'null' or (d.given->>'afterBill')::boolean)
+      and (${recent(sql`(d.given->>'at')::timestamptz`)}
+        or ${signed('discount', sql`(d.given->>'id')::uuid`)})
     union all
     select 'sync', q.id, q.occurred_at, q.location_id, o.id, o.order_number,
       q.type, null, null, null, null, q.reason, q.resolved_by_name, null, null, q.status = 'open'
@@ -324,11 +342,25 @@ export const orderListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
               .where(inArray(refundLines.paymentId, refundIds))
               .orderBy(orderLines.createdAt)
           : [];
+        const discounted = page.rows.filter((r) => r.kind === 'discount').map((r) => r.order_id!);
+        const bills = discounted.length
+          ? await loadOrders(
+              tx,
+              await tx.select().from(orders).where(inArray(orders.id, discounted)),
+            )
+          : [];
+        /** What each discount on those bills comes to now, by its own id. */
+        const given = new Map(bills.flatMap(discountRows).map((d) => [d.given.id, d]));
         const who = await signerOf(tx, req.user);
         const whatOf = (r: AuditRow): string => {
           if (r.kind === 'void') return `${r.text} × ${r.quantity}`;
           if (r.kind === 'sync') return relayEventLabel(r.text);
           if (r.kind === 'flag') return r.text;
+          if (r.kind === 'discount') {
+            const d = JSON.parse(r.text) as GivenDiscount;
+            const on = given.get(r.id)?.line?.name;
+            return `${discountLabel(d)}${on ? ` on ${on}` : ''}${d.afterBill ? ' · after the bill was asked for' : ''}`;
+          }
           const back = parts.filter((p) => p.paymentId === r.id);
           return back.map((p) => `${p.name} × ${p.quantity}`).join(', ') || 'Tip only';
         };
@@ -353,9 +385,11 @@ export const orderListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
                 r.kind === 'void'
                   ? computeTax(Number(r.unit_minor) * Number(r.quantity), Number(r.rate_ppm))
                       .grossMinor
-                  : r.amount === null
-                    ? null
-                    : Number(r.amount),
+                  : r.kind === 'discount'
+                    ? (given.get(r.id)?.amountMinor ?? 0)
+                    : r.amount === null
+                      ? null
+                      : Number(r.amount),
               reason: r.reason,
               byName: r.by_name,
               approvedByName: r.approved_by,

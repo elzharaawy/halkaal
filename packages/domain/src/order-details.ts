@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { discountLabel, givenDiscountSchema, type GivenDiscount } from './discounts';
 import { formatMinor } from './money';
 import { ORDER_STATUSES } from './order-schemas';
 import { METHOD_LABEL } from './payment-list';
@@ -36,6 +37,9 @@ export const orderDetailLineSchema = z.object({
   refundedQuantity: z.number().int(),
   /** Given free, with the reason and who gave it. */
   comps: z.array(compSchema),
+  /** The item's own discount as it was given, and what it and its share of the bill's took off. */
+  discount: givenDiscountSchema.nullable(),
+  discountMinor: cents,
   void: z
     .object({
       reason: z.string().nullable(),
@@ -53,6 +57,7 @@ export const TIMELINE_KINDS = [
   'ready',
   'void',
   'comp',
+  'discount',
   'refused',
   'payment',
   'refund',
@@ -84,7 +89,12 @@ export const orderDetailsSchema = z.object({
   openedAt: z.string(),
   closedAt: z.string().nullable(),
   lines: z.array(orderDetailLineSchema),
+  /** At menu prices: before discounts and tax. */
   subtotalMinor: cents,
+  /** What came off, item by item and for the whole bill. */
+  discounts: z.array(
+    z.object({ label: z.string(), item: z.string().nullable(), amountMinor: cents }),
+  ),
   taxMinor: cents,
   totalMinor: cents,
   /** Menu price, before tax, of what was given free: in no total. */
@@ -134,6 +144,8 @@ export interface OrderStory {
     sentAt: string | null;
     voidedAt: string | null;
   })[];
+  /** The whole bill's discount. */
+  discount: GivenDiscount | null;
   tickets: readonly {
     id: string;
     station: string | null;
@@ -215,6 +227,22 @@ export function orderTimeline(o: OrderStory): TimelineEvent[] {
         detail: join(`${c.quantity}× ${l.name}`, c.reason, c.byName, approved(c.approvedByName)),
       });
   }
+  const discounted = (d: GivenDiscount, on: string) =>
+    events.push({
+      kind: 'discount',
+      at: d.at,
+      title: 'Discount given',
+      detail: join(
+        `${discountLabel(d)} on ${on}`,
+        d.reason,
+        d.byName,
+        approved(d.approvedByName),
+        d.afterBill && 'after the bill was asked for',
+      ),
+    });
+  for (const l of o.lines)
+    if (l.discount && !l.void) discounted(l.discount, `${l.quantity}× ${l.name}`);
+  if (o.discount) discounted(o.discount, 'the whole bill');
   for (const r of o.refused)
     events.push({
       kind: 'refused',
@@ -278,6 +306,10 @@ export function orderStaff(o: OrderStory): OrderDetails['staff'] {
       add(c.byName, 'Gave items free');
       add(c.approvedByName, 'Approved free items');
     }
+  }
+  for (const d of [...o.lines.map((l) => (l.void ? null : l.discount)), o.discount]) {
+    add(d?.byName, 'Gave a discount');
+    add(d?.approvedByName, 'Approved a discount');
   }
   for (const p of o.money?.payments ?? []) add(p.takenByName, 'Took payment');
   for (const p of o.money?.refunds ?? []) {

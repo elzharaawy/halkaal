@@ -146,6 +146,7 @@ describe('sending scheduled reports', () => {
     'kitchen-times',
     'voids-refunds',
     'complimentary',
+    'discounts',
     'stock-value',
     'theoretical-actual',
     'waste',

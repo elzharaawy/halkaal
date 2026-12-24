@@ -23,6 +23,7 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '3000', name: "Owner's equity", type: 'equity' },
   { code: '4000', name: 'Food sales', type: 'revenue' },
   { code: '4010', name: 'Beverage sales', type: 'revenue' },
+  { code: '4900', name: 'Discounts given', type: 'revenue' },
   { code: '5000', name: 'Cost of sales - food', type: 'expense' },
   { code: '5010', name: 'Cost of sales - beverage', type: 'expense' },
   { code: '5020', name: 'Cost of sales - packaging', type: 'expense' },

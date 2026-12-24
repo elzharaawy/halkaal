@@ -90,6 +90,14 @@ export const REPORTS = [
     built: true,
   },
   {
+    key: 'discounts',
+    section: 'operations',
+    name: 'Discounts',
+    sub: 'By discount, item, staff and approver',
+    path: '/reports/operations/discounts',
+    built: true,
+  },
+  {
     key: 'stock-value',
     section: 'inventory',
     name: 'Stock value',

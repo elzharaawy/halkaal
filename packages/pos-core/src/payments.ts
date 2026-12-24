@@ -1,16 +1,20 @@
 import {
+  allocate,
   chargedQuantity,
   compedQuantity,
   computeTax,
   DEFAULT_RECEIPT_FOOTER,
   DEFAULT_RECEIPT_SETTINGS,
   formatMinor,
+  menuSubtotal,
+  money,
   type Order,
   type OrderLine,
   type Receipt,
   type ReceiptSettings,
   type TakePayment,
 } from '@tably/domain';
+import { discountRows } from './discounts';
 import { badRequest, conflict } from './errors';
 
 export interface PaymentPlan {
@@ -47,6 +51,14 @@ export interface RefundPart {
   readonly quantity: number;
   readonly netMinor: number;
   readonly taxMinor: number;
+  /** Its share of the line's discounts: no longer given. */
+  readonly discountMinor: number;
+}
+
+export interface RefundedSoFar {
+  readonly netMinor: number;
+  readonly taxMinor: number;
+  readonly discountMinor?: number;
 }
 
 export interface RefundPlan {
@@ -63,6 +75,21 @@ export interface RefundPlan {
 export const refundable = (l: OrderLine) => chargedQuantity(l) - l.refundedQuantity;
 
 /**
+ * What `quantity` more of a line comes to, before tax: an amount of the line divided over the ones charged for, those not
+ * given back yet, so a discounted line gives back what the guest paid for each and never the menu price.
+ */
+export function shareOf(line: OrderLine, amountMinor: number, quantity: number): number {
+  const ones = chargedQuantity(line);
+  if (ones === 0 || amountMinor === 0) return 0;
+  return allocate(
+    money(amountMinor),
+    Array.from({ length: ones }, () => 1),
+  )
+    .slice(line.refundedQuantity, line.refundedQuantity + quantity)
+    .reduce((n, m) => n + m.amountMinor, 0);
+}
+
+/**
  * Work out a refund: the lines and quantities asked for (or everything left), never more than is left
  * of a line; the last of a line gives back exactly what is left of its net and tax, so refunds never
  * exceed what was paid. Tips go back only with a full refund.
@@ -73,8 +100,8 @@ export function planRefund(
     lines?: readonly { lineId: string; quantity: number }[] | undefined;
     includeTips?: boolean | undefined;
   },
-  /** Net and tax already refunded, per line id. */
-  prior: ReadonlyMap<string, { netMinor: number; taxMinor: number }> = new Map(),
+  /** Net, tax and discount already refunded, per line id. */
+  prior: ReadonlyMap<string, RefundedSoFar> = new Map(),
 ): RefundPlan {
   if (order.status !== 'paid') throw conflict('NOT_PAID', 'Only a paid bill can be refunded');
   const live = order.lines.filter((l) => l.status !== 'void');
@@ -97,13 +124,17 @@ export function planRefund(
             : `${line.name} has already been refunded`
           : `Only ${remaining} × ${line.name} can still be refunded`,
       );
-    const before = prior.get(line.id) ?? { netMinor: 0, taxMinor: 0 };
+    const before: RefundedSoFar = prior.get(line.id) ?? { netMinor: 0, taxMinor: 0 };
     const all = w.quantity === remaining;
-    const netMinor = all ? line.netMinor - before.netMinor : line.unitPriceMinor * w.quantity;
+    const netMinor = all
+      ? line.netMinor - before.netMinor
+      : shareOf(line, line.netMinor, w.quantity);
+    const off = line.discountMinor ?? 0;
+    const discountMinor = all ? off - (before.discountMinor ?? 0) : shareOf(line, off, w.quantity);
     const taxMinor = all
       ? line.taxMinor - before.taxMinor
       : Math.min(computeTax(netMinor, line.taxRatePpm).taxMinor, line.taxMinor - before.taxMinor);
-    return { line, quantity: w.quantity, netMinor, taxMinor };
+    return { line, quantity: w.quantity, netMinor, taxMinor, discountMinor };
   });
   const full = live.every((l) => {
     const p = parts.find((x) => x.line.id === l.id);
@@ -158,10 +189,14 @@ export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
       name: l.name,
       quantity: l.quantity,
       modifiers: l.modifiers.map((m) => m.name),
-      netMinor: l.netMinor,
+      netMinor: l.netMinor + (l.discountMinor ?? 0),
       complimentary: compedQuantity(l),
     })),
-    subtotalMinor: order.subtotalMinor,
+    discounts: discountRows(order).map((d) => ({
+      label: d.line ? `${d.label}, ${d.line.name}` : d.label,
+      amountMinor: d.amountMinor,
+    })),
+    subtotalMinor: menuSubtotal(order),
     taxes: [...taxes]
       .sort(([a], [b]) => b - a)
       .map(([ratePpm, taxMinor]) => ({ ratePpm, taxMinor })),

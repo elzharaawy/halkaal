@@ -153,6 +153,8 @@ async function applyOrderState(
     version: s.version,
     billRequestedAt: at(s.billRequestedAt ?? null),
     closedAt: at(s.closedAt),
+    // Left out by a Relay from before discounts: what the cloud has stays (here and on the lines).
+    discount: s.discount,
   };
   let tableArea = s.tableArea ?? null;
   if (s.tableArea === undefined && s.tableId) {
@@ -227,6 +229,8 @@ async function applyOrderState(
       voidApprovedByName: l.voidApprovedByName,
       // Left out by an older Relay: what the cloud has stays.
       comps: l.comps,
+      alcohol: l.alcohol,
+      discount: l.discount,
     };
     if (compedQuantity(l) > l.quantity)
       throw new ApplyError('INVALID_EVENT', 'More of a line was given free than was ordered');
@@ -443,6 +447,7 @@ async function applyMoney(
       quantity: l.quantity,
       netMinor: l.netMinor,
       taxMinor: l.taxMinor,
+      discountMinor: l.discountMinor,
       createdAt: new Date(e.refund.createdAt),
     })),
   );
@@ -461,6 +466,7 @@ async function applyMoney(
       lineId: l.orderLineId,
       netMinor: l.netMinor,
       taxMinor: l.taxMinor,
+      discountMinor: l.discountMinor,
     })),
     entryDate: day,
   });

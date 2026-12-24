@@ -2,6 +2,7 @@ import type { SalesTaxReport } from './bank';
 import { formatMinor } from './money';
 import type {
   ComplimentaryReport,
+  DiscountsReport,
   CoversReport,
   KitchenReport,
   VoidsRefundsReport,
@@ -134,6 +135,10 @@ export function salesTables(report: SalesReport): ReportTable[] {
         rowOf('Orders', numberCell(s.totals.orders)),
         rowOf('Covers', numberCell(s.totals.covers)),
         rowOf('Net sales before refunds', moneyCell(s.totals.netSalesMinor)),
+        filesTotal(
+          'Discounts, already off net sales',
+          moneyCell((s.totals.discountsMinor ?? 0) - (s.totals.refunds.discountMinor ?? 0)),
+        ),
         rowOf('Refunds (net)', moneyCell(-s.totals.refunds.netMinor)),
         rowOf('Net sales', moneyCell(s.netMinor)),
         rowOf('Sales tax', moneyCell(s.taxMinor)),
@@ -375,6 +380,52 @@ export function complimentaryTables(r: ComplimentaryReport): ReportTable[] {
       head: [],
       rows: [rowOf('Cost of ingredients', '', moneyCell(r.costMinor))],
     },
+  ];
+}
+
+export function discountTables(r: DiscountsReport): ReportTable[] {
+  const total = (label: string, rows: DiscountsReport['byItem']): ReportTable => ({
+    title: `By ${label.toLowerCase()}`,
+    head: [label, 'Times', 'Discount before tax'],
+    rows: rows.map((t) => rowOf(t.name, numberCell(t.count), moneyCell(t.amountMinor))),
+  });
+  return [
+    {
+      title: 'Discounts',
+      head: [
+        'When',
+        'Order',
+        'Discount',
+        'On',
+        'Amount before tax',
+        'Reason',
+        'By',
+        'Approved by',
+        'After the bill was asked for',
+      ],
+      rows: [
+        ...r.rows.map((x) =>
+          rowOf(
+            timeCell(x.at, x.timezone),
+            numberCell(x.orderNumber),
+            x.discount,
+            x.item ?? 'Whole bill',
+            moneyCell(x.amountMinor),
+            x.reason ?? '',
+            x.byName,
+            x.approvedByName ?? '',
+            x.afterBill ? 'Yes' : '',
+          ),
+        ),
+        totalRow('Given', '', '', '', moneyCell(r.givenMinor), '', '', '', ''),
+        totalRow('Taken back by refunds', '', '', '', moneyCell(-r.refundedMinor), '', '', '', ''),
+        totalRow('All (account 4900)', '', '', '', moneyCell(r.amountMinor), '', '', '', ''),
+      ],
+    },
+    total('Discount', r.byDiscount),
+    total('Item', r.byItem),
+    total('Staff', r.byStaff),
+    total('Approver', r.byApprover),
   ];
 }
 

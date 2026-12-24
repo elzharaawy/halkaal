@@ -75,6 +75,9 @@ export function ReceiptPaper({
       </div>
       <div className="grid gap-0.5 border-t border-dashed pt-1">
         {row('Subtotal', formatMinor(receipt.subtotalMinor))}
+        {receipt.discounts?.map((d, i) => (
+          <div key={i}>{row(d.label, `−${formatMinor(d.amountMinor)}`)}</div>
+        ))}
         {receipt.taxes.map((t) => (
           <div key={t.ratePpm}>{row(`Tax ${formatRate(t.ratePpm)}`, formatMinor(t.taxMinor))}</div>
         ))}

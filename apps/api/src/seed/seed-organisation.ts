@@ -19,6 +19,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'menu:manage',
     'ledger:read',
     'orders:void',
+    'orders:discount',
     'payments:take',
     'payments:refund',
     'shifts:manage',

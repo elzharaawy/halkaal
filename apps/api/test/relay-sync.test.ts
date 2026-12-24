@@ -2246,6 +2246,80 @@ describe('expenses and free items on the Relay, taken offline', () => {
     expect(report.byReason.map((x) => x.name)).toEqual(['Regular guest', 'Long wait']);
   });
 
+  it('posts discounts given at a Relay once: within the limit, by a sealed PIN, and refunded', async () => {
+    const list = `/businesses/${biz}/discounts`;
+    const add = (name: string, value: number) =>
+      ok<{ id: string }>(cloud('POST', list, { name, kind: 'percent', value }), 201);
+    const regular = await add('Regular guest', 100_000);
+    const half = await add('Staff meal', 500_000);
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    net.down = true;
+    const send = await tablet(r);
+    const small = await trade(pos); // two burgers each: $24.00
+    const big = await trade(pos);
+    const a = await ok<{ balanceMinor: number; subtotalMinor: number }>(
+      pos('POST', `/orders/${small}/discount`, {
+        discountId: regular.id,
+        kind: 'percent',
+        value: 100_000,
+      }),
+    );
+    expect(a.subtotalMinor).toBe(2_160);
+    const command = randomUUID();
+    const wanted = {
+      discountId: half.id,
+      kind: 'percent',
+      value: 500_000,
+      reason: 'Food was cold',
+    };
+    const b = await ok<{ balanceMinor: number; lines: { id: string }[] }>(
+      send(`/orders/${big}/discount`, wanted, command),
+    );
+    await ok(send(`/orders/${big}/discount`, wanted, command));
+    for (const [id, amountMinor] of [
+      [small, a.balanceMinor],
+      [big, b.balanceMinor],
+    ] as const)
+      await ok(pos('POST', `/orders/${id}/payments`, { method: 'card', amountMinor }), 201);
+    await ok(
+      pos('POST', `/orders/${big}/refunds`, {
+        method: 'card',
+        reason: 'Cold',
+        lines: [{ lineId: b.lines[0]!.id, quantity: 1 }],
+        approval: { membershipId: mia.membershipId, pin: MANAGER_PIN },
+      }),
+      201,
+    );
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    const sales = await posted('order');
+    expect(sales.filter(([, code]) => code === '4900')).toEqual(
+      expect.arrayContaining([
+        [small, '4900', 240],
+        [big, '4900', 1_200],
+      ]),
+    );
+    expect(sales.filter(([, code]) => code === '4000')).toEqual(
+      expect.arrayContaining([
+        [small, '4000', -2_400],
+        [big, '4000', -2_400],
+      ]),
+    );
+    expect((await posted('refund')).filter(([, code]) => code === '4900')).toMatchObject([
+      [expect.any(String), '4900', -600],
+    ]);
+    const day = (await ok<{ tradingDay: string }>(cloud('GET', `/orders/${small}`))).tradingDay;
+    expect(
+      await ok(cloud('GET', `/businesses/${biz}/discounts-given?from=${day}&to=${day}`)),
+    ).toMatchObject({ givenMinor: 1_440, refundedMinor: 600, amountMinor: 840, ledgerMinor: 840 });
+  });
+
   it('shows HQ a refused offline PIN once, posts nothing, and the bill is paid as usual', async () => {
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
     const r = await pairedRelay(net, 2);

@@ -4,6 +4,7 @@ import {
   errorResponseSchema,
   journalRef,
   journalSourceLabel,
+  menuSubtotal,
   orderDetailsSchema,
   orderStaff,
   orderTimeline,
@@ -12,6 +13,7 @@ import {
   type OrderStory,
   type Permission,
 } from '@tably/domain';
+import { discountRows } from '@tably/pos-core';
 import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -141,6 +143,8 @@ export const orderDetailRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           netMinor: l.status === 'void' ? 0 : l.netMinor,
           refundedQuantity: l.refundedQuantity,
           comps: (l.comps ?? []).map((c) => ({ ...c })),
+          discount: l.discount ?? null,
+          discountMinor: l.discountMinor ?? 0,
           void:
             l.status === 'void'
               ? {
@@ -159,6 +163,7 @@ export const orderDetailRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           openedByName: order.openedByName,
           closedAt: order.closedAt,
           lines,
+          discount: order.discount ?? null,
           tickets: tickets.map((t) => ({
             id: t.id,
             station: (t.stationId && stationName.get(t.stationId)) || null,
@@ -224,7 +229,12 @@ export const orderDetailRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
             ...l,
             note: online && !may('pos:use') ? null : note,
           })),
-          subtotalMinor: order.subtotalMinor,
+          subtotalMinor: menuSubtotal(order),
+          discounts: discountRows(order).map((d) => ({
+            label: d.label,
+            item: d.line?.name ?? null,
+            amountMinor: d.amountMinor,
+          })),
           taxMinor: order.taxMinor,
           totalMinor: order.totalMinor,
           freeMinor: lines.reduce(

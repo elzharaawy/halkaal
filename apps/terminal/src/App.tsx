@@ -118,6 +118,7 @@ function SignIn({
         membershipId: token.membershipId,
         displayName: token.displayName,
         canVoid: claims.perms.includes('orders:void'),
+        canDiscount: claims.perms.includes('orders:discount'),
         canRefund: claims.perms.includes('payments:refund'),
         canManageShifts: claims.perms.includes('shifts:manage'),
         locationId: claims.lid ?? '',

@@ -177,7 +177,7 @@ export function registerDrawerRoutes(
       paid,
       money: taken.map((t) => t.data as PaymentRecord),
       refundParts: taken.flatMap(
-        (t) => (t.lines as { netMinor: number; taxMinor: number }[]) ?? [],
+        (t) => (t.lines as { netMinor: number; taxMinor: number; discountMinor?: number }[]) ?? [],
       ),
       voids,
     });

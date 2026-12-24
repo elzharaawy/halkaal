@@ -382,6 +382,17 @@ export async function makePosOrder(
       openedByName: who.name,
     })
     .returning({ id: orders.id });
+  const itemIds = online.lines.map((l) => l.menuItemId).filter((id) => id !== null);
+  const alcohol = new Set(
+    (itemIds.length
+      ? await tx
+          .select({ id: menuItems.id })
+          .from(menuItems)
+          .innerJoin(menuCategories, eq(menuCategories.id, menuItems.categoryId))
+          .where(and(inArray(menuItems.id, itemIds), eq(menuCategories.isAlcohol, true)))
+      : []
+    ).map((i) => i.id),
+  );
   const lines = await tx
     .insert(orderLines)
     .values(
@@ -394,6 +405,7 @@ export async function makePosOrder(
         unitPriceMinor: l.unitPriceMinor,
         taxRatePpm: l.taxRatePpm,
         revenueAccountId: l.revenueAccountId,
+        alcohol: l.menuItemId !== null && alcohol.has(l.menuItemId),
         course: 1,
         note: l.note,
         modifiers: l.modifiers,

@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   complimentaryTables,
+  discountTables,
   coveredDays,
   coversTables,
   itemTables,
@@ -22,6 +23,7 @@ import {
   voidsTables,
   type BalanceSheetReport,
   type ComplimentaryReport,
+  type DiscountsReport,
   type CoversReport,
   type InventoryReport,
   type InventoryReportTab,
@@ -162,6 +164,8 @@ async function partsFor(
       return ranged<KitchenReport>(`kitchen-times?${q}`, kitchenTables);
     case 'complimentary':
       return ranged<ComplimentaryReport>(`complimentary?${q}`, complimentaryTables);
+    case 'discounts':
+      return ranged<DiscountsReport>(`discounts-given?${q}`, discountTables);
     case 'voids-refunds':
       return ranged<VoidsRefundsReport>(`voids-refunds?${q}`, (r) => voidsTables(r));
     case 'stock-value':

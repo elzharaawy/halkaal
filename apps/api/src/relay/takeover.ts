@@ -196,6 +196,7 @@ export async function statesOf(
       openedByMembershipId: o.openedByMembershipId,
       billRequestedAt: iso(o.billRequestedAt),
       closedAt: iso(o.closedAt),
+      discount: o.discount,
       lines: lines
         .filter((l) => l.orderId === o.id)
         .map((l): RelayLine => ({
@@ -245,6 +246,7 @@ export async function statesOf(
               quantity: g.quantity,
               netMinor: g.netMinor,
               taxMinor: g.taxMinor,
+              discountMinor: g.discountMinor,
             })),
         })),
     };

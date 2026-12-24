@@ -3,15 +3,16 @@ import { uuidSchema } from './schemas';
 
 /**
  * The order audit inbox (HQ > Operations > Order audit): what a manager should look at once and sign off. Voided items,
- * refunds, changes from a Relay the cloud could not apply at first, and changes a Relay took from someone HQ had removed
+ * refunds, discounts a manager gave or approved, changes from a Relay the cloud could not apply at first, and changes a Relay took from someone HQ had removed
  * or whose PIN it had replaced. A sign-off says "seen and in order"; it changes nothing about the order.
  */
 
-export const ORDER_AUDIT_KINDS = ['void', 'refund', 'sync', 'flag'] as const;
+export const ORDER_AUDIT_KINDS = ['void', 'refund', 'discount', 'sync', 'flag'] as const;
 export type OrderAuditKind = (typeof ORDER_AUDIT_KINDS)[number];
 export const ORDER_AUDIT_KIND_LABEL: Record<OrderAuditKind, string> = {
   void: 'Void',
   refund: 'Refund',
+  discount: 'Discount',
   sync: 'Sync problem',
   flag: 'Staff access',
 };

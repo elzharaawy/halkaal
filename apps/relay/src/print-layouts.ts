@@ -91,6 +91,7 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
   }
   p.rule();
   p.row('Subtotal', formatMinor(r.subtotalMinor));
+  for (const d of r.discounts ?? []) p.row(d.label, `-${formatMinor(d.amountMinor)}`);
   for (const t of r.taxes) p.row(`Tax ${rate(t.ratePpm)}`, formatMinor(t.taxMinor));
   p.bold(true).row('Total', formatMinor(r.totalMinor)).bold(false);
   p.rule();

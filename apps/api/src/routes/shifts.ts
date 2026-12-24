@@ -203,7 +203,11 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
     const given = money.filter((p) => p.kind === 'refund');
     const refundParts = given.length
       ? await tx
-          .select({ netMinor: refundLines.netMinor, taxMinor: refundLines.taxMinor })
+          .select({
+            netMinor: refundLines.netMinor,
+            taxMinor: refundLines.taxMinor,
+            discountMinor: refundLines.discountMinor,
+          })
           .from(refundLines)
           .where(
             inArray(

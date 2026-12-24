@@ -12,6 +12,7 @@ export * from './floor-state';
 export * from './live-floor';
 export * from './courses';
 export * from './payments';
+export * from './discounts';
 export * from './shifts';
 export * from './photos';
 export * from './relay-schemas';

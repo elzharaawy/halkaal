@@ -314,6 +314,11 @@ function Payments({ report }: { report: SalesReport }) {
           );
         })}
         <dl className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1 border-t pt-2 text-body">
+          {s.totals.discountsMinor ? (
+            <Row label="Discounts, already off net sales">
+              {formatMoney(s.totals.discountsMinor - (s.totals.refunds.discountMinor ?? 0))}
+            </Row>
+          ) : null}
           {s.totals.taxes.map((t) => (
             <Row
               key={t.ratePpm}

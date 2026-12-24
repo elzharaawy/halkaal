@@ -1,6 +1,7 @@
 import {
   changeDue,
   formatRate,
+  menuSubtotal,
   parseMajor,
   quickTenders,
   splitBill,
@@ -261,9 +262,12 @@ export function PaymentScreen({
   if (!order) return <Loading title={title} error={loadError} onBack={onBack} />;
 
   const due = target ? Math.min(target.amountMinor, order.balanceMinor) : order.balanceMinor;
+  // Tips are worked out on the price before discounts: the service was the same.
+  const tipBase =
+    order.subtotalMinor > 0 ? Math.round((due * menuSubtotal(order)) / order.subtotalMinor) : due;
   const tip =
     tipChoice.kind === 'percent'
-      ? tipForPercent(due, tipChoice.percent)
+      ? tipForPercent(tipBase, tipChoice.percent)
       : tipChoice.kind === 'custom'
         ? tipChoice.minor
         : 0;
@@ -380,7 +384,13 @@ export function PaymentScreen({
             </div>
             <dl className="grid grid-cols-[auto_auto] gap-x-1 text-right text-body-lg tabular-nums text-muted-foreground">
               <dt>Subtotal</dt>
-              <dd>{formatMoney(target?.netMinor ?? order.subtotalMinor)}</dd>
+              <dd>{formatMoney(target?.netMinor ?? menuSubtotal(order))}</dd>
+              {!target && (order.discountMinor ?? 0) > 0 ? (
+                <>
+                  <dt>Discount</dt>
+                  <dd>−{formatMoney(order.discountMinor!)}</dd>
+                </>
+              ) : null}
               <dt>{taxLabelOf(order)}</dt>
               <dd>{formatMoney(target?.taxMinor ?? order.taxMinor)}</dd>
               {order.paidMinor > 0 && !target ? (

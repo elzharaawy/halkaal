@@ -870,6 +870,27 @@ export function ShiftReportScreen({ shiftId, onDone }: { shiftId: string; onDone
                 </>,
               )
             : null}
+          {report.discounts?.length
+            ? section(
+                'Discounts (already off the sales)',
+                <>
+                  {report.discounts.map((d, i) => (
+                    <div key={i}>
+                      {line(d.item ? `${d.name} on ${d.item}` : d.name, formatMoney(d.amountMinor))}
+                      <div className="pl-2 text-body text-muted-foreground">
+                        {d.byName}
+                        {d.approvedByName ? ` · approved by ${d.approvedByName}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                  {line(
+                    `Discounts · ${report.discounts.length}`,
+                    formatMoney(report.discounts.reduce((n, d) => n + d.amountMinor, 0)),
+                    'font-semibold',
+                  )}
+                </>,
+              )
+            : null}
           {section(
             'Cash drawer',
             <>

@@ -1,4 +1,5 @@
 import {
+  discountLabel,
   formatMinor,
   METHOD_LABEL,
   phoneLabel,
@@ -24,6 +25,7 @@ import {
   Clock,
   CreditCard,
   Gift,
+  Percent,
   Globe,
   Send,
   ShieldAlert,
@@ -200,6 +202,7 @@ const EVENT: Record<TimelineEvent['kind'], { icon: LucideIcon; tone: string }> =
   ready: { icon: ChefHat, tone: 'bg-success-soft text-success' },
   void: { icon: X, tone: 'bg-danger-soft text-danger' },
   comp: { icon: Gift, tone: 'bg-warning-soft text-warning' },
+  discount: { icon: Percent, tone: 'bg-warning-soft text-warning' },
   refused: { icon: ShieldAlert, tone: 'bg-danger-soft text-danger' },
   payment: { icon: CreditCard, tone: 'bg-success-soft text-success' },
   refund: { icon: Undo2, tone: 'bg-danger-soft text-danger' },
@@ -298,7 +301,7 @@ function Item({ line: l }: { line: OrderDetailLine }) {
         <span className={cn('font-medium', gone && 'text-muted-foreground line-through')}>
           {l.quantity} × {l.name}
         </span>
-        <span className="tabular-nums">{formatMinor(l.netMinor)}</span>
+        <span className="tabular-nums">{formatMinor(l.netMinor + l.discountMinor)}</span>
       </div>
       <p className="text-body-sm text-muted-foreground">{under.filter(Boolean).join(' · ')}</p>
       {l.note ? <p className="text-body-sm text-muted-foreground">“{l.note}”</p> : null}
@@ -315,6 +318,14 @@ function Item({ line: l }: { line: OrderDetailLine }) {
         <p className="text-body-sm text-muted-foreground">
           {l.void.reason ?? 'No reason'} · {l.void.byName ?? 'Unknown'}
           {approved(l.void.approvedByName)}
+        </p>
+      ) : null}
+      {l.discount && !gone ? (
+        <p className="text-body-sm text-muted-foreground">
+          {[discountLabel(l.discount), l.discount.reason, l.discount.byName]
+            .filter(Boolean)
+            .join(' · ')}
+          {approved(l.discount.approvedByName)}
         </p>
       ) : null}
       {l.comps.map((c, i) => (
@@ -353,8 +364,16 @@ function Items({ order: o }: { order: OrderDetails }) {
       )}
       <dl className="grid gap-0.5">
         <Line label="Subtotal" value={formatMinor(o.subtotalMinor)} />
-        {/* Tably has no discounts yet: said, so nobody looks for one. */}
-        <Line label="Discounts" value="None" className="text-muted-foreground" />
+        {o.discounts.map((d, i) => (
+          <Line
+            key={i}
+            label={d.item ? `${d.label} on ${d.item}` : d.label}
+            value={`−${formatMinor(d.amountMinor)}`}
+          />
+        ))}
+        {o.discounts.length === 0 ? (
+          <Line label="Discounts" value="None" className="text-muted-foreground" />
+        ) : null}
         {o.freeMinor > 0 ? (
           <Line
             label="Given free (not charged)"

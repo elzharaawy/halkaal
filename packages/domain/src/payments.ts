@@ -142,11 +142,14 @@ export const receiptSchema = z.object({
       name: z.string(),
       quantity: z.number().int(),
       modifiers: z.array(z.string()),
+      /** Before discounts and tax. */
       netMinor: z.number().int(),
       /** How many of them were free. */
       complimentary: z.number().int(),
     }),
   ),
+  /** What came off before tax, by name. The lines and the subtotal are before it. Missing in older jobs. */
+  discounts: z.array(z.object({ label: z.string(), amountMinor: z.number().int() })).optional(),
   subtotalMinor: z.number().int(),
   /** Tax per rate, e.g. one line "Tax 8.875%". */
   taxes: z.array(z.object({ ratePpm: z.number().int(), taxMinor: z.number().int() })),

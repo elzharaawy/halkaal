@@ -3,6 +3,7 @@ import { type Order, type Payment } from '@tably/domain';
 import {
   buildOrder,
   type OrderState,
+  type RefundedSoFar,
   type PaymentRecord,
   type RefundLineRecord,
 } from '@tably/pos-core';
@@ -59,16 +60,15 @@ export function paymentDto(p: PaymentRecord): Payment {
   };
 }
 
-/** Net and tax already given back, per order line (for pos-core `planRefund`). */
-export function priorRefunds(
-  money: readonly StoredPayment[],
-): Map<string, { netMinor: number; taxMinor: number }> {
-  const prior = new Map<string, { netMinor: number; taxMinor: number }>();
+/** Net, tax and discount already given back, per order line (for pos-core `planRefund`). */
+export function priorRefunds(money: readonly StoredPayment[]): Map<string, RefundedSoFar> {
+  const prior = new Map<string, Required<RefundedSoFar>>();
   for (const l of money.flatMap((m) => m.lines)) {
-    const p = prior.get(l.orderLineId) ?? { netMinor: 0, taxMinor: 0 };
+    const p = prior.get(l.orderLineId) ?? { netMinor: 0, taxMinor: 0, discountMinor: 0 };
     prior.set(l.orderLineId, {
       netMinor: p.netMinor + l.netMinor,
       taxMinor: p.taxMinor + l.taxMinor,
+      discountMinor: p.discountMinor + (l.discountMinor ?? 0),
     });
   }
   return prior;
@@ -96,10 +96,11 @@ export function orderOf(
   for (const l of money.flatMap((m) => m.lines))
     refunded.set(l.orderLineId, (refunded.get(l.orderLineId) ?? 0) + l.quantity);
   return buildOrder({
-    order: record,
+    order: { ...record, discount: record.discount ?? null },
     lines: sorted.map(({ revenueAccountId: _r, createdAt: _c, voidedAt: _v, ...line }) => ({
       ...line,
       comps: line.comps ?? [],
+      discount: line.discount ?? null,
     })),
     payments: money.map((m) => paymentDto(m.record)),
     refundedQuantity: refunded,

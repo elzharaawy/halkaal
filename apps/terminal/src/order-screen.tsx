@@ -5,6 +5,7 @@ import {
   VOID_REASONS,
   courseName,
   formatRate,
+  menuSubtotal,
   type Order,
   type OrderLine,
   type PairedDevice,
@@ -18,6 +19,7 @@ import {
   Minus,
   Plus,
   ReceiptText,
+  Percent,
   Send,
   Split,
   Trash2,
@@ -28,6 +30,7 @@ import {
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { ApprovalDialog } from './approval';
+import { AppliedDiscounts, DiscountDialog } from './discount';
 import { clock } from './floor';
 import { pos, useQueue } from './offline';
 import { photos, usePhoto } from './photos';
@@ -384,7 +387,7 @@ function LineRow({ line, onClick }: { line: OrderLine; onClick: () => void }) {
           </span>
         </span>
         <span className={cn('shrink-0 tabular-nums', void_ && 'line-through')}>
-          {formatMoney(line.netMinor)}
+          {formatMoney(line.netMinor + (line.discountMinor ?? 0))}
         </span>
       </button>
     </li>
@@ -508,6 +511,7 @@ export function OrderScreen({
   const [voiding, setVoiding] = useState<string | null>(null);
   /** The line being given free, or the whole bill. */
   const [comping, setComping] = useState<string | 'bill' | null>(null);
+  const [discounting, setDiscounting] = useState(false);
   const { relayDown } = useContext(ShellContext);
   const queue = useQueue();
   // Changes made offline are not on the Relay yet: the bill cannot be paid, and when they have all gone
@@ -747,8 +751,15 @@ export function OrderScreen({
             <dl className="grid grid-cols-2 gap-x-1 gap-y-0.5 text-body-lg tabular-nums">
               <dt className="text-muted-foreground">Subtotal</dt>
               <dd className="text-right text-muted-foreground">
-                {formatMoney(order.subtotalMinor)}
+                {formatMoney(menuSubtotal(order))}
               </dd>
+              <AppliedDiscounts
+                order={order}
+                busy={busy}
+                onRemove={(lineId, label) =>
+                  void run((v) => pos.undiscount(order.id, lineId, v), `Took ${label} off again`)
+                }
+              />
               <dt className="text-muted-foreground">{taxLabel}</dt>
               <dd className="text-right text-muted-foreground">{formatMoney(order.taxMinor)}</dd>
               <dt className="mt-0.5 text-display font-bold">Total</dt>
@@ -764,24 +775,30 @@ export function OrderScreen({
                 </>
               ) : null}
             </dl>
-            <div className="grid grid-cols-2 gap-1">
-              {order.paidMinor === 0 && (order.lines.length === 0 || !hasSent || me.canVoid) ? (
+            {order.balanceMinor > 0 ? (
+              <div className="grid grid-cols-2 gap-1">
                 <Button
                   variant="outline"
                   size="lg"
-                  disabled={busy}
-                  onClick={() => {
-                    if (window.confirm('Cancel this order? Unsent items will be discarded.'))
-                      void run((v) => pos.cancel(order.id, v)).then(onBack);
-                  }}
+                  disabled={busy || !hasSent}
+                  onClick={() => setDiscounting(true)}
                 >
-                  <X aria-hidden /> Cancel order
+                  <Percent aria-hidden /> Discount
                 </Button>
-              ) : (
-                <span />
-              )}
+                <Button
+                  variant="outline"
+                  size="lg"
+                  disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
+                  onClick={onSplit}
+                >
+                  <Split aria-hidden /> Split bill
+                </Button>
+              </div>
+            ) : null}
+            <div className={cn('grid gap-1', order.balanceMinor > 0 && 'grid-cols-2')}>
               <Button
                 size="lg"
+                className="gap-0.5 px-1 text-body"
                 variant={order.pendingCount > 0 ? 'primary' : 'outline'}
                 disabled={busy || order.pendingCount === 0}
                 onClick={() =>
@@ -794,17 +811,7 @@ export function OrderScreen({
                 <Send aria-hidden /> Send to kitchen
                 {order.pendingCount > 0 ? ` (${order.pendingCount})` : ''}
               </Button>
-            </div>
-            {order.balanceMinor > 0 ? (
-              <div className="grid grid-cols-2 gap-1">
-                <Button
-                  variant="outline"
-                  size="lg"
-                  disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
-                  onClick={onSplit}
-                >
-                  <Split aria-hidden /> Split bill
-                </Button>
+              {order.balanceMinor > 0 ? (
                 <Button
                   size="lg"
                   disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
@@ -812,10 +819,10 @@ export function OrderScreen({
                 >
                   <Wallet aria-hidden /> Pay {formatMoney(order.balanceMinor)}
                 </Button>
-              </div>
-            ) : null}
-            {order.billRequestedAt || (order.balanceMinor > 0 && order.pendingCount === 0) ? (
-              <div className="flex flex-wrap justify-center">
+              ) : null}
+            </div>
+            <div className="flex flex-wrap justify-center empty:hidden">
+              {order.billRequestedAt || (order.balanceMinor > 0 && order.pendingCount === 0) ? (
                 <Button
                   variant="ghost"
                   className="px-1 aria-pressed:bg-warning-soft aria-pressed:text-warning"
@@ -832,18 +839,31 @@ export function OrderScreen({
                 >
                   <ReceiptText aria-hidden /> Bill asked for
                 </Button>
-                {order.balanceMinor > 0 && order.paidMinor === 0 && order.pendingCount === 0 ? (
-                  <Button
-                    variant="ghost"
-                    className="px-1"
-                    disabled={busy}
-                    onClick={() => setComping('bill')}
-                  >
-                    <Gift aria-hidden /> Give the whole bill free
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
+              ) : null}
+              {order.balanceMinor > 0 && order.paidMinor === 0 && order.pendingCount === 0 ? (
+                <Button
+                  variant="ghost"
+                  className="px-1"
+                  disabled={busy}
+                  onClick={() => setComping('bill')}
+                >
+                  <Gift aria-hidden /> Give the whole bill free
+                </Button>
+              ) : null}
+              {order.paidMinor === 0 && (order.lines.length === 0 || !hasSent || me.canVoid) ? (
+                <Button
+                  variant="ghost"
+                  className="px-1"
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm('Cancel this order? Unsent items will be discarded.'))
+                      void run((v) => pos.cancel(order.id, v)).then(onBack);
+                  }}
+                >
+                  <X aria-hidden /> Cancel order
+                </Button>
+              ) : null}
+            </div>
             {order.balanceMinor === 0 && billable && order.pendingCount === 0 ? (
               <Button
                 size="lg"
@@ -1012,6 +1032,21 @@ export function OrderScreen({
             }
             setOrder(updated);
             setInfo(`Gave ${what} free`);
+          }}
+        />
+      ) : null}
+      {discounting ? (
+        <DiscountDialog
+          order={order}
+          menu={menu}
+          canDiscount={me.canDiscount}
+          offline={relayDown || unsynced}
+          onClose={() => setDiscounting(false)}
+          onGive={async (given, what) => {
+            const updated = await pos.discount(order.id, { ...given, version: order.version });
+            setDiscounting(false);
+            setOrder(updated);
+            setInfo(`Gave ${what}`);
           }}
         />
       ) : null}

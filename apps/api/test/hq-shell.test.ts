@@ -88,6 +88,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'menu-items': [`/businesses/${biz}/menu`],
   'menu-bulk': [`/businesses/${biz}/menu`],
   'menu-modifiers': [`/businesses/${biz}/menu`],
+  discounts: [`/businesses/${biz}/discounts`],
   'menu-setup': [`/businesses/${biz}/menu`],
   'stock-items': [
     `/businesses/${biz}/stock-items`,
@@ -115,6 +116,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'report-covers': [`/businesses/${biz}/covers?${days}`],
   'report-kitchen': [`/businesses/${biz}/kitchen-times?${days}`],
   'report-complimentary': [`/businesses/${biz}/complimentary?${days}`],
+  'report-discounts': [`/businesses/${biz}/discounts-given?${days}`],
   'report-voids': [`/businesses/${biz}/voids-refunds?${days}`],
   'report-inventory': [`/locations/${loc}/inventory-report?range=7d`],
   'report-labour': [`/businesses/${biz}/labour-report?${days}`],

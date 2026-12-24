@@ -1,7 +1,7 @@
 # Promotions plan
 
-Written 2026-12-24 for the owner, and for whoever builds it. **Nothing here is built.** Tably has no discounts today, only
-Complimentary (an item or a bill at $0.00).
+Written 2026-12-24 for the owner, and for whoever builds it. **Built: staff discounts (slices 1 to 3), 2026-12-25.** Happy hour,
+promo codes, buy one get one and set menus are not. How it was built is at the end of §9.
 
 ## 1. What to build, in order
 
@@ -138,6 +138,16 @@ New account **4900 Discounts given**: a revenue account that carries a debit, so
 6. **Buy one get one and set menus**, only if 1 to 5 show the need.
 
 A venue can use it after slice 3.
+
+**Slices 1 to 3 as built**
+
+- The staff limit is 10% and at most $10.00 a bill, changed in HQ › Menus › Discounts. Each discount stays within the % of what it is
+  given on, and all of a bill's staff discounts together stay within both. If the bill grows, a staff discount stops at the limit.
+- Above the limit, or typed by hand: a manager (`orders:discount`) or their PIN, and a reason.
+- Alcohol is known by its **category**: mark it under Categories & tax. Until one is marked, discounts count for everything.
+- Suggested tips are worked out before the discount.
+- Discounts a manager gave or approved, and any given after the bill was asked for, are in the order audit inbox.
+- Stored daily totals from before need no rebuild: they had no discounts.
 
 ## 10. Questions for you
 

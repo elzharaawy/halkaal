@@ -7,7 +7,7 @@ import { uuidSchema } from './schemas';
  * and a manager has to hear of it: on every terminal and in HQ, each until a manager there says they have seen it.
  */
 
-export const APPROVAL_ALERT_KINDS = ['comp', 'cash_out'] as const;
+export const APPROVAL_ALERT_KINDS = ['comp', 'cash_out', 'discount'] as const;
 
 const facts = {
   /** The change's command id: a repeat of the change is the same refusal. */
@@ -59,7 +59,9 @@ export const alertPlace = (a: Pick<ApprovalAlert, 'kind' | 'tableName' | 'orderN
 export const alertOutcome = (a: Pick<ApprovalAlert, 'kind'>): string =>
   a.kind === 'cash_out'
     ? 'The cash out was not recorded: the drawer will be short if the cash was taken.'
-    : 'Nothing was given free: the bill is still open and unpaid.';
+    : a.kind === 'discount'
+      ? 'The discount was not given: the bill is at its full price.'
+      : 'Nothing was given free: the bill is still open and unpaid.';
 
 /** The refusal inside a sentence: "incorrect PIN". */
 export const alertRefusal = (a: Pick<ApprovalAlert, 'refusal'>): string =>

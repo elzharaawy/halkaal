@@ -281,6 +281,63 @@ export const complimentaryReportSchema = z.object({
 });
 export type ComplimentaryReport = z.infer<typeof complimentaryReportSchema>;
 
+const discountTotal = z.object({
+  name: z.string(),
+  /** How many times it was given; by item: how many lines had something off. */
+  count: z.number().int(),
+  amountMinor: z.number().int(),
+});
+
+/** Discounts on the bills whose sale is dated on the days, and what refunds of those days took back. */
+export const discountsReportSchema = z.object({
+  ...header,
+  /** Given on these days' bills, before tax. */
+  givenMinor: z.number().int(),
+  /** The part of refunded items that had been off anyway: the discount goes back with them. */
+  refundedMinor: z.number().int(),
+  /** given - refunded: what the books have on 4900 for the same days. */
+  amountMinor: z.number().int(),
+  ledgerMinor: z.number().int(),
+  bills: z.number().int(),
+  /** Given after the guests had asked for the bill. */
+  afterBill: z.number().int(),
+  byDiscount: z.array(discountTotal),
+  byItem: z.array(discountTotal),
+  byStaff: z.array(discountTotal),
+  byApprover: z.array(discountTotal),
+  rows: z.array(
+    z.object({
+      at: z.string(),
+      timezone: z.string(),
+      orderId: uuidSchema,
+      orderNumber: z.number().int(),
+      discount: z.string(),
+      /** The item, or null for the whole bill. */
+      item: z.string().nullable(),
+      amountMinor: z.number().int(),
+      reason: z.string().nullable(),
+      byName: z.string(),
+      approvedByName: z.string().nullable(),
+      afterBill: z.boolean(),
+    }),
+  ),
+});
+export type DiscountsReport = z.infer<typeof discountsReportSchema>;
+
+/** Add amounts up by name, the most first. */
+export function discountTotals(
+  rows: readonly { name: string; amountMinor: number }[],
+): DiscountsReport['byItem'] {
+  const totals = new Map<string, z.infer<typeof discountTotal>>();
+  for (const { name, amountMinor } of rows) {
+    const t = totals.get(name) ?? { name, count: 0, amountMinor: 0 };
+    totals.set(name, { name, count: t.count + 1, amountMinor: t.amountMinor + amountMinor });
+  }
+  return [...totals.values()].sort(
+    (a, b) => b.amountMinor - a.amountMinor || a.name.localeCompare(b.name),
+  );
+}
+
 /** The totals of the report's rows by item, reason and staff member, the most given first. */
 export function complimentarySummary(rows: ComplimentaryReport['rows']) {
   const by = (key: (r: ComplimentaryReport['rows'][number]) => string) => {

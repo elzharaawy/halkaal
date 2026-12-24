@@ -254,6 +254,15 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   guest pays for with `chargedQuantity(line)`, never `line.quantity` (refunds, sales units). Every way a bill becomes paid
   goes through `settleBill` (`ledger/settle.ts`). Report: `GET /businesses/:id/complimentary` (by item, reason, who gave it;
   bills closed on the days), HQ `/reports/operations/complimentary`; X / Z reports list them apart.
+- **Staff discounts** (pos-core `discounts.ts`, `@tably/domain` `discounts.ts`, `routes/discounts.ts`, `docs/promotions-plan.md`): a % or $ off a sent
+  line (`order_lines.discount`) or the bill (`orders.discount`), one of each, kept as a snapshot; `buildOrder` works the amounts out each
+  time (`discountsOf`), before tax, divided over the lines with `allocate`. **`netMinor` and `subtotalMinor` are after discounts**; what the
+  menu charged is `menuSubtotal(order)`. Never down to $0. List and staff limit per business (`discounts`, `businesses.discount_staff_*`; HQ
+  `/menu/discounts`, `menu:manage` business-wide), sent with the POS menu. `POST /orders/:id/discount|discount/remove`: above the limit or typed by
+  hand needs `orders:discount` or a PIN, and a reason (`planDiscount`). Alcohol = a category's `is_alcohol`, copied to the line. The sale
+  entry credits revenue at menu price and debits **4900 Discounts given**; a refund gives back what was paid and credits 4900 its share
+  (`refund_lines.discount_minor`). Offline like comps (`pos.discount`). Report `GET /businesses/:id/discounts-given` equals 4900; audit inbox kind
+  `discount` (a manager's, or given after the bill was asked for).
 - Refunds: `POST /orders/:id/refunds` (paid bills, `payments:refund` or approval; reason required; `lines` with quantities
   or everything left; `includeTips` on full refunds). A refund is a new `payments` row with `kind = 'refund'` plus
   `refund_lines` (both insert-only) and a reversing entry from `refundEntry()` dated the day of the refund (debit sales,

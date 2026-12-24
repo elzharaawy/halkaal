@@ -185,7 +185,7 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 - Opens from the order numbers in Payments, Voids and refunds, Complimentary, Online orders, stock Needs attention and a
   sale's journal entry; the address carries it, so it can be sent to someone, who sees what their own role allows.
 - Differs: no Reprint, Refund or "Open on terminal" buttons (HQ only looks; money is handled where the drawer is); no
-  "Synced to cloud", "Bill printed" or tablet names (not kept). "Discounts: None" until discounts exist.
+  "Synced to cloud", "Bill printed" or tablet names (not kept). "Discounts: None" when a bill has none.
 
 **HQ Settings › Receipts** (`/settings/receipts`, no image; picture `08 sidebar/receipts.png`): logo, address, tax number and
 footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
@@ -470,7 +470,8 @@ Boards (HTML in `source/`, PNG at 2x in `screens/`) drawn in slice 0 of `docs/ph
 
 ## Customers and discounts (`docs/design/09 customers and discounts/`)
 
-**Mockups waiting for the owner's approval; nothing is built.** Eight boards: `terminal-discount`, `terminal-discount-approval`,
+**Approved 2026-12-24, with HQ's own sidebar. The three discount boards are built (2026-12-25); customers and guest credit are not yet.**
+Eight boards: `terminal-discount`, `terminal-discount-approval`,
 `terminal-discount-applied`, `terminal-guest-credit`, `customers`, `customer-profile`, `guest-credit`, `guest-credit-payment`. What
 they assume, and the questions they leave, are in that folder's README; the discount rules are in `docs/promotions-plan.md`.
 

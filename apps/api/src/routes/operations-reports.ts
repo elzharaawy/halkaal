@@ -7,6 +7,8 @@ import {
   coversReportSchema,
   coversSummary,
   daysBetween,
+  discountsReportSchema,
+  discountTotals,
   errorResponseSchema,
   kitchenReportSchema,
   kitchenSummary,
@@ -18,6 +20,7 @@ import {
   voidsRefundsReportSchema,
   type ComplimentaryReport,
   type CoversReport,
+  type DiscountsReport,
   type KitchenReport,
   type ReportTicket,
   type VoidsRefundsReport,
@@ -27,6 +30,8 @@ import { and, asc, between, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { withTenant, type Db, type Tx } from '../db';
+import { DISCOUNT_ACCOUNT } from '../ledger/postings';
+import { discountsGiven } from '../reports/sales';
 import { COMPLIMENTARY_ACCOUNT } from '../stock/deduct';
 import { scopeOf } from './reports';
 
@@ -449,6 +454,89 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
           ...header(req.params.businessId, locs, from, to),
           ...complimentarySummary(rows),
           costMinor: Number(cost?.minor ?? 0),
+          rows,
+        };
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/discounts-given',
+    {
+      preHandler: read,
+      schema: {
+        tags: ['reports'],
+        summary:
+          'Discounts by name, item, staff member and approver, on the days the sales are dated; adds up to account 4900',
+        security: bearer,
+        params,
+        querystring: operationsQuerySchema,
+        response: { 200: discountsReportSchema, ...errors },
+      },
+    },
+    async (req): Promise<DiscountsReport> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { from, to } = req.query;
+        const { businessId } = req.params;
+        const locs = await scopeOf(tx, req.user, businessId, req.query);
+        const { given, items, refundedMinor } = await discountsGiven(tx, {
+          businessId,
+          locations: locs,
+          from,
+          to,
+        });
+        const rows = given
+          .map((d) => ({
+            at: d.given.at,
+            timezone: locs.find((l) => l.id === d.locationId)!.timezone,
+            orderId: d.order.id,
+            orderNumber: d.order.orderNumber,
+            discount: d.label,
+            item: d.line?.name ?? null,
+            amountMinor: d.amountMinor,
+            reason: d.given.reason,
+            byName: d.given.byName,
+            approvedByName: d.given.approvedByName,
+            afterBill: d.given.afterBill,
+          }))
+          .sort((a, b) => b.at.localeCompare(a.at));
+        const [ledger] = await tx
+          .select({
+            minor: sql<string>`coalesce(sum(${journalLines.debitMinor} - ${journalLines.creditMinor}), 0)`,
+          })
+          .from(journalLines)
+          .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+          .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+          .where(
+            and(
+              inArray(
+                journalEntries.locationId,
+                locs.map((l) => l.id),
+              ),
+              eq(accounts.code, DISCOUNT_ACCOUNT),
+              inArray(journalEntries.sourceType, ['order', 'refund']),
+              between(journalEntries.entryDate, from, to),
+            ),
+          );
+        const by = (name: (r: (typeof rows)[number]) => string | null) =>
+          discountTotals(
+            rows.flatMap((r) => {
+              const n = name(r);
+              return n === null ? [] : [{ name: n, amountMinor: r.amountMinor }];
+            }),
+          );
+        const givenMinor = rows.reduce((n, r) => n + r.amountMinor, 0);
+        return {
+          ...header(businessId, locs, from, to),
+          givenMinor,
+          refundedMinor,
+          amountMinor: givenMinor - refundedMinor,
+          ledgerMinor: Number(ledger?.minor ?? 0),
+          bills: new Set(rows.map((r) => r.orderId)).size,
+          afterBill: rows.filter((r) => r.afterBill).length,
+          byDiscount: by((r) => r.discount),
+          byItem: discountTotals(items),
+          byStaff: by((r) => r.byName),
+          byApprover: by((r) => r.approvedByName),
           rows,
         };
       }),

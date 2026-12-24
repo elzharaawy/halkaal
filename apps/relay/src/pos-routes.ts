@@ -4,13 +4,18 @@ import {
   closeFreeSchema,
   compOrderSchema,
   createOrderSchema,
+  DEFAULT_DISCOUNT_LIMIT,
+  discountLabel,
+  giveDiscountSchema,
   newId,
+  OTHER_DISCOUNT,
   pinLoginRequestSchema,
   printReceiptSchema,
   type PrintQueued,
   removeLineQuerySchema,
   sendOrderSchema,
   refundSchema,
+  removeDiscountSchema,
   takePaymentSchema,
   tradingDay,
   uncompLineSchema,
@@ -18,6 +23,7 @@ import {
   updateOrderSchema,
   voidLineSchema,
   type Floor,
+  type GiveDiscount,
   type Order,
   type PosMenu,
   type Receipt,
@@ -33,10 +39,14 @@ import {
   checkNewOrder,
   checkNotBelowPaid,
   checkPayment,
+  checkRemoveDiscount,
   checkUncomp,
   checkVoidable,
+  findDiscount,
   findMenuItem,
+  isAlcohol,
   planComp,
+  planDiscount,
   planRefund,
   priceLine,
   receiptOf,
@@ -491,6 +501,7 @@ export function registerPosRoutes(
           voidReason: null,
           voidedByName: null,
           voidApprovedByName: null,
+          alcohol: isAlcohol(menu, item.id),
           revenueAccountId: snapshot.revenueAccounts[item.id] ?? null,
           createdAt: time.at.toISOString(),
           voidedAt: null,
@@ -733,6 +744,117 @@ export function registerPosRoutes(
     });
   });
 
+  // ─── discounts ────────────────────────────────────────────────────────────
+
+  /** The discount asked for on this bill, checked against HQ's list and the staff limit in this Relay's copy. */
+  function discountPlan(
+    state: OrderState,
+    hasPayments: boolean,
+    b: GiveDiscount,
+    by: { manager: boolean; name: string; approvedByName: string | null; at: Date },
+  ) {
+    const { menu } = auth.venue().snapshot;
+    return planDiscount(
+      {
+        lines: state.lines,
+        discount: state.discount,
+        hasPayments,
+        billRequested: Boolean(state.billRequestedAt),
+      },
+      b.lineId ?? null,
+      {
+        ...findDiscount(menu, b, OTHER_DISCOUNT),
+        id: newId(),
+        reason: b.reason ?? null,
+        at: by.at.toISOString(),
+        byName: by.name,
+        approvedByName: by.approvedByName,
+      },
+      { manager: by.manager, limit: menu.discounts?.limit ?? DEFAULT_DISCOUNT_LIMIT },
+    );
+  }
+
+  /** What a refused discount was, and what it would have taken off, before tax. */
+  async function discountFacts(db: RelayDb, id: string, b: GiveDiscount): Promise<AlertFacts> {
+    const state = await loadState(db, id);
+    let amountMinor: number | null = null;
+    let name = OTHER_DISCOUNT;
+    if (state)
+      try {
+        const money = (await moneyOf(db, [id])).get(id) ?? [];
+        const plan = discountPlan(state, money.length > 0, b, {
+          manager: true,
+          name: '-',
+          approvedByName: null,
+          at: new Date(),
+        });
+        amountMinor = plan.amountMinor;
+        name = discountLabel(plan.given);
+      } catch {
+        // The bill or the list changed since: it could not have been given either way.
+      }
+    const line = b.lineId ? state?.lines.find((l) => l.id === b.lineId) : null;
+    return {
+      kind: 'discount',
+      orderId: id,
+      orderNumber: state?.orderNumber ?? null,
+      tableName: state?.tableId ? tableName(state.tableId) : null,
+      amountMinor,
+      what: `${name} off ${b.lineId ? (line?.name ?? 'an item') : 'the whole bill'}`.slice(0, 500),
+      reason: b.reason ?? '',
+    };
+  }
+
+  app.post('/api/v1/orders/:id/discount', async (req) => {
+    const claims = await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const b = parse(giveDiscountSchema, req.body);
+    // A PIN is asked for only above the limit, so without one the rule in `discountPlan` decides.
+    const approver =
+      b.approval || req.sealedApproval
+        ? await authoriseQueued({ auth, store }, req, claims, 'orders:discount', b.approval, (db) =>
+            discountFacts(db, id, b),
+          )
+        : null;
+    const approvedByName = approver?.name ?? null;
+    return mutate(
+      req,
+      claims,
+      id,
+      b.version,
+      'order.discounted',
+      async (state, _w, money, time) => {
+        const plan = discountPlan(state, money.length > 0, b, {
+          manager: approver !== null || claims.perms.includes('orders:discount'),
+          name: nameOf(claims.mid),
+          approvedByName,
+          at: time.at,
+        });
+        if (plan.lineId) findLine(state, plan.lineId).discount = plan.given;
+        else state.discount = plan.given;
+        return {
+          lineIds: plan.lineId ? [plan.lineId] : [],
+          reason: b.reason ?? undefined,
+          approvedByName,
+          approvedBy: approver,
+        };
+      },
+    );
+  });
+
+  app.post('/api/v1/orders/:id/discount/remove', async (req) => {
+    const claims = await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const b = parse(removeDiscountSchema, req.body ?? {});
+    return mutate(req, claims, id, b.version, 'order.undiscounted', async (state, _w, money) => {
+      const lineId = b.lineId ?? null;
+      checkRemoveDiscount({ ...state, hasPayments: money.length > 0 }, lineId);
+      if (lineId) findLine(state, lineId).discount = null;
+      else state.discount = null;
+      return { lineIds: lineId ? [lineId] : [] };
+    });
+  });
+
   app.post('/api/v1/orders/:id/close', async (req) => {
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
@@ -866,6 +988,7 @@ export function registerPosRoutes(
         quantity: p.quantity,
         netMinor: p.netMinor,
         taxMinor: p.taxMinor,
+        discountMinor: p.discountMinor,
       }));
       await w.db.insert(livePayments).values({
         id: refund.id,

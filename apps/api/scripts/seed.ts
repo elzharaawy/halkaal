@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { schema } from '@tably/db/pg';
 import { eq } from 'drizzle-orm';
 import { createDb } from '../src/db';
+import { seedDemoDiscounts } from '../src/seed/seed-discounts';
 import { seedDemoFloor } from '../src/seed/seed-floor';
 import { seedDemoLabour } from '../src/seed/seed-labour';
 import { seedDemoLeave } from '../src/seed/seed-leave';
@@ -55,6 +56,7 @@ await db
   .set({ locationLimit: DEMO_LOCATION_LIMIT })
   .where(eq(schema.subscriptions.orgId, DEMO_SEED_IDS.org));
 const menuResult = await seedDemoMenu(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
+await seedDemoDiscounts(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
 const floorCreated = await seedDemoFloor(db, {
   orgId: DEMO_SEED_IDS.org,
   businessId: DEMO_SEED_IDS.business,

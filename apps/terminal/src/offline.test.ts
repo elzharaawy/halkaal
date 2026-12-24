@@ -411,6 +411,53 @@ describe('the terminal’s offline queue', () => {
     for (const x of queue.get().failed) await dismissFailed(x.id);
   });
 
+  it('gives a discount offline within the limit without a PIN, and above it with a sealed one', async () => {
+    const { f, relay } = await withDrawer();
+    const regular = {
+      id: newId(),
+      name: 'Regular guest',
+      kind: 'percent' as const,
+      value: 100_000,
+      includesAlcohol: false,
+    };
+    const half = { ...regular, id: newId(), name: 'Staff meal', value: 500_000 };
+    (f.menu as { discounts?: unknown }).discounts = {
+      list: [regular, half],
+      limit: { ppm: 100_000, maxMinor: 1_000 },
+    };
+    await pos.menu(f.locationId);
+    await pos.floor(f.locationId);
+    relay.mode = 'down';
+    const order = await pos.openOrder({ locationId: f.locationId, type: 'takeaway', covers: 1 });
+    await pos.addLine(order.id, { ...lineBody(f.water.id), quantity: 4 });
+    await pos.send(order.id, 1);
+    const wanted = (d: typeof regular) => ({
+      version: 1,
+      lineId: null,
+      discountId: d.id,
+      kind: d.kind,
+      value: d.value,
+      reason: null as string | null,
+      label: d.name,
+      commandId: newId(),
+    });
+    const small = await pos.discount(order.id, { ...wanted(regular), approval: undefined });
+    expect(small).toMatchObject({ subtotalMinor: 1_080, discountMinor: 120, taxMinor: 108 });
+    expect(JSON.stringify(await localDb.outbox.toArray())).not.toContain('sealed');
+    await expect(
+      pos.discount(order.id, { ...wanted(half), approval: undefined }),
+    ).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' });
+    // A manager who is signed in enters a PIN too: their sign-in may have ended when the Relay hears of it.
+    await expect(
+      pos.discount(order.id, { ...wanted(half), reason: 'x', approval: null }),
+    ).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' });
+    const big = await pos.discount(order.id, { ...wanted(half), reason: 'Cold', approval: mia });
+    expect(big).toMatchObject({ subtotalMinor: 600, discountMinor: 600 });
+    expect(big.discount).toMatchObject({ approvedByName: 'Mia Manager', limit: null });
+    expect(JSON.stringify(await localDb.outbox.toArray())).toContain('sealed');
+    expect(await pos.undiscount(order.id, null, 1)).toMatchObject({ subtotalMinor: 1_200 });
+  });
+
   it('keeps a bill given free offline open until the PIN is checked, and deletes the PIN then', async () => {
     const { f, relay, sent } = await withDrawer();
     await pos.menu(f.locationId);

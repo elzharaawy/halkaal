@@ -88,6 +88,13 @@ export const HQ_PAGES = [
     permissions: ['menu:manage'],
     businessWide: true,
   },
+  {
+    key: 'discounts',
+    label: 'Discounts',
+    path: '/menu/discounts',
+    permissions: ['menu:manage'],
+    businessWide: true,
+  },
   // One location's: a manager of that location only may say what is sold out there.
   {
     key: 'item-availability',
@@ -225,6 +232,12 @@ export const HQ_PAGES = [
     key: 'report-complimentary',
     label: 'Complimentary',
     path: '/reports/operations/complimentary',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-discounts',
+    label: 'Discounts given',
+    path: '/reports/operations/discounts',
     permissions: ['reports:read'],
   },
   {

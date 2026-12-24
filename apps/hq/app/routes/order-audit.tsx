@@ -92,12 +92,14 @@ const TONE: Record<OrderAuditKind, BadgeTone> = {
   refund: 'danger',
   sync: 'info',
   flag: 'neutral',
+  discount: 'warning',
 };
 const TILE: Record<OrderAuditKind, string> = {
   void: 'Voids',
   refund: 'Refunds',
   sync: 'Sync problems',
   flag: 'Staff access',
+  discount: 'Discounts',
 };
 const keyOf = (r: OrderAuditItem) => `${r.kind}:${r.id}`;
 

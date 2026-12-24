@@ -1,5 +1,6 @@
 import {
   approvalAlertSchema,
+  givenDiscountSchema,
   LINE_STATUSES,
   ORDER_STATUSES,
   ORDER_TYPES,
@@ -73,6 +74,9 @@ export const relayLineSchema = z.object({
       }),
     )
     .optional(),
+  /** Relays older than 0.1.5 know no discounts and leave these out. */
+  alcohol: z.boolean().optional(),
+  discount: givenDiscountSchema.nullish(),
   revenueAccountId: uuidSchema.nullable(),
   createdAt: iso,
   voidedAt: iso.nullable(),
@@ -100,6 +104,7 @@ export const orderStateSchema = z.object({
   /** Missing from a Relay older than 0.1.4. */
   billRequestedAt: iso.nullable().optional(),
   closedAt: iso.nullable(),
+  discount: givenDiscountSchema.nullish(),
   lines: z.array(relayLineSchema),
 });
 export type OrderStatePayload = z.infer<typeof orderStateSchema>;
@@ -125,6 +130,8 @@ const ORDER_EVENT_TYPES = [
   'order.line_voided',
   'order.comped',
   'order.uncomped',
+  'order.discounted',
+  'order.undiscounted',
   'order.closed',
   'order.cancelled',
 ] as const;
@@ -223,6 +230,7 @@ export const refundIssuedEventSchema = z.object({
         quantity: z.number().int().positive(),
         netMinor: minor,
         taxMinor: minor,
+        discountMinor: minor.optional(),
       }),
     )
     .min(1),

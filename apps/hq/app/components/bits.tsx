@@ -116,6 +116,7 @@ export function MenuTabs() {
       { page: 'menu-modifiers', label: 'Modifiers' },
       { page: 'recipe-changes', label: 'Recipe changes' },
       { page: 'menu-setup', label: 'Categories & tax' },
+      { page: 'discounts', label: 'Discounts' },
     ] as const
   )
     .filter((t) => canOpenPage(hqPage(t.page), viewer))

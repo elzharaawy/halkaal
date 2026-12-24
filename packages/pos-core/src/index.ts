@@ -2,6 +2,7 @@ export * from './errors';
 export * from './lines';
 export * from './orders';
 export * from './comps';
+export * from './discounts';
 export * from './payments';
 export * from './drawer';
 export * from './rules';

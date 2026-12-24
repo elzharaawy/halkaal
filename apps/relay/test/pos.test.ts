@@ -31,6 +31,8 @@ const BAR = id(101);
 const TAX = id(102);
 const BURGER = id(110);
 const LEMONADE = id(111);
+const REGULAR = id(170);
+const STAFF_MEAL = id(171);
 const MEDIUM = id(120);
 const WELL = id(121);
 const T1 = id(130);
@@ -58,6 +60,25 @@ beforeAll(async () => {
     menu: {
       ...baseSnapshot.menu,
       taxCategories: [{ id: TAX, name: 'Sales tax', ratePpm: 88_750 }],
+      discounts: {
+        list: [
+          {
+            id: REGULAR,
+            name: 'Regular guest',
+            kind: 'percent',
+            value: 100_000,
+            includesAlcohol: false,
+          },
+          {
+            id: STAFF_MEAL,
+            name: 'Staff meal',
+            kind: 'percent',
+            value: 500_000,
+            includesAlcohol: false,
+          },
+        ],
+        limit: { ppm: 100_000, maxMinor: 1_000 },
+      },
       stations: [
         { id: KITCHEN, name: 'Kitchen' },
         { id: BAR, name: 'Bar' },
@@ -116,7 +137,7 @@ beforeAll(async () => {
         userId: id(143),
         displayName: 'Ana Costa',
         roleKey: 'manager',
-        permissions: ['pos:use', 'orders:void', 'devices:manage'],
+        permissions: ['pos:use', 'orders:void', 'orders:discount', 'devices:manage'],
         pinHash: await pinHash('4321'),
       },
     ],
@@ -824,6 +845,66 @@ describe('relay terminal API', () => {
     expect((await events()).filter((e) => e.kind === 'order.comped')).toHaveLength(2);
     // Past the sign-in's own 15 minutes nothing is accepted for it.
     expect((await queued(`${base}/send`, 30, {})).statusCode).toBe(401);
+    await r.app.close();
+  });
+
+  it('gives discounts within the staff limit, above it with a PIN, also one sealed offline', async () => {
+    const { r, call, signIn, events } = await pairedRelay();
+    const key = (await call('GET', '/api/v1/venue')).json().approvalKey as string;
+    const token = await signIn(MARCO, '1234');
+    const post = (url: string, body: object, extra: object = {}) =>
+      call('POST', `/api/v1${url}`, { token, body, ...extra });
+    const o = (await post('/orders', { locationId: L, type: 'takeaway', covers: 1 })).json();
+    const added = (
+      await post(`/orders/${o.id}/lines`, { menuItemId: LEMONADE, quantity: 5 })
+    ).json();
+    const lineId = added.lines[0].id as string;
+    await post(`/orders/${o.id}/send`, {});
+    const url = `/orders/${o.id}/discount`;
+    const regular = { discountId: REGULAR, kind: 'percent', value: 100_000 };
+    const half = { discountId: STAFF_MEAL, kind: 'percent', value: 500_000, lineId };
+
+    const given = await post(url, regular);
+    expect(given.json()).toMatchObject({ subtotalMinor: 1_800, discountMinor: 200, taxMinor: 160 });
+    expect((await post(`${url}/remove`, {})).json()).toMatchObject({ subtotalMinor: 2_000 });
+    expect((await post(url, half)).json().error.code).toBe('APPROVAL_REQUIRED');
+
+    const at = {
+      'x-occurred-at': new Date(Date.now() - 60_000).toISOString(),
+      'x-tablet-time': new Date().toISOString(),
+    };
+    const sealed = (pin: string) => {
+      const command = randomUUID();
+      const body = { ...half, reason: 'Wrong dish', approval: seal(key, ANA, pin, command) };
+      return post(url, body, { headers: at, command });
+    };
+    expect((await sealed('9999')).json().error.code).toBe('INVALID_PIN');
+    const { alerts } = (
+      await call('GET', `/api/v1/locations/${L}/approval-alerts`, { token })
+    ).json();
+    expect(alerts).toMatchObject([
+      { kind: 'discount', amountMinor: 1_000, what: 'Staff meal 50% off Lemonade' },
+    ]);
+    const kept = (await call('GET', `/api/v1/orders/${o.id}`, { token })).json();
+    expect(kept).toMatchObject({ subtotalMinor: 2_000, discountMinor: 0 });
+
+    const ok = (await sealed('4321')).json();
+    expect(ok).toMatchObject({ subtotalMinor: 1_000, discountMinor: 1_000 });
+    expect(ok.lines[0].discount).toMatchObject({
+      name: 'Staff meal',
+      byName: 'Marco Rossi',
+      approvedByName: 'Ana Costa',
+      limit: null,
+    });
+    expect((await events()).map((e) => e.kind)).toEqual(
+      expect.arrayContaining(['order.discounted', 'order.undiscounted']),
+    );
+    const receipt = (await call('GET', `/api/v1/orders/${o.id}/receipt`, { token })).json();
+    expect(receipt).toMatchObject({
+      subtotalMinor: 2_000,
+      discounts: [{ amountMinor: 1_000 }],
+      totalMinor: 1_089,
+    });
     await r.app.close();
   });
 

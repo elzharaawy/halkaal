@@ -23,7 +23,7 @@ import {
   type BusinessMenu,
   type PosMenu,
 } from '@tably/domain';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -38,6 +38,8 @@ import {
 import { setAvailability } from '../availability';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
+import { DISCOUNT_ACCOUNT } from '../ledger/postings';
+import { posDiscounts } from './discounts';
 
 const {
   businesses,
@@ -142,6 +144,7 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
       name: c.name,
       sortOrder: c.sortOrder,
       revenueAccountId: c.revenueAccountId,
+      isAlcohol: c.isAlcohol,
       isActive: c.isActive,
     })),
     items: items.map((i) => ({
@@ -209,11 +212,13 @@ export async function loadPosMenu(
     courseNames: menu.courseNames,
     taxCategories: menu.taxCategories.map((t) => ({ id: t.id, name: t.name, ratePpm: t.ratePpm })),
     stations: menu.stations.filter((s) => s.isActive).map((s) => ({ id: s.id, name: s.name })),
+    discounts: await posDiscounts(tx, loc.businessId),
     categories: menu.categories
       .filter((c) => c.isActive)
       .map((c) => ({
         id: c.id,
         name: c.name,
+        alcohol: c.isAlcohol,
         items: menu.items
           .filter((i) => i.categoryId === c.id && i.isActive && taxById.has(i.taxCategoryId))
           .flatMap((i) => {
@@ -399,6 +404,8 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
             and(
               eq(accounts.businessId, req.params.businessId),
               eq(accounts.type, 'revenue'),
+              // Discounts are taken off sales there; nothing is sold into it.
+              ne(accounts.code, DISCOUNT_ACCOUNT),
               eq(accounts.isActive, true),
             ),
           )
@@ -643,6 +650,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
     name: r.name,
     sortOrder: r.sortOrder,
     revenueAccountId: r.revenueAccountId,
+    isAlcohol: r.isAlcohol,
     isActive: r.isActive,
   });
 
@@ -676,6 +684,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
                 name: req.body.name,
                 sortOrder: req.body.sortOrder ?? 0,
                 revenueAccountId: req.body.revenueAccountId ?? null,
+                isAlcohol: req.body.isAlcohol ?? false,
                 isActive: req.body.isActive ?? true,
               })
               .returning();

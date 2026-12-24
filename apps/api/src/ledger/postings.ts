@@ -18,6 +18,9 @@ import type { LedgerService } from './ledger-service';
 
 const { orderLines } = schema;
 
+/** Discounts given: a revenue account that carries a debit, so it lowers sales. */
+export const DISCOUNT_ACCOUNT = '4900';
+
 /** Cash goes to the drawer (1000), card to card clearing (1010). */
 export const tenderAccount = (method: string) => (method === 'cash' ? '1000' : '1010');
 
@@ -69,12 +72,14 @@ export async function postSale(
       orderId: row.id,
       orderLabel: `#${row.orderNumber} ${row.tradingDay}`,
       taxAccountId: account('2100'),
+      discountAccountId: order.discountMinor ? account(DISCOUNT_ACCOUNT) : undefined,
       lines: order.lines
         .filter((l) => l.status !== 'void')
         .map((l) => ({
           revenueAccountId: revenueOf.get(l.id) ?? account('4000'),
           netMinor: l.netMinor,
           taxMinor: l.taxMinor,
+          discountMinor: l.discountMinor,
         })),
       tenders: [...tenders].map(([accountId, amountMinor]) => ({ accountId, amountMinor })),
       tips:
@@ -95,7 +100,7 @@ export async function postRefund(
     method: string;
     amountMinor: number;
     tipMinor: number;
-    parts: { lineId: string; netMinor: number; taxMinor: number }[];
+    parts: { lineId: string; netMinor: number; taxMinor: number; discountMinor?: number }[];
     entryDate: string;
   },
 ) {
@@ -114,10 +119,14 @@ export async function postRefund(
       refundId: input.refundId,
       refundLabel: `#${row.orderNumber} ${row.tradingDay}`,
       taxAccountId: account('2100'),
+      discountAccountId: input.parts.some((p) => p.discountMinor)
+        ? account(DISCOUNT_ACCOUNT)
+        : undefined,
       lines: input.parts.map((p) => ({
         revenueAccountId: revenueOf.get(p.lineId) ?? account('4000'),
         netMinor: p.netMinor,
         taxMinor: p.taxMinor,
+        discountMinor: p.discountMinor,
       })),
       tenders: [
         {

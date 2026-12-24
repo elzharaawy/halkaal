@@ -841,6 +841,20 @@
       "when": 1798140635877,
       "tag": "0119_order_table_area",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1798142057481,
+      "tag": "0120_staff_discounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1798142070234,
+      "tag": "0121_staff_discounts_rules",
+      "breakpoints": true
     }
   ]
 }

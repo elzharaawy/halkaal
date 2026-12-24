@@ -23,6 +23,7 @@ export const OPS_TABS = [
   { label: 'Kitchen times', to: '/reports/operations/kitchen' },
   { label: 'Voids & refunds', to: '/reports/operations/voids' },
   { label: 'Complimentary', to: '/reports/operations/complimentary' },
+  { label: 'Discounts', to: '/reports/operations/discounts' },
 ] as const;
 
 /** What was bought, and what it leaves without a cost. */

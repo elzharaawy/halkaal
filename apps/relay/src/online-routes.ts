@@ -16,6 +16,7 @@ import {
   type RelayOnlineAccepted,
 } from '@tably/domain';
 import {
+  isAlcohol,
   localTime,
   ticketsToSend,
   type EventActor,
@@ -194,6 +195,7 @@ export function registerOnlineRoutes(
       voidReason: null,
       voidedByName: null,
       voidApprovedByName: null,
+      alcohol: l.menuItemId !== null && isAlcohol(auth.venue().snapshot.menu, l.menuItemId),
       revenueAccountId: l.revenueAccountId,
       createdAt: at,
       voidedAt: null,

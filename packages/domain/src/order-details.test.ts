@@ -16,6 +16,8 @@ const line = (id: string, status: 'pending' | 'sent', ticketId: string | null) =
   netMinor: 200,
   refundedQuantity: 0,
   comps: [],
+  discount: null,
+  discountMinor: 0,
   void: null,
   ticketId,
   sentAt: null,
@@ -27,6 +29,7 @@ const open: OrderStory = {
   openedByName: 'Marco',
   closedAt: null,
   lines: [line('Pizza', 'sent', 't1'), line('Beer', 'sent', 't2')],
+  discount: null,
   tickets: [
     { id: 't1', station: 'Kitchen', sentAt: at(5), doneAt: at(17) },
     { id: 't2', station: 'Bar', sentAt: at(5), doneAt: null },

@@ -6,12 +6,15 @@ import {
   createOrderSchema,
   errorResponseSchema,
   floorSchema,
+  giveDiscountSchema,
   moveOrderSchema,
+  newId,
   orderSchema,
   pairedDeviceSchema,
   paymentSchema,
   receiptSchema,
   refundSchema,
+  removeDiscountSchema,
   takePaymentSchema,
   voidLineSchema,
   removeLineQuerySchema,
@@ -25,6 +28,7 @@ import {
   type Floor,
   type Order,
   type OrderLine,
+  OTHER_DISCOUNT,
   type Payment,
   type Receipt,
 } from '@tably/domain';
@@ -52,18 +56,24 @@ import {
   checkNewOrder,
   checkNotBelowPaid,
   checkPayment,
+  checkRemoveDiscount,
   checkUncomp,
   checkVoidable,
   removalOf,
   requireReason,
   ticketsToSend,
+  findDiscount,
   findMenuItem,
+  isAlcohol,
   planComp,
+  planDiscount,
   planRefund,
   priceLine,
   receiptOf,
   type LineRecord,
+  type RefundedSoFar,
 } from '@tably/pos-core';
+import { posDiscounts } from './discounts';
 import { loadPosMenu } from './menu';
 import { tableDto } from './tables';
 
@@ -146,6 +156,8 @@ export function lineRecord(l: LineRow): LineRecord {
     voidedByName: l.voidedByName,
     voidApprovedByName: l.voidApprovedByName,
     comps: l.comps,
+    alcohol: l.alcohol,
+    discount: l.discount,
   };
 }
 
@@ -200,6 +212,7 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
         openedByName: o.openedByName,
         billRequestedAt: iso(o.billRequestedAt),
         closedAt: iso(o.closedAt),
+        discount: o.discount,
       },
       lines: lineRows.filter((l) => l.orderId === o.id).map(lineRecord),
       payments: paymentRows.filter((p) => p.orderId === o.id).map(paymentDto),
@@ -587,6 +600,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           unitPriceMinor: unit,
           taxRatePpm: tax!.ratePpm,
           revenueAccountId: cat?.revenueAccountId ?? null,
+          alcohol: isAlcohol(menu, item.id),
           seat: b.seat ?? null,
           course: b.course,
           note: b.note ?? null,
@@ -992,6 +1006,84 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       }),
   );
 
+  // ─── discounts ─────────────────────────────────────────────────────────────
+
+  app.post(
+    '/orders/:id/discount',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'Give a discount on an item, or on the whole bill (no `lineId`), before tax; above the staff limit, or typed by hand, a manager must approve with their PIN',
+        security: bearer,
+        params: idParam,
+        body: giveDiscountSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const b = req.body;
+      // A PIN is asked for only above the limit, so without one the rule below decides.
+      const approvedByName = b.approval
+        ? await authorise(req, 'orders:discount', b.approval)
+        : null;
+      const manager = approvedByName !== null || req.user.perms.includes('orders:discount');
+      return mutate(req, req.params.id, b.version, async (tx, row) => {
+        const order = (await loadOrders(tx, [row]))[0]!;
+        const pos = await posDiscounts(tx, row.businessId);
+        const plan = planDiscount(
+          {
+            lines: order.lines,
+            discount: order.discount,
+            hasPayments: order.payments.length > 0,
+            billRequested: row.billRequestedAt !== null,
+          },
+          b.lineId ?? null,
+          {
+            ...findDiscount({ discounts: pos }, b, OTHER_DISCOUNT),
+            id: newId(),
+            reason: b.reason ?? null,
+            at: new Date().toISOString(),
+            byName: await whoAmI(tx, req.user.mid),
+            approvedByName,
+          },
+          { manager, limit: pos.limit },
+        );
+        if (plan.lineId)
+          await tx
+            .update(orderLines)
+            .set({ discount: plan.given })
+            .where(eq(orderLines.id, plan.lineId));
+        else await tx.update(orders).set({ discount: plan.given }).where(eq(orders.id, row.id));
+      });
+    },
+  );
+
+  app.post(
+    '/orders/:id/discount/remove',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Take a discount off an item or the bill again, before anyone has paid',
+        security: bearer,
+        params: idParam,
+        body: removeDiscountSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      mutate(req, req.params.id, req.body.version, async (tx, row) => {
+        const order = (await loadOrders(tx, [row]))[0]!;
+        const lineId = req.body.lineId ?? null;
+        checkRemoveDiscount({ ...order, hasPayments: order.payments.length > 0 }, lineId);
+        if (lineId)
+          await tx.update(orderLines).set({ discount: null }).where(eq(orderLines.id, lineId));
+        else await tx.update(orders).set({ discount: null }).where(eq(orders.id, row.id));
+      }),
+  );
+
   app.post(
     '/orders/:id/close',
     {
@@ -1030,7 +1122,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         const row = await lockOrder(tx, req, req.params.id);
         await assertNotRelayOwned(tx, row.locationId);
         const current = (await loadOrders(tx, [row]))[0]!;
-        const prior = new Map<string, { netMinor: number; taxMinor: number }>();
+        const prior = new Map<string, Required<RefundedSoFar>>();
         if (current.refundedMinor > 0) {
           const rows = await tx
             .select()
@@ -1042,10 +1134,15 @@ export const orderRoutes: FastifyPluginAsyncZod<{
               ),
             );
           for (const r of rows) {
-            const p = prior.get(r.orderLineId) ?? { netMinor: 0, taxMinor: 0 };
+            const p = prior.get(r.orderLineId) ?? {
+              netMinor: 0,
+              taxMinor: 0,
+              discountMinor: 0,
+            };
             prior.set(r.orderLineId, {
               netMinor: p.netMinor + r.netMinor,
               taxMinor: p.taxMinor + r.taxMinor,
+              discountMinor: p.discountMinor + r.discountMinor,
             });
           }
         }
@@ -1082,6 +1179,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             quantity: p.quantity,
             netMinor: p.netMinor,
             taxMinor: p.taxMinor,
+            discountMinor: p.discountMinor,
           })),
         );
 
@@ -1096,6 +1194,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             lineId: p.line.id,
             netMinor: p.netMinor,
             taxMinor: p.taxMinor,
+            discountMinor: p.discountMinor,
           })),
           // A refund belongs to the trading day it happens on, not the day of the sale.
           entryDate: tradingDay(new Date(), loc.timezone, loc.dayRolloverHour),

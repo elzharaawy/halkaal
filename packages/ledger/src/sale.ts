@@ -6,8 +6,11 @@ import type { JournalEntryDraft, JournalLineDraft } from './types';
 export interface SaleLine {
   /** Revenue account the sale posts to (from the menu category). */
   readonly revenueAccountId: string;
+  /** What the guest pays before tax: after any discount. */
   readonly netMinor: number;
   readonly taxMinor: number;
+  /** What was taken off it: the sale is credited in full and this is debited to `discountAccountId`. */
+  readonly discountMinor?: number;
 }
 
 /** Money received, into a cash or card clearing account. */
@@ -26,6 +29,8 @@ export interface SaleInput {
   readonly orderLabel: string;
   /** Liability account tax is collected into (sales tax payable). */
   readonly taxAccountId: string;
+  /** Discounts given (4900): lowers sales, so it is debited. Needed when a line has a discount. */
+  readonly discountAccountId?: string;
   readonly lines: readonly SaleLine[];
   readonly tenders: readonly SaleTender[];
   /**
@@ -43,13 +48,21 @@ export interface SaleInput {
 export function saleEntry(input: SaleInput): JournalEntryDraft {
   const revenue = new Map<string, number>();
   let tax = 0;
+  let discounts = 0;
   let gross = 0;
   for (const line of input.lines) {
     if (!Number.isSafeInteger(line.netMinor) || !Number.isSafeInteger(line.taxMinor))
       throw new LedgerError('INVALID_AMOUNT', 'Sale lines need integer amounts');
     if (line.netMinor < 0 || line.taxMinor < 0)
       throw new LedgerError('INVALID_AMOUNT', 'Sale lines cannot be negative');
-    revenue.set(line.revenueAccountId, (revenue.get(line.revenueAccountId) ?? 0) + line.netMinor);
+    const off = line.discountMinor ?? 0;
+    if (!Number.isSafeInteger(off) || off < 0)
+      throw new LedgerError('INVALID_AMOUNT', 'A discount must be a non-negative integer amount');
+    revenue.set(
+      line.revenueAccountId,
+      (revenue.get(line.revenueAccountId) ?? 0) + line.netMinor + off,
+    );
+    discounts += off;
     tax += line.taxMinor;
     gross += line.netMinor + line.taxMinor;
   }
@@ -67,10 +80,14 @@ export function saleEntry(input: SaleInput): JournalEntryDraft {
         : `Payments (${received}) must equal the sale total (${gross})`,
     );
 
+  if (discounts > 0 && !input.discountAccountId)
+    throw new LedgerError('INVALID_AMOUNT', 'A discounted sale needs the discounts account');
+
   const lines: JournalLineDraft[] = [];
   for (const t of input.tenders) {
     if (t.amountMinor > 0) lines.push({ accountId: t.accountId, debitMinor: t.amountMinor });
   }
+  if (discounts > 0) lines.push({ accountId: input.discountAccountId!, debitMinor: discounts });
   for (const [accountId, net] of revenue) {
     if (net > 0) lines.push({ accountId, creditMinor: net });
   }

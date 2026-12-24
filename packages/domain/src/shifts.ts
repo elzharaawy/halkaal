@@ -158,6 +158,8 @@ export function countResult(shift: Shift): CountResult | null {
 export const salesTotalsSchema = z.object({
   orders: z.number().int(),
   covers: z.number().int(),
+  /** Taken off those bills by discounts, before tax: not in the sales. Missing from before there were any. */
+  discountsMinor: z.number().int().optional(),
   /** Bills paid: before tax, tax (per rate), and with tax. */
   netSalesMinor: z.number().int(),
   taxMinor: z.number().int(),
@@ -177,6 +179,8 @@ export const salesTotalsSchema = z.object({
     /** Given back: before tax, tax, tips, and in total. */
     netMinor: z.number().int(),
     taxMinor: z.number().int(),
+    /** The discount on what was given back: no longer given. */
+    discountMinor: z.number().int().optional(),
     tipMinor: z.number().int(),
     amountMinor: z.number().int(),
     byMethod: z.array(
@@ -213,6 +217,19 @@ export const shiftReportSchema = z.object({
       }),
     ),
   }),
+  /** Discounts on the bills paid during the shift, before tax. */
+  discounts: z
+    .array(
+      z.object({
+        name: z.string(),
+        /** The item, or null for the whole bill. */
+        item: z.string().nullable(),
+        amountMinor: z.number().int(),
+        byName: z.string(),
+        approvedByName: z.string().nullable(),
+      }),
+    )
+    .optional(),
   /** Given free on the bills closed during the shift, at menu price before tax (not in the sales). */
   comps: z.object({
     count: z.number().int(),

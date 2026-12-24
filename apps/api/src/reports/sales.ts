@@ -19,6 +19,7 @@ import {
   type ReportCategory,
   type ReportRefund,
   type ReportSale,
+  discountRows,
 } from '@tably/pos-core';
 import { and, between, eq, inArray, or, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
@@ -84,7 +85,12 @@ type Refund = ReportRefund & {
   locationId: string;
   orderId: string;
   at: Date;
-  parts: readonly { taxRatePpm: number; netMinor: number; taxMinor: number }[];
+  parts: readonly {
+    taxRatePpm: number;
+    netMinor: number;
+    taxMinor: number;
+    discountMinor: number;
+  }[];
 };
 
 /** The scope's sales and refunds, each with its day (its entry's date) and location. */
@@ -146,6 +152,7 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
           taxRatePpm: orderLines.taxRatePpm,
           netMinor: refundLines.netMinor,
           taxMinor: refundLines.taxMinor,
+          discountMinor: refundLines.discountMinor,
           modifiers: orderLines.modifiers,
         })
         .from(refundLines)
@@ -290,6 +297,25 @@ export async function sectionSales(
     }
   }
   return [...out.values()].sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name));
+}
+
+/** Every discount on the scope's bills with its share per item, and what its refunds took back with the items. */
+export async function discountsGiven(tx: Tx, scope: SalesScope) {
+  const { sales, refunds } = await loadSalesData(tx, scope);
+  return {
+    given: sales.flatMap((s) =>
+      discountRows(s.order).map((d) => ({ ...d, order: s.order, locationId: s.locationId })),
+    ),
+    items: sales.flatMap((s) =>
+      s.order.lines
+        .filter((l) => l.status !== 'void' && (l.discountMinor ?? 0) > 0)
+        .map((l) => ({ name: l.name, amountMinor: l.discountMinor ?? 0 })),
+    ),
+    refundedMinor: refunds.reduce(
+      (n, r) => n + r.parts.reduce((m, p) => m + (p.discountMinor ?? 0), 0),
+      0,
+    ),
+  };
 }
 
 /** Modifier options sold on the scope's days, and the net sales of the same bills. */

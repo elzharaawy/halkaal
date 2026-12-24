@@ -29,7 +29,7 @@ export function salesTotals(input: {
   paid: readonly Order[];
   money: readonly ReportMoney[];
   /** Net and tax given back by the refunds in `money`. */
-  refundParts: readonly { netMinor: number; taxMinor: number }[];
+  refundParts: readonly { netMinor: number; taxMinor: number; discountMinor?: number }[];
 }): SalesTotals {
   const { paid, money } = input;
   const taxes = new Map<number, number>();
@@ -43,6 +43,7 @@ export function salesTotals(input: {
   return {
     orders: paid.length,
     covers: paid.reduce((s, o) => s + o.covers, 0),
+    discountsMinor: paid.reduce((s, o) => s + (o.discountMinor ?? 0), 0),
     netSalesMinor,
     taxMinor,
     taxes: [...taxes]
@@ -64,6 +65,7 @@ export function salesTotals(input: {
       count: given.length,
       netMinor: input.refundParts.reduce((s, r) => s + r.netMinor, 0),
       taxMinor: input.refundParts.reduce((s, r) => s + r.taxMinor, 0),
+      discountMinor: input.refundParts.reduce((s, r) => s + (r.discountMinor ?? 0), 0),
       tipMinor: given.reduce((s, p) => s + p.tipMinor, 0),
       amountMinor: given.reduce((s, p) => s + p.amountMinor + p.tipMinor, 0),
       byMethod: PAYMENT_METHODS.map((method) => {
@@ -104,6 +106,7 @@ export interface ReportRefund {
     quantity: number;
     netMinor: number;
     taxMinor: number;
+    discountMinor?: number;
     /** What the refunded line was ordered with. */
     modifiers?: OrderLine['modifiers'];
   }[];
@@ -436,6 +439,8 @@ export function mergeSummaries(
   const totals: SalesTotals = {
     orders,
     covers: sum(t, (x) => x.covers),
+    // Days rolled up before there were discounts leave it out.
+    discountsMinor: sum(t, (x) => x.discountsMinor ?? 0),
     netSalesMinor,
     taxMinor,
     taxes,
@@ -454,6 +459,7 @@ export function mergeSummaries(
       count: sum(t, (x) => x.refunds.count),
       netMinor: sum(t, (x) => x.refunds.netMinor),
       taxMinor: sum(t, (x) => x.refunds.taxMinor),
+      discountMinor: sum(t, (x) => x.refunds.discountMinor ?? 0),
       tipMinor: sum(t, (x) => x.refunds.tipMinor),
       amountMinor: sum(t, (x) => x.refunds.amountMinor),
       byMethod: PAYMENT_METHODS.map((method) => {

@@ -1,4 +1,14 @@
-import type { Floor, FloorTable, LineComp, Order, PosMenu } from '@tably/domain';
+import {
+  DEFAULT_DISCOUNT_LIMIT,
+  newId,
+  OTHER_DISCOUNT,
+  type DiscountKind,
+  type Floor,
+  type FloorTable,
+  type LineComp,
+  type Order,
+  type PosMenu,
+} from '@tably/domain';
 import {
   badRequest,
   buildOrder,
@@ -6,10 +16,14 @@ import {
   checkCloseFree,
   checkEditable,
   checkCancel,
+  checkRemoveDiscount,
   checkUncomp,
   conflict,
+  findDiscount,
   findMenuItem,
+  isAlcohol,
   planComp,
+  planDiscount,
   priceLine,
   ticketsToSend,
   type LineRecord,
@@ -116,6 +130,7 @@ export function addLineLocal(
     quantity: input.quantity,
     unitPriceMinor,
     taxRatePpm: tax.ratePpm,
+    alcohol: isAlcohol(menu, item.id),
     seat: input.seat,
     course: input.course,
     note: input.note ?? null,
@@ -234,6 +249,69 @@ export function uncompLocal(order: Order, lineId: string): Order {
     order,
     order.lines.map((l) => (l.id === lineId ? { ...l, comps: [] } : l)),
   );
+}
+
+export interface WantedDiscount {
+  /** Null: the whole bill. */
+  lineId: string | null;
+  /** From HQ's list, or null for one typed by hand. */
+  discountId: string | null;
+  kind: DiscountKind;
+  value: number;
+}
+
+/** A discount on an item or the whole bill. Within the staff limit it needs nobody; `manager`: one approved it. */
+export function discountLocal(
+  order: Order,
+  menu: PosMenu,
+  wanted: WantedDiscount,
+  by: {
+    manager: boolean;
+    reason: string | null;
+    byName: string;
+    approvedByName: string | null;
+    now: Date;
+  },
+): Order {
+  checkChange(order);
+  const plan = planDiscount(
+    {
+      lines: order.lines,
+      discount: order.discount,
+      hasPayments: order.payments.length > 0,
+      billRequested: Boolean(order.billRequestedAt),
+    },
+    wanted.lineId,
+    {
+      ...findDiscount(menu, wanted, OTHER_DISCOUNT),
+      id: newId(),
+      reason: by.reason,
+      at: by.now.toISOString(),
+      byName: by.byName,
+      approvedByName: by.approvedByName,
+    },
+    { manager: by.manager, limit: menu.discounts?.limit ?? DEFAULT_DISCOUNT_LIMIT },
+  );
+  const next = plan.lineId
+    ? rebuild(
+        order,
+        order.lines.map((l) => (l.id === plan.lineId ? { ...l, discount: plan.given } : l)),
+      )
+    : rebuild(order, order.lines, { discount: plan.given });
+  if (next.balanceMinor < 0)
+    throw conflict('BELOW_PAID', 'More than that has already been paid on this bill');
+  return next;
+}
+
+export function undiscountLocal(order: Order, lineId: string | null): Order {
+  checkChange(order);
+  checkRemoveDiscount({ ...order, hasPayments: order.payments.length > 0 }, lineId);
+  return lineId
+    ? rebuild(
+        order,
+        order.lines.map((l) => (l.id === lineId ? { ...l, discount: null } : l)),
+      )
+    : rebuild(order, order.lines, { discount: null });
 }
 
 /** A bill with nothing left to pay is closed without a payment. */

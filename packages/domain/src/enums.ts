@@ -16,6 +16,8 @@ export const PERMISSIONS = [
   'ledger:read',
   'ledger:post',
   'orders:void',
+  /** Give a discount above what staff may, or one typed by hand (docs/promotions-plan.md). */
+  'orders:discount',
   'payments:take',
   'payments:refund',
   'shifts:manage',

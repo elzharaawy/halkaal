@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { givenDiscountSchema } from './discounts';
 import { approvalSchema, paymentSchema, reasonSchema } from './payments';
 import { uuidSchema } from './schemas';
 
@@ -188,6 +189,12 @@ export const orderLineSchema = z.object({
   voidApprovedByName: z.string().nullable(),
   /** What was given free of this line (missing on orders kept from before it existed). */
   comps: z.array(lineCompSchema).optional(),
+  /** From a category marked as alcohol: discounts leave it out unless they say otherwise. */
+  alcohol: z.boolean().optional(),
+  /** Its own discount, and all it has off before tax: that and its share of the bill's. `netMinor` is after both. */
+  discount: givenDiscountSchema.nullish(),
+  discountMinor: minorSchema.optional(),
+  billDiscountMinor: minorSchema.optional(),
   /** How many of this line have been refunded (closed bills). */
   refundedQuantity: z.number().int(),
 });
@@ -211,7 +218,11 @@ export const orderSchema = z.object({
   /** The guests asked for the bill (missing on orders kept from before it existed). */
   billRequestedAt: z.string().nullable().optional(),
   closedAt: z.string().nullable(),
+  /** The discount on the whole bill (missing on orders kept from before it existed, like the amounts below). */
+  discount: givenDiscountSchema.nullish(),
   lines: z.array(orderLineSchema),
+  /** Everything off, items' and the bill's, before tax. `subtotalMinor` is after it: see `menuSubtotal`. */
+  discountMinor: minorSchema.optional(),
   /** Of the non-void lines: before tax, tax, and what the customer pays. */
   subtotalMinor: minorSchema,
   taxMinor: minorSchema,
@@ -228,6 +239,10 @@ export const orderSchema = z.object({
   balanceMinor: minorSchema,
 });
 export type Order = z.infer<typeof orderSchema>;
+
+/** What the items come to before discounts and tax: the "Subtotal" a guest reads. */
+export const menuSubtotal = (o: Pick<Order, 'subtotalMinor' | 'discountMinor'>): number =>
+  o.subtotalMinor + (o.discountMinor ?? 0);
 
 export const createOrderSchema = z.object({
   /** Made by a tablet that opens the order while its Relay is out of reach (UUIDv7); the Relay keeps it. */

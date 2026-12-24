@@ -76,6 +76,9 @@ export type OrderEventType =
   /** Items or the whole bill given free, or charged for again; `paid` when that closed the bill. */
   | 'order.comped'
   | 'order.uncomped'
+  /** A discount given (or replaced) on an item or the bill, or taken off again. */
+  | 'order.discounted'
+  | 'order.undiscounted'
   /** A bill with nothing left to pay, closed without a payment. */
   | 'order.closed'
   | 'order.cancelled';
@@ -154,6 +157,8 @@ export interface RefundLineRecord {
   quantity: number;
   netMinor: number;
   taxMinor: number;
+  /** Its share of the line's discounts (missing from a Relay older than 0.1.5). */
+  discountMinor?: number;
 }
 
 export interface RefundIssuedEvent extends Base<'refund.issued'> {

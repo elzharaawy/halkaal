@@ -9,6 +9,7 @@ import {
   type ShiftReport,
 } from '@tably/domain';
 import { compsOf } from './comps';
+import { discountRows } from './discounts';
 import type { ShiftState } from './events';
 import { salesTotals, type ReportMoney } from './sales';
 
@@ -134,8 +135,8 @@ export function shiftReport(input: {
   to: string;
   paid: readonly Order[];
   money: readonly ReportMoney[];
-  /** Net and tax given back by the refunds in `money`. */
-  refundParts: readonly { netMinor: number; taxMinor: number }[];
+  /** Net, tax and discount given back by the refunds in `money`. */
+  refundParts: readonly { netMinor: number; taxMinor: number; discountMinor?: number }[];
   voids: readonly ReportVoid[];
 }): ShiftReport {
   const voids = input.voids.map((l) => ({
@@ -161,6 +162,15 @@ export function shiftReport(input: {
       amountMinor: voids.reduce((s, v) => s + v.amountMinor, 0),
       lines: voids,
     },
+    discounts: input.paid.flatMap((o) =>
+      discountRows(o).map((d) => ({
+        name: d.label,
+        item: d.line?.name ?? null,
+        amountMinor: d.amountMinor,
+        byName: d.given.byName,
+        approvedByName: d.given.approvedByName,
+      })),
+    ),
     comps: {
       count: comps.length,
       amountMinor: comps.reduce((s, c) => s + c.amountMinor, 0),

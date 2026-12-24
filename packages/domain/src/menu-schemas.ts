@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { posDiscountsSchema } from './discounts';
 import { uuidSchema } from './schemas';
 
 /**
@@ -43,6 +44,8 @@ export const menuCategorySchema = z.object({
   name: z.string(),
   sortOrder: z.number().int(),
   revenueAccountId: uuidSchema.nullable(),
+  /** Discounts leave it out unless they say otherwise. */
+  isAlcohol: z.boolean(),
   isActive: z.boolean(),
 });
 export type MenuCategory = z.infer<typeof menuCategorySchema>;
@@ -50,6 +53,7 @@ export const menuCategoryInputSchema = z.object({
   name: nameSchema,
   sortOrder: sortSchema.optional(),
   revenueAccountId: uuidSchema.nullish(),
+  isAlcohol: z.boolean().optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -179,10 +183,13 @@ export const posMenuSchema = z.object({
   courseNames: z.array(z.string()),
   taxCategories: z.array(z.object({ id: uuidSchema, name: z.string(), ratePpm: z.number().int() })),
   stations: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  /** Staff discounts (missing in a copy from before there were any). */
+  discounts: posDiscountsSchema.optional(),
   categories: z.array(
     z.object({
       id: uuidSchema,
       name: z.string(),
+      alcohol: z.boolean().optional(),
       items: z.array(
         z.object({
           id: uuidSchema,

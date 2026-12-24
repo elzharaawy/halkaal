@@ -10,6 +10,7 @@ import {
   STOCK_MOVEMENT_KINDS,
   WASTE_REASONS,
   type DayRollup,
+  type GivenDiscount,
   type RelayPrinter,
   type RelayPrinterSettings,
   type RelaySoftware,
@@ -100,11 +101,18 @@ export const businesses = pgTable(
     receiptShowTaxNumber: boolean('receipt_show_tax_number').notNull().default(true),
     /** A `photos` row of kind logo (foreign key in SQL: the two tables point at each other). */
     receiptLogoId: uuid('receipt_logo_id'),
+    /** What staff may give off a bill without a manager: a share (parts per million) and at most this much. */
+    discountStaffPpm: integer('discount_staff_ppm').notNull().default(100_000),
+    discountStaffMaxMinor: minor('discount_staff_max_minor').notNull().default(1_000),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique('businesses_id_org_unique').on(t.id, t.orgId),
+    check(
+      'businesses_discount_limit',
+      sql`${t.discountStaffPpm} BETWEEN 0 AND 999999 AND ${t.discountStaffMaxMinor} >= 0`,
+    ),
     check('businesses_fiscal_year_start_month', sql`${t.fiscalYearStartMonth} BETWEEN 1 AND 12`),
     index('businesses_org_idx').on(t.orgId),
   ],
@@ -538,6 +546,8 @@ export const menuCategories = pgTable(
     sortOrder: integer('sort_order').notNull().default(0),
     /** Ledger revenue account that sales in this category post to. */
     revenueAccountId: uuid('revenue_account_id'),
+    /** Discounts leave alcohol out unless they say otherwise. */
+    isAlcohol: boolean('is_alcohol').notNull().default(false),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -551,6 +561,33 @@ export const menuCategories = pgTable(
       columns: [t.revenueAccountId, t.orgId],
       foreignColumns: [accounts.id, accounts.orgId],
     }),
+  ],
+);
+
+/** The discounts staff can give at the till (HQ > Menus > Discounts). Never deleted: ended with `is_active`. */
+export const discounts = pgTable(
+  'discounts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind', { enum: ['percent', 'amount'] }).notNull(),
+    /** Parts per million (100_000 = 10%), or cents. */
+    value: integer('value').notNull(),
+    includesAlcohol: boolean('includes_alcohol').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('discounts_business_name_unique').on(t.businessId, t.name),
+    unique('discounts_id_org_unique').on(t.id, t.orgId),
+    businessFk('discounts_business_fk', t),
+    check(
+      'discounts_value_check',
+      sql`${t.value} > 0 and (${t.kind} = 'amount' or (${t.kind} = 'percent' and ${t.value} < 1000000))`,
+    ),
   ],
 );
 
@@ -822,6 +859,8 @@ export const orders = pgTable(
     openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
     /** The guests asked for the bill; taken back when something is added. */
     billRequestedAt: timestamp('bill_requested_at', { withTimezone: true }),
+    /** The discount on the whole bill as it was given (a snapshot); its amount is worked out from the bill. */
+    discount: jsonb('discount').$type<GivenDiscount>(),
     closedAt: timestamp('closed_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -935,6 +974,10 @@ export const orderLines = pgTable(
       >()
       .notNull()
       .default(sql`'[]'::jsonb`),
+    /** From a category marked as alcohol when it was added. */
+    alcohol: boolean('alcohol').notNull().default(false),
+    /** The discount on this item as it was given. */
+    discount: jsonb('discount').$type<GivenDiscount>(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -1141,6 +1184,8 @@ export const refundLines = pgTable(
     quantity: integer('quantity').notNull(),
     netMinor: minor('net_minor').notNull(),
     taxMinor: minor('tax_minor').notNull(),
+    /** The discount on what was given back: it is no longer given. */
+    discountMinor: minor('discount_minor').notNull().default(0),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1155,7 +1200,10 @@ export const refundLines = pgTable(
       foreignColumns: [orderLines.id, orderLines.orgId],
     }),
     check('refund_lines_quantity_positive', sql`${t.quantity} > 0`),
-    check('refund_lines_amounts', sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0`),
+    check(
+      'refund_lines_amounts',
+      sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.discountMinor} >= 0`,
+    ),
     index('refund_lines_order_line_idx').on(t.orderLineId),
   ],
 );
@@ -1323,7 +1371,7 @@ export const approvalAlerts = pgTable(
     id: uuid('id').primaryKey(),
     orgId: orgId(),
     locationId: uuid('location_id').notNull(),
-    kind: text('kind', { enum: ['comp', 'cash_out'] }).notNull(),
+    kind: text('kind', { enum: ['comp', 'cash_out', 'discount'] }).notNull(),
     /** No foreign key: the order may be in quarantine. */
     orderId: uuid('order_id'),
     orderNumber: integer('order_number'),
@@ -1362,7 +1410,7 @@ export const orderAuditSignoffs = pgTable(
     id: id(),
     orgId: orgId(),
     locationId: uuid('location_id').notNull(),
-    kind: text('kind', { enum: ['void', 'refund', 'sync', 'flag'] }).notNull(),
+    kind: text('kind', { enum: ['void', 'refund', 'discount', 'sync', 'flag'] }).notNull(),
     /** The order line, the refund, the quarantined event or the audit log entry. */
     sourceId: uuid('source_id').notNull(),
     signedByMembershipId: uuid('signed_by_membership_id').notNull(),
@@ -1384,7 +1432,10 @@ export const orderAuditSignoffs = pgTable(
       columns: [t.signedByMembershipId, t.orgId],
       foreignColumns: [memberships.id, memberships.orgId],
     }),
-    check('order_audit_signoffs_kind_check', sql`${t.kind} in ('void', 'refund', 'sync', 'flag')`),
+    check(
+      'order_audit_signoffs_kind_check',
+      sql`${t.kind} in ('void', 'refund', 'discount', 'sync', 'flag')`,
+    ),
     index('order_audit_signoffs_location_idx').on(t.locationId, t.signedAt),
   ],
 );
@@ -3771,6 +3822,7 @@ export const onlineOrderMails = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'discounts',
   'photos',
   'printer_commands',
   'order_audit_signoffs',

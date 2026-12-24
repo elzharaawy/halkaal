@@ -1,11 +1,13 @@
 import {
   complimentaryTables,
   coversTables,
+  discountTables,
   kitchenTables,
   voidsKindOf,
   voidsTables,
   type ComplimentaryReport,
   type CoversReport,
+  type DiscountsReport,
   type KitchenReport,
   type VoidsRefundsReport,
 } from '@tably/domain';
@@ -14,11 +16,12 @@ import { reportDownload } from '../lib/report-file.server';
 import { loadOperations } from '../lib/sales-report.server';
 import type { Route } from './+types/reports-operations-export';
 
-/** An operations report as a file: `covers`, `kitchen-times`, `voids-refunds` or `complimentary` (the page's query). */
+/** An operations report as a file: `covers`, `kitchen-times`, `voids-refunds`, `complimentary` or `discounts-given` (the page's query). */
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   const name = params.report;
   const file = async <
-    T extends CoversReport | KitchenReport | VoidsRefundsReport | ComplimentaryReport,
+    T extends
+      CoversReport | KitchenReport | VoidsRefundsReport | ComplimentaryReport | DiscountsReport,
   >(
     parts: (report: T, kind: string | null) => ReportParts,
   ) => {
@@ -49,6 +52,8 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       return file<ComplimentaryReport>((r) =>
         rangeParts('Complimentary', r, complimentaryTables(r)),
       );
+    case 'discounts-given':
+      return file<DiscountsReport>((r) => rangeParts('Discounts', r, discountTables(r)));
     default:
       throw new Response('Unknown report', { status: 404 });
   }
