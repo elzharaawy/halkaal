@@ -1,4 +1,4 @@
-export { complimentaryRows, coversRows, kitchenRows, slotLabel, voidsRows } from '@tably/domain';
+export { slotLabel } from '@tably/domain';
 import { day } from './reports';
 
 /** "8 min 40 s", "45 s", "1 h 12 min". */
@@ -20,16 +20,6 @@ export function signedClock(seconds: number): string {
   const s = Math.abs(Math.round(seconds));
   return `${seconds < 0 ? '−' : seconds > 0 ? '+' : ''}${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-
-/** "Fri 19 Dec 7:48 pm" in the browser's time zone. */
-export const whenLabel = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
 
 export const share = (part: number, whole: number) =>
   whole > 0 ? `${((part * 100) / whole).toFixed(1)}%` : '–';

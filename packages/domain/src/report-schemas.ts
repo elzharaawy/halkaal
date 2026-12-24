@@ -78,7 +78,7 @@ export const REPORTS = [
     section: 'inventory',
     name: 'Stock value',
     sub: 'Weighted average cost',
-    path: '/reports/inventory',
+    path: '/reports/inventory?tab=value',
     built: true,
   },
   {

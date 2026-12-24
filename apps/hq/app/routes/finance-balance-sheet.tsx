@@ -40,7 +40,7 @@ export default function BalanceSheetPage({ loaderData }: Route.ComponentProps) {
       <FinanceBar
         tab="Balance sheet"
         choices={choices}
-        exportPath="/finance/export/balance-sheet"
+        exported={{ path: '/finance/export/balance-sheet', report: 'balance-sheet' }}
         actions={
           <Form method="get" className="flex flex-wrap items-center gap-1">
             {[...params].map(([k, v]) =>

@@ -38,7 +38,7 @@ export default function GeneralLedgerPage({ loaderData }: Route.ComponentProps) 
         tab="General ledger"
         locationId={locationId}
         choices={choices}
-        exportPath="/finance/export/ledger"
+        exported={{ path: '/finance/export/ledger', report: null }}
         range={{ range, from: gl.from, to: gl.to }}
         actions={
           <QuerySelect

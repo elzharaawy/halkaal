@@ -1,5 +1,5 @@
 import { schema } from '@tably/db/pg';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
 import { type LogMailer, ResendMailer } from '../src/mail';
@@ -161,7 +161,60 @@ describe('sending scheduled reports', () => {
     const { schedules } = await ok(api('GET', base, owner));
     expect(schedules[0].lastProblem).toBeNull();
     expect(mail.sent).toHaveLength(1);
-    expect(mail.sent[0]!.attachments![0]!.content.split('\r\n').length).toBeGreaterThan(1);
+    const [file] = mail.sent[0]!.attachments!;
+    expect(file!.filename).toMatch(/\.csv$/);
+    expect(String(file!.content).split('\r\n').length).toBeGreaterThan(1);
+  });
+
+  it('goes out as Excel or PDF when asked, else (and for schedules from before) as a CSV', async () => {
+    const files = async (format?: string) => {
+      const s = await ok(api('POST', base, owner, daily({ locationId: loc, format })), 201);
+      mail.sent.length = 0;
+      await ctx.services.sendReports(new Date(s.nextRunAt));
+      await ok(api('DELETE', `/report-schedules/${s.id}`, owner));
+      return { format: s.format, text: mail.sent[0]!.text, file: mail.sent[0]!.attachments![0]! };
+    };
+    const csv = await files();
+    expect(csv).toMatchObject({ format: 'csv', file: { contentType: 'text/csv; charset=utf-8' } });
+    expect(csv.text).toContain('as a CSV');
+    const start = (content: string | Uint8Array) =>
+      Buffer.from(content).subarray(0, 4).toString('latin1');
+    const xlsx = await files('xlsx');
+    expect(xlsx.format).toBe('xlsx');
+    expect(xlsx.text).toContain('as an Excel file');
+    expect(xlsx.file.filename).toMatch(/^sales-summary-.*\.xlsx$/);
+    expect(start(xlsx.file.content)).toBe('PK\u0003\u0004');
+    const pdf = await files('pdf');
+    expect(pdf.file).toMatchObject({ contentType: 'application/pdf' });
+    expect(pdf.file.filename).toMatch(/\.pdf$/);
+    expect(start(pdf.file.content)).toBe('%PDF');
+    expect((await api('POST', base, owner, daily({ format: 'docx' }))).statusCode).toBe(400);
+
+    // A row written without a format, as every one before this was.
+    const s = await ok(api('POST', base, owner, daily({ format: 'pdf' })), 201);
+    const { db, pool } = createDb(process.env.DATABASE_OWNER_URL!);
+    await db.execute(sql`update report_schedules set format = default where id = ${s.id}`);
+    await pool.end();
+    expect((await ok(api('GET', base, owner))).schedules[0].format).toBe('csv');
+  });
+
+  it('says that no mail service is set up', async () => {
+    expect((await ok(api('GET', base, owner))).emailConfigured).toBe(false);
+  });
+
+  it('gives the names, clock and logo of a file to whoever reaches the business, and no location outside', async () => {
+    const path = `/businesses/${ORG_A.ids.business}/report-header`;
+    expect(await ok(api('GET', path, owner))).toMatchObject({ locationName: null, logo: null });
+    const manager = await member('manager', 'Mia', loc);
+    expect(await ok(api('GET', `${path}?locationId=${loc}`, manager.token))).toMatchObject({
+      locationName: ORG_A.locationName,
+      timezone: expect.any(String),
+    });
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    expect((await api('GET', path, other)).statusCode).toBe(404);
+    expect((await api('GET', `${path}?locationId=${ORG_B.ids.location}`, owner)).statusCode).toBe(
+      404,
+    );
   });
 
   it('a mail that fails is reported and does not stop the others', async () => {

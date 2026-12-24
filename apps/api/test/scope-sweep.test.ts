@@ -220,6 +220,8 @@ describe('scope sweep over every documented route (review)', () => {
         // Likewise each part of the dashboard (dashboard.test.ts).
         'GET /api/v1/businesses/{businessId}/dashboard',
         'GET /api/v1/businesses/{businessId}/report-schedules',
+        // Names, time zone and logo.
+        'GET /api/v1/businesses/{businessId}/report-header',
         'GET /api/v1/businesses/{businessId}/leave-policies',
         'GET /api/v1/locations/{locationId}/leave',
         'GET /api/v1/plans',

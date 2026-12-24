@@ -38,7 +38,7 @@ export default function TrialBalancePage({ loaderData }: Route.ComponentProps) {
         tab="Trial balance"
         locationId={locationId}
         choices={choices}
-        exportPath="/finance/export/trial-balance"
+        exported={{ path: '/finance/export/trial-balance', report: null }}
         actions={
           <Form method="get" className="flex items-center gap-1">
             {[...params].map(([k, v]) =>

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { dayCell, moneyCell, numberCell, rowOf, totalRow, type ReportTable } from './report-table';
 import { uuidSchema } from './schemas';
 
 /*
@@ -131,41 +132,100 @@ export function salesPerLabourHour(netSalesMinor: number, seconds: number): numb
   return divHalfEven(BigInt(netSalesMinor) * 3600n, BigInt(seconds));
 }
 
-const hours = (s: number) => (s / 3600).toFixed(2);
-const amount = (m: number) => (m / 100).toFixed(2);
-const pct = (p: number | null) => (p === null ? '' : (p / 10_000).toFixed(1));
+const hours = (s: number) => numberCell(s / 3600, 2);
+const pct = (p: number | null) => (p === null ? '' : numberCell(p / 10_000, 1));
 
-/** The report as CSV rows (HQ export and scheduled e-mails): one row per job role, salaried, then the total. */
-export function labourRows(r: LabourReport): string[][] {
-  const rows: string[][] = [
-    ['Job role', 'Hours', 'Overtime hours', 'Cost', '% of sales', 'Rota hours', 'Difference hours'],
+/** The report's tables: one row per job role, salaried, then the total; by day and location too in Excel and PDF. */
+export function labourTables(r: LabourReport): ReportTable[] {
+  return [
+    {
+      title: 'By job role',
+      head: [
+        'Job role',
+        'Hours',
+        'Overtime hours',
+        'Cost',
+        '% of sales',
+        'Rota hours',
+        'Difference hours',
+      ],
+      rows: [
+        ...r.byRole.map((x) =>
+          rowOf(
+            x.name,
+            hours(x.seconds),
+            hours(x.overtimeSeconds),
+            moneyCell(x.costMinor),
+            pct(x.salesPpm),
+            hours(x.rotaSeconds),
+            hours(x.seconds - x.rotaSeconds),
+          ),
+        ),
+        ...(r.salaried
+          ? [
+              rowOf(
+                'Salaried',
+                '',
+                '',
+                moneyCell(r.salaried.costMinor),
+                pct(r.salaried.salesPpm),
+                '',
+                '',
+              ),
+            ]
+          : []),
+        totalRow(
+          'Total',
+          hours(r.totals.seconds),
+          hours(r.totals.overtimeSeconds),
+          moneyCell(r.totals.costMinor),
+          pct(r.totals.labourPpm),
+          hours(r.totals.rotaSeconds),
+          hours(r.totals.seconds - r.totals.rotaSeconds),
+        ),
+      ],
+    },
+    {
+      title: 'Sales and cost basis',
+      head: [],
+      rows: [
+        rowOf('Net sales', moneyCell(r.totals.netSalesMinor)),
+        rowOf(
+          'Cost basis',
+          r.costBasis === 'pay_rates' ? 'Pay rates' : "Job roles' standard rates, no salaries",
+        ),
+      ],
+    },
+    {
+      title: 'By day',
+      only: 'files',
+      head: ['Day', 'Hours', 'Cost', 'Net sales', '% of sales', 'Rota hours'],
+      rows: r.byDay.map((d) =>
+        rowOf(
+          dayCell(d.day),
+          hours(d.seconds),
+          moneyCell(d.costMinor),
+          moneyCell(d.netSalesMinor),
+          pct(d.labourPpm),
+          hours(d.rotaSeconds),
+        ),
+      ),
+    },
+    {
+      title: 'By location',
+      only: 'files',
+      head: ['Location', 'Hours', 'Overtime hours', 'Cost', 'Net sales', '% of sales', 'Target %'],
+      rows: r.byLocation.map((l) =>
+        rowOf(
+          l.name,
+          hours(l.seconds),
+          hours(l.overtimeSeconds),
+          moneyCell(l.costMinor),
+          moneyCell(l.netSalesMinor),
+          pct(l.labourPpm),
+          pct(l.targetPpm),
+        ),
+      ),
+    },
   ];
-  for (const x of r.byRole)
-    rows.push([
-      x.name,
-      hours(x.seconds),
-      hours(x.overtimeSeconds),
-      amount(x.costMinor),
-      pct(x.salesPpm),
-      hours(x.rotaSeconds),
-      hours(x.seconds - x.rotaSeconds),
-    ]);
-  if (r.salaried)
-    rows.push(['Salaried', '', '', amount(r.salaried.costMinor), pct(r.salaried.salesPpm), '', '']);
-  rows.push([
-    'Total',
-    hours(r.totals.seconds),
-    hours(r.totals.overtimeSeconds),
-    amount(r.totals.costMinor),
-    pct(r.totals.labourPpm),
-    hours(r.totals.rotaSeconds),
-    hours(r.totals.seconds - r.totals.rotaSeconds),
-  ]);
-  rows.push([]);
-  rows.push(['Net sales', amount(r.totals.netSalesMinor)]);
-  rows.push([
-    'Cost basis',
-    r.costBasis === 'pay_rates' ? 'Pay rates' : "Job roles' standard rates, no salaries",
-  ]);
-  return rows;
 }

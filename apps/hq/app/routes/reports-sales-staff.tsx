@@ -39,6 +39,7 @@ export default function SalesByStaffPage({ loaderData }: Route.ComponentProps) {
         choices={choices}
         shown={report.locations}
         exportPath="/reports/sales/staff/export"
+        report="sales-staff"
         note="by who opened the order; tips by who took the payment"
       />
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">

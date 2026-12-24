@@ -5,19 +5,19 @@ import {
   type ReportRange,
 } from '@tably/domain';
 
-/** Inventory reports (phase 4 slice 8). Tabs, amounts and rows are shared with the scheduled e-mails' CSV. */
+/** Inventory reports (phase 4 slice 8). Tabs, amounts and rows are shared with the exported files. */
 export {
   actualOf,
   actualValueOf,
   averageCostLabel as avgCost,
   belowPar,
   INVENTORY_REPORT_TABS as REPORT_TABS,
-  inventoryRows as reportRows,
   reportMoney as money,
   reportQuantity as qty,
   signedQuantity as signedQty,
   signedReportMoney as signedMoney,
   theoreticalRows,
+  wastedItems,
   type InventoryReportTab as ReportTab,
 } from '@tably/domain';
 

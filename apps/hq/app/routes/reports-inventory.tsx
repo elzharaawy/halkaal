@@ -3,10 +3,10 @@ import {
   STOCK_CATEGORIES,
   WASTE_REASON_LABEL,
   type InventoryReport,
+  type ReportKey,
   type StockReconciliation,
 } from '@tably/domain';
 import {
-  Button,
   Card,
   CardContent,
   CardHeader,
@@ -24,9 +24,9 @@ import {
   tabNavItemActiveClass,
   tabNavItemClass,
 } from '@tably/ui';
-import { Download } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
 import { fail, PageHeader, type ActionResult } from '../components/bits';
+import { ExportMenu } from '../components/export-menu';
 import { StockNotice } from '../components/stock-notice';
 import { api, apiOrThrow } from '../lib/api.server';
 import { formatMoney } from '../lib/money';
@@ -42,10 +42,10 @@ import {
   qty,
   RANGE_LABEL,
   REPORT_TABS,
-  reportRows,
   signedMoney,
   signedQty,
   theoreticalRows,
+  wastedItems,
   type ReportTab,
 } from '../lib/reports';
 import { loadReport } from '../lib/reports.server';
@@ -85,6 +85,13 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
 }
 
+/** The tabs that can be e-mailed on a schedule. */
+const SCHEDULED_AS: Partial<Record<ReportTab, ReportKey>> = {
+  value: 'stock-value',
+  theoretical: 'theoretical-actual',
+  waste: 'waste',
+};
+
 // ─── page ────────────────────────────────────────────────────────────────────
 
 export default function InventoryReports({ loaderData }: Route.ComponentProps) {
@@ -107,11 +114,12 @@ export default function InventoryReports({ loaderData }: Route.ComponentProps) {
       <StockNotice reconciliation={reconciliation} locationId={locationId} quiet />
       <PageHeader
         actions={
-          <Button asChild variant="outline">
-            <a href={`/reports/inventory/export?tab=${tab}&range=${report.range}`} download>
-              <Download aria-hidden /> Export CSV
-            </a>
-          </Button>
+          <ExportMenu
+            path="/reports/inventory/export"
+            query={`tab=${tab}&range=${report.range}`}
+            report={SCHEDULED_AS[tab] ?? null}
+            locationId={locationId}
+          />
         }
       />
       <TabNav label="Report">
@@ -395,7 +403,7 @@ function Usage({ report }: { report: InventoryReport }) {
 }
 
 function Waste({ report }: { report: InventoryReport }) {
-  const rows = reportRows(report, 'waste').slice(1);
+  const rows = wastedItems(report.items);
   return (
     <div className="grid gap-2 xl:grid-cols-[1fr_360px]">
       <Card className="overflow-hidden p-0">
@@ -409,11 +417,13 @@ function Waste({ report }: { report: InventoryReport }) {
           </TableHeader>
           <TableBody>
             {rows.length === 0 ? <Empty cols={3}>No waste logged in this range.</Empty> : null}
-            {rows.map(([name, wasted, value]) => (
-              <TableRow key={name}>
-                <TableCell className="font-medium">{name}</TableCell>
-                <TableCell className="text-right tabular-nums">{wasted}</TableCell>
-                <TableCell className="text-right tabular-nums">{value}</TableCell>
+            {rows.map((i) => (
+              <TableRow key={i.stockItemId}>
+                <TableCell className="font-medium">{i.name}</TableCell>
+                <TableCell className="text-right tabular-nums">{qty(i.wasteMilli, i)}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {money(i.wasteValueMinor)}
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>

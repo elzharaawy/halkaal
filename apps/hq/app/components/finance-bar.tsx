@@ -1,9 +1,10 @@
+import type { ReportKey } from '@tably/domain';
 import { Button, cn, TabNav, tabNavItemActiveClass, tabNavItemClass } from '@tably/ui';
-import { Download } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Form, Link, useSearchParams } from 'react-router';
 import { FINANCE_RANGES, type FinanceRange } from '../lib/finance';
 import { PageHeader } from './bits';
+import { ExportMenu } from './export-menu';
 import { selectClass } from './po-form';
 import { QuerySelect, useQueryLink } from './sales-report-bar';
 
@@ -27,7 +28,7 @@ export const chipClass = (active: boolean) =>
   );
 
 /**
- * Header of the finance pages: actions (account select, location select, Export CSV), the tabs and, for ranged
+ * Header of the finance pages: actions (account select, location select, Export), the tabs and, for ranged
  * pages, the range chips with dates for Custom… and a line on the right.
  */
 export function FinanceBar({
@@ -35,7 +36,7 @@ export function FinanceBar({
   description,
   locationId,
   choices,
-  exportPath,
+  exported,
   actions,
   range,
   aside,
@@ -44,7 +45,8 @@ export function FinanceBar({
   description?: string;
   locationId?: string;
   choices?: readonly { id: string; name: string }[];
-  exportPath?: string;
+  /** Where the page's files come from, and its key among the schedulable reports (null = not one). */
+  exported?: { path: string; report: ReportKey | null };
   actions?: ReactNode;
   range?: { range: FinanceRange; from: string; to: string };
   aside?: ReactNode;
@@ -75,12 +77,13 @@ export function FinanceBar({
                 ]}
               />
             ) : null}
-            {exportPath ? (
-              <Button asChild>
-                <a href={`${exportPath}?${params.toString()}`} download>
-                  <Download aria-hidden /> Export CSV
-                </a>
-              </Button>
+            {exported ? (
+              <ExportMenu
+                path={exported.path}
+                query={params.toString()}
+                report={exported.report}
+                locationId={locationId}
+              />
             ) : null}
           </>
         }

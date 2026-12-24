@@ -43,6 +43,7 @@ export default function KitchenTimesPage({ loaderData }: Route.ComponentProps) {
         choices={choices}
         shown={r.locations}
         exportPath="/reports/operations/export/kitchen-times"
+        report="kitchen-times"
         note={`sent to bumped, per ticket · warning from ${r.warnMinutes} min, late from ${r.lateMinutes} min`}
       />
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">

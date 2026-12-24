@@ -214,12 +214,15 @@ export type JournalEntryDetail = z.infer<typeof journalEntryDetailSchema>;
 
 /** Rows the general ledger returns at most (newest first); the totals always cover the whole range. */
 export const LEDGER_MAX_ROWS = 1000;
+/** The most an export asks for: a busy account's whole year. */
+export const LEDGER_EXPORT_ROWS = 100_000;
 
 export const generalLedgerQuerySchema = z.object({
   accountId: uuidSchema,
   from: day,
   to: day,
   locationId: uuidSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(LEDGER_EXPORT_ROWS).default(LEDGER_MAX_ROWS),
 });
 export type GeneralLedgerQuery = z.infer<typeof generalLedgerQuerySchema>;
 
@@ -250,7 +253,7 @@ export const generalLedgerSchema = z.object({
       balanceMinor: z.number().int(),
     }),
   ),
-  /** Lines in the range beyond `LEDGER_MAX_ROWS` (the oldest ones), not listed. */
+  /** Lines in the range beyond the `limit` asked for (the oldest ones), not listed. */
   omitted: z.number().int(),
 });
 export type GeneralLedger = z.infer<typeof generalLedgerSchema>;

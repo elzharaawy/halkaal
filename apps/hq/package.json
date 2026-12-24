@@ -14,12 +14,16 @@
     "test:e2e:fresh": "node e2e/fresh.mjs"
   },
   "dependencies": {
+    "@expo-google-fonts/inter": "^0.4.3",
     "@react-router/node": "^7.18.8",
     "@react-router/serve": "^7.18.8",
     "@tably/domain": "workspace:*",
+    "@tably/report-files": "workspace:*",
     "@tably/ui": "workspace:*",
+    "fflate": "^0.8.4",
     "isbot": "^5.2.6",
     "lucide-react": "^1.94.0",
+    "pdfkit": "^0.21.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router": "^7.18.8"

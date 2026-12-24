@@ -323,10 +323,12 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
         const units = (orderId: string) =>
           billLines.filter((l) => l.orderId === orderId).reduce((s, l) => s + l.quantity, 0);
 
+        const zoneOf = (id: string) => locs.find((l) => l.id === id)!.timezone;
         const rows: VoidsRefundsReport['rows'] = [
-          ...voided.map(({ line, orderId, orderNumber }) => ({
+          ...voided.map(({ line, orderId, orderNumber, locationId }) => ({
             kind: 'void' as const,
             at: line.voidedAt!.toISOString(),
+            timezone: zoneOf(locationId),
             orderId,
             orderNumber,
             what: `${line.name} × ${line.quantity}`,
@@ -342,6 +344,7 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
             return {
               kind: 'refund' as const,
               at: payment.createdAt.toISOString(),
+              timezone: zoneOf(payment.locationId),
               orderId: payment.orderId,
               orderNumber,
               what:

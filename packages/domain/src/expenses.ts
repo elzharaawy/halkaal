@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { undoInputSchema } from './bank';
-import { csvAmount } from './report-csv';
+import { dayCell, moneyCell, rowOf, totalRow, type ReportTable } from './report-table';
 import { journalSourceLabel } from './finance';
 import { uuidSchema } from './schemas';
 
@@ -175,34 +175,41 @@ export function expensePaidFrom(r: Pick<ExpenseRow, 'expense' | 'sourceType'>): 
   return '';
 }
 
-export function expenseRows(list: ExpenseList): string[][] {
+export function expenseTables(list: ExpenseList): ReportTable[] {
   return [
-    [
-      'Date',
-      'Entry',
-      'Category',
-      'Description',
-      'Location',
-      'Source',
-      'Paid from',
-      'Recorded by',
-      'Receipt',
-      'Undone',
-      'Amount',
-    ],
-    ...list.rows.map((r) => [
-      r.entryDate,
-      r.ref,
-      r.category,
-      r.description,
-      r.locationName ?? '',
-      r.isReversal ? 'Reversal' : journalSourceLabel(r.sourceType),
-      expensePaidFrom(r),
-      r.expense?.byName ?? '',
-      r.expense?.hasReceipt ? 'yes' : '',
-      r.expense?.undone && !r.isReversal ? r.expense.undone.reason : '',
-      csvAmount(r.amountMinor),
-    ]),
-    ['Total', '', '', '', '', '', '', '', '', '', csvAmount(list.totalMinor)],
+    {
+      title: 'Expenses',
+      head: [
+        'Date',
+        'Entry',
+        'Category',
+        'Description',
+        'Location',
+        'Source',
+        'Paid from',
+        'Recorded by',
+        'Receipt',
+        'Undone',
+        'Amount',
+      ],
+      rows: [
+        ...list.rows.map((r) =>
+          rowOf(
+            dayCell(r.entryDate),
+            r.ref,
+            r.category,
+            r.description,
+            r.locationName ?? '',
+            r.isReversal ? 'Reversal' : journalSourceLabel(r.sourceType),
+            expensePaidFrom(r),
+            r.expense?.byName ?? '',
+            r.expense?.hasReceipt ? 'yes' : '',
+            r.expense?.undone && !r.isReversal ? r.expense.undone.reason : '',
+            moneyCell(r.amountMinor),
+          ),
+        ),
+        totalRow('Total', '', '', '', '', '', '', '', '', '', moneyCell(list.totalMinor)),
+      ],
+    },
   ];
 }

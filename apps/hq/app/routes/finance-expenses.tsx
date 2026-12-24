@@ -318,7 +318,7 @@ export default function ExpensesPage({ loaderData }: Route.ComponentProps) {
         tab="Expenses"
         locationId={locationId}
         choices={choices}
-        exportPath="/finance/export/expenses"
+        exported={{ path: '/finance/export/expenses', report: null }}
         range={{ range, from: list.from, to: list.to }}
         actions={
           canManage ? (

@@ -13,7 +13,6 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { Download } from 'lucide-react';
 import { useState } from 'react';
 import { useFetcher } from 'react-router';
 import {
@@ -25,6 +24,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { ExportMenu } from '../components/export-menu';
 import {
   DialogButtons,
   MoneyTabs,
@@ -143,11 +143,11 @@ export default function SalesTaxPage({ loaderData }: Route.ComponentProps) {
               value={r.month}
               options={months.map((m) => ({ value: m, label: monthLabel(m) }))}
             />
-            <Button asChild variant="outline">
-              <a href={`/finance/export/sales-tax?month=${r.month}`} download>
-                <Download aria-hidden /> Export CSV
-              </a>
-            </Button>
+            <ExportMenu
+              path="/finance/export/sales-tax"
+              query={`month=${r.month}`}
+              report="sales-tax"
+            />
             {canManage ? (
               // A new month or a payment starts the form again from what is due.
               <PaymentDialog

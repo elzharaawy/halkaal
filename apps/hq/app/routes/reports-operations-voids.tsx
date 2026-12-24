@@ -15,7 +15,7 @@ import { OrderLink } from '../components/order-panel';
 import { Link } from 'react-router';
 import { OPS_TABS, SalesReportBar, useQueryLink } from '../components/sales-report-bar';
 import { formatMoney } from '../lib/money';
-import { whenLabel } from '../lib/operations-report';
+import { timeIn } from '../lib/operations-report';
 import { loadOperations } from '../lib/sales-report.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/reports-operations-voids';
@@ -55,6 +55,7 @@ export default function VoidsRefundsPage({ loaderData }: Route.ComponentProps) {
         choices={choices}
         shown={r.locations}
         exportPath="/reports/operations/export/voids-refunds"
+        report="voids-refunds"
         aside={
           <div className="flex gap-1" role="group" aria-label="Show">
             {KINDS.map((k) => (
@@ -113,7 +114,7 @@ export default function VoidsRefundsPage({ loaderData }: Route.ComponentProps) {
             ) : null}
             {shown.map((x, i) => (
               <TableRow key={`${x.kind}-${x.orderId}-${x.at}-${i}`}>
-                <TableCell className="whitespace-nowrap">{whenLabel(x.at)}</TableCell>
+                <TableCell className="whitespace-nowrap">{timeIn(x.at, x.timezone)}</TableCell>
                 <TableCell className="tabular-nums">
                   <OrderLink id={x.orderId}>#{x.orderNumber}</OrderLink>
                 </TableCell>

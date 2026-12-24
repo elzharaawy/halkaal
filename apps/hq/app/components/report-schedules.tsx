@@ -4,6 +4,8 @@ import {
   reportIsConsolidated,
   reportNeedsLocation,
   reportPermission,
+  REPORT_FORMAT_LABEL,
+  REPORT_FORMATS,
   REPORTS,
   SCHEDULE_COVERS,
   WEEKDAY_NAMES,
@@ -38,19 +40,32 @@ export interface ScheduleContext extends ReportSchedules {
 const TIMES = Array.from({ length: 96 }, (_, i) => i * 15);
 const reportOf = (key: ReportKey) => REPORTS.find((r) => r.key === key)!;
 
-function ScheduleForm({
+/** What Tably does about e-mail while no mail service is set up. */
+export function EmailNotice() {
+  return (
+    <p role="status" className="rounded-md bg-warning-soft p-1 text-body-sm text-warning">
+      Email isn’t set up yet, so no report is sent. You can save schedules now; they go out once
+      your Tably administrator has connected a mail service.
+    </p>
+  );
+}
+
+export function ScheduleForm({
   data,
   schedule,
+  start,
   fetcher,
 }: {
   data: ScheduleContext;
   schedule: ReportSchedule | null;
+  /** What a new one starts with: the report and location of the page it is made from. */
+  start?: { report: ReportKey; locationId: string | null };
   fetcher: ReturnType<typeof useFetcher>;
 }) {
   const perms = usePermissions();
   const reports = REPORTS.filter((r) => perms.includes(reportPermission(r.key)));
   const [reportKey, setReportKey] = useState<ReportKey>(
-    schedule?.reportKey ?? reports[0]?.key ?? 'sales-summary',
+    schedule?.reportKey ?? start?.report ?? reports[0]?.key ?? 'sales-summary',
   );
   const [cadence, setCadence] = useState<ScheduleCadence>(schedule?.cadence ?? 'daily');
   const [covers, setCovers] = useState<string>(schedule?.covers ?? 'today');
@@ -62,7 +77,8 @@ function ScheduleForm({
     setCovers(next === 'daily' ? 'today' : next === 'weekly' ? 'last-7-days' : 'last-month');
   };
   return (
-    <fetcher.Form method="post" className="grid gap-2">
+    <fetcher.Form method="post" action="/report-schedule" className="grid gap-2">
+      {data.emailConfigured ? null : <EmailNotice />}
       <input type="hidden" name="intent" value="schedule" />
       <input type="hidden" name="businessId" value={data.businessId} />
       {schedule ? <input type="hidden" name="id" value={schedule.id} /> : null}
@@ -87,7 +103,7 @@ function ScheduleForm({
             id="sch-location"
             name="locationId"
             className={selectClass}
-            defaultValue={schedule?.locationId ?? ''}
+            defaultValue={schedule ? (schedule.locationId ?? '') : (start?.locationId ?? '')}
             disabled={reportIsConsolidated(reportKey)}
             required={reportNeedsLocation(reportKey)}
           >
@@ -170,6 +186,20 @@ function ScheduleForm({
           ))}
         </select>
       </Field>
+      <Field label="File" htmlFor="sch-format">
+        <select
+          id="sch-format"
+          name="format"
+          className={selectClass}
+          defaultValue={schedule?.format ?? 'csv'}
+        >
+          {REPORT_FORMATS.map((f) => (
+            <option key={f} value={f}>
+              {REPORT_FORMAT_LABEL[f]}
+            </option>
+          ))}
+        </select>
+      </Field>
       <fieldset className="grid gap-0.5">
         <legend className="pb-0.5 text-body-sm font-medium">Send to</legend>
         <div className="grid max-h-20 gap-0.5 overflow-auto rounded-md border p-1">
@@ -234,7 +264,7 @@ export function ScheduleDialog({
       <ModalTrigger asChild>{children}</ModalTrigger>
       <ModalContent
         title={schedule ? 'Change a schedule' : 'Schedule a report'}
-        description="Sent by email as a CSV with a link to the report in HQ."
+        description="Sent by email as a file, with a link to the report in HQ."
       >
         <ScheduleForm data={data} schedule={schedule} fetcher={fetcher} />
       </ModalContent>
@@ -252,6 +282,7 @@ export function ScheduledPanel({ data }: { data: ScheduleContext }) {
         <CardTitle>Scheduled</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-1.5">
+        {data.emailConfigured ? null : <EmailNotice />}
         {data.schedules.length === 0 ? (
           <p className="text-body text-muted-foreground">Nothing scheduled yet.</p>
         ) : null}
@@ -268,7 +299,8 @@ export function ScheduledPanel({ data }: { data: ScheduleContext }) {
                     {s.locationName ? ` · ${s.locationName}` : ''}
                   </span>
                   <span className="text-body-sm text-muted-foreground">
-                    {cadenceLabel(s)} · {people(s.recipients.length)}
+                    {cadenceLabel(s)} · {REPORT_FORMAT_LABEL[s.format].split(' ')[0]} ·{' '}
+                    {people(s.recipients.length)}
                   </span>
                   {s.lastProblem ? (
                     <span className="text-body-sm text-warning">{s.lastProblem}</span>
@@ -295,7 +327,7 @@ export function ScheduledPanel({ data }: { data: ScheduleContext }) {
           })}
         </ul>
         <p className="border-t pt-1.5 text-body-sm text-muted-foreground">
-          Each person gets the reports their own role may see, as a CSV with a link to HQ.
+          Each person gets the reports their own role may see, as a file with a link to HQ.
         </p>
       </CardContent>
     </Card>

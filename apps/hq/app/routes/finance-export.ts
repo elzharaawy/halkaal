@@ -1,99 +1,148 @@
-import { csvOf } from '../lib/sales-report';
-import { journalRows, ledgerRows, trialBalanceRows } from '../lib/finance';
+import {
+  expenseTables,
+  journalLineTables,
+  journalSourceLabel,
+  monthLabel,
+  quickBooksFiles,
+  rawCsv,
+} from '@tably/domain';
+import {
+  balanceSheetParts,
+  dayText,
+  periodText,
+  profitLossParts,
+  salesTaxParts,
+  WHOLE_BUSINESS,
+} from '@tably/report-files';
+import { journalTables, ledgerTables, trialBalanceTables } from '../lib/finance';
 import {
   loadBalanceSheet,
+  loadChart,
+  loadEveryEntry,
   loadExpenses,
-  loadJournal,
+  loadJournalExport,
   loadLedger,
   loadProfitLoss,
-  loadJournalExport,
   loadSalesTax,
   loadTrialBalance,
 } from '../lib/finance.server';
-import {
-  balanceSheetLines,
-  expenseRows,
-  profitLossExtras,
-  profitLossLines,
-  salesTaxRows,
-  journalLineRows,
-  quickBooksFiles,
-  statementCsv,
-} from '@tably/domain';
+import { download, reportDownload } from '../lib/report-file.server';
 import type { Route } from './+types/finance-export';
 
-const csv = (rows: string[][], name: string) =>
-  new Response(csvOf(rows), {
-    headers: {
-      'content-type': 'text/csv; charset=utf-8',
-      'content-disposition': `attachment; filename="${name}.csv"`,
-    },
-  });
+const placeOf = (f: { locationId: string; choices: readonly { id: string; name: string }[] }) =>
+  f.choices.find((l) => l.id === f.locationId)?.name ?? WHOLE_BUSINESS;
 
 /**
- * The finance pages as CSV, with the page's own query
- * (`/finance/export/expenses|journal|ledger|trial-balance|profit-loss|balance-sheet|sales-tax|
- * month-journal|quickbooks`).
+ * The finance pages as files, with the page's own query
+ * (`/finance/export/expenses|journal|ledger|trial-balance|profit-loss|balance-sheet|sales-tax|month-journal`), and the
+ * CSV QuickBooks Online imports (`quickbooks`).
  */
 export async function loader({ request, params, context }: Route.LoaderArgs) {
   switch (params.report) {
     case 'journal': {
-      // The whole range, not one page: up to 200 entries per request.
-      const url = new URL(request.url);
-      const first = await loadJournal(request, context, 200);
-      const entries = [...first.journal.entries];
-      while (entries.length < first.journal.total && entries.length < 10_000) {
-        url.searchParams.set('offset', String(entries.length));
-        const next = await loadJournal(new Request(url, request), context, 200);
-        if (next.journal.entries.length === 0) break;
-        entries.push(...next.journal.entries);
-      }
-      const j = { ...first.journal, entries };
-      return csv(journalRows(j), `journal-${j.from}-to-${j.to}`);
+      const { journal: j, ...f } = await loadEveryEntry(request, context);
+      const account = f.account
+        ? (await loadChart(context, f.businessId)).accounts.find((a) => a.id === f.account)
+        : null;
+      return reportDownload(request, context, {
+        title: 'Journal',
+        location: placeOf(f),
+        period: periodText(j.from, j.to),
+        filters: [
+          ...(f.search ? [`Search: ${f.search}`] : []),
+          ...(account ? [`Account: ${account.code} ${account.name}`] : []),
+        ],
+        tables: journalTables(j),
+        businessId: f.businessId,
+        locationId: f.locationId,
+        fileName: `journal-${j.from}-to-${j.to}`,
+      });
     }
     case 'expenses': {
-      const { list } = await loadExpenses(request, context, true);
-      return csv(expenseRows(list), `expenses-${list.from}-to-${list.to}`);
+      const { list, category, source, ...f } = await loadExpenses(request, context, true);
+      return reportDownload(request, context, {
+        title: 'Expenses',
+        location: placeOf(f),
+        period: periodText(list.from, list.to),
+        filters: [
+          ...(category
+            ? [`Category: ${list.categories.find((c) => c.id === category)?.name ?? 'one'}`]
+            : []),
+          ...(source ? [`Source: ${journalSourceLabel(source)}`] : []),
+        ],
+        tables: expenseTables(list),
+        businessId: f.businessId,
+        locationId: f.locationId,
+        fileName: `expenses-${list.from}-to-${list.to}`,
+      });
     }
     case 'ledger': {
-      const { ledger } = await loadLedger(request, context);
-      return csv(
-        ledgerRows(ledger),
-        `ledger-${ledger.account.code}-${ledger.from}-to-${ledger.to}`,
-      );
+      const { ledger, ...f } = await loadLedger(request, context, true);
+      return reportDownload(request, context, {
+        title: 'General ledger',
+        location: placeOf(f),
+        period: periodText(ledger.from, ledger.to),
+        filters: [`Account: ${ledger.account.code} ${ledger.account.name}`],
+        notes: ledger.omitted
+          ? [
+              `The ${ledger.omitted.toLocaleString('en-US')} oldest lines are left out: choose fewer days to see them`,
+            ]
+          : [],
+        tables: ledgerTables(ledger),
+        businessId: f.businessId,
+        locationId: f.locationId,
+        fileName: `ledger-${ledger.account.code}-${ledger.from}-to-${ledger.to}`,
+      });
     }
     case 'trial-balance': {
-      const { report } = await loadTrialBalance(request, context);
-      return csv(trialBalanceRows(report), `trial-balance-${report.asOf}`);
+      const { report, ...f } = await loadTrialBalance(request, context);
+      return reportDownload(request, context, {
+        title: 'Trial balance',
+        location: placeOf(f),
+        period: `As of ${dayText(report.asOf)}`,
+        tables: trialBalanceTables(report),
+        businessId: f.businessId,
+        locationId: f.locationId,
+        fileName: `trial-balance-${report.asOf}`,
+      });
     }
     case 'profit-loss': {
-      const { report } = await loadProfitLoss(request, context);
-      return csv(
-        statementCsv(
-          profitLossLines(report),
-          report.columns.map((c) => c.label),
-          profitLossExtras(report),
-        ),
-        `profit-and-loss-${report.from}-to-${report.to}${report.by === 'location' ? '-by-location' : ''}`,
-      );
+      const { report, by, ...f } = await loadProfitLoss(request, context);
+      // By location every location has its column, whatever the location select says.
+      const byLocation = by === 'location';
+      return reportDownload(request, context, {
+        ...profitLossParts(report, byLocation ? WHOLE_BUSINESS : placeOf(f)),
+        businessId: f.businessId,
+        locationId: byLocation ? 'all' : f.locationId,
+        fileName: `profit-and-loss-${report.from}-to-${report.to}${byLocation ? '-by-location' : ''}`,
+      });
     }
     case 'balance-sheet': {
-      const { report } = await loadBalanceSheet(request, context);
-      return csv(
-        statementCsv(
-          balanceSheetLines(report),
-          report.columns.map((c) => c.label),
-        ),
-        `balance-sheet-${report.asOf}`,
-      );
+      const { report, businessId } = await loadBalanceSheet(request, context);
+      return reportDownload(request, context, {
+        ...balanceSheetParts(report),
+        businessId,
+        fileName: `balance-sheet-${report.asOf}`,
+      });
     }
     case 'sales-tax': {
       const { report } = await loadSalesTax(request, context);
-      return csv(salesTaxRows(report), `sales-tax-${report.month}`);
+      return reportDownload(request, context, {
+        ...salesTaxParts(report),
+        businessId: report.businessId,
+        fileName: `sales-tax-${report.month}`,
+      });
     }
     case 'month-journal': {
       const { report } = await loadJournalExport(request, context);
-      return csv(journalLineRows(report.lines), `journal-lines-${report.month}`);
+      return reportDownload(request, context, {
+        title: 'Journal lines',
+        location: WHOLE_BUSINESS,
+        period: monthLabel(report.month),
+        tables: journalLineTables(report.lines),
+        businessId: report.businessId,
+        fileName: `journal-lines-${report.month}`,
+      });
     }
     case 'quickbooks': {
       // QuickBooks Online takes 1 000 rows a file: a long month comes in parts (`?part=2`).
@@ -102,9 +151,10 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
       const part = Number(new URL(request.url).searchParams.get('part') ?? '1');
       const file = files[part - 1];
       if (!file) throw new Response('Not found', { status: 404 });
-      return csv(
-        file,
-        `quickbooks-${report.month}${files.length > 1 ? `-part-${part}-of-${files.length}` : ''}`,
+      return download(
+        rawCsv(file),
+        'text/csv; charset=utf-8',
+        `quickbooks-${report.month}${files.length > 1 ? `-part-${part}-of-${files.length}` : ''}.csv`,
       );
     }
     default:

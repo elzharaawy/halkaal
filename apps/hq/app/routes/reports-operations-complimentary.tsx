@@ -63,6 +63,7 @@ export default function ComplimentaryPage({ loaderData }: Route.ComponentProps) 
         choices={choices}
         shown={r.locations}
         exportPath="/reports/operations/export/complimentary"
+        report="complimentary"
       />
       <div className="grid gap-2 md:grid-cols-3">
         <StatTile

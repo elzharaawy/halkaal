@@ -49,7 +49,7 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
         tab="Journal"
         locationId={locationId}
         choices={choices}
-        exportPath="/finance/export/journal"
+        exported={{ path: '/finance/export/journal', report: null }}
         range={{ range, from: j.from, to: j.to }}
         actions={
           <div className="flex items-center gap-1">

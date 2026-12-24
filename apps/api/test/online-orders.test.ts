@@ -1291,6 +1291,7 @@ describe('guest e-mail (slice 9)', () => {
     const broken = new GuestMail({
       db: runtime.db,
       mailer: {
+        delivers: true,
         send: () => {
           tries += 1;
           return Promise.reject(new Error('The mail service answered 500'));

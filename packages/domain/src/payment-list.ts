@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { PAYMENT_KINDS, PAYMENT_METHODS } from './payments';
-import { csvAmount } from './report-csv';
+import {
+  dayCell,
+  filesTotal,
+  moneyCell,
+  numberCell,
+  rowOf,
+  timeCell,
+  type ReportTable,
+} from './report-table';
 import { uuidSchema } from './schemas';
 
 /**
@@ -87,51 +95,76 @@ export const netTaken = (t: Pick<PaymentTotal, 'amountMinor' | 'tipMinor' | 'ref
 
 export const METHOD_LABEL = { cash: 'Cash', card: 'Card' } as const;
 
-export function paymentRows(list: PaymentList): string[][] {
+export function paymentTables(list: PaymentList): ReportTable[] {
   const sign = (r: PaymentRow) => (r.kind === 'refund' ? -1 : 1);
+  const all = (of: (t: PaymentTotal) => number) => list.totals.reduce((n, t) => n + of(t), 0);
   return [
-    [
-      'Day',
-      'Taken at',
-      'Order',
-      'Location',
-      'Kind',
-      'Method',
-      'Staff',
-      'Amount',
-      'Tip',
-      'Total',
-      'Approval code',
-      'Detail',
-      'Approved by',
-      'Status',
-    ],
-    ...list.rows.map((r) => [
-      r.day,
-      r.at,
-      String(r.orderNumber),
-      r.locationName,
-      r.kind === 'refund' ? 'Refund' : 'Payment',
-      METHOD_LABEL[r.method],
-      r.staffName,
-      csvAmount(sign(r) * r.amountMinor),
-      csvAmount(sign(r) * r.tipMinor || 0),
-      csvAmount(sign(r) * (r.amountMinor + r.tipMinor)),
-      r.reference ?? '',
-      r.detail ?? '',
-      r.approvedByName ?? '',
-      r.billOpen ? 'Bill still open, not in the totals' : r.lateOf ? `Late, for ${r.lateOf}` : '',
-    ]),
-    [],
-    ['Method', 'Payments', 'Amount', 'Tips', 'Refunds', 'Refunded', 'Net'],
-    ...list.totals.map((t) => [
-      METHOD_LABEL[t.method],
-      String(t.payments),
-      csvAmount(t.amountMinor),
-      csvAmount(t.tipMinor),
-      String(t.refunds),
-      csvAmount(-t.refundedMinor || 0),
-      csvAmount(netTaken(t)),
-    ]),
+    {
+      title: 'Payments',
+      head: [
+        'Day',
+        'Taken at',
+        'Order',
+        'Location',
+        'Kind',
+        'Method',
+        'Staff',
+        'Amount',
+        'Tip',
+        'Total',
+        'Approval code',
+        'Detail',
+        'Approved by',
+        'Status',
+      ],
+      rows: list.rows.map((r) =>
+        rowOf(
+          dayCell(r.day),
+          timeCell(r.at, r.timezone),
+          numberCell(r.orderNumber),
+          r.locationName,
+          r.kind === 'refund' ? 'Refund' : 'Payment',
+          METHOD_LABEL[r.method],
+          r.staffName,
+          moneyCell(sign(r) * r.amountMinor),
+          moneyCell(sign(r) * r.tipMinor || 0),
+          moneyCell(sign(r) * (r.amountMinor + r.tipMinor)),
+          r.reference ?? '',
+          r.detail ?? '',
+          r.approvedByName ?? '',
+          r.billOpen
+            ? 'Bill still open, not in the totals'
+            : r.lateOf
+              ? `Late, for ${r.lateOf}`
+              : '',
+        ),
+      ),
+    },
+    {
+      title: 'Totals',
+      head: ['Method', 'Payments', 'Amount', 'Tips', 'Refunds', 'Refunded', 'Net'],
+      rows: [
+        ...list.totals.map((t) =>
+          rowOf(
+            METHOD_LABEL[t.method],
+            numberCell(t.payments),
+            moneyCell(t.amountMinor),
+            moneyCell(t.tipMinor),
+            numberCell(t.refunds),
+            moneyCell(-t.refundedMinor || 0),
+            moneyCell(netTaken(t)),
+          ),
+        ),
+        filesTotal(
+          'Total',
+          numberCell(all((t) => t.payments)),
+          moneyCell(all((t) => t.amountMinor)),
+          moneyCell(all((t) => t.tipMinor)),
+          numberCell(all((t) => t.refunds)),
+          moneyCell(-all((t) => t.refundedMinor) || 0),
+          moneyCell(all(netTaken)),
+        ),
+      ],
+    },
   ];
 }

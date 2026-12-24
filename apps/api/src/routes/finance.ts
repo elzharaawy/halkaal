@@ -12,7 +12,6 @@ import {
   journalNoOf,
   journalRef,
   journalSourceLabel,
-  LEDGER_MAX_ROWS,
   trialBalanceQuerySchema,
   trialBalanceReportSchema,
   updateAccountSchema,
@@ -494,7 +493,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     async (req): Promise<GeneralLedger> =>
       withTenant(db, req.user.org, async (tx) => {
         const { businessId } = req.params;
-        const { accountId, from, to, locationId } = req.query;
+        const { accountId, from, to, locationId, limit } = req.query;
         if (from > to) throw new AppError(400, 'BAD_RANGE', 'The range ends before it starts');
         await requireBusiness(tx, req.user, businessId);
         await requireLocation(tx, businessId, locationId);
@@ -547,7 +546,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             desc(journalEntries.entryNo),
             desc(journalLines.lineNo),
           )
-          .limit(LEDGER_MAX_ROWS);
+          .limit(limit);
 
         const debitMinor = num(range?.debit);
         const creditMinor = num(range?.credit);

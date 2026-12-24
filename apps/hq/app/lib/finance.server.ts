@@ -1,5 +1,6 @@
 import {
   addMonths,
+  LEDGER_EXPORT_ROWS,
   tradingDay,
   type ChartOfAccounts,
   type ExpenseList,
@@ -71,7 +72,22 @@ export async function loadJournal(request: Request, context: Ctx, limit?: number
   return { ...f, journal, search: search ?? '', account };
 }
 
-/** The expenses (`/finance/expenses`): one page of them, or for the CSV every row. */
+/** The journal's whole range for an export, whatever page is open: 200 entries a request. */
+export async function loadEveryEntry(request: Request, context: Ctx) {
+  const url = new URL(request.url);
+  url.searchParams.delete('offset');
+  const first = await loadJournal(new Request(url, request), context, 200);
+  const entries = [...first.journal.entries];
+  while (entries.length < first.journal.total) {
+    url.searchParams.set('offset', String(entries.length));
+    const { journal } = await loadJournal(new Request(url, request), context, 200);
+    if (journal.entries.length === 0) break;
+    entries.push(...journal.entries);
+  }
+  return { ...first, journal: { ...first.journal, entries } };
+}
+
+/** The expenses (`/finance/expenses`): one page of them, or for an export every row. */
 export async function loadExpenses(request: Request, context: Ctx, every = false) {
   const f = await financeQuery(request, context);
   const api = new URLSearchParams({ from: f.from, to: f.to });
@@ -97,8 +113,8 @@ export async function loadExpenses(request: Request, context: Ctx, every = false
   return { ...f, list, category, source };
 }
 
-/** The general ledger of the chosen account (`account`, default the first with lines). */
-export async function loadLedger(request: Request, context: Ctx) {
+/** The general ledger of the chosen account (`account`, default the first with lines); for an export every line. */
+export async function loadLedger(request: Request, context: Ctx, every = false) {
   const f = await financeQuery(request, context);
   const chart = await loadChart(context, f.businessId);
   const wanted = f.query.get('account');
@@ -109,6 +125,7 @@ export async function loadLedger(request: Request, context: Ctx) {
   if (!account) throw new Response('This business has no chart of accounts', { status: 404 });
   const api = new URLSearchParams({ accountId: account.id, from: f.from, to: f.to });
   if (f.locationId !== 'all') api.set('locationId', f.locationId);
+  if (every) api.set('limit', String(LEDGER_EXPORT_ROWS));
   const ledger = await apiOrThrow<GeneralLedger>(
     context,
     `/businesses/${f.businessId}/general-ledger?${api.toString()}`,

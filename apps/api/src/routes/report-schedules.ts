@@ -3,6 +3,7 @@ import {
   errorResponseSchema,
   nextRun,
   reportIsConsolidated,
+  reportHeaderSchema,
   reportPermission,
   reportScheduleInputSchema,
   reportScheduleSchema,
@@ -20,6 +21,7 @@ import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { nameOf } from '../finance/bank';
+import { loadReportHeader } from '../reports/header';
 import { scheduleClock, type ScheduleRow } from '../reports/schedules';
 
 const { businesses, locations, memberships, reportSchedules, roles, users } = schema;
@@ -44,7 +46,10 @@ function maySee(c: AccessClaims, s: { reportKey: ReportKey; businessId: string }
  * Scheduled reports (phase 5 slice 8). Anyone with a report may schedule it, for themselves or for other members of
  * the business; what each of them receives is decided by their own role when it is sent (decision 8).
  */
-export const reportScheduleRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const reportScheduleRoutes: FastifyPluginAsyncZod<{
+  db: Db;
+  emailConfigured: boolean;
+}> = async (app, { db, emailConfigured }) => {
   const signedIn = app.requireUser;
 
   /** Members of the business (or of the whole organisation) who can receive e-mail. */
@@ -108,6 +113,7 @@ export const reportScheduleRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (ap
       weekday: s.weekday,
       minuteOfDay: s.minuteOfDay,
       covers: s.covers as ReportSchedule['covers'],
+      format: s.format as ReportSchedule['format'],
       recipients: names,
       createdByName: s.createdByName,
       nextRunAt: s.nextRunAt.toISOString(),
@@ -143,6 +149,7 @@ export const reportScheduleRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (ap
       weekday,
       minuteOfDay: body.minuteOfDay,
       covers: body.covers,
+      format: body.format,
       membershipIds: ids,
       nextRunAt: nextRun({ ...body, weekday }, timezone, new Date()),
     };
@@ -192,7 +199,34 @@ export const reportScheduleRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (ap
         const all = await peopleOf(tx, businessId);
         // Someone tied to one location only sees themselves: the list is not a directory.
         const people = req.user.lid ? all.filter((p) => p.membershipId === req.user.mid) : all;
-        return { schedules, people };
+        return { schedules, people, emailConfigured };
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/report-header',
+    {
+      preHandler: signedIn,
+      schema: {
+        tags: ['reports'],
+        summary: "What stands above a report's Excel and PDF files: names, time zone and logo",
+        security: bearer,
+        params: z.object({ businessId: uuidSchema }),
+        querystring: z.object({ locationId: uuidSchema.optional() }),
+        response: { 200: reportHeaderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        const locationId = req.query.locationId ?? null;
+        await requireBusiness(tx, req.user, businessId);
+        if (locationId) {
+          const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
+          if (!loc || loc.businessId !== businessId) throw notFound('Location not found');
+          assertLocationAccess(req.user, loc);
+        }
+        return loadReportHeader(tx, businessId, locationId);
       }),
   );
 

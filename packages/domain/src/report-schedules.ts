@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import type { Permission } from './enums';
 import { addDays, REPORTS, reportKeySchema, type ReportKey } from './report-schemas';
+import { REPORT_FORMATS } from './report-table';
 import { uuidSchema } from './schemas';
 
 /**
- * Scheduled reports (phase 5 slice 8): a report sent by e-mail to members, as a CSV with a link to HQ. Each person gets
+ * Scheduled reports (phase 5 slice 8): a report e-mailed to members as a CSV, Excel or PDF file. Each person gets
  * it only if their own role may see it (decision 8). A schedule runs on its location's clock.
  */
 
@@ -56,6 +57,8 @@ export const reportScheduleInputSchema = z
     /** Minutes after midnight on the location's clock (23:30 = 1 410). Monthly ones go out on the 1st. */
     minuteOfDay: z.number().int().min(0).max(1_439),
     covers: z.enum(COVER_KEYS),
+    /** The file attached. */
+    format: z.enum(REPORT_FORMATS).default('csv'),
     membershipIds: z.array(uuidSchema).min(1, 'Choose who gets it').max(50),
   })
   .refine((s) => s.cadence !== 'weekly' || s.weekday !== null, {
@@ -77,6 +80,7 @@ export const reportScheduleSchema = z.object({
   weekday: z.number().int().nullable(),
   minuteOfDay: z.number().int(),
   covers: z.enum(COVER_KEYS),
+  format: z.enum(REPORT_FORMATS),
   recipients: z.array(z.object({ membershipId: uuidSchema, name: z.string() })),
   createdByName: z.string(),
   nextRunAt: z.string(),
@@ -91,8 +95,22 @@ export const reportSchedulesSchema = z.object({
   schedules: z.array(reportScheduleSchema),
   /** Members of the business with an e-mail address. */
   people: z.array(z.object({ membershipId: uuidSchema, name: z.string(), roleName: z.string() })),
+  /** False while Tably has no mail service set up: schedules are kept, but nothing is sent. */
+  emailConfigured: z.boolean(),
 });
 export type ReportSchedules = z.infer<typeof reportSchedulesSchema>;
+
+/** What stands above a report in its Excel and PDF files. */
+export const reportHeaderSchema = z.object({
+  businessName: z.string(),
+  /** The location asked for; null = none was. */
+  locationName: z.string().nullable(),
+  /** The clock its times are written on: the location's, or the business's first venue's. */
+  timezone: z.string(),
+  /** The logo of Settings > Receipts: a PNG as base64. */
+  logo: z.string().nullable(),
+});
+export type ReportHeader = z.infer<typeof reportHeaderSchema>;
 
 /** "11:30 pm" */
 export function clockLabel(minuteOfDay: number): string {

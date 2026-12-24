@@ -92,6 +92,7 @@ export default [
     route('orders/:id', 'routes/order-details.ts'),
     route('photos/:id', 'routes/photo.ts'),
     route('switch', 'routes/switch.tsx'),
+    route('report-schedule', 'routes/report-schedule.ts'),
     route('relay-status', 'routes/relay-status.ts'),
     route('nav-counts', 'routes/nav-counts.ts'),
     route('approval-alerts', 'routes/approval-alerts.ts'),

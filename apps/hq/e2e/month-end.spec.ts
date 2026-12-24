@@ -90,7 +90,7 @@ test('reports: schedule a report, change it, stop it', async ({ page }) => {
     await dialog.getByRole('button', { name: 'Save schedule' }).click();
     await expect(dialog).toBeHidden();
     const row = list.getByRole('listitem').filter({ hasText: 'Voids & refunds' });
-    await expect(row).toContainText('Monthly, on the 1st, 11:30 pm · 1 person');
+    await expect(row).toContainText('Monthly, on the 1st, 11:30 pm · CSV · 1 person');
 
     await row.getByRole('button').click();
     const change = page.getByRole('dialog', { name: 'Change a schedule' });

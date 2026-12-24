@@ -434,7 +434,9 @@ Slices 1 to 3 are useful to an owner on their own; 4 to 8 are the bookkeeper's. 
 
 ## 13. Not in this phase
 
-Payroll and wage costs from rota/timesheets (HR is its own phase), tip pooling, Xero export, PDF reports, a card
+Payroll and wage costs from rota/timesheets (HR is its own phase), tip pooling, Xero export, a card
 processor file import, bank feeds and automatic bank matching, two-way
 accounting-system sync, budgets and forecasts, multi-currency, groups that consolidate several organisations, fixed
 asset registers (depreciation is a manual entry), customer accounts / house credit (CRM).
+
+Built since: the Export menu (CSV, Excel, PDF, Email schedule) on the report and finance pages; PDFs have no charts.

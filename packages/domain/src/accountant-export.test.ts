@@ -1,7 +1,8 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { journalLineRows, quickBooksFiles } from './accountant-export';
+import { journalLineTables, quickBooksFiles } from './accountant-export';
 import type { ExportLine } from './month-end';
+import { csvRows } from './report-table';
 
 const line = (over: Partial<ExportLine>): ExportLine => ({
   ref: 'JE-000001',
@@ -111,7 +112,7 @@ describe('QuickBooks Online journals', () => {
 });
 
 it('the plain CSV has every line, with the day a late one belongs to', () => {
-  const rows = journalLineRows(sale(1_000, { lateOf: '2026-10-31' }));
+  const rows = csvRows(journalLineTables(sale(1_000, { lateOf: '2026-10-31' })));
   expect(rows[1]).toEqual([
     'JE-000001',
     '2026-11-30',

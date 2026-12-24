@@ -7,6 +7,7 @@ export * from './components/table';
 export * from './components/badge';
 export * from './components/card';
 export * from './components/modal';
+export * from './components/menu';
 export * from './components/sheet';
 export * from './components/sidebar';
 export * from './components/pin-pad';

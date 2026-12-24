@@ -42,6 +42,7 @@ export default function LabourReportPage({ loaderData }: Route.ComponentProps) {
         choices={choices}
         shown={r.locations}
         exportPath="/reports/labour/export"
+        report="labour"
         note="trading days"
       />
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">

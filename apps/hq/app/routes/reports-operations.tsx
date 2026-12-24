@@ -43,6 +43,7 @@ export default function CoversPage({ loaderData }: Route.ComponentProps) {
         choices={choices}
         shown={r.locations}
         exportPath="/reports/operations/export/covers"
+        report="covers"
         note="paid bills, by trading day"
       />
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">

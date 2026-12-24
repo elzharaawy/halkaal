@@ -1,49 +1,54 @@
-import type {
-  ComplimentaryReport,
-  CoversReport,
-  KitchenReport,
-  VoidsRefundsReport,
+import {
+  complimentaryTables,
+  coversTables,
+  kitchenTables,
+  voidsKindOf,
+  voidsTables,
+  type ComplimentaryReport,
+  type CoversReport,
+  type KitchenReport,
+  type VoidsRefundsReport,
 } from '@tably/domain';
-import { complimentaryRows, coversRows, kitchenRows, voidsRows } from '../lib/operations-report';
-import { csvOf } from '../lib/sales-report';
+import { rangeParts, type ReportParts } from '@tably/report-files';
+import { reportDownload } from '../lib/report-file.server';
 import { loadOperations } from '../lib/sales-report.server';
 import type { Route } from './+types/reports-operations-export';
 
-const csv = (rows: string[][], name: string) =>
-  new Response(csvOf(rows), {
-    headers: {
-      'content-type': 'text/csv; charset=utf-8',
-      'content-disposition': `attachment; filename="${name}.csv"`,
-    },
-  });
-
-/** An operations report as CSV: `covers`, `kitchen-times`, `voids-refunds` or `complimentary` (same query as the page). */
+/** An operations report as a file: `covers`, `kitchen-times`, `voids-refunds` or `complimentary` (the page's query). */
 export async function loader({ request, context, params }: Route.LoaderArgs) {
-  switch (params.report) {
-    case 'covers': {
-      const { report } = await loadOperations<CoversReport>(request, context, 'covers');
-      return csv(coversRows(report), `covers-${report.from}-to-${report.to}`);
-    }
-    case 'kitchen-times': {
-      const { report } = await loadOperations<KitchenReport>(request, context, 'kitchen-times');
-      return csv(kitchenRows(report), `kitchen-times-${report.from}-to-${report.to}`);
-    }
-    case 'voids-refunds': {
-      const { report } = await loadOperations<VoidsRefundsReport>(
-        request,
-        context,
-        'voids-refunds',
+  const name = params.report;
+  const file = async <
+    T extends CoversReport | KitchenReport | VoidsRefundsReport | ComplimentaryReport,
+  >(
+    parts: (report: T, kind: string | null) => ReportParts,
+  ) => {
+    const { report, kind, locationId } = await loadOperations<T>(request, context, name);
+    return reportDownload(request, context, {
+      ...parts(report, kind),
+      businessId: report.businessId,
+      locationId,
+      fileName: `${name}-${report.from}-to-${report.to}`,
+    });
+  };
+  switch (name) {
+    case 'covers':
+      return file<CoversReport>((r) => rangeParts('Covers and table turns', r, coversTables(r)));
+    case 'kitchen-times':
+      return file<KitchenReport>((r) => rangeParts('Kitchen times', r, kitchenTables(r)));
+    case 'voids-refunds':
+      return file<VoidsRefundsReport>((r, raw) => {
+        const kind = voidsKindOf(raw);
+        return rangeParts(
+          'Voids and refunds',
+          r,
+          voidsTables(r, kind),
+          kind ? [`Only ${kind}s`] : [],
+        );
+      });
+    case 'complimentary':
+      return file<ComplimentaryReport>((r) =>
+        rangeParts('Complimentary', r, complimentaryTables(r)),
       );
-      return csv(voidsRows(report), `voids-refunds-${report.from}-to-${report.to}`);
-    }
-    case 'complimentary': {
-      const { report } = await loadOperations<ComplimentaryReport>(
-        request,
-        context,
-        'complimentary',
-      );
-      return csv(complimentaryRows(report), `complimentary-${report.from}-to-${report.to}`);
-    }
     default:
       throw new Response('Unknown report', { status: 404 });
   }

@@ -28,22 +28,23 @@ storefront (guest site) ──────────────────�
 
 ## Folder map
 
-| Path                 | What it is                                                                                                                                         |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/api`           | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                                                                   |
-| `apps/hq`            | React Router 7 (framework mode, SSR) back office. Port 5173                                                                                        |
-| `apps/storefront`    | React Router 7 guest storefront (`/<slug>`: menu, pickup hours; strict CSP). Port 5174                                                             |
-| `apps/terminal`      | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                                                                              |
-| `apps/kds`           | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                                                                         |
-| `apps/relay`         | Venue service: SQLite (Drizzle), outbox, sync worker, pairing; serves terminal, kds and the console. Port 4100                                     |
-| `apps/relay-console` | React + Vite console on the venue PC (pairing code, overview). Port 5177, base `/console/`, served by the Relay                                    |
-| `packages/domain`    | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                                                                              |
-| `packages/ledger`    | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, `saleEntry()`, US chart template                                                |
-| `packages/pos-core`  | Pure POS rules shared by api and relay: `priceLine`, `buildOrder`, `checkPayment`, `planRefund`, `drawerTotals`, `countOutcome`; throws `PosError` |
-| `packages/db`        | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations                                                                            |
-| `packages/ui`        | Design tokens + Tailwind theme + base components                                                                                                   |
-| `packages/config`    | Shared tsconfig bases and ESLint flat config                                                                                                       |
-| `infra/postgres`     | `init.sql`: creates the `tably_app` role and the `tably_test` database                                                                             |
+| Path                    | What it is                                                                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/api`              | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                                                                   |
+| `apps/hq`               | React Router 7 (framework mode, SSR) back office. Port 5173                                                                                        |
+| `apps/storefront`       | React Router 7 guest storefront (`/<slug>`: menu, pickup hours; strict CSP). Port 5174                                                             |
+| `apps/terminal`         | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                                                                              |
+| `apps/kds`              | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                                                                         |
+| `apps/relay`            | Venue service: SQLite (Drizzle), outbox, sync worker, pairing; serves terminal, kds and the console. Port 4100                                     |
+| `apps/relay-console`    | React + Vite console on the venue PC (pairing code, overview). Port 5177, base `/console/`, served by the Relay                                    |
+| `packages/domain`       | Shared types, Zod schemas, `Money`, UUIDv7 ids, enums                                                                                              |
+| `packages/ledger`       | Pure double-entry engine: `post()`, `reverse()`, `trialBalance()`, `saleEntry()`, US chart template                                                |
+| `packages/pos-core`     | Pure POS rules shared by api and relay: `priceLine`, `buildOrder`, `checkPayment`, `planRefund`, `drawerTotals`, `countOutcome`; throws `PosError` |
+| `packages/report-files` | A report's tables as a file: `reportFile(format, doc)`: CSV, Excel (own writer) and PDF (`pdfkit`, Inter embedded)                                 |
+| `packages/db`           | Drizzle schemas (`/pg` for api, `/sqlite` for relay) and SQL migrations                                                                            |
+| `packages/ui`           | Design tokens + Tailwind theme + base components                                                                                                   |
+| `packages/config`       | Shared tsconfig bases and ESLint flat config                                                                                                       |
+| `infra/postgres`        | `init.sql`: creates the `tably_app` role and the `tably_test` database                                                                             |
 
 ## Commands
 
@@ -488,8 +489,18 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   trigger backs it up. **A new posting that can arrive late must be added to `POSTS_LATE`.** Exports for QuickBooks Online and
   plain CSV (`accountant-export.ts`). HQ `/finance/close`.
 - **Scheduled reports** (slice 8): `report_schedules`, BullMQ `report-schedule` every minute (`reports/schedules.ts`); each person's
-  CSV comes from the API's own route with their rights. A new report on the hub needs a case in `rowsFor`, its CSV rows in
-  `@tably/domain` `report-csv.ts`. Mail goes through `Mailer` (`mail.ts`): Resend with `RESEND_API_KEY` + `MAIL_FROM`, else only logged.
+  CSV comes from the API's own route with their rights. A new report on the hub needs a case in `partsFor`, its tables in
+  `@tably/domain` `report-csv.ts`. `format` (csv default, xlsx, pdf) is the file attached. Mail goes through `Mailer` (`mail.ts`): Resend with `RESEND_API_KEY` + `MAIL_FROM`, else only logged.
+- **Export menu** (`components/export-menu.tsx`, on every report and finance page; Dashboard, Timesheets, Payroll and QuickBooks keep
+  their own downloads): the page's `/export` route with its own query plus `format=csv|xlsx|pdf`, through `reportDownload`
+  (`lib/report-file.server.ts`), so filters, totals and rights are the page's. Rows are `ReportTable`s of typed cells
+  (`@tably/domain` `report-table.ts`): **one builder per report feeds all three formats and the e-mails**. A plain string is
+  text somebody may have typed: the CSV puts `'` before one that looks like a formula, Excel writes it as an inline string,
+  never `<f>`. **A CSV's columns and rows do not change** (people's spreadsheets and schedules read them): a new total is
+  `filesTotal`, a new table `only: 'files'`. Names, clock and logo come from `GET /businesses/:id/report-header`. "Email
+  schedule…" is left out where `report` is null (Journal, General ledger, Trial balance, Expenses, Month end, inventory Usage and
+  Price changes). `emailConfigured` (`Mailer.delivers`) false = HQ says that nothing is sent. `pdfkit`, `fflate` and the font
+  must stay dependencies of `apps/api` and `apps/hq` too: their bundles load them from there.
 - **Head office**: `locations.kind` `venue` / `head_office` (one per business, fixed once made) carries overheads only. A route
   that starts tables, orders, drawers, devices or stock at a location calls `assertVenue` (`head-office.ts`, 409
   `HEAD_OFFICE`).

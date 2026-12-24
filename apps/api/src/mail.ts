@@ -5,18 +5,21 @@ export interface MailMessage {
   subject: string;
   text: string;
   html?: string;
-  attachments?: readonly { filename: string; contentType: string; content: string }[];
+  attachments?: readonly { filename: string; contentType: string; content: string | Uint8Array }[];
   /** The same key never sends twice, even when a send is tried again. */
   idempotencyKey?: string;
 }
 
 /** Everything Tably e-mails goes through this (plan §6), so the provider can be swapped in one place. */
 export interface Mailer {
+  /** False = messages are only logged: no mail service is set up. */
+  readonly delivers: boolean;
   send(message: MailMessage): Promise<void>;
 }
 
 /** Production: Resend's HTTP API (https://resend.com/docs/api-reference/emails/send-email). */
 export class ResendMailer implements Mailer {
+  readonly delivers = true;
   constructor(
     private readonly apiKey: string,
     private readonly from: string,
@@ -42,7 +45,7 @@ export class ResendMailer implements Mailer {
               attachments: m.attachments.map((a) => ({
                 filename: a.filename,
                 content_type: a.contentType,
-                content: Buffer.from(a.content, 'utf8').toString('base64'),
+                content: Buffer.from(a.content).toString('base64'),
               })),
             }
           : {}),
@@ -56,6 +59,7 @@ export class ResendMailer implements Mailer {
 
 /** Development and tests: nothing leaves the machine. Keeps the last messages, and logs who one was for. */
 export class LogMailer implements Mailer {
+  readonly delivers = false;
   readonly sent: MailMessage[] = [];
   constructor(private readonly log?: FastifyBaseLogger) {}
 

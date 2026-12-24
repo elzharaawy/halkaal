@@ -23,6 +23,7 @@ export * from './finance';
 export * from './manual-entries';
 export * from './statements';
 export * from './bank';
+export * from './report-table';
 export * from './report-csv';
 export * from './expenses';
 export * from './payment-list';

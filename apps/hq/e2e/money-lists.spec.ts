@@ -73,7 +73,8 @@ const choose = async (page: Page, name: string) => {
 };
 async function csvOf(page: Page) {
   const download = page.waitForEvent('download');
-  await page.getByRole('link', { name: 'Export CSV' }).click();
+  await page.getByRole('main').getByRole('button', { name: 'Export', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'CSV', exact: true }).click();
   return readFile(await (await download).path(), 'utf8');
 }
 

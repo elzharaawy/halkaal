@@ -52,6 +52,7 @@ export default function SalesByItemPage({ loaderData }: Route.ComponentProps) {
         choices={choices}
         shown={report.locations}
         exportPath="/reports/sales/items/export"
+        report="sales-items"
         note="refunds taken off · voids left out"
         actions={
           <QuerySelect

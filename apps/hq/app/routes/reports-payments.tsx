@@ -48,6 +48,7 @@ export default function PaymentsPage({ loaderData }: Route.ComponentProps) {
         choices={choices}
         shown={r.locations}
         exportPath="/reports/payments/export"
+        report="payments"
       />
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <StatTile label="Taken after refunds" value={money(all)} detail="Tax and tips included" />

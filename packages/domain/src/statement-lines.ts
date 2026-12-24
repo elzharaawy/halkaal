@@ -1,4 +1,10 @@
-import { csvAmount } from './report-csv';
+import {
+  csvAmount,
+  moneyCell,
+  type ReportCell,
+  type ReportTable,
+  type ReportValue,
+} from './report-table';
 import type { BalanceSheetReport, ProfitLoss, StatementSectionDto } from './statements';
 
 /**
@@ -36,6 +42,8 @@ export interface StatementExtra {
   label: string;
   value: (l: StatementLine) => string;
   minor?: (l: StatementLine) => number | null;
+  /** When it holds a share: its fraction (0.125 = 12.5%). */
+  share?: (l: StatementLine) => number | null;
 }
 
 /**
@@ -116,21 +124,57 @@ export function percentOfSales(minor: number, revenueMinor: number): string | nu
   return minor < 0 ? `(${share})` : share;
 }
 
-/** CSV rows of a statement: the line, a column per period / location, and the extras given (change, %). */
-export function statementCsv(
+/** A statement as a table: the line, a column per period / location, and the extras given (change, %). */
+export function statementTable(
+  title: string,
   lines: readonly StatementLine[],
   columns: readonly string[],
-  extras: readonly { label: string; value: (l: StatementLine) => string }[] = [],
-): string[][] {
-  return [
-    ['Line', ...columns, ...extras.map((e) => e.label)],
-    ...lines.map((l) =>
+  extras: readonly StatementExtra[] = [],
+): ReportTable {
+  const extra = (e: StatementExtra, l: StatementLine): ReportCell => {
+    const text = e.value(l);
+    if (text === '') return '';
+    const minor = e.minor?.(l) ?? null;
+    if (minor !== null) return moneyCell(minor, text);
+    const share = e.share?.(l) ?? null;
+    return share === null ? text : ({ type: 'percent', value: share, text } satisfies ReportValue);
+  };
+  return {
+    title,
+    head: ['Line', ...columns, ...extras.map((e) => e.label)],
+    rows: lines.map((l) =>
       l.kind === 'heading'
-        ? [l.label.toUpperCase(), ...columns.map(() => ''), ...extras.map(() => '')]
-        : [l.label, ...l.values.map(csvAmount), ...extras.map((e) => e.value(l))],
+        ? {
+            kind: 'heading',
+            cells: [l.label.toUpperCase(), ...columns.map(() => ''), ...extras.map(() => '')],
+          }
+        : {
+            ...(l.kind === 'row' ? {} : { kind: 'total' as const }),
+            cells: [
+              l.label,
+              ...l.values.map((v) => moneyCell(v)),
+              ...extras.map((e) => extra(e, l)),
+            ],
+          },
     ),
-  ];
+  };
 }
+
+export const profitLossTables = (p: ProfitLoss): ReportTable[] => [
+  statementTable(
+    'Profit and loss',
+    profitLossLines(p),
+    p.columns.map((c) => c.label),
+    profitLossExtras(p),
+  ),
+];
+export const balanceSheetTables = (b: BalanceSheetReport): ReportTable[] => [
+  statementTable(
+    'Balance sheet',
+    balanceSheetLines(b),
+    b.columns.map((c) => c.label),
+  ),
+];
 
 /** The extra P&L columns: the change between two periods, and the share of sales of the first (or the total). */
 export function profitLossExtras(p: ProfitLoss): StatementExtra[] {
@@ -156,6 +200,11 @@ export function profitLossExtras(p: ProfitLoss): StatementExtra[] {
       const v = l.values[base];
       if (v === undefined) return '';
       return percentOfSales(l.kind === 'result' ? v : Math.abs(v), revenue) ?? '';
+    },
+    share: (l) => {
+      const v = l.values[base];
+      if (v === undefined || revenue === 0) return null;
+      return (l.kind === 'result' ? v : Math.abs(v)) / Math.abs(revenue);
     },
   });
   return extras;

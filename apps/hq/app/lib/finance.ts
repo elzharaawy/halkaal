@@ -1,10 +1,16 @@
 import {
-  csvAmount,
   ACCOUNT_TYPE_LABEL,
+  dayCell,
+  filesTotal,
   journalSourceLabel,
+  moneyCell,
+  rowOf,
+  sideCell,
+  totalRow,
   type GeneralLedger,
   type JournalEntryDetail,
   type JournalList,
+  type ReportTable,
   type TrialBalanceReport,
 } from '@tably/domain';
 import { formatMoney } from './money';
@@ -108,59 +114,88 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
   }
 }
 
-export function ledgerRows(gl: GeneralLedger): string[][] {
+export function ledgerTables(gl: GeneralLedger): ReportTable[] {
   return [
-    ['Date', 'Entry', 'Source', 'Description', 'Location', 'Debit', 'Credit', 'Balance'],
-    ['', '', '', 'Opening balance', '', '', '', csvAmount(gl.openingMinor)],
-    ...[...gl.rows]
-      .reverse()
-      .map((r) => [
-        r.entryDate,
-        r.ref,
-        journalSourceLabel(r.sourceType),
-        r.memo ? `${r.description} · ${r.memo}` : r.description,
-        r.locationName ?? '',
-        r.debitMinor ? csvAmount(r.debitMinor) : '',
-        r.creditMinor ? csvAmount(r.creditMinor) : '',
-        csvAmount(r.balanceMinor),
-      ]),
-    [
-      '',
-      '',
-      '',
-      'Closing balance',
-      '',
-      csvAmount(gl.debitMinor),
-      csvAmount(gl.creditMinor),
-      csvAmount(gl.closingMinor),
-    ],
+    {
+      title: 'General ledger',
+      head: ['Date', 'Entry', 'Source', 'Description', 'Location', 'Debit', 'Credit', 'Balance'],
+      rows: [
+        rowOf('', '', '', 'Opening balance', '', '', '', moneyCell(gl.openingMinor)),
+        ...[...gl.rows]
+          .reverse()
+          .map((r) =>
+            rowOf(
+              dayCell(r.entryDate),
+              r.ref,
+              journalSourceLabel(r.sourceType),
+              r.memo ? `${r.description} · ${r.memo}` : r.description,
+              r.locationName ?? '',
+              sideCell(r.debitMinor),
+              sideCell(r.creditMinor),
+              moneyCell(r.balanceMinor),
+            ),
+          ),
+        totalRow(
+          '',
+          '',
+          '',
+          'Closing balance',
+          '',
+          moneyCell(gl.debitMinor),
+          moneyCell(gl.creditMinor),
+          moneyCell(gl.closingMinor),
+        ),
+      ],
+    },
   ];
 }
 
-export function trialBalanceRows(tb: TrialBalanceReport): string[][] {
+export function trialBalanceTables(tb: TrialBalanceReport): ReportTable[] {
   return [
-    ['Code', 'Account', 'Type', 'Debit', 'Credit'],
-    ...tb.rows.map((r) => [
-      r.code,
-      r.name,
-      ACCOUNT_TYPE_LABEL[r.type],
-      r.debitMinor ? csvAmount(r.debitMinor) : '',
-      r.creditMinor ? csvAmount(r.creditMinor) : '',
-    ]),
-    ['', 'Total', '', csvAmount(tb.totalDebitMinor), csvAmount(tb.totalCreditMinor)],
+    {
+      title: 'Trial balance',
+      head: ['Code', 'Account', 'Type', 'Debit', 'Credit'],
+      rows: [
+        ...tb.rows.map((r) =>
+          rowOf(
+            r.code,
+            r.name,
+            ACCOUNT_TYPE_LABEL[r.type],
+            sideCell(r.debitMinor),
+            sideCell(r.creditMinor),
+          ),
+        ),
+        totalRow('', 'Total', '', moneyCell(tb.totalDebitMinor), moneyCell(tb.totalCreditMinor)),
+      ],
+    },
   ];
 }
 
-export function journalRows(j: JournalList): string[][] {
+export function journalTables(j: JournalList): ReportTable[] {
   return [
-    ['Date', 'Entry', 'Source', 'Description', 'Location', 'Amount'],
-    ...j.entries.map((e) => [
-      e.entryDate,
-      e.ref,
-      journalSourceLabel(e.sourceType),
-      e.description,
-      e.locationName ?? '',
-      csvAmount(e.totalMinor),
-    ]),
+    {
+      title: 'Journal',
+      head: ['Date', 'Entry', 'Source', 'Description', 'Location', 'Amount'],
+      rows: [
+        ...j.entries.map((e) =>
+          rowOf(
+            dayCell(e.entryDate),
+            e.ref,
+            journalSourceLabel(e.sourceType),
+            e.description,
+            e.locationName ?? '',
+            moneyCell(e.totalMinor),
+          ),
+        ),
+        filesTotal(
+          'Total',
+          '',
+          '',
+          '',
+          '',
+          moneyCell(j.entries.reduce((n, e) => n + e.totalMinor, 0)),
+        ),
+      ],
+    },
   ];
 }

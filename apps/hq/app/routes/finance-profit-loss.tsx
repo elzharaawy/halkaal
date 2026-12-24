@@ -32,7 +32,7 @@ export default function ProfitLossPage({ loaderData }: Route.ComponentProps) {
         tab="Profit & loss"
         locationId={by === 'location' ? undefined : locationId}
         choices={choices}
-        exportPath="/finance/export/profit-loss"
+        exported={{ path: '/finance/export/profit-loss', report: 'profit-loss' }}
         range={{ range, from: p.from, to: p.to }}
         actions={
           <>

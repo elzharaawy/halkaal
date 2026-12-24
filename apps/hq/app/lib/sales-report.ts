@@ -3,7 +3,7 @@ import { formatMoney } from './money';
 
 import { day, money } from './reports';
 
-export { CLASS_LABEL, csvOf, itemRows, salesRows, staffRows } from '@tably/domain';
+export { CLASS_LABEL } from '@tably/domain';
 
 /** Range chips of the sales reports (design `05 finance/sales-summary`). */
 export const SALES_RANGES = [

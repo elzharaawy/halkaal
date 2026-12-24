@@ -228,6 +228,8 @@ export const voidsRefundsReportSchema = z.object({
     z.object({
       kind: z.enum(['void', 'refund']),
       at: z.string(),
+      /** The location's, to show the time as it was there. */
+      timezone: z.string(),
       orderId: uuidSchema,
       orderNumber: z.number().int(),
       /** "Diavola × 1", several lines joined, or "Whole bill". */

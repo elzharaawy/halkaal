@@ -1,53 +1,60 @@
 import { schema } from '@tably/db/pg';
 import {
-  balanceSheetLines,
+  complimentaryTables,
   coveredDays,
-  coversRows,
-  csvOf,
-  inventoryRows,
-  itemRows,
-  kitchenRows,
+  coversTables,
+  itemTables,
+  kitchenTables,
+  labourTables,
   nextRun,
   PAYMENTS_MAX_LIMIT,
-  paymentRows,
-  profitLossExtras,
-  type PaymentList,
-  profitLossLines,
+  paymentTables,
   reportIsConsolidated,
   reportNeedsLocation,
   reportPermission,
   REPORTS,
-  salesRows,
-  salesTaxRows,
-  labourRows,
-  staffRows,
-  statementCsv,
+  salesTables,
+  staffTables,
   tradingDay,
-  complimentaryRows,
-  voidsRows,
+  voidsTables,
   type BalanceSheetReport,
   type ComplimentaryReport,
   type CoversReport,
   type InventoryReport,
   type InventoryReportTab,
   type KitchenReport,
+  type LabourReport,
+  type PaymentList,
   type ProfitLoss,
+  type ReportFormat,
   type ReportKey,
+  type ReportTable,
   type SalesItemsReport,
   type SalesReport,
   type SalesStaffReport,
   type SalesTaxReport,
-  type LabourReport,
   type ScheduleCadence,
   type ScheduleCovers,
   type VoidsRefundsReport,
 } from '@tably/domain';
+import {
+  balanceSheetParts,
+  inventoryParts,
+  profitLossParts,
+  rangeParts,
+  reportDocument,
+  reportFile,
+  salesTaxParts,
+  WHOLE_BUSINESS,
+  type ReportParts,
+} from '@tably/report-files';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import type { Mailer } from '../mail';
+import { loadReportHeader } from './header';
 
-const { businesses, locations, memberships, organisations, reportSchedules, roles, users } = schema;
+const { locations, memberships, reportSchedules, roles, users } = schema;
 
 /** Answers a GET of the API as somebody (`null` when they may not see it): the reports' own rules decide. */
 export type FetchAs = <T>(claims: AccessClaims, path: string) => Promise<T | null>;
@@ -82,29 +89,38 @@ const INVENTORY_TAB: Partial<Record<ReportKey, InventoryReportTab>> = {
   waste: 'waste',
 };
 
-/** One report for one person: the CSV's rows, or null when they may not see it. */
-async function rowsFor(
+/** One report for one person: what its file holds, or null when they may not see it. */
+async function partsFor(
   fetchAs: FetchAs,
   claims: AccessClaims,
   s: Pick<ScheduleRow, 'businessId' | 'locationId'> & { reportKey: ReportKey },
   days: { from: string; to: string },
-): Promise<string[][] | null> {
+  locationName: string | null,
+): Promise<ReportParts | null> {
   const biz = `/businesses/${s.businessId}`;
   const q = new URLSearchParams({
     ...days,
     ...(s.locationId ? { locationId: s.locationId } : {}),
   }).toString();
-  const get = async <T>(path: string, rows: (r: T) => string[][]) => {
+  const get = async <T>(path: string, parts: (r: T) => ReportParts) => {
     const report = await fetchAs<T>(claims, path);
-    return report ? rows(report) : null;
+    return report ? parts(report) : null;
   };
+  /** The reports over the schedule's days and locations. */
+  const ranged = <T extends Parameters<typeof rangeParts>[1]>(
+    path: string,
+    tables: (r: T) => ReportTable[],
+  ) =>
+    get<T>(`${biz}/${path}`, (r) =>
+      rangeParts(REPORTS.find((x) => x.key === s.reportKey)!.name, r, tables(r)),
+    );
   switch (s.reportKey) {
     case 'sales-summary':
-      return get<SalesReport>(`${biz}/sales-summary?${q}&compare=none`, salesRows);
+      return ranged<SalesReport>(`sales-summary?${q}&compare=none`, salesTables);
     case 'sales-items':
-      return get<SalesItemsReport>(`${biz}/sales-items?${q}`, itemRows);
+      return ranged<SalesItemsReport>(`sales-items?${q}`, itemTables);
     case 'sales-staff':
-      return get<SalesStaffReport>(`${biz}/sales-staff?${q}`, staffRows);
+      return ranged<SalesStaffReport>(`sales-staff?${q}`, staffTables);
     case 'payments': {
       // The report comes in pages: this file is the whole of it.
       const page = (offset: number) =>
@@ -119,16 +135,16 @@ async function rowsFor(
         if (!next?.rows.length) break;
         list.rows.push(...next.rows);
       }
-      return paymentRows(list);
+      return rangeParts('Payments', list, paymentTables(list));
     }
     case 'covers':
-      return get<CoversReport>(`${biz}/covers?${q}`, coversRows);
+      return ranged<CoversReport>(`covers?${q}`, coversTables);
     case 'kitchen-times':
-      return get<KitchenReport>(`${biz}/kitchen-times?${q}`, kitchenRows);
+      return ranged<KitchenReport>(`kitchen-times?${q}`, kitchenTables);
     case 'complimentary':
-      return get<ComplimentaryReport>(`${biz}/complimentary?${q}`, complimentaryRows);
+      return ranged<ComplimentaryReport>(`complimentary?${q}`, complimentaryTables);
     case 'voids-refunds':
-      return get<VoidsRefundsReport>(`${biz}/voids-refunds?${q}`, voidsRows);
+      return ranged<VoidsRefundsReport>(`voids-refunds?${q}`, (r) => voidsTables(r));
     case 'stock-value':
     case 'theoretical-actual':
     case 'waste': {
@@ -137,28 +153,19 @@ async function rowsFor(
       const tab = INVENTORY_TAB[s.reportKey]!;
       return get<InventoryReport>(
         `/locations/${s.locationId}/inventory-report?range=${range}`,
-        (r) => inventoryRows(r, tab),
+        (r) => inventoryParts(r, tab, locationName ?? ''),
       );
     }
     case 'profit-loss':
       return get<ProfitLoss>(`${biz}/profit-loss?${q}&compare=previous`, (r) =>
-        statementCsv(
-          profitLossLines(r),
-          r.columns.map((c) => c.label),
-          profitLossExtras(r),
-        ),
+        profitLossParts(r, locationName ?? WHOLE_BUSINESS),
       );
     case 'balance-sheet':
-      return get<BalanceSheetReport>(`${biz}/balance-sheet?asOf=${days.to}`, (r) =>
-        statementCsv(
-          balanceSheetLines(r),
-          r.columns.map((c) => c.label),
-        ),
-      );
+      return get<BalanceSheetReport>(`${biz}/balance-sheet?asOf=${days.to}`, balanceSheetParts);
     case 'sales-tax':
-      return get<SalesTaxReport>(`${biz}/sales-tax?month=${days.to.slice(0, 7)}`, salesTaxRows);
+      return get<SalesTaxReport>(`${biz}/sales-tax?month=${days.to.slice(0, 7)}`, salesTaxParts);
     case 'labour':
-      return get<LabourReport>(`${biz}/labour-report?${q}`, labourRows);
+      return ranged<LabourReport>(`labour-report?${q}`, labourTables);
   }
 }
 
@@ -183,6 +190,12 @@ function hqLink(
 const spanText = (d: { from: string; to: string }) =>
   d.from === d.to ? d.from : `${d.from} to ${d.to}`;
 
+const ATTACHED_AS: Record<ReportFormat, string> = {
+  csv: 'as a CSV',
+  xlsx: 'as an Excel file',
+  pdf: 'as a PDF',
+};
+
 /** Sends one schedule to everyone on it who may see the report. Returns what went wrong, in words, or null. */
 export async function sendSchedule(
   db: Db,
@@ -192,7 +205,7 @@ export async function sendSchedule(
 ): Promise<string | null> {
   const reportKey = s.reportKey as ReportKey;
   const report = REPORTS.find((r) => r.key === reportKey)!;
-  const { people, clock, businessName } = await withTenant(db, s.orgId, async (tx) => {
+  const { people, clock, header } = await withTenant(db, s.orgId, async (tx) => {
     const rows = await tx
       .select({
         membershipId: memberships.id,
@@ -211,19 +224,17 @@ export async function sendSchedule(
       .innerJoin(roles, eq(roles.id, memberships.roleId))
       .where(inArray(memberships.id, s.membershipIds))
       .orderBy(asc(users.displayName));
-    const [biz] = await tx
-      .select({ name: businesses.name })
-      .from(businesses)
-      .innerJoin(organisations, eq(organisations.id, businesses.orgId))
-      .where(eq(businesses.id, s.businessId));
-    return { people: rows, clock: await scheduleClock(tx, s), businessName: biz?.name ?? '' };
+    const header = await loadReportHeader(tx, s.businessId, s.locationId);
+    return { people: rows, clock: await scheduleClock(tx, s), header };
   });
   const today = tradingDay(runAt, clock.timezone, clock.dayRolloverHour);
   const days = coveredDays(s.covers as ScheduleCovers, today);
   const target = { businessId: s.businessId, locationId: s.locationId, reportKey };
-  const where = clock.name ?? (reportIsConsolidated(reportKey) ? businessName : 'all locations');
+  const where =
+    clock.name ?? (reportIsConsolidated(reportKey) ? header.businessName : 'all locations');
   const span = spanText(days);
   const link = hqLink(deps.hqUrl, target, days);
+  const format = s.format as ReportFormat;
   const skipped: string[] = [];
   const failed: string[] = [];
   for (const p of people) {
@@ -241,18 +252,19 @@ export async function sendSchedule(
     try {
       const allowed =
         p.active && p.email !== null && p.permissions.includes(reportPermission(reportKey));
-      const rows = allowed ? await rowsFor(deps.fetchAs, claims, target, days) : null;
-      if (!rows || !p.email) {
+      const parts = allowed ? await partsFor(deps.fetchAs, claims, target, days, clock.name) : null;
+      if (!parts || !p.email) {
         skipped.push(p.name);
         continue;
       }
+      const file = await reportFile(format, reportDocument(parts, header));
       await deps.mailer.send({
         to: p.email,
         subject: `${report.name}, ${where}: ${span}`,
         text: [
           `Hello ${p.name},`,
           '',
-          `Here is ${report.name} for ${where}, ${span}, as a CSV.`,
+          `Here is ${report.name} for ${where}, ${span}, ${ATTACHED_AS[format]}.`,
           '',
           `Open it in Tably: ${link}`,
           '',
@@ -260,9 +272,9 @@ export async function sendSchedule(
         ].join('\n'),
         attachments: [
           {
-            filename: `${reportKey}-${days.from}-to-${days.to}.csv`,
-            contentType: 'text/csv; charset=utf-8',
-            content: csvOf(rows),
+            filename: `${reportKey}-${days.from}-to-${days.to}.${format}`,
+            contentType: file.contentType,
+            content: file.body,
           },
         ],
         idempotencyKey: `${s.id}/${runAt.getTime()}/${p.membershipId}`,

@@ -1,6 +1,14 @@
 import { journalSourceLabel } from './finance';
 import type { ExportLine } from './month-end';
-import { csvAmount } from './report-csv';
+import {
+  csvAmount,
+  dayCell,
+  filesTotal,
+  moneyCell,
+  rowOf,
+  sideCell,
+  type ReportTable,
+} from './report-table';
 
 /*
  * The accountant's files (phase 5 slice 8). QuickBooks Online imports journal entries from a CSV; a month of single
@@ -90,33 +98,47 @@ export function quickBooksFiles(
 }
 
 /** Every line of every entry, in entry order. */
-export function journalLineRows(lines: readonly ExportLine[]): string[][] {
+export function journalLineTables(lines: readonly ExportLine[]): ReportTable[] {
+  const total = (of: (l: ExportLine) => number) => lines.reduce((n, l) => n + of(l), 0);
   return [
-    [
-      'Entry',
-      'Date',
-      'Belongs to',
-      'Source',
-      'Description',
-      'Location',
-      'Account code',
-      'Account',
-      'Memo',
-      'Debit',
-      'Credit',
-    ],
-    ...lines.map((l) => [
-      l.ref,
-      l.entryDate,
-      l.lateOf ?? '',
-      journalSourceLabel(l.sourceType),
-      l.description,
-      l.locationName ?? '',
-      l.code,
-      l.accountName,
-      l.memo ?? '',
-      l.debitMinor ? csvAmount(l.debitMinor) : '',
-      l.creditMinor ? csvAmount(l.creditMinor) : '',
-    ]),
+    {
+      title: 'Journal lines',
+      head: [
+        'Entry',
+        'Date',
+        'Belongs to',
+        'Source',
+        'Description',
+        'Location',
+        'Account code',
+        'Account',
+        'Memo',
+        'Debit',
+        'Credit',
+      ],
+      rows: [
+        ...lines.map((l) =>
+          rowOf(
+            l.ref,
+            dayCell(l.entryDate),
+            l.lateOf ? dayCell(l.lateOf) : '',
+            journalSourceLabel(l.sourceType),
+            l.description,
+            l.locationName ?? '',
+            l.code,
+            l.accountName,
+            l.memo ?? '',
+            sideCell(l.debitMinor),
+            sideCell(l.creditMinor),
+          ),
+        ),
+        filesTotal(
+          'Total',
+          ...Array.from({ length: 8 }, () => ''),
+          moneyCell(total((l) => l.debitMinor)),
+          moneyCell(total((l) => l.creditMinor)),
+        ),
+      ],
+    },
   ];
 }

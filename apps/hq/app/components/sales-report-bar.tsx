@@ -1,9 +1,10 @@
+import type { ReportKey } from '@tably/domain';
 import { Button, cn, TabNav, tabNavItemActiveClass, tabNavItemClass } from '@tably/ui';
-import { Download } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Form, Link, useSearchParams, useSubmit } from 'react-router';
 import { daysLabel, SALES_RANGES, type SalesRange } from '../lib/sales-report';
 import { PageHeader } from './bits';
+import { ExportMenu } from './export-menu';
 import { selectClass } from './po-form';
 
 /** The tabs of the sales reports (designs `sales-summary`, `sales-by-item`, `sales-by-staff`). */
@@ -71,7 +72,7 @@ export function QuerySelect({
 }
 
 /**
- * Header of every sales report: location select, extra actions, Export CSV, the tabs, the range chips (with dates for
+ * Header of every sales report: location select, extra actions, Export, the tabs, the range chips (with dates for
  * Custom…) and a line saying which days and locations are shown.
  */
 export function SalesReportBar({
@@ -84,6 +85,7 @@ export function SalesReportBar({
   choices,
   shown,
   exportPath,
+  report,
   actions,
   note = 'trading days',
   aside,
@@ -98,6 +100,8 @@ export function SalesReportBar({
   /** Locations the report covers. */
   shown: readonly { name: string }[];
   exportPath: string;
+  /** Its key among the schedulable reports. */
+  report: ReportKey;
   actions?: ReactNode;
   note?: string;
   /** Shown at the end of the range row instead of the days line. */
@@ -124,11 +128,12 @@ export function SalesReportBar({
               />
             ) : null}
             {actions}
-            <Button asChild>
-              <a href={`${exportPath}?${params.toString()}`} download>
-                <Download aria-hidden /> Export CSV
-              </a>
-            </Button>
+            <ExportMenu
+              path={exportPath}
+              query={params.toString()}
+              report={report}
+              locationId={locationId}
+            />
           </>
         }
       />

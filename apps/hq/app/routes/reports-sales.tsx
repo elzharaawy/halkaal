@@ -62,6 +62,7 @@ export default function SalesSummaryPage({ loaderData }: Route.ComponentProps) {
         choices={choices}
         shown={report.locations}
         exportPath="/reports/sales/export"
+        report="sales-summary"
         actions={
           <Button asChild variant="outline">
             <Link to={link({ compare: compare === 'previous' ? 'none' : null })}>

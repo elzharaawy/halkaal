@@ -1,11 +1,4 @@
-import {
-  canOpenReport,
-  REPORTS,
-  reportKeySchema,
-  type Location,
-  type ReportKey,
-  type ReportSchedules,
-} from '@tably/domain';
+import { canOpenReport, REPORTS, reportKeySchema, type ReportKey } from '@tably/domain';
 import { Button, cn } from '@tably/ui';
 import {
   Activity,
@@ -20,9 +13,8 @@ import {
 import { Link, useFetcher } from 'react-router';
 import { fail, PageHeader, useViewer, type ActionResult } from '../components/bits';
 import { ScheduleDialog, ScheduledPanel } from '../components/report-schedules';
-import { api, apiOrThrow } from '../lib/api.server';
-import { send, text } from '../lib/bank.server';
-import { readLocationId } from '../lib/session.server';
+import { api } from '../lib/api.server';
+import { loadScheduling } from '../lib/report-schedules.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/reports';
 
@@ -30,55 +22,16 @@ export const meta: Route.MetaFunction = () => [{ title: 'Reports · Tably HQ' }]
 export const handle: PageHandle = { section: 'Reports', title: 'Reports' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const [res, { locations }, saved] = await Promise.all([
+  const [res, scheduling] = await Promise.all([
     api<{ keys: ReportKey[] }>(context, '/me/report-favourites'),
-    apiOrThrow<{ locations: Location[] }>(context, '/locations'),
-    readLocationId(request),
+    // Schedules belong to the business of the selected location.
+    loadScheduling(request, context),
   ]);
-  // Schedules belong to the business of the selected location.
-  const anchor = locations.find((l) => l.id === saved) ?? locations[0];
-  const schedules = anchor
-    ? await api<ReportSchedules>(context, `/businesses/${anchor.businessId}/report-schedules`)
-    : null;
-  return {
-    favourites: res.ok ? res.data.keys : [],
-    scheduling:
-      anchor && schedules?.ok
-        ? {
-            ...schedules.data,
-            businessId: anchor.businessId,
-            locations: locations
-              .filter((l) => l.businessId === anchor.businessId && l.kind === 'venue')
-              .map((l) => ({ id: l.id, name: l.name })),
-          }
-        : null,
-  };
+  return { favourites: res.ok ? res.data.keys : [], scheduling };
 }
 
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
   const form = await request.formData();
-  const intent = form.getAll('intent').at(-1);
-  if (intent === 'schedule' || intent === 'unschedule') {
-    const id = text(form, 'id');
-    if (id && !/^[0-9a-f-]{36}$/.test(id)) return fail('Something went wrong');
-    if (intent === 'unschedule')
-      return send(context, `/report-schedules/${id}`, undefined, 'DELETE');
-    const membershipIds = form.getAll('membershipId').map(String);
-    if (membershipIds.length === 0) return fail('Choose who gets it');
-    const cadence = text(form, 'cadence');
-    const body = {
-      reportKey: text(form, 'reportKey'),
-      locationId: text(form, 'locationId') || null,
-      cadence,
-      weekday: cadence === 'weekly' ? Number(text(form, 'weekday')) : null,
-      minuteOfDay: Number(text(form, 'minuteOfDay')),
-      covers: text(form, 'covers'),
-      membershipIds,
-    };
-    return id
-      ? send(context, `/report-schedules/${id}`, body, 'PUT')
-      : send(context, `/businesses/${text(form, 'businessId')}/report-schedules`, body);
-  }
   const key = reportKeySchema.safeParse(form.get('key'));
   if (!key.success) return fail('Unknown report');
   const on = form.get('intent') === 'star';

@@ -33,6 +33,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { ExportMenu } from '../components/export-menu';
 import { DialogButtons, MoneyTabs } from '../components/money-bar';
 import { QuerySelect } from '../components/sales-report-bar';
 import { send, text } from '../lib/bank.server';
@@ -179,11 +180,7 @@ export default function MonthEndPage({ loaderData }: Route.ComponentProps) {
                 </a>
               </Button>
             ))}
-            <Button asChild variant="outline">
-              <a href={`/finance/export/month-journal?${query}`} download>
-                Export CSV
-              </a>
-            </Button>
+            <ExportMenu path="/finance/export/month-journal" query={query} report={null} />
             {!canClose ? null : m.lock && m.canUnlock ? (
               <UnlockDialog id={m.lock.id} name={name} />
             ) : m.locked ? null : (

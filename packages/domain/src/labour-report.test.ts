@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   daysInclusive,
   employedDays,
-  labourRows,
+  labourTables,
   salaryForDays,
   salesPerLabourHour,
   type LabourReport,
 } from './labour-report';
+import { csvRows } from './report-table';
 
 describe('labour report maths', () => {
   it('counts days with both ends', () => {
@@ -78,7 +79,7 @@ describe('labour report maths', () => {
       byDay: [],
       byLocation: [],
     };
-    const rows = labourRows(r);
+    const rows = csvRows(labourTables(r));
     expect(rows[1]).toEqual(['Server', '9.00', '1.00', '120.00', '12.0', '8.00', '1.00']);
     expect(rows[2]).toEqual(['Salaried', '', '', '50.00', '5.0', '', '']);
     expect(rows[3]).toEqual(['Total', '9.00', '1.00', '170.00', '17.0', '8.00', '1.00']);

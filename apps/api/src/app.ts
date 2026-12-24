@@ -294,7 +294,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(statementRoutes, { db });
       await api.register(bankRoutes, { db, ledger });
       await api.register(monthEndRoutes, { db });
-      await api.register(reportScheduleRoutes, { db });
+      await api.register(reportScheduleRoutes, { db, emailConfigured: mailer.delivers });
       await api.register(labourRoutes, { db });
       await api.register(clockRoutes, { db });
       await api.register(timesheetRoutes, { db, ledger });

@@ -86,7 +86,7 @@ export async function loadOperations<T>(request: Request, context: Ctx, report: 
 
 const offsetOf = (query: URLSearchParams) => String(Math.max(0, Number(query.get('offset')) || 0));
 
-/** The payments list (`/reports/payments`): one page of it, or for the CSV every row. */
+/** The payments list (`/reports/payments`): one page of it, or for an export every row. */
 export async function loadPayments(request: Request, context: Ctx, every = false) {
   const { businessId, api, query, ...rest } = await salesQuery(request, context);
   const kind = query.get('kind') || null;

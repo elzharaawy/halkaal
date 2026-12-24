@@ -263,6 +263,15 @@ describe('journal, general ledger and trial balance', () => {
       first.totalMinor + second.totalMinor,
       first.totalMinor,
     ]);
+    // An export asks for every line; a shorter answer says how many it leaves out.
+    const short = await ok(
+      await api(
+        'GET',
+        `/businesses/${biz}/general-ledger?accountId=${card.id}&${range}&limit=1`,
+        owner,
+      ),
+    );
+    expect(short).toMatchObject({ omitted: 1, rows: [{ balanceMinor: gl.closingMinor }] });
     const later = await ok(
       await api(
         'GET',

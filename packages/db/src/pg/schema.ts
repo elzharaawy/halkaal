@@ -2762,6 +2762,8 @@ export const reportSchedules = pgTable(
     /** Minutes after midnight on the location's clock. */
     minuteOfDay: integer('minute_of_day').notNull(),
     covers: text('covers').notNull(),
+    /** The file attached: csv, xlsx or pdf. */
+    format: text('format').notNull().default('csv'),
     membershipIds: uuid('membership_ids').array().notNull(),
     createdByMembershipId: uuid('created_by_membership_id').notNull(),
     createdByName: text('created_by_name').notNull(),
@@ -2783,6 +2785,7 @@ export const reportSchedules = pgTable(
       'report_schedules_cadence_check',
       sql`(${t.cadence} = 'weekly' and ${t.weekday} between 0 and 6) or (${t.cadence} in ('daily', 'monthly') and ${t.weekday} is null)`,
     ),
+    check('report_schedules_format_check', sql`${t.format} in ('csv', 'xlsx', 'pdf')`),
     check('report_schedules_minute_check', sql`${t.minuteOfDay} between 0 and 1439`),
     index('report_schedules_due_idx').on(t.nextRunAt),
     index('report_schedules_business_idx').on(t.businessId),
