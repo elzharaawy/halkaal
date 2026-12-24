@@ -383,6 +383,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           const loc = await requireLocation(tx, req, b.locationId);
           await assertNotRelayOwned(tx, loc.id);
           await assertVenue(tx, loc.id);
+          let tableArea: string | null = null;
           if (b.tableId) {
             const [table] = await tx
               .select()
@@ -391,6 +392,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
               // Against its removal in HQ at the same moment (`tables.ts`).
               .for('share');
             if (!table || !table.isActive) throw notFound('Table not found');
+            tableArea = table.area;
             const [existing] = await tx
               .select({ id: orders.id })
               .from(orders)
@@ -423,6 +425,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
               tradingDay: day,
               type: b.type,
               tableId: b.tableId ?? null,
+              tableArea,
               covers: b.covers,
               note: b.note ?? null,
               currency: biz!.currency,
@@ -531,7 +534,11 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             .from(orders)
             .where(and(eq(orders.tableId, table.id), eq(orders.status, 'open')));
           if (there) throw occupied(there.id);
-          await tx.update(orders).set({ tableId: table.id }).where(eq(orders.id, order.id));
+          // The guests sit there now, so the sale counts for that area.
+          await tx
+            .update(orders)
+            .set({ tableId: table.id, tableArea: table.area })
+            .where(eq(orders.id, order.id));
         });
       } catch (err) {
         // Someone opened that table at the same moment.

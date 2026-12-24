@@ -50,7 +50,7 @@ afterAll(async () => {
 
 const { org, business: biz, location: loc } = ORG_A.ids;
 const RATE = 88_750;
-const api = (method: 'GET' | 'POST', url: string, token: string, payload?: unknown) =>
+const api = (method: 'GET' | 'POST' | 'PATCH', url: string, token: string, payload?: unknown) =>
   ctx.app.inject({
     method,
     url: `/api/v1${url}`,
@@ -401,6 +401,37 @@ describe('sales by section and modifier', () => {
     expect([r.netMinor, r.taxMinor]).toEqual([s.current.netMinor, s.current.taxMinor]);
     expect(r.sections.reduce((n, x) => n + x.orders, 0)).toBe(s.current.totals.orders);
     expect(csvRows(sectionTables(r))).toHaveLength(3);
+  });
+
+  it('keeps a sale in the area its order was made in, whatever happens to the table', async () => {
+    const seat = { type: 'dine_in', tableId: patio };
+    const before = await order([{}], seat);
+    await pay(before);
+    const later = await order([{}], seat);
+    // The table moves inside while the second bill is still open.
+    await ok(api('PATCH', `/tables/${patio}`, owner, { area: 'Main room' }));
+    await pay(later);
+    await refund(before, [{ lineId: before.lines[0]!.id, quantity: 1 }]);
+    await pay(await order([{}], seat));
+    const areas = async () =>
+      ((await get(`/businesses/${biz}/sales-sections?${range()}`)) as SectionReport).sections
+        .map((s) => [s.name, s.orders, s.netMinor])
+        .sort();
+    const expected = [
+      ['Main room', 1, 1_500],
+      ['Patio', 2, 1_500],
+    ];
+    expect(await areas()).toEqual(expected);
+    // A new name for the area does not reach back either.
+    await post(`/locations/${loc}/areas/rename`, { from: 'Main room', to: 'Hall' }, 200);
+    expect(await areas()).toEqual(expected);
+
+    // Guests who change tables take their bill along.
+    const bar = await post(`/locations/${loc}/tables`, { name: 'B1', area: 'Bar', seats: 2 });
+    const moving = await order([{}], seat);
+    await post(`/orders/${moving.id}/move`, { tableId: bar.id }, 200, staff);
+    await pay(await get(`/orders/${moving.id}`));
+    expect(await areas()).toEqual([['Bar', 1, 1_500], ...expected]);
   });
 
   it('counts modifiers sold and what they added, without voids, comps and refunds', async () => {

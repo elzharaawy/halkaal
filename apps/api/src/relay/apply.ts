@@ -30,6 +30,7 @@ import {
 } from './event-schemas';
 
 const {
+  diningTables,
   orders,
   orderLines,
   orderCounters,
@@ -153,6 +154,14 @@ async function applyOrderState(
     billRequestedAt: at(s.billRequestedAt ?? null),
     closedAt: at(s.closedAt),
   };
+  let tableArea = s.tableArea ?? null;
+  if (s.tableArea === undefined && s.tableId) {
+    const [table] = await tx
+      .select({ area: diningTables.area })
+      .from(diningTables)
+      .where(eq(diningTables.id, s.tableId));
+    tableArea = table?.area ?? null;
+  }
   const [saved] = await tx
     .insert(orders)
     .values({
@@ -166,6 +175,8 @@ async function applyOrderState(
       openedByMembershipId: s.openedByMembershipId,
       openedByName: s.openedByName ?? 'Staff',
       openedAt: new Date(s.openedAt),
+      // Set once: the Relay does not move orders, so later events say nothing new about it.
+      tableArea,
       ...row,
     })
     .onConflictDoUpdate({

@@ -809,6 +809,8 @@ export const orders = pgTable(
     type: text('type').notNull().default('dine_in'),
     status: text('status').notNull().default('open'),
     tableId: uuid('table_id'),
+    /** The table's floor area when the order was made (or moved to it): moving a table later changes no past sale. */
+    tableArea: text('table_area'),
     covers: integer('covers').notNull().default(1),
     note: text('note'),
     /** Snapshot of the business currency when the order opened. */

@@ -186,6 +186,7 @@ export async function statesOf(
       type: o.type as OrderState['type'],
       status: o.status as OrderState['status'],
       tableId: o.tableId,
+      tableArea: o.tableArea,
       covers: o.covers,
       note: o.note,
       version: o.version,

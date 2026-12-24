@@ -341,8 +341,8 @@ export function registerPosRoutes(
     checkNewOrder(b);
     here(b.locationId);
     const { identity, snapshot } = auth.venue();
+    const table = b.tableId ? snapshot.tables.find((t) => t.id === b.tableId) : undefined;
     if (b.tableId) {
-      const table = snapshot.tables.find((t) => t.id === b.tableId);
       // An order taken while the tablet was offline is kept, even if HQ removed its table since.
       const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
       if (!table || !(table.isActive || queued)) throw notFound('Table not found');
@@ -386,6 +386,7 @@ export function registerPosRoutes(
         type: b.type,
         status: 'open',
         tableId: b.tableId ?? null,
+        tableArea: table?.area ?? null,
         covers: b.covers,
         note: b.note ?? null,
         version: 1,

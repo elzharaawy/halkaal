@@ -32,7 +32,6 @@ import { loadOrders } from '../routes/orders';
 
 const {
   dailySalesRollups,
-  diningTables,
   journalEntries,
   locations,
   menuCategories,
@@ -224,8 +223,9 @@ export async function salesTaxLines(tx: Tx, scope: SalesScope) {
 }
 
 /**
- * Net and tax by the part of the venue: the floor area a bill's table is in today, or takeaway, online orders and bills
- * without a table. A refund comes off the section its bill was made in, so the sections add up to the sales summary.
+ * Net and tax by the part of the venue: the floor area saved on a bill when it was made (`orders.table_area`), or takeaway,
+ * online orders and bills without a table. Moving or renaming a table later changes no past sale. A refund comes off the
+ * section its bill was made in, so the sections add up to the sales summary.
  */
 export async function sectionSales(
   tx: Tx,
@@ -233,35 +233,23 @@ export async function sectionSales(
   nameOf: ReadonlyMap<string, string>,
 ): Promise<SectionSales[]> {
   const { sales, refunds } = await loadSalesData(tx, scope);
-  const ids = [...new Set(refunds.map((r) => r.orderId))];
-  const billOf = new Map<string, { type: string; tableId: string | null }>(
-    sales.map((s) => [s.order.id, s.order]),
-  );
   // A bill refunded in the range may have been paid before it.
-  if (ids.length)
-    for (const o of await tx
-      .select({ id: orders.id, type: orders.type, tableId: orders.tableId })
-      .from(orders)
-      .where(inArray(orders.id, ids)))
-      billOf.set(o.id, o);
-  const tables = await tx
-    .select({ id: diningTables.id, area: diningTables.area })
-    .from(diningTables)
-    .where(
-      inArray(
-        diningTables.locationId,
-        scope.locations.map((l) => l.id),
-      ),
-    );
-  const areaOf = new Map(tables.map((t) => [t.id, t.area]));
+  const ids = [...new Set([...sales.map((s) => s.order.id), ...refunds.map((r) => r.orderId)])];
+  const bills = ids.length
+    ? await tx
+        .select({ id: orders.id, type: orders.type, area: orders.tableArea })
+        .from(orders)
+        .where(inArray(orders.id, ids))
+    : [];
+  const billOf = new Map(bills.map((b) => [b.id, b]));
   const out = new Map<string, SectionSales>();
   const at = (locationId: string, orderId: string, channel: SalesChannel | undefined) => {
     const bill = billOf.get(orderId);
-    const area = bill?.tableId ? areaOf.get(bill.tableId) : undefined;
+    const area = bill?.area ?? null;
     const kind: SectionKind =
       channel === 'online'
         ? 'online'
-        : area !== undefined
+        : area !== null
           ? 'area'
           : bill?.type === 'dine_in'
             ? 'no_table'

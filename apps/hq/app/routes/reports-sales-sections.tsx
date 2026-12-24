@@ -50,7 +50,7 @@ export default function SectionsPage({ loaderData }: Route.ComponentProps) {
         shown={r.locations}
         exportPath="/reports/sales/sections/export"
         report="sales-sections"
-        note="by the area a table is in today"
+        note="by the area the table was in when the order was made"
       />
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <StatTile

@@ -455,7 +455,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `GET /businesses/:id/sales-items` (mix, cost each from today's recipe via `menuItemCosts`, margin, `menuEngineering`
   class) and `/sales-staff` (by who opened the order; tips by who took the payment).
 - **Sections and modifiers** (`GET /businesses/:id/sales-sections|sales-modifiers`, `sectionSales` / `modifierSales` in `reports/sales.ts`):
-  on demand from sale and refund entries, so sections add up to the sales summary. A section is the table's area **today**.
+  on demand from sale and refund entries, so sections add up to the sales summary. A section is `orders.table_area`,
+  saved when the order is made (or moved): moving or renaming a table changes no past sale.
 - **Operations reports** (slice 3, `routes/operations-reports.ts`, maths in `@tably/domain` `operations-reports.ts`):
   `GET /businesses/:id/kitchen-times|covers|voids-refunds`, on demand from tickets, orders, voided lines and refunds
   (each by its own trading day). HQ `/reports/operations`, `/kitchen`, `/voids`, CSV at `/reports/operations/export/:report`.

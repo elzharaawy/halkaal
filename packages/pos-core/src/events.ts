@@ -19,6 +19,8 @@ export interface OrderState extends OrderRecord {
   orgId: string;
   businessId: string;
   openedByMembershipId: string | null;
+  /** The table's floor area when the order was made; missing on orders from before it was kept. */
+  tableArea?: string | null;
   lines: RelayLine[];
 }
 

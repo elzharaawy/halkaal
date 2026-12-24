@@ -3683,6 +3683,7 @@ describe('tables and availability changed in HQ at a Relay location', () => {
     const seat = { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2 };
     const order = await ok<{ id: string; version: number }>(v.pos('POST', '/orders', seat), 201);
     // HQ has not heard of the order.
+    await ok(cloud('PATCH', `/tables/${v.table.id}`, { area: 'Patio' }));
     await ok(cloud('PATCH', `/tables/${v.table.id}`, { isActive: false }));
     await ok(cloud('POST', `/locations/${loc}/tables`, { name: 'T1', area: 'Patio' }), 201);
     v.line.down = false;
@@ -3693,6 +3694,8 @@ describe('tables and availability changed in HQ at a Relay location', () => {
     // The cloud took the order all the same, and shows its table too.
     const { orders } = await cloudState();
     expect(orders).toMatchObject([{ id: order.id, tableId: v.table.id, status: 'open' }]);
+    // In the area the table was in when the order was made, not the one HQ gave it since.
+    expect(orders[0]!.tableArea).toBe('Main');
     const terminal = await cloudTerminal();
     const inCloud = await ok<Floor>(terminal('GET', `/locations/${loc}/floor`));
     expect(inCloud.tables.map((t) => t.id)).toContain(v.table.id);

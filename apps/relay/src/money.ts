@@ -80,7 +80,14 @@ export function orderOf(
   tableName: (id: string) => string | null,
   money: readonly StoredPayment[] = [],
 ): Order {
-  const { orgId: _o, businessId: _b, openedByMembershipId: _m, lines, ...record } = state;
+  const {
+    orgId: _o,
+    businessId: _b,
+    openedByMembershipId: _m,
+    tableArea: _a,
+    lines,
+    ...record
+  } = state;
   const sorted = [...lines].sort(
     (a, b) =>
       a.course - b.course || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),

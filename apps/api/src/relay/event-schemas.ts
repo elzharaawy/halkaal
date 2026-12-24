@@ -88,6 +88,8 @@ export const orderStateSchema = z.object({
   type: z.enum(ORDER_TYPES),
   status: z.enum(ORDER_STATUSES),
   tableId: uuidSchema.nullable(),
+  /** Missing from a Relay older than 0.1.5: the cloud then takes the area the table is in when the order arrives. */
+  tableArea: z.string().nullable().optional(),
   covers: z.number().int().min(0),
   note: z.string().nullable(),
   version: z.number().int().positive(),

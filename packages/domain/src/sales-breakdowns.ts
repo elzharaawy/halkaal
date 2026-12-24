@@ -26,7 +26,7 @@ export const sectionSalesSchema = z.object({
   locationId: uuidSchema,
   locationName: z.string(),
   kind: z.enum(SECTION_KINDS),
-  /** The floor area as it is named today, or what stands in for one. */
+  /** The floor area as it was named when the bill was made, or what stands in for one. */
   name: z.string(),
   orders: count,
   covers: count,
