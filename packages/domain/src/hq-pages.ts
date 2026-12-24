@@ -32,6 +32,8 @@ export const HQ_PAGES = [
     permissions: ['pos:use'],
     feature: 'storefront',
   },
+  // What happens at the tables now; the same right as the tablets' floor.
+  { key: 'live-floor', label: 'Live floor', path: '/floor', permissions: ['pos:use'] },
   // View only; an open drawer's expected cash is for those who may run its X report.
   {
     key: 'live-shifts',
@@ -67,6 +69,13 @@ export const HQ_PAGES = [
     key: 'menu-setup',
     label: 'Categories & tax',
     path: '/menu/setup',
+    permissions: ['menu:manage'],
+    businessWide: true,
+  },
+  {
+    key: 'menu-bulk',
+    label: 'Bulk edit',
+    path: '/menu/bulk',
     permissions: ['menu:manage'],
     businessWide: true,
   },

@@ -127,12 +127,12 @@ export async function request<T>(
     });
   } catch (error) {
     if (signal?.aborted) throw error;
-    relayLink.report(false);
+    relayLink.report(null);
     throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check the connection.');
   }
-  relayLink.report(true, res.status === 503);
   const text = await res.text();
   const json = text ? (JSON.parse(text) as unknown) : null;
+  relayLink.report(res.status, (json as { error?: { code?: string } } | null)?.error?.code);
   if (!res.ok) {
     const e = (json as { error?: { code?: string; message?: string; details?: unknown } } | null)
       ?.error;
@@ -180,7 +180,7 @@ export const api = {
   order: (id: string) => request<Order>(`/orders/${id}`),
   updateOrder: (
     id: string,
-    body: { version: number; covers?: number; note?: string | null },
+    body: { version: number; covers?: number; note?: string | null; billRequested?: boolean },
     commandId?: string,
   ) => request<Order>(`/orders/${id}`, { method: 'PATCH', body, commandId }),
   addLine: (

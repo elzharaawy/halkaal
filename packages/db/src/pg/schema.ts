@@ -818,6 +818,8 @@ export const orders = pgTable(
     openedByMembershipId: uuid('opened_by_membership_id').notNull(),
     openedByName: text('opened_by_name').notNull(),
     openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
+    /** The guests asked for the bill; taken back when something is added. */
+    billRequestedAt: timestamp('bill_requested_at', { withTimezone: true }),
     closedAt: timestamp('closed_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

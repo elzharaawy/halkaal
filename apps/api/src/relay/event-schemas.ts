@@ -95,6 +95,8 @@ export const orderStateSchema = z.object({
   openedAt: iso,
   openedByName: z.string().nullable(),
   openedByMembershipId: uuidSchema.nullable(),
+  /** Missing from a Relay older than 0.1.4. */
+  billRequestedAt: iso.nullable().optional(),
   closedAt: iso.nullable(),
   lines: z.array(relayLineSchema),
 });

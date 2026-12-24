@@ -215,6 +215,17 @@ export class UpdateService {
     await this.busy;
   }
 
+  /** "Check for updates" on the console: waits for a job under way, then asks the cloud. */
+  async checkNow(): Promise<void> {
+    await this.busy;
+    await this.once(() => this.check());
+  }
+
+  /** What an update that fails goes back to. */
+  previous(): string | null {
+    return readUpdateState(this.o.dir).previous || null;
+  }
+
   private versionsDir() {
     return path.join(this.o.dir, 'versions');
   }

@@ -111,6 +111,7 @@ export function MenuTabs() {
   const tabs = (
     [
       { page: 'menu-items', label: 'Items', end: true },
+      { page: 'menu-bulk', label: 'Bulk edit' },
       { page: 'item-availability', label: 'Availability' },
       { page: 'menu-modifiers', label: 'Modifiers' },
       { page: 'menu-setup', label: 'Categories & tax' },

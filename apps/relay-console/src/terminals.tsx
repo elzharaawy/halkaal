@@ -166,6 +166,15 @@ export function Terminals() {
     <>
       <h1 className="text-display font-semibold">Terminals</h1>
       <AddTablet onPaired={() => void load()} />
+      {import.meta.env.DEV ? null : (
+        <p className="max-w-120 text-body text-muted-foreground">
+          To take orders on this PC itself, open{' '}
+          <a className="text-primary underline" href="/terminal/">
+            {window.location.origin}/terminal/
+          </a>{' '}
+          here. That address keeps working when this PC has no Wi-Fi or network.
+        </p>
+      )}
       <Card className="max-w-200 p-0" aria-label="Tablets and kitchen screens">
         <h2 className="px-3 pt-3 text-title-sm font-semibold">Tablets and kitchen screens</h2>
         <Table>

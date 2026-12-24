@@ -69,7 +69,8 @@ import type { Store, Writer } from './store';
 
 export { orderOf };
 
-const { liveOrders, liveTickets, orderCounters, itemAvailability, livePayments } = schema;
+const { liveOrders, liveTickets, liveTimeEntries, orderCounters, itemAvailability, livePayments } =
+  schema;
 
 const idParam = z.object({ id: z.uuid() });
 const lineParam = z.object({ id: z.uuid(), lineId: z.uuid() });
@@ -231,6 +232,13 @@ export function registerPosRoutes(
 
   app.get('/api/v1/terminal/staff', async (req): Promise<{ staff: StaffListItem[] }> => {
     await auth.device(req);
+    const open = await store.read((db) =>
+      db
+        .select({ id: liveTimeEntries.membershipId })
+        .from(liveTimeEntries)
+        .where(eq(liveTimeEntries.status, 'open')),
+    );
+    const onShift = new Set(open.map((e) => e.id));
     return {
       staff: auth
         .venue()
@@ -239,6 +247,7 @@ export function registerPosRoutes(
           displayName: m.displayName,
           role: m.roleKey,
           canApprove: m.permissions.includes('orders:void'),
+          onShift: onShift.has(m.membershipId),
         }))
         .sort((a, b) => a.displayName.localeCompare(b.displayName)),
     };
@@ -315,6 +324,7 @@ export function registerPosRoutes(
                   openedAt: o.openedAt,
                   openedByName: o.openedByName,
                   allSent: o.lines.length > 0 && o.pendingCount === 0,
+                  billRequestedAt: o.billRequestedAt ?? null,
                 }
               : null,
           };
@@ -427,9 +437,13 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(updateOrderSchema, req.body);
-    return mutate(req, claims, id, b.version, 'order.updated', async (state) => {
+    return mutate(req, claims, id, b.version, 'order.updated', async (state, _w, _money, time) => {
       if (b.covers !== undefined) state.covers = b.covers;
       if (b.note !== undefined) state.note = b.note;
+      if (b.billRequested !== undefined)
+        state.billRequestedAt = b.billRequested
+          ? (state.billRequestedAt ?? time.at.toISOString())
+          : null;
     });
   });
 
@@ -481,6 +495,7 @@ export function registerPosRoutes(
           voidedAt: null,
         };
         state.lines.push(line);
+        state.billRequestedAt = null;
         return { lineIds: [line.id] };
       },
     );

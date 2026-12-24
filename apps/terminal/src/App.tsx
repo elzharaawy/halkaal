@@ -1,5 +1,5 @@
 import type { PairedDevice, StaffListItem } from '@tably/domain';
-import { Avatar, Button, Card, cn, PinPad, useRelayLink } from '@tably/ui';
+import { Avatar, Button, Card, cn, PinPad, StatusPill, useRelayLink } from '@tably/ui';
 import { ServerOff } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './api';
@@ -17,6 +17,7 @@ import { ShellContext, TopBar, type Staff } from './shell';
 import { useOnline } from './use-online';
 
 type Device = PairedDevice['device'];
+const STAFF_POLL_MS = 30_000;
 export type { Staff } from './shell';
 
 /**
@@ -155,12 +156,15 @@ function SignIn({
                 )}
               >
                 <Avatar name={s.displayName} size="lg" className="bg-surface" />
-                <span className="leading-tight">
-                  <span className="block text-title-sm font-semibold">{s.displayName}</span>
+                <span className="min-w-0 flex-1 leading-tight">
+                  <span className="block truncate text-title-sm font-semibold">
+                    {s.displayName}
+                  </span>
                   <span className="block text-body-lg capitalize text-muted-foreground">
                     {s.role}
                   </span>
                 </span>
+                {s.onShift ? <StatusPill tone="success">On shift</StatusPill> : null}
               </button>
             ))}
             {staff.length === 0 ? (
@@ -203,8 +207,10 @@ type View =
   | { name: 'refund'; orderId: string };
 
 export function App() {
-  const online = useOnline();
+  const internet = useOnline();
   const link = useRelayLink(relayLink);
+  // On a Relay only the Relay matters: the browser says "offline" on the venue PC itself when its Wi-Fi is off.
+  const online = link.onRelay || internet;
   const relayDown = link.onRelay && !link.reachable;
   const queue = useQueue();
   const [device, setDevice] = useState<Device | null>(null);
@@ -275,6 +281,23 @@ export function App() {
       return () => clearTimeout(again);
     }
   }, [link.reachable, phase, loadDevice]);
+
+  // Who is on shift changes while the sign-in screen stands there.
+  const signedOut = phase === 'ready' && !me;
+  useEffect(() => {
+    if (!signedOut) return;
+    const load = () =>
+      void api.staff().then(
+        (s) => setStaffList(s.staff),
+        () => undefined, // out of reach: the list stays as it was
+      );
+    const first = setTimeout(load, 0);
+    const timer = setInterval(load, STAFF_POLL_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [signedOut]);
 
   const signOut = useCallback((message: string | null = null) => {
     session.set(null);

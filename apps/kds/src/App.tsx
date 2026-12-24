@@ -337,8 +337,10 @@ function EightySixDialog({
 }
 
 function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
-  const online = useOnline();
+  const internet = useOnline();
   const link = useRelayLink(relayLink);
+  // On a Relay only the Relay matters: the browser says "offline" on the venue PC itself when its Wi-Fi is off.
+  const online = link.onRelay || internet;
   const relayDown = link.onRelay && !link.reachable;
   const now = useNow();
   const [board, setBoard] = useState<KitchenBoard | null>(null);

@@ -19,6 +19,7 @@ import { registerConsoleRoutes } from './console-routes';
 import { registerClockRoutes } from './clock-routes';
 import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
+import { LogBook, redact } from './log-book';
 import { registerOnlineRoutes, type OnlineLink } from './online-routes';
 import { PhotoStore, registerPhotoRoutes } from './photos';
 import { registerPosRoutes } from './pos-routes';
@@ -67,8 +68,33 @@ export async function buildRelay(
   // and the venue PC also gets the console over plain HTTP on 127.0.0.1 (it never leaves the machine).
   const tls = await RelayTls.load(db);
   let consoleServer: http.Server | null = null;
+  // What the console's Logs page shows. The service wrapper keeps its log beside the updates folder.
+  const logs = new LogBook(
+    config.RELAY_UPDATE_DIR
+      ? path.join(path.dirname(path.resolve(config.RELAY_UPDATE_DIR)), 'logs', 'relay.log')
+      : null,
+  );
   const app = Fastify({
-    logger: config.LOG_LEVEL === 'silent' ? false : { level: config.LOG_LEVEL },
+    logger:
+      config.LOG_LEVEL === 'silent'
+        ? false
+        : {
+            level: config.LOG_LEVEL,
+            hooks: {
+              streamWrite: (line: string) => {
+                logs.add(line);
+                return line;
+              },
+            },
+            serializers: {
+              // Without the query: a tablet's one-time pairing code travels there (/terminal/?pair=...).
+              req: (req: { method?: string; url?: string; ip?: string }) => ({
+                method: req.method,
+                url: req.url?.split('?')[0],
+                remoteAddress: req.ip,
+              }),
+            },
+          },
     ...(config.https
       ? {
           serverFactory: (handler: http.RequestListener) => {
@@ -295,7 +321,14 @@ export async function buildRelay(
   registerDrawerRoutes(app, { auth, store });
   registerApprovalAlerts(app, { auth, store });
   registerClockRoutes(app, { auth, store });
-  registerConsoleRoutes(app, { auth, store, printing });
+  registerConsoleRoutes(app, {
+    auth,
+    store,
+    printing,
+    updates,
+    logs,
+    dbPath: path.resolve(config.RELAY_DB_PATH),
+  });
   registerPrinterRoutes(app, { auth, store, printing });
   registerPhotoRoutes(app, photos);
   registerTabletRoutes(app, {
@@ -330,7 +363,10 @@ export async function buildRelay(
       pairing: pairing.state,
       console: await auth.consoleSession(req),
       hqData: hq.summary(),
-      sync: sync.status,
+      sync: {
+        ...sync.status,
+        lastError: sync.status.lastError && redact(sync.status.lastError),
+      },
     };
   });
 
@@ -436,6 +472,7 @@ export async function buildRelay(
     printing,
     photos,
     updates,
+    logs,
     /** Online orders taken on this Relay (slice 7): `recover()`, `forgetGuests()`. */
     online: online!,
     /** With HTTPS on: the plain-HTTP server for the console on 127.0.0.1 (main.ts listens on it). */

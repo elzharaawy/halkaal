@@ -10,6 +10,7 @@ import {
   sendLocal,
   TableTaken,
   updateLineLocal,
+  updateOrderLocal,
 } from './local-order';
 
 const now = new Date('2026-03-01T12:00:00Z');
@@ -151,6 +152,12 @@ describe('the floor with this tablet’s own orders on it', () => {
       staffName: 'Marco Rossi',
       now,
     });
+    const asked = updateOrderLocal(order, { billRequested: true }, now);
+    expect(asked.billRequestedAt).toBe(now.toISOString());
+    expect(
+      mergeLocalFloor(f.floor, [asked]).tables.find((t) => t.order)?.order?.billRequestedAt,
+    ).toBe(now.toISOString());
+    expect(updateOrderLocal(asked, { billRequested: false }, now).billRequestedAt).toBeNull();
     const merged = mergeLocalFloor(f.floor, [order, takeaway]);
     expect(merged.tables.find((t) => t.id === f.tables.one)?.order?.id).toBe(order.id);
     expect(merged.tables.find((t) => t.id === f.tables.two)?.order).toBeNull();

@@ -38,8 +38,8 @@ The component library. `packages/ui` implements it.
 | Image                              | Screen                                                                               | App and route                 | Status                                                                                          |
 | ---------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------- |
 | `Dashboard.png`                    | Operations dashboard: sales tiles, sales by hour, Relay status, top items, low stock | HQ `/`                        | Built (December 2026), see "HQ Dashboard" below; compare with `Dashboard – built.png` beside it |
-| `Live Monitor – Floor.png`         | Live floor monitor for managers                                                      | HQ, planned                   | Planned: phase 1 slice 5 (needs paid orders)                                                    |
-| `Menus – Bulk edit.png`            | Bulk price and availability edit across items                                        | HQ `/menu`, planned           | Planned: later (menu follow-up)                                                                 |
+| `Live Monitor – Floor.png`         | Live floor monitor for managers                                                      | HQ `/floor`                   | Built (December 2026), see "HQ Live floor and Bulk edit" below                                  |
+| `Menus – Bulk edit.png`            | Bulk price and availability edit across items                                        | HQ `/menu/bulk`               | Built (December 2026), see "HQ Live floor and Bulk edit" below                                  |
 | `Menus – Menu builder.png`         | Menu builder: categories, item cards, edit-item panel                                | HQ `/menu`                    | Built (slice 2), restyled to this image                                                         |
 | `Onboarding – Step 3 Location.png` | Sign-up wizard, step 3: first location                                               | HQ, planned                   | Planned: later (self-serve sign-up). Locations today: HQ `/locations`                           |
 | `Orders – Detail sheet.png`        | Order detail side sheet                                                              | HQ, `?order=<id>` on any page | Built: opens over the page an order is named on (see below)                                     |
@@ -129,6 +129,14 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   `terminal` floor plan with tables to drag or move with the arrow keys, the list beside it), **Item availability**
   (`/menu/availability`, a tab of the menu builder) and **Your profile** (`/settings/profile`, a tab of Settings, also behind
   the name at the foot of the sidebar). Pictures beside the sidebar's (`e2e/floor-setup.spec.ts`).
+- **HQ Live floor and Bulk edit** (`Live Monitor – Floor.png`, `Menus – Bulk edit.png`; pictures in `08 sidebar/`, from `e2e/live-floor.spec.ts`).
+  Live floor: summary line, areas with "All", legend, tables, the picked table's panel, Move and Open order (the order panel).
+  Differences: a line the kitchen screen has finished reads "Ready" (nobody records serving it); no kitchen pass or bar
+  drawing (Tably has no such objects); with "All" each area has its own floor; at a Relay location Move is off, because
+  only the Relay may change its orders. Bulk edit: the amber bar, search, category, columns, cells that turn amber.
+  Differences: "Preview changes" and a dialog of every change before it is saved; no "Menu" filter (one menu per
+  business); a "Standard price" column beside each location's (an empty location price follows it); "On sale" is per
+  location; the ticked rows get one bar to change a column of all of them (12.50, +5%, -0.50, a tax, a station).
 - **Live shifts** (`/shifts`), **Expenses** (`/finance/expenses`, a finance tab) and **Payments** (`/reports/payments`, a tab of
   the sales reports) have no design either: built from the finance and report pages' own bars, tiles and tables. Pictures in
   the same folder (`e2e/money-lists.spec.ts`).
@@ -200,16 +208,17 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 - Was a grid of name tiles and a PIN dialog. Fixed: "Who is signing in?" list and "Enter your 4-digit
   PIN" pad side by side, 72px keys all bordered, top bar with business, location, device name,
   connection status and a "Locked" chip.
-- Later: "On shift" pills (shifts, slice 5). The footnote says what is true today (the PIN is checked by
+- "On shift" pills: whoever is clocked in at the location (on a break too), read again every 30 s. The footnote says what is true today (the PIN is checked by
   the cloud API until the Relay arrives in phase 2).
 
 **Terminal floor plan** (`terminal-02-floor-plan.png`)
 
 - Was area buttons, uniform table boxes showing totals, and a takeaway list. Fixed: areas as a segmented
-  control in the top bar, legend, tables coloured by state (Available, Seated, Ordered, Over 90 min),
+  control in the top bar, legend, tables coloured by state (Available, Seated, Ordered, Bill requested, Over 90 min),
   round two-seaters and wide large tables on a dotted floor, "My tables" with totals, "New takeaway", and
   tap-a-free-table then "Open table T3".
-- Later: "Bill requested" (payments, slice 5). Offline banner text says what is true in phase 1 (orders
+- "Bill requested": set on the order screen ("Bill asked for", a toggle), taken back there or by adding an item; it wins
+  over "Over 90 min". Offline banner text says what is true in phase 1 (orders
   need the internet until the Relay arrives).
 
 **Terminal order screen** (`terminal-03-order.png`)
@@ -344,7 +353,11 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   port, 80 / 58 mm, receipts, kitchen stations).
 - Differences: a change the cloud held
   still reads "Synced" in the queue (the Relay only learns how many were held, shown in the banner).
-- Later: Sync, Software and Logs pages.
+- Sync, Software and Logs pages (no design; the design shows only the sidebar items). Everything on them comes from this PC, so
+  they work without internet. **Sync**: the overview's notices, tiles, what came down from HQ, the clock, and every change
+  waiting or sent in the last 30 days (what it is about, never what is in it). **Software**: version, automatic updates and
+  what an update waits for, Check for updates, certificate, database size. **Logs**: the last entries, warnings and errors,
+  search, Copy for support; made only of known harmless fields and cleaned (`apps/relay/src/log-book.ts`).
 
 **Relay offline** (terminal and kitchen display, Relay slice 4; no design)
 

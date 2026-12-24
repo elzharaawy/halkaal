@@ -150,6 +150,7 @@ async function applyOrderState(
     covers: s.covers,
     note: s.note,
     version: s.version,
+    billRequestedAt: at(s.billRequestedAt ?? null),
     closedAt: at(s.closedAt),
   };
   const [saved] = await tx

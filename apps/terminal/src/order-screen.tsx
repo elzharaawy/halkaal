@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   Minus,
   Plus,
+  ReceiptText,
   Send,
   Split,
   Trash2,
@@ -648,7 +649,10 @@ export function OrderScreen({
         <span className="text-title-sm text-muted-foreground">Ordering</span>
       </TopBar>
       <main className="flex min-h-0 flex-1">
-        <aside aria-label="Order" className="flex w-46 shrink-0 flex-col border-r bg-surface">
+        <aside
+          aria-label="Order"
+          className="flex w-46 shrink-0 flex-col overflow-y-auto border-r bg-surface"
+        >
           <div className="flex items-center gap-1.5 border-b p-2">
             <Button
               variant="outline"
@@ -670,7 +674,11 @@ export function OrderScreen({
                 {clock(order.openedAt)}
               </p>
             </div>
-            <StatusPill tone="info">Open</StatusPill>
+            {order.billRequestedAt ? (
+              <StatusPill tone="warning">Bill requested</StatusPill>
+            ) : (
+              <StatusPill tone="info">Open</StatusPill>
+            )}
           </div>
           {order.type === 'dine_in' ? (
             <div className="flex items-center justify-between border-b px-2 py-1 text-body-lg text-muted-foreground">
@@ -703,7 +711,7 @@ export function OrderScreen({
             </div>
           ) : null}
 
-          <div className="min-h-0 flex-1 overflow-auto" aria-label="Order lines">
+          <div className="min-h-12 flex-1 overflow-auto" aria-label="Order lines">
             {order.lines.length === 0 ? (
               <p className="p-2 text-center text-body-lg text-muted-foreground">
                 Tap an item to add it.
@@ -806,10 +814,35 @@ export function OrderScreen({
                 </Button>
               </div>
             ) : null}
-            {order.balanceMinor > 0 && order.paidMinor === 0 && order.pendingCount === 0 ? (
-              <Button variant="ghost" disabled={busy} onClick={() => setComping('bill')}>
-                <Gift aria-hidden /> Give the whole bill free
-              </Button>
+            {order.billRequestedAt || (order.balanceMinor > 0 && order.pendingCount === 0) ? (
+              <div className="flex flex-wrap justify-center">
+                <Button
+                  variant="ghost"
+                  className="px-1 aria-pressed:bg-warning-soft aria-pressed:text-warning"
+                  aria-pressed={Boolean(order.billRequestedAt)}
+                  disabled={busy}
+                  onClick={() =>
+                    void run((v) =>
+                      pos.updateOrder(order.id, {
+                        version: v,
+                        billRequested: !order.billRequestedAt,
+                      }),
+                    )
+                  }
+                >
+                  <ReceiptText aria-hidden /> Bill asked for
+                </Button>
+                {order.balanceMinor > 0 && order.paidMinor === 0 && order.pendingCount === 0 ? (
+                  <Button
+                    variant="ghost"
+                    className="px-1"
+                    disabled={busy}
+                    onClick={() => setComping('bill')}
+                  >
+                    <Gift aria-hidden /> Give the whole bill free
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
             {order.balanceMinor === 0 && billable && order.pendingCount === 0 ? (
               <Button

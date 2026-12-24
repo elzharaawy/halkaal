@@ -68,12 +68,12 @@ async function request<T>(
       return send();
     });
   } catch {
-    relayLink.report(false);
+    relayLink.report(null);
     throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check the connection.');
   }
-  relayLink.report(true, res.status === 503);
   const text = await res.text();
   const json = text ? (JSON.parse(text) as unknown) : null;
+  relayLink.report(res.status, (json as { error?: { code?: string } } | null)?.error?.code);
   if (!res.ok) {
     const e = (json as { error?: { code?: string; message?: string } } | null)?.error;
     throw new ApiError(res.status, e?.code ?? 'ERROR', e?.message ?? res.statusText);

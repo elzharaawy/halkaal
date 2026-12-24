@@ -7,7 +7,7 @@ import { AppError, forbidden, unauthorized } from '../errors';
 import type { AccessClaims } from './claims';
 import { burnVerifyTime, hashSecret, randomToken, sha256, verifySecret } from './crypto';
 
-const { memberships, roles, sessions, users } = schema;
+const { memberships, roles, sessions, timeEntries, users } = schema;
 
 type MembershipRow = {
   membership_id: string;
@@ -237,10 +237,20 @@ export class AuthService {
           displayName: users.displayName,
           role: roles.key,
           canApprove: sql<boolean>`${roles.permissions} @> array['orders:void']::text[]`,
+          onShift: sql<boolean>`${timeEntries.id} is not null`,
         })
         .from(memberships)
         .innerJoin(users, eq(users.id, memberships.userId))
         .innerJoin(roles, eq(roles.id, memberships.roleId))
+        // At most one open entry a person (unique index).
+        .leftJoin(
+          timeEntries,
+          and(
+            eq(timeEntries.membershipId, memberships.id),
+            eq(timeEntries.locationId, device.locationId),
+            isNull(timeEntries.clockedOutAt),
+          ),
+        )
         .where(
           and(
             eq(memberships.isActive, true),

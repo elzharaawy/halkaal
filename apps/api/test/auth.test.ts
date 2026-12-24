@@ -131,12 +131,14 @@ describe('staff PIN on a registered terminal', () => {
         displayName: 'Mia Manager',
         role: 'manager',
         canApprove: true,
+        onShift: false,
       },
       {
         membershipId: ORG_A.ids.staffMembership,
         displayName: 'Sam Alpha',
         role: 'staff',
         canApprove: false,
+        onShift: false,
       },
     ]);
   });

@@ -2,7 +2,6 @@ import {
   printerNeedsAttention,
   RELAY_CLOCK_WARN_MS,
   relayOverviewSchema,
-  type RelayOverview,
   type RelayStatus,
 } from '@tably/domain';
 import {
@@ -32,33 +31,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { age, clock, every, offset, size } from './format';
+import { usePoll } from './poll';
 import { PrinterPill, PrintMessage, printerDetail, useTestPrint } from './printing';
 
-/** The sync queue and the devices on the network, every 2 s (the console is on the Relay's own machine). */
-function useOverview() {
-  const [overview, setOverview] = useState<RelayOverview | null>(null);
-  useEffect(() => {
-    let live = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
-      try {
-        const res = await fetch('/relay/overview');
-        if (res.ok && live) setOverview(relayOverviewSchema.parse(await res.json()));
-      } catch {
-        // The status poll already shows when the Relay service is not answering.
-      }
-      if (live) timer = setTimeout(() => void load(), 2000);
-    };
-    void load();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, []);
-  return overview;
-}
-
-function useNow(ms = 1000) {
+export function useNow(ms = 1000) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), ms);
@@ -68,7 +44,7 @@ function useNow(ms = 1000) {
 }
 
 /** A stat tile with the design's coloured icon square next to its label. */
-function Tile({
+export function Tile({
   icon,
   tone,
   label,
@@ -106,7 +82,7 @@ function Tile({
   );
 }
 
-function RetryNow() {
+export function RetryNow() {
   const [busy, setBusy] = useState(false);
   const retry = async () => {
     setBusy(true);
@@ -124,33 +100,12 @@ function RetryNow() {
   );
 }
 
-/** The Relay console overview (design relay-console-overview). */
-export function Overview({ status }: { status: RelayStatus }) {
-  const overview = useOverview();
-  const now = useNow();
-  const { sync, hqData } = status;
-  const online = sync.cloud !== 'down';
-  const lastContact = sync.lastSuccessAt ? clock(sync.lastSuccessAt) : null;
-  const devices = overview?.devices ?? [];
-  const terminals = devices.filter((d) => d.kind === 'terminal');
-  const screens = devices.filter((d) => d.kind === 'kds');
-  const screensOnline = screens.filter((d) => d.online).length;
-  const printers = overview?.printers ?? [];
-  const attention = printers.filter(printerNeedsAttention);
-  const test = useTestPrint();
+/** What needs saying about the link to the cloud: no internet, no certificate, a wrong clock, changes set aside. */
+export function Notices({ status }: { status: RelayStatus }) {
+  const { sync } = status;
   return (
     <>
-      <div className="flex items-center justify-between gap-2">
-        <h1 className="flex-1 text-display font-semibold">Overview</h1>
-        <Button variant="outline" onClick={() => void test.run()} disabled={test.busy}>
-          <Printer aria-hidden />
-          Test print
-        </Button>
-        <RetryNow />
-      </div>
-      <PrintMessage message={test.message} />
-
-      {online ? null : (
+      {sync.cloud !== 'down' ? null : (
         <Card role="status" className="flex items-start gap-1.5 border-0 bg-warning-soft p-2.5">
           <WifiOff className="mt-0.5 size-2.5 shrink-0 text-warning" aria-hidden />
           <p className="text-body-lg">
@@ -196,6 +151,37 @@ export function Overview({ status }: { status: RelayStatus }) {
           </p>
         </Card>
       ) : null}
+    </>
+  );
+}
+
+/** The Relay console overview (design relay-console-overview). */
+export function Overview({ status }: { status: RelayStatus }) {
+  const { data: overview } = usePoll('/relay/overview', relayOverviewSchema, 2000);
+  const now = useNow();
+  const { sync, hqData } = status;
+  const online = sync.cloud !== 'down';
+  const lastContact = sync.lastSuccessAt ? clock(sync.lastSuccessAt) : null;
+  const devices = overview?.devices ?? [];
+  const terminals = devices.filter((d) => d.kind === 'terminal');
+  const screens = devices.filter((d) => d.kind === 'kds');
+  const screensOnline = screens.filter((d) => d.online).length;
+  const printers = overview?.printers ?? [];
+  const attention = printers.filter(printerNeedsAttention);
+  const test = useTestPrint();
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="flex-1 text-display font-semibold">Overview</h1>
+        <Button variant="outline" onClick={() => void test.run()} disabled={test.busy}>
+          <Printer aria-hidden />
+          Test print
+        </Button>
+        <RetryNow />
+      </div>
+      <PrintMessage message={test.message} />
+
+      <Notices status={status} />
 
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <Tile

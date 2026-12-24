@@ -193,6 +193,7 @@ export async function statesOf(
       openedAt: o.openedAt.toISOString(),
       openedByName: o.openedByName,
       openedByMembershipId: o.openedByMembershipId,
+      billRequestedAt: iso(o.billRequestedAt),
       closedAt: iso(o.closedAt),
       lines: lines
         .filter((l) => l.orderId === o.id)

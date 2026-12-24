@@ -6,6 +6,7 @@ import {
   createOrderSchema,
   errorResponseSchema,
   floorSchema,
+  moveOrderSchema,
   orderSchema,
   pairedDeviceSchema,
   paymentSchema,
@@ -197,6 +198,7 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
         currency: o.currency,
         openedAt: o.openedAt.toISOString(),
         openedByName: o.openedByName,
+        billRequestedAt: iso(o.billRequestedAt),
         closedAt: iso(o.closedAt),
       },
       lines: lineRows.filter((l) => l.orderId === o.id).map(lineRecord),
@@ -349,6 +351,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
                       openedAt: o.openedAt,
                       openedByName: o.openedByName,
                       allSent: o.lines.length > 0 && o.pendingCount === 0,
+                      billRequestedAt: o.billRequestedAt,
                     }
                   : null,
               };
@@ -466,7 +469,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       preHandler: usePos,
       schema: {
         tags: ['orders'],
-        summary: 'Change covers or the order note',
+        summary: 'Change covers or the order note, or say that the guests asked for the bill',
         security: bearer,
         params: idParam,
         body: updateOrderSchema,
@@ -478,9 +481,64 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         const set: Partial<typeof orders.$inferInsert> = {};
         if (req.body.covers !== undefined) set.covers = req.body.covers;
         if (req.body.note !== undefined) set.note = req.body.note;
+        if (req.body.billRequested !== undefined)
+          set.billRequestedAt = req.body.billRequested
+            ? (order.billRequestedAt ?? new Date())
+            : null;
         if (Object.keys(set).length > 0)
           await tx.update(orders).set(set).where(eq(orders.id, order.id));
       }),
+  );
+
+  app.post(
+    '/orders/:id/move',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Move an open order to a free table at the same location',
+        security: bearer,
+        params: idParam,
+        body: moveOrderSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const occupied = (orderId?: string) =>
+        new AppError(
+          409,
+          'TABLE_OCCUPIED',
+          'That table already has an open order',
+          orderId ? { orderId } : undefined,
+        );
+      try {
+        return await mutate(req, req.params.id, req.body.version, async (tx, order) => {
+          if (!order.tableId) throw conflict('That order is not at a table', 'NOT_AT_A_TABLE');
+          const [table] = await tx
+            .select()
+            .from(diningTables)
+            .where(
+              and(
+                eq(diningTables.id, req.body.tableId),
+                eq(diningTables.locationId, order.locationId),
+              ),
+            )
+            // Against its removal in HQ at the same moment, like opening an order.
+            .for('share');
+          if (!table || !table.isActive) throw notFound('Table not found');
+          const [there] = await tx
+            .select({ id: orders.id })
+            .from(orders)
+            .where(and(eq(orders.tableId, table.id), eq(orders.status, 'open')));
+          if (there) throw occupied(there.id);
+          await tx.update(orders).set({ tableId: table.id }).where(eq(orders.id, order.id));
+        });
+      } catch (err) {
+        // Someone opened that table at the same moment.
+        if (isUniqueViolation(err)) throw occupied();
+        throw err;
+      }
+    },
   );
 
   app.post(
@@ -528,6 +586,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           modifiers: picked,
           stationId: item.stationId,
         });
+        if (order.billRequestedAt)
+          await tx.update(orders).set({ billRequestedAt: null }).where(eq(orders.id, order.id));
       });
       return reply.code(201).send(order);
     },

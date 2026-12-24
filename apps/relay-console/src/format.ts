@@ -51,3 +51,15 @@ export function offset(ms: number): string {
   if (s >= 60) return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
   return `${s} s`;
 }
+
+/** "12:07 PM" today, "Dec 23, 12:07 PM" before; in the venue PC's time. */
+export function dateTime(iso: string, seconds = false, now = new Date()): string {
+  const at = new Date(iso);
+  return at.toLocaleString('en-US', {
+    ...(at.toDateString() === now.toDateString() ? {} : { month: 'short', day: 'numeric' }),
+    ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(seconds ? { second: '2-digit' } : {}),
+  });
+}

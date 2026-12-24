@@ -703,6 +703,41 @@ export const relayOverviewSchema = z.object({
 });
 export type RelayOverview = z.infer<typeof relayOverviewSchema>;
 
+/** Console > Sync: the outbox, a page at a time. What a change holds is never shown, only what it is about. */
+export const relaySyncLogQuerySchema = z.object({
+  show: z.enum(['pending', 'sent']).default('pending'),
+  /** Waiting changes run oldest first, sent ones newest first: go on after this one. */
+  after: z.coerce.number().int().positive().optional(),
+});
+export const relaySyncLogSchema = z.object({
+  rows: z.array(relayQueueItemSchema.extend({ sentAt: z.string().nullable() })),
+  more: z.boolean(),
+  /** Sent changes still kept on this PC (30 days). */
+  sent: z.number().int(),
+});
+export type RelaySyncLog = z.infer<typeof relaySyncLogSchema>;
+
+/** Console > Software. */
+export const relaySoftwareViewSchema = relaySoftwareSchema.extend({
+  /** The release it goes back to when an update fails; null = the one the setup installed, or none yet. */
+  previous: z.string().nullable(),
+  startedAt: z.string(),
+  node: z.string(),
+  databaseBytes: z.number().int().nullable(),
+});
+export type RelaySoftwareView = z.infer<typeof relaySoftwareViewSchema>;
+
+/** Console > Logs: made of messages and a few harmless fields; never a token, a PIN or a code (`log-book.ts`). */
+export const relayLogEntrySchema = z.object({
+  id: z.number().int(),
+  at: z.string(),
+  level: z.enum(['info', 'warning', 'error']),
+  message: z.string(),
+  detail: z.string().nullable(),
+});
+export type RelayLogEntry = z.infer<typeof relayLogEntrySchema>;
+export const relayLogsSchema = z.object({ entries: z.array(relayLogEntrySchema) });
+
 // ─── HQ: how each location's Relay is doing (sidebar Relay card, "All locations synced") ──
 
 /** No signed call from a Relay for this long: HQ shows it offline (it checks in every 15 s). */

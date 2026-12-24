@@ -12,7 +12,7 @@ built because of this list; it is for choosing what comes next.
 | Module               | Pages   | Built  | Partly built | Missing | Not needed |
 | -------------------- | ------- | ------ | ------------ | ------- | ---------- |
 | Overview             | 3       | 2      | 0            | 1       | 0          |
-| Restaurant           | 30      | 12     | 7            | 10      | 1          |
+| Restaurant           | 30      | 14     | 7            | 8       | 1          |
 | Storefront           | 3       | 0      | 2            | 1       | 0          |
 | Inventory            | 11      | 4      | 6            | 0       | 1          |
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
@@ -22,7 +22,7 @@ built because of this list; it is for choosing what comes next.
 | Human Resources      | 8       | 7      | 1            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 6      | 2            | 3       | 3          |
-| **Total**            | **119** | **47** | **22**       | **27**  | **23**     |
+| **Total**            | **119** | **49** | **22**       | **25**  | **23**     |
 
 ## Overview
 
@@ -36,7 +36,7 @@ built because of this list; it is for choosing what comes next.
 
 | Rayso page                           | Rayso address                        | Status       | Tably page                                   | Note                                                                                            |
 | ------------------------------------ | ------------------------------------ | ------------ | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Live Monitor                         | `restaurant/live-monitor`            | Missing      | —                                            | Design exists (`Live Monitor – Floor.png`)                                                      |
+| Live Monitor                         | `restaurant/live-monitor`            | Built        | `/floor`                                     | At a Relay location HQ only looks: no moving tables                                             |
 | Orders List                          | `restaurant/orders`                  | Partly built | `/online-orders`                             | Online orders only; any order opens in a side panel; closed bills are on the terminal           |
 | Audit Inbox                          | `restaurant/orders/audit`            | Partly built | `/reports/operations/voids`, `/devices/sync` | Voids and refunds with who approved, and Relay changes to review; no single inbox with sign-off |
 | Tables                               | `restaurant/tables`                  | Built        | `/tables`                                    | Areas are the names tables carry; an area has at least one table                                |
@@ -46,7 +46,7 @@ built because of this list; it is for choosing what comes next.
 | Menu Management › Section Pricing    | `restaurant/menus/section-pricing`   | Missing      | —                                            | The API can set a price per location, not per section; no page for either                       |
 | Menu Management › BOM Studio         | `restaurant/bom-studio`              | Built        | `/recipes/:kind/:id`                         | Opened from a menu item or a prepared stock item                                                |
 | Menu Management › Price Optimization | `restaurant/menu/price-optimization` | Partly built | `/reports/sales/items`                       | Margin and menu class per item; no suggested prices                                             |
-| Menu Bulk Edit                       | `restaurant/menus/bulk`              | Missing      | —                                            | Design exists (`Menus – Bulk edit.png`)                                                         |
+| Menu Bulk Edit                       | `restaurant/menus/bulk`              | Built        | `/menu/bulk`                                 | Prices, tax, stations and what is on sale, with a preview                                       |
 | Item Availability                    | `restaurant/item-availability`       | Built        | `/menu/availability`                         | Per location; the kitchen display can do it too                                                 |
 | Recipe Changes                       | `restaurant/recipe-changes`          | Partly built | `/recipes/:kind/:id`                         | Each recipe lists its versions; no list across recipes                                          |
 | QR Codes                             | `restaurant/marketing/qr-codes`      | Built        | `/qr-codes`                                  | One per location and table, opening the online menu; no ordering from the table yet             |

@@ -38,13 +38,13 @@ export const NAV: readonly Module[] = [
     key: 'operations',
     label: 'Operations',
     icon: LayoutDashboard,
-    items: ['overview', 'live-shifts', 'online-orders', 'tables', 'qr-codes'],
+    items: ['overview', 'live-floor', 'live-shifts', 'online-orders', 'tables', 'qr-codes'],
   },
   {
     key: 'menus',
     label: 'Menus',
     icon: Utensils,
-    items: ['menu-items', 'item-availability', 'menu-modifiers', 'menu-setup'],
+    items: ['menu-items', 'menu-bulk', 'item-availability', 'menu-modifiers', 'menu-setup'],
   },
   {
     key: 'inventory',
@@ -111,12 +111,14 @@ export const NAV: readonly Module[] = [
 /** Other words people type for a page. */
 const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   overview: 'overview home',
+  'live-floor': 'live monitor tables seated covers bill requested move table',
   'live-shifts': 'cash drawer cash-up till float over short',
   'online-orders': 'pickup',
   tables: 'floor plan areas seats',
   'qr-codes': 'print code scan online menu table',
   'item-availability': 'sold out 86 out of stock',
   'menu-items': 'dishes prices recipes',
+  'menu-bulk': 'prices many items price increase percent tax station',
   'menu-setup': 'stations courses kitchen',
   'stock-items': 'ingredients low stock transfer',
   'stock-counts': 'stocktake inventory count',

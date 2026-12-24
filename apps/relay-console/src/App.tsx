@@ -9,13 +9,42 @@ import {
   SidebarNav,
   StatusPill,
 } from '@tably/ui';
-import { CloudOff, LayoutGrid, LogOut, Printer, Server, Tablet } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import {
+  CloudOff,
+  Download,
+  LayoutGrid,
+  LogOut,
+  Printer,
+  RefreshCw,
+  Server,
+  SquareTerminal,
+  Tablet,
+  type LucideIcon,
+} from 'lucide-react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { countdown, relayShortId, uptime } from './format';
+import { Logs } from './logs';
 import { Overview } from './overview';
 import { Printing } from './printing';
 import { ConsoleSignIn, signOut, useIdleSignOut } from './sign-in';
+import { Software } from './software';
+import { Sync } from './sync';
 import { Terminals } from './terminals';
+
+/** The pages, in the design's order. All of them read this PC only, so they work without internet. */
+const PAGES: {
+  path: string;
+  label: string;
+  icon: LucideIcon;
+  page: (status: RelayStatus) => ReactNode;
+}[] = [
+  { path: '', label: 'Overview', icon: LayoutGrid, page: (s) => <Overview status={s} /> },
+  { path: 'terminals', label: 'Terminals', icon: Tablet, page: () => <Terminals /> },
+  { path: 'sync', label: 'Sync', icon: RefreshCw, page: (s) => <Sync status={s} /> },
+  { path: 'printing', label: 'Printing', icon: Printer, page: () => <Printing /> },
+  { path: 'software', label: 'Software', icon: Download, page: (s) => <Software status={s} /> },
+  { path: 'logs', label: 'Logs', icon: SquareTerminal, page: () => <Logs /> },
+];
 
 /** Poll the Relay's status every 2 s (it is on the same machine, so this is cheap). */
 function useRelayStatus() {
@@ -68,7 +97,7 @@ export function App() {
   useIdleSignOut(!!session?.signedIn, reload);
   // The Relay serves index.html for every /console/ path.
   const last = window.location.pathname.replace(/\/$/, '').split('/').pop();
-  const page = last === 'terminals' || last === 'printing' ? last : 'overview';
+  const page = PAGES.find((p) => p.path === last) ?? PAGES[0]!;
   return (
     <div className="flex h-dvh bg-background text-foreground">
       <Sidebar className="w-36">
@@ -84,33 +113,17 @@ export function App() {
           </div>
         </SidebarHeader>
         <SidebarNav>
-          {locked ? null : (
+          {/* Before pairing there is only the code to show. */}
+          {(locked ? [] : identity ? PAGES : PAGES.slice(0, 1)).map((p) => (
             <SidebarItem
-              href="/console/"
-              active={page === 'overview'}
-              icon={<LayoutGrid aria-hidden />}
+              key={p.path}
+              href={`/console/${p.path}`}
+              active={p === page}
+              icon={<p.icon aria-hidden />}
             >
-              Overview
+              {p.label}
             </SidebarItem>
-          )}
-          {identity && !locked ? (
-            <SidebarItem
-              href="/console/terminals"
-              active={page === 'terminals'}
-              icon={<Tablet aria-hidden />}
-            >
-              Terminals
-            </SidebarItem>
-          ) : null}
-          {identity && !locked ? (
-            <SidebarItem
-              href="/console/printing"
-              active={page === 'printing'}
-              icon={<Printer aria-hidden />}
-            >
-              Printing
-            </SidebarItem>
-          ) : null}
+          ))}
         </SidebarNav>
         {status ? (
           <SidebarFooter className="text-body-sm text-muted-foreground">
@@ -144,13 +157,7 @@ export function App() {
         {!status || !pairing ? null : pairing.status === 'paired' && locked ? (
           <ConsoleSignIn onSignedIn={reload} />
         ) : pairing.status === 'paired' ? (
-          page === 'terminals' ? (
-            <Terminals />
-          ) : page === 'printing' ? (
-            <Printing />
-          ) : (
-            <Overview status={status} />
-          )
+          page.page(status)
         ) : (
           <Pairing status={status} />
         )}

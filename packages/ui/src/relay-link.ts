@@ -15,11 +15,22 @@ interface Venue {
 }
 
 const HEARTBEAT_MS = 5_000;
+/** A second look before calling the Relay down. */
+const RECHECK_MS = 1_000;
 
 /**
- * Detects whether the app talks to a Relay or to the cloud API, and watches the Relay: any network
- * failure marks it unreachable, any answer (or the 5 s heartbeat) marks it back. Remembered per app in
- * localStorage, so a reload while the Relay is down still knows it is on a Relay.
+ * The Relay answered, but only to say that Tably's cloud is out of reach (online orders need it): the Relay itself is
+ * fine, and the floor, orders and payments go on.
+ */
+const CLOUD_ONLY = 'CLOUD_UNREACHABLE';
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Detects whether the app talks to a Relay or to the cloud API, and watches the Relay: any answer (or the 5 s
+ * heartbeat) marks it reachable. A request that failed does not mark it down by itself: a browser drops what is under
+ * way whenever a network card goes on or off (the venue PC's Wi-Fi, say), so the Relay is asked twice first. Remembered
+ * per app in localStorage, so a reload while the Relay is down still knows it is on a Relay.
  */
 export function createRelayLink(apiBase: string, storageKey: string) {
   let state: RelayLinkState = {
@@ -43,7 +54,8 @@ export function createRelayLink(apiBase: string, storageKey: string) {
       localStorage.setItem(keySlot, venue.approvalKey);
   };
 
-  async function ping(): Promise<boolean> {
+  /** Null: nothing answered. */
+  async function ping(): Promise<boolean | null> {
     try {
       const res = await fetch(`${apiBase}/venue`, { signal: AbortSignal.timeout(3_000) });
       if (res.ok) {
@@ -54,13 +66,29 @@ export function createRelayLink(apiBase: string, storageKey: string) {
       // 503: a Relay that is not ready (unpaired, or no HQ data yet) cannot take changes either.
       return false;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  let checking: Promise<void> | null = null;
+  /** Ask the Relay itself, twice when nothing answers, and believe that. */
+  function check(): Promise<void> {
+    checking ??= (async () => {
+      let ok = await ping();
+      if (ok === null) {
+        await pause(RECHECK_MS);
+        ok = await ping();
+      }
+      set({ reachable: ok ?? false });
+    })().finally(() => {
+      checking = null;
+    });
+    return checking;
   }
 
   function heartbeat() {
     if (timer) return;
-    timer = setInterval(() => void ping().then((ok) => set({ reachable: ok })), HEARTBEAT_MS);
+    timer = setInterval(() => void check(), HEARTBEAT_MS);
   }
 
   return {
@@ -91,10 +119,11 @@ export function createRelayLink(apiBase: string, storageKey: string) {
       if (state.onRelay) heartbeat();
       return state;
     },
-    /** Called by the API client after each request: did anything answer? */
-    report(answered: boolean, notReady = false) {
+    /** Called by the API client after each request: what answered (null: nothing did), and its error code. */
+    report(status: number | null, code?: string) {
       if (!state.onRelay) return;
-      set({ reachable: answered && !notReady });
+      if (status === null) void check();
+      else set({ reachable: status !== 503 || code === CLOUD_ONLY });
     },
   };
 }

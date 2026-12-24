@@ -1,6 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
   accountSummarySchema,
+  bulkMenuEditSchema,
+  bulkMenuResultSchema,
   DEFAULT_COURSE_NAMES,
   businessMenuSchema,
   errorResponseSchema,
@@ -1022,6 +1024,111 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
           }),
         'item in that category',
       ),
+  );
+
+  // ─── bulk edit ─────────────────────────────────────────────────────────────
+
+  app.patch(
+    '/businesses/:businessId/menu-items/bulk',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['menu'],
+        summary: 'Change prices, tax, stations and availability of many items at once: all or none',
+        security: bearer,
+        params: businessParam,
+        body: bulkMenuEditSchema,
+        response: { 200: bulkMenuResultSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        await requireBusiness(tx, businessId);
+        assertBusinessWide(req.user, businessId);
+        const edits = req.body.items;
+        const ids = edits.map((e) => e.itemId);
+        // In one order, so two people saving at once queue instead of blocking each other.
+        const items = await tx
+          .select()
+          .from(menuItems)
+          .where(and(inArray(menuItems.id, ids), eq(menuItems.businessId, businessId)))
+          .orderBy(asc(menuItems.id))
+          .for('update');
+        const byId = new Map(items.map((i) => [i.id, i]));
+        if (byId.size !== ids.length) throw notFound('Item not found');
+        const venues = await tx
+          .select({ id: locations.id })
+          .from(locations)
+          .where(and(eq(locations.businessId, businessId), eq(locations.kind, 'venue')));
+        const known = new Set(venues.map((v) => v.id));
+        if (edits.some((e) => e.locations?.some((l) => !known.has(l.locationId))))
+          throw notFound('Location not found in this business');
+        for (const id of new Set(edits.flatMap((e) => e.taxCategoryId?.to ?? [])))
+          await assertSameBusiness(tx, businessId, { taxCategoryId: id });
+        for (const id of new Set(edits.flatMap((e) => e.stationId?.to ?? [])))
+          await assertSameBusiness(tx, businessId, { stationId: id });
+        const overrides = await tx
+          .select()
+          .from(itemLocationOverrides)
+          .where(inArray(itemLocationOverrides.itemId, ids));
+        const at = (itemId: string, locationId: string) =>
+          overrides.find((o) => o.itemId === itemId && o.locationId === locationId);
+
+        // What was previewed must still be what is there: nobody's change in between is written over unseen.
+        const stale = edits.filter((e) => {
+          const i = byId.get(e.itemId)!;
+          return (
+            (e.basePriceMinor && e.basePriceMinor.from !== i.basePriceMinor) ||
+            (e.taxCategoryId && e.taxCategoryId.from !== i.taxCategoryId) ||
+            (e.stationId && e.stationId.from !== i.stationId) ||
+            e.locations?.some((l) => {
+              const o = at(e.itemId, l.locationId);
+              return (
+                (l.priceMinor && l.priceMinor.from !== (o?.priceMinor ?? null)) ||
+                (l.isAvailable && l.isAvailable.from !== (o?.isAvailable ?? true))
+              );
+            })
+          );
+        });
+        if (stale.length > 0) {
+          const names = stale.map((e) => byId.get(e.itemId)!.name);
+          throw new AppError(
+            409,
+            'MENU_CHANGED',
+            `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''} changed since you opened this page. Nothing was saved: check the preview again.`,
+            { itemIds: stale.map((e) => e.itemId) },
+          );
+        }
+
+        for (const e of edits) {
+          const set = definedOnly({
+            basePriceMinor: e.basePriceMinor?.to,
+            taxCategoryId: e.taxCategoryId?.to,
+            stationId: e.stationId?.to,
+          });
+          if (Object.keys(set).length > 0)
+            await tx.update(menuItems).set(set).where(eq(menuItems.id, e.itemId));
+          for (const l of e.locations ?? []) {
+            const place = {
+              orgId: req.user.org,
+              businessId,
+              itemId: e.itemId,
+              locationId: l.locationId,
+            };
+            if (l.priceMinor)
+              await tx
+                .insert(itemLocationOverrides)
+                .values({ ...place, priceMinor: l.priceMinor.to })
+                .onConflictDoUpdate({
+                  target: [itemLocationOverrides.itemId, itemLocationOverrides.locationId],
+                  set: { priceMinor: l.priceMinor.to, updatedAt: sql`now()` },
+                });
+            if (l.isAvailable) await setAvailability(tx, place, l.isAvailable.to);
+          }
+        }
+        return { items: edits.length };
+      }),
   );
 
   app.put(

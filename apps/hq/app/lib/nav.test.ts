@@ -44,6 +44,7 @@ describe('the sidebar', () => {
   it('hides what a role cannot use, and groups left with nothing', () => {
     expect(labels({ permissions: ['pos:use'] })).toEqual([
       'overview',
+      'live-floor',
       'online-orders',
       'leave',
       'plan',

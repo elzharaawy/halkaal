@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import path from 'node:path';
 import { purgeTime } from './purge';
 
 const API = process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`;
@@ -57,6 +58,15 @@ test('clock in and out on the terminal, seen in HQ', async ({ page, request }) =
       hq.getByRole('option', { name: 'Camden High St', exact: true }).click(),
     ]);
   }
+  // The sign-in screen says who is on shift.
+  const till = await page.context().newPage();
+  await till.setViewportSize({ width: 1194, height: 834 });
+  await till.goto(TERMINAL);
+  await expect(till.getByRole('button', { name: /Marco Rossi/ })).toContainText('On shift');
+  await expect(till.getByRole('button', { name: /Ana Costa/ })).not.toContainText('On shift');
+  if (process.env.SIDEBAR_SHOTS)
+    await till.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'terminal-on-shift.png') });
+  await till.close();
   await hq.goto('/staff');
   const row = hq
     .getByRole('table', { name: 'On now' })

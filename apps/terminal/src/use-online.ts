@@ -9,7 +9,7 @@ function subscribe(callback: () => void) {
   };
 }
 
-/** Browser connectivity (to the Relay on the LAN, not necessarily to the internet). */
+/** Whether the browser has any network card up. Says nothing about a Relay, which may be this very PC. */
 export function useOnline(): boolean {
   return useSyncExternalStore(
     subscribe,

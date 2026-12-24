@@ -124,6 +124,7 @@ export const floorTableSchema = diningTableSchema.extend({
       openedAt: z.string(),
       openedByName: z.string().nullable(),
       allSent: z.boolean(),
+      billRequestedAt: z.string().nullable().optional(),
     })
     .nullable(),
 });
@@ -207,6 +208,8 @@ export const orderSchema = z.object({
   currency: z.string(),
   openedAt: z.string(),
   openedByName: z.string().nullable(),
+  /** The guests asked for the bill (missing on orders kept from before it existed). */
+  billRequestedAt: z.string().nullable().optional(),
   closedAt: z.string().nullable(),
   lines: z.array(orderLineSchema),
   /** Of the non-void lines: before tax, tax, and what the customer pays. */
@@ -240,6 +243,8 @@ export const updateOrderSchema = z.object({
   version: z.number().int().optional(),
   covers: z.number().int().min(1).max(100).optional(),
   note: z.string().trim().max(200).nullable().optional(),
+  /** The guests asked for the bill. Adding an item takes it back. */
+  billRequested: z.boolean().optional(),
 });
 
 export const addLineSchema = z.object({

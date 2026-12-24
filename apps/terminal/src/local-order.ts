@@ -128,7 +128,7 @@ export function addLineLocal(
     voidedByName: null,
     voidApprovedByName: null,
   };
-  return rebuild(order, [...order.lines, line]);
+  return rebuild(order, [...order.lines, line], { billRequestedAt: null });
 }
 
 export function updateLineLocal(
@@ -168,12 +168,16 @@ export function removeLineLocal(order: Order, lineId: string): Order {
 
 export function updateOrderLocal(
   order: Order,
-  fields: { covers?: number; note?: string | null },
+  fields: { covers?: number; note?: string | null; billRequested?: boolean },
+  now: Date,
 ): Order {
   checkChange(order);
   return rebuild(order, order.lines, {
     ...(fields.covers !== undefined ? { covers: fields.covers } : {}),
     ...(fields.note !== undefined ? { note: fields.note } : {}),
+    ...(fields.billRequested !== undefined
+      ? { billRequestedAt: fields.billRequested ? now.toISOString() : null }
+      : {}),
   });
 }
 
@@ -259,6 +263,7 @@ export function mergeLocalFloor(floor: Floor, local: readonly Order[]): Floor {
           openedAt: mine.openedAt,
           openedByName: mine.openedByName,
           allSent: mine.lines.every((l) => l.status !== 'pending'),
+          billRequestedAt: mine.billRequestedAt ?? null,
         }
       : stale;
     return { ...t, order };

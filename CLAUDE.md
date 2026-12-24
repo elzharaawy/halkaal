@@ -180,6 +180,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `item_location_overrides.availability_at`; a Relay event older than it (cloud clock, `clockOffsetMs`) changes nothing. On the
   Relay a row of `item_availability` counts only until its event is confirmed and an HQ copy asked for afterwards is in
   (`HqData.pull`). The terminal reads the menu again every 15 s while an order is open.
+- **Bulk edit** (HQ `/menu/bulk`, `lib/bulk-edit.ts`, `PATCH /businesses/:id/menu-items/bulk`, `menu:manage` business-wide): prices
+  (standard and per location), tax, station and availability of up to 500 items in one transaction, after a preview. Each
+  change carries `from`, what the person saw; when that is no longer so nothing is saved (409 `MENU_CHANGED`).
 - Courses: order lines store a course number; `businesses.course_names` names them (default Starters, Mains, Desserts,
   at most `MAX_COURSE`). `PUT /businesses/:id/course-names` (`menu:manage`); POS menu and KDS board carry `courseNames`;
   show them with `courseName(names, n)` (falls back to "Course n").
@@ -203,6 +206,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   two cannot cross. A table removed while the Relay had an unsynced order stays on both floors until that bill is closed, and an
   order queued on a tablet offline is still taken for it.
 - The server prices every line from the location's POS menu and validates modifier min/max; clients never send prices.
+- **Bill requested** (`orders.bill_requested_at`, `PATCH /orders/:id { billRequested }`): set on the terminal, offline too; adding
+  an item clears it. `tableState` (`@tably/domain` `floor-state.ts`) is how a table stands, the same on the terminal and in HQ;
+  colours `tableStateLook` (`@tably/ui`). `GET /terminal/staff` marks who is `onShift` (an open time entry there).
+- **Live floor** (HQ `/floor`, `routes/live-floor.ts`, `GET /locations/:id/live-floor`, `pos:use`): tables, orders and how far the
+  kitchen is. `POST /orders/:id/move` moves an order to a free table (cloud locations only: 409 `RELAY_OWNED`).
 - `orders.version` bumps on every change; clients send it back and get 409 `VERSION_CONFLICT` when stale.
 - Pending lines are freely editable/removable; sent lines can only be voided (`orders:void` + reason) and stay on record.
 - Tax: **added on top only** (there is no tax-inclusive/VAT mode, and the UI says "Tax", never "VAT"). Rates are stored in
@@ -839,6 +847,11 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   `NO_RECEIPT_PRINTER`: the terminal uses the browser's print). `PrintService` (`printing.ts`) sends them per printer
   in order, retries, gives up after 15 min (`failed`, "Print again") and polls paper (DLE EOT 4). Bytes from
   `escpos.ts`, layouts in `print-layouts.ts` (ASCII only). Tests use a fake TCP printer (`pos.test.ts`).
+- **Console pages** Sync, Software, Logs (`GET /relay/sync-log|software|logs`, `POST /relay/software/check`; all behind `auth.console`,
+  all from this PC). The log shown is a `LogBook` (`log-book.ts`): an allow-list of fields, then `redact`. **A new log field is not
+  shown until it is added to `FIELDS`; never add one that can hold a secret, a PIN or a guest's details.**
+- **"Relay offline"** (`relay-link.ts` in `@tably/ui`): one failed request is not enough, `/venue` is asked twice first; a 503
+  `CLOUD_UNREACHABLE` is the Relay answering. On a Relay `navigator.onLine` is ignored (false on the venue PC without Wi-Fi).
 - **Status** (slice 5): the console Overview reads `GET /relay/overview` (`console-routes.ts`, console only: sync queue,
   tablets and kitchen screens with presence from `auth.ts`, online = seen in the last 2 min). HQ reads `GET
 /relays/status` (`relaySyncState`: held > attention, unseen 2 min > offline, queue > pending, else synced) through

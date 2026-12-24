@@ -25,6 +25,7 @@ const OWNER = {
 };
 const relayDir = path.resolve(import.meta.dirname, '../../relay');
 const terminalDir = path.resolve(import.meta.dirname, '../../terminal');
+const consoleDir = path.resolve(import.meta.dirname, '../../relay-console');
 
 /** Void what was sent, then cancel: the way to close an unpaid order a test made (needs `orders:void`). */
 async function clearOrder(
@@ -78,6 +79,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
   request,
 }) => {
   test.setTimeout(300_000);
+  page.setDefaultTimeout(60_000); // a control that cannot be reached fails here, not after five minutes
   const data = mkdtempSync(path.join(tmpdir(), 'tably-relay-e2e-'));
   let relay: ChildProcess | null = null;
   const output: string[] = [];
@@ -92,6 +94,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
         RELAY_DB_PATH: path.join(data, 'relay.sqlite'),
         RELAY_API_URL: `http://127.0.0.1:${API_PORT}`,
         RELAY_TERMINAL_DIST: path.join(terminalDir, 'dist'),
+        RELAY_CONSOLE_DIST: path.join(consoleDir, 'dist'),
         RELAY_SYNC_INTERVAL_MS: '1000',
         RELAY_PAIRING_POLL_MS: '500',
         RELAY_LAN_ADDRESS: '127.0.0.1',
@@ -163,8 +166,9 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     ).json();
     created.tableId = table.id;
 
-    // The tablet app the Relay serves is the built one.
+    // The tablet app and the console the Relay serves are the built ones.
     execSync('pnpm build', { cwd: terminalDir, stdio: 'ignore' });
+    execSync('pnpm build', { cwd: consoleDir, stdio: 'ignore' });
 
     // A real Relay, paired with the real API: the code it shows is entered "in HQ" (the API).
     await startRelay();
@@ -452,6 +456,44 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     expect(cloudOrder.lines.map((l: { id: string }) => l.id).sort()).toEqual(
       tableOrder.lines.map((l: { id: string }) => l.id).sort(),
     );
+
+    // On the venue PC with its Wi-Fi off the browser says it is offline, but the Relay is this same PC: the till works,
+    // and so does the console.
+    const desk = await page.context().newPage();
+    await desk.setViewportSize({ width: 1440, height: 900 });
+    await desk.addInitScript(() =>
+      Object.defineProperty(Navigator.prototype, 'onLine', { get: () => false }),
+    );
+    await desk.goto(`${RELAY}/terminal/`);
+    await desk.getByRole('button', { name: /Marco Rossi/ }).click();
+    await desk.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+    await desk.keyboard.type('1234');
+    await expect(desk.getByRole('region', { name: 'Floor plan' })).toBeVisible();
+    await expect(desk.getByText('Relay offline')).toHaveCount(0);
+    await expect(desk.getByText('The internet is down')).toHaveCount(0);
+
+    await desk.goto(`${RELAY}/console/sync`);
+    await desk.getByRole('button', { name: 'Ana Costa' }).click();
+    await desk.getByRole('group', { name: /PIN/ }).focus();
+    await desk.keyboard.type('4321');
+    await expect(desk.getByRole('heading', { name: 'Sync', exact: true })).toBeVisible();
+    await desk.getByRole('tab', { name: /^Sent/ }).click();
+    const changes = desk.getByRole('table', { name: 'Changes' });
+    await expect(changes).toContainText('order.opened');
+    await expect(changes).toContainText('Synced');
+    const consoleShot = async (name: string) => {
+      const dir = process.env.SIDEBAR_SHOTS;
+      if (dir) await desk.screenshot({ path: path.join(dir, `console-${name}.png`) });
+    };
+    await consoleShot('sync');
+    await desk.getByRole('link', { name: 'Software' }).click();
+    await expect(desk.getByRole('region', { name: 'This Relay' })).toContainText('Version');
+    await consoleShot('software');
+    await desk.getByRole('link', { name: 'Logs' }).click();
+    await expect(desk.getByRole('table', { name: 'Log' })).toBeVisible();
+    await expect(desk.getByRole('main')).not.toContainText('4321');
+    await consoleShot('logs');
+    await desk.close();
 
     // Tidy up through the Relay (a manager voids what was sent), then let the cloud see it.
     const ana = await signInOnRelay('Ana Costa', '4321');

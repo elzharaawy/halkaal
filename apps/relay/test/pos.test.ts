@@ -1,5 +1,11 @@
 import { schema } from '@tably/db/sqlite';
-import { newId, type RelaySnapshot } from '@tably/domain';
+import {
+  newId,
+  relayLogsSchema,
+  relaySoftwareViewSchema,
+  relaySyncLogSchema,
+  type RelaySnapshot,
+} from '@tably/domain';
 import { asc } from 'drizzle-orm';
 import { argon2id } from 'hash-wasm';
 import { constants, createHash, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
@@ -227,8 +233,20 @@ describe('relay terminal API', () => {
     expect((await call('GET', '/api/v1/terminal/staff')).statusCode).toBe(401);
     const staff = (await call('GET', '/api/v1/terminal/staff', { device: TABLET })).json().staff;
     expect(staff).toEqual([
-      { membershipId: ANA, displayName: 'Ana Costa', role: 'manager', canApprove: true },
-      { membershipId: MARCO, displayName: 'Marco Rossi', role: 'server', canApprove: false },
+      {
+        membershipId: ANA,
+        displayName: 'Ana Costa',
+        role: 'manager',
+        canApprove: true,
+        onShift: false,
+      },
+      {
+        membershipId: MARCO,
+        displayName: 'Marco Rossi',
+        role: 'server',
+        canApprove: false,
+        onShift: false,
+      },
     ]);
     expect((await call('GET', '/api/v1/terminal/device', { device: TABLET })).json()).toMatchObject(
       { name: 'Tablet 1', kind: 'terminal', locationId: L },
@@ -1100,6 +1118,118 @@ describe('relay terminal API', () => {
       remoteAddress: '192.168.1.30',
     });
     expect(remote.statusCode).toBe(403);
+    await r.app.close();
+  });
+
+  it('shows who is on shift and which table asked for the bill, with the cloud out of reach', async () => {
+    const { r, call, signIn } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const onShift = async () =>
+      (await call('GET', '/api/v1/terminal/staff', { device: TABLET }))
+        .json()
+        .staff.filter((s: { onShift: boolean }) => s.onShift)
+        .map((s: { membershipId: string }) => s.membershipId);
+    expect(await onShift()).toEqual([]);
+    await r.db.insert(schema.liveTimeEntries).values({
+      id: id(900),
+      membershipId: MARCO,
+      status: 'open',
+      tradingDay: '2026-12-24',
+      data: {},
+      clockedInAt: new Date(),
+      updatedAt: new Date(),
+    });
+    expect(await onShift()).toEqual([MARCO]);
+
+    const order = (
+      await call('POST', '/api/v1/orders', {
+        token,
+        body: { locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
+      })
+    ).json();
+    const url = `/api/v1/orders/${order.id}`;
+    // Asked while the tablet was offline: the tablet's time counts.
+    const at = new Date(Date.now() - 5 * 60_000).toISOString();
+    const asked = await call('PATCH', url, {
+      token,
+      body: { billRequested: true },
+      headers: { 'x-occurred-at': at, 'x-tablet-time': new Date().toISOString() },
+    });
+    const off = Date.parse(asked.json().billRequestedAt) - Date.parse(at);
+    expect(Math.abs(off)).toBeLessThan(5_000);
+    const floor = (await call('GET', `/api/v1/locations/${L}/floor`, { token })).json();
+    expect(floor.tables.find((t: { id: string }) => t.id === T1).order.billRequestedAt).toBe(
+      asked.json().billRequestedAt,
+    );
+    const more = await call('POST', `${url}/lines`, { token, body: { menuItemId: LEMONADE } });
+    expect(more.json().billRequestedAt).toBeNull();
+    await r.app.close();
+  });
+
+  it('has Sync, Software and Logs pages for a signed-in manager on the venue PC, without internet too', async () => {
+    const { r, call, signIn, asManager } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const cookie = await asManager();
+    const pages = ['/relay/sync-log', '/relay/software', '/relay/logs'];
+    for (const url of pages) {
+      expect((await call('GET', url)).statusCode, url).toBe(401);
+      const remote = await r.app.inject({
+        method: 'GET',
+        url,
+        headers: { cookie },
+        remoteAddress: '192.168.1.30',
+      });
+      expect(remote.statusCode, url).toBe(403);
+    }
+    expect((await call('POST', '/relay/software/check')).statusCode).toBe(401);
+
+    // 60 changes, none of them synced: this Relay has not reached the cloud since.
+    const order = (
+      await call('POST', '/api/v1/orders', {
+        token,
+        body: { locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
+      })
+    ).json();
+    for (let i = 0; i < 59; i++) {
+      const res = await call('PATCH', `/api/v1/orders/${order.id}`, {
+        token,
+        body: { covers: 1 + (i % 5) },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+    }
+    const log = async (query: string) => {
+      const res = await call('GET', `/relay/sync-log?${query}`, { cookie });
+      expect(res.statusCode, res.body).toBe(200);
+      return relaySyncLogSchema.parse(res.json());
+    };
+    const first = await log('show=pending');
+    expect(first.rows.map((e) => e.seq)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+    expect(first).toMatchObject({ more: true, sent: 0 });
+    const second = await log('show=pending&after=50');
+    expect(second.rows).toHaveLength(10);
+    expect(second.more).toBe(false);
+    // What the change is about, never what is in it.
+    expect(Object.keys(first.rows[0]!).sort()).toEqual(
+      ['label', 'occurredAt', 'sentAt', 'seq', 'sizeBytes', 'source', 'status', 'type'].sort(),
+    );
+
+    await r.sync.tick();
+    expect((await log('show=pending')).rows).toEqual([]);
+    const sent = await log('show=sent');
+    expect(sent.rows[0]).toMatchObject({ seq: 60, status: 'sent', source: 'Tablet 1' });
+    expect(sent.rows[0]!.sentAt).not.toBeNull();
+    expect(sent.sent).toBe(60);
+
+    const software = relaySoftwareViewSchema.parse(
+      (await call('GET', '/relay/software', { cookie })).json(),
+    );
+    expect(software).toMatchObject({ autoUpdates: false, staged: null });
+    expect(software.databaseBytes).toBeGreaterThan(0);
+
+    r.logs.add(JSON.stringify({ level: 40, time: Date.now(), msg: 'wrong pin: 4321' }));
+    const logs = await call('GET', '/relay/logs', { cookie });
+    expect(relayLogsSchema.parse(logs.json()).entries[0]).toMatchObject({ level: 'warning' });
+    expect(logs.body).not.toContain('4321');
     await r.app.close();
   });
 });

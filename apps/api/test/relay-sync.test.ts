@@ -3704,6 +3704,80 @@ describe('tables and availability changed in HQ at a Relay location', () => {
     expect((await v.pos('POST', '/orders', seat)).statusCode).toBe(404);
   });
 
+  it('a requested bill reaches HQ at the time the guests asked; HQ only looks at the floor', async () => {
+    const v = await setup();
+    const seat = { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2 };
+    const order = await ok<{ id: string }>(v.pos('POST', '/orders', seat), 201);
+    const line = { menuItemId: burger, course: 1 };
+    await ok(v.pos('POST', `/orders/${order.id}/lines`, line), 201);
+    await ok(v.pos('POST', `/orders/${order.id}/send`, {}));
+    v.line.down = true;
+    const asked = await ok<{ billRequestedAt: string }>(
+      v.pos('PATCH', `/orders/${order.id}`, { billRequested: true }),
+    );
+    expect((await v.floor())[0]!.order).toMatchObject({ billRequestedAt: asked.billRequestedAt });
+    const live = async () =>
+      await ok<{ link: string; tables: { id: string; order: object | null }[] }>(
+        cloud('GET', `/locations/${loc}/live-floor`),
+      );
+    expect((await live()).tables).toMatchObject([{ order: null }]);
+    v.line.down = false;
+    await v.r.sync.tick();
+    expect(await live()).toMatchObject({
+      link: 'relay',
+      tables: [
+        {
+          order: {
+            id: order.id,
+            billRequestedAt: asked.billRequestedAt,
+            lines: [{ name: 'Burger', stage: 'cooking' }],
+          },
+        },
+      ],
+    });
+    const other = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/tables`, { name: 'T2', area: 'Main' }),
+      201,
+    );
+    const move = await cloud('POST', `/orders/${order.id}/move`, { tableId: other.id });
+    expect([move.statusCode, move.json().error.code]).toEqual([409, 'RELAY_OWNED']);
+
+    // Something more is ordered: the bill is no longer asked for, there and here.
+    await ok(v.pos('POST', `/orders/${order.id}/lines`, line), 201);
+    await v.r.sync.tick();
+    const again = (await live()).tables.find((t) => t.id === v.table.id);
+    expect(again?.order).toMatchObject({ billRequestedAt: null });
+  });
+
+  it('prices, tax and availability changed in bulk reach the Relay together', async () => {
+    const v = await setup();
+    const { items } = await ok<{ items: { taxCategoryId: string }[] }>(
+      cloud('GET', `/businesses/${biz}/menu`),
+    );
+    const none = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/tax-categories`, { name: 'No tax', ratePpm: 0 }),
+      201,
+    );
+    const bulk = (change: object) =>
+      ok(
+        cloud('PATCH', `/businesses/${biz}/menu-items/bulk`, {
+          items: [{ itemId: burger, ...change }],
+        }),
+      );
+    await bulk({
+      basePriceMinor: { from: 1200, to: 1300 },
+      taxCategoryId: { from: items[0]!.taxCategoryId, to: none.id },
+      locations: [{ locationId: loc, priceMinor: { from: null, to: 1450 } }],
+    });
+    await v.r.sync.tick();
+    type Menu = { categories: { items: { priceMinor: number; taxCategoryId: string }[] }[] };
+    const menu = await ok<Menu>(v.pos('GET', `/locations/${loc}/menu`));
+    expect(menu.categories[0]!.items).toMatchObject([{ priceMinor: 1450, taxCategoryId: none.id }]);
+    await bulk({ locations: [{ locationId: loc, isAvailable: { from: true, to: false } }] });
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(false);
+  });
+
   it('keeps an order a tablet took offline on a table HQ removed meanwhile', async () => {
     const v = await setup();
     await ok(cloud('PATCH', `/tables/${v.table.id}`, { isActive: false }));

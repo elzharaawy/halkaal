@@ -1,5 +1,15 @@
-import type { Floor, FloorTable, Order, PairedDevice } from '@tably/domain';
-import { Button, cn, Modal, ModalContent, SegmentedControl } from '@tably/ui';
+import {
+  minutesSince,
+  TABLE_STATE_LABELS,
+  TABLE_STATES,
+  tableState,
+  type Floor,
+  type FloorTable,
+  type Order,
+  type PairedDevice,
+  type TableState,
+} from '@tably/domain';
+import { Button, cn, Modal, ModalContent, SegmentedControl, tableStateLook } from '@tably/ui';
 import { Clock, Globe, Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
@@ -9,8 +19,6 @@ import { formatMoney } from './selection';
 import { orderRef, ShellContext, TopBar, type Staff } from './shell';
 
 const POLL_MS = 8_000;
-/** Tables open longer than this are flagged (design: "Over 90 min"). */
-const LONG_MINUTES = 90;
 
 export const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString('en-US', {
@@ -18,30 +26,6 @@ export const clock = (iso: string) =>
     minute: '2-digit',
     hourCycle: 'h23',
   });
-
-const minutesSince = (iso: string, now: number) =>
-  Math.max(0, Math.round((now - new Date(iso).getTime()) / 60_000));
-
-type TableState = 'available' | 'seated' | 'ordered' | 'long';
-
-/** Seated: open, nothing sent yet. Ordered: food is with the kitchen. Long: open over 90 min. */
-function tableState(table: FloorTable, now: number): TableState {
-  const o = table.order;
-  if (!o) return 'available';
-  if (minutesSince(o.openedAt, now) >= LONG_MINUTES) return 'long';
-  return o.allSent && o.totalMinor > 0 ? 'ordered' : 'seated';
-}
-
-const STATE_LOOK: Record<TableState, { label: string; box: string; swatch: string }> = {
-  available: { label: 'Available', box: 'border-border bg-surface', swatch: 'border-border' },
-  seated: { label: 'Seated', box: 'border-info bg-info-soft', swatch: 'border-info' },
-  ordered: { label: 'Ordered', box: 'border-primary bg-primary-soft', swatch: 'border-primary' },
-  long: {
-    label: `Over ${LONG_MINUTES} min`,
-    box: 'border-danger bg-danger-soft',
-    swatch: 'border-danger',
-  },
-};
 
 function TableButton({
   table,
@@ -55,7 +39,7 @@ function TableButton({
   onClick: () => void;
 }) {
   const o = table.order;
-  const state = tableState(table, now);
+  const state = tableState(o, now);
   const round = table.seats <= 2;
   const wide = table.seats >= 6;
   return (
@@ -65,7 +49,7 @@ function TableButton({
       aria-pressed={selected}
       aria-label={
         o
-          ? `Table ${table.name}, open order ${o.orderNumber > 0 ? o.orderNumber : 'not numbered yet'}`
+          ? `Table ${table.name}, open order ${o.orderNumber > 0 ? o.orderNumber : 'not numbered yet'}${state === 'bill' ? ', bill requested' : ''}`
           : `Table ${table.name}, free`
       }
       style={{ left: `${table.posX}%`, top: `${table.posY}%` }}
@@ -73,7 +57,7 @@ function TableButton({
         'absolute flex -translate-x-1/2 flex-col items-center justify-center gap-0.5 border-2 transition-colors',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
         round ? 'size-10 rounded-full' : wide ? 'h-12 w-24 rounded-lg' : 'size-12 rounded-lg',
-        STATE_LOOK[state].box,
+        tableStateLook[state].box,
         selected && 'ring-4 ring-primary/40',
       )}
     >
@@ -88,10 +72,13 @@ function TableButton({
 function Legend() {
   return (
     <ul className="flex flex-wrap items-center gap-2.5 text-body-lg text-muted-foreground">
-      {(Object.keys(STATE_LOOK) as TableState[]).map((s) => (
+      {TABLE_STATES.map((s) => (
         <li key={s} className="flex items-center gap-1">
-          <span aria-hidden className={cn('size-2.5 rounded-sm border-2', STATE_LOOK[s].swatch)} />
-          {STATE_LOOK[s].label}
+          <span
+            aria-hidden
+            className={cn('size-2.5 rounded-sm border-2', tableStateLook[s].swatch)}
+          />
+          {TABLE_STATE_LABELS[s]}
         </li>
       ))}
     </ul>
@@ -132,7 +119,7 @@ function MyTables({ entries, onOpen }: { entries: OpenEntry[]; onOpen: (id: stri
             <span
               className={cn(
                 'flex h-5 min-w-5 max-w-10 shrink-0 items-center justify-center truncate rounded-md border-2 px-0.5 text-body-lg font-semibold',
-                STATE_LOOK[e.state].box,
+                tableStateLook[e.state].box,
               )}
             >
               {e.badge}
@@ -154,7 +141,7 @@ function MyTables({ entries, onOpen }: { entries: OpenEntry[]; onOpen: (id: stri
 const takeawayEntry = (o: Order, now: number): OpenEntry => ({
   id: o.id,
   badge: 'TA',
-  state: o.pendingCount > 0 ? 'seated' : 'ordered',
+  state: o.billRequestedAt ? 'bill' : o.pendingCount > 0 ? 'seated' : 'ordered',
   title: `Takeaway ${orderRef(o.orderNumber)}`,
   detail: `${o.pendingCount > 0 ? `${o.pendingCount} unsent · ` : ''}${minutesSince(o.openedAt, now)} min`,
   totalMinor: o.totalMinor,
@@ -230,12 +217,12 @@ export function FloorScreen({
       .filter((t) => t.order && t.order.openedByName === me.displayName)
       .map((t) => {
         const o = t.order!;
-        const state = tableState(t, now);
+        const state = tableState(o, now);
         return {
           id: o.id,
           badge: t.name,
           state,
-          title: STATE_LOOK[state].label,
+          title: TABLE_STATE_LABELS[state],
           detail: `${o.covers} cover${o.covers === 1 ? '' : 's'} · ${minutesSince(o.openedAt, now)} min`,
           totalMinor: o.totalMinor,
         };

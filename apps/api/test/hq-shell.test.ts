@@ -78,11 +78,13 @@ const days = 'from=2026-12-01&to=2026-12-07';
 const DATA: Record<HqPageKey, string[] | null> = {
   overview: null,
   'online-orders': [`/locations/${loc}/online-orders`],
+  'live-floor': [`/locations/${loc}/live-floor`],
   'live-shifts': [`/businesses/${biz}/live-shifts?${days}`],
   tables: [`/locations/${loc}/tables`],
   'qr-codes': [`/locations/${loc}/storefront`, `/locations/${loc}/tables`],
   'item-availability': [`/locations/${loc}/item-availability`],
   'menu-items': [`/businesses/${biz}/menu`],
+  'menu-bulk': [`/businesses/${biz}/menu`],
   'menu-modifiers': [`/businesses/${biz}/menu`],
   'menu-setup': [`/businesses/${biz}/menu`],
   'stock-items': [

@@ -109,7 +109,7 @@ beforeEach(async () => {
   await refreshQueue();
   session.set('staff-token');
   setActor('Marco Rossi');
-  relayLink.report(true);
+  relayLink.report(200);
 });
 
 describe('the terminal’s offline queue', () => {
@@ -134,7 +134,7 @@ describe('the terminal’s offline queue', () => {
     expect(again.totalMinor).toBe(660);
     expect(withLines.lines).toHaveLength(1);
     expect(queue.get().pending).toBe(3);
-    expect(relayLink.get().reachable).toBe(false);
+    await vi.waitFor(() => expect(relayLink.get().reachable).toBe(false), 3_000);
 
     // The floor and the order screen show the tablet's own copy; the table is taken here.
     const floor = await pos.floor(f.locationId);

@@ -313,7 +313,12 @@ test('a role sees only its pages, and typing the address of another is refused',
   await signIn(page, email, PASSWORD);
   const nav = main(page);
   // One page left in Staff: shown as the page itself.
-  await expect(nav.getByRole('link')).toHaveText(['Dashboard', 'Online orders', 'Leave']);
+  await expect(nav.getByRole('link')).toHaveText([
+    'Dashboard',
+    'Live floor',
+    'Online orders',
+    'Leave',
+  ]);
   await nav.getByRole('button', { name: 'Settings' }).click();
   await expect(nav.getByRole('link')).toHaveText(['Leave', 'Plan & billing', 'Your profile']);
   await expect(nav.getByRole('button', { name: 'Finance' })).toHaveCount(0);
@@ -322,6 +327,7 @@ test('a role sees only its pages, and typing the address of another is refused',
     '/settings',
     '/locations',
     '/menu',
+    '/menu/bulk',
     '/menu/availability',
     '/tables',
     '/finance/journal',

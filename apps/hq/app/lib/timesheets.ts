@@ -1,6 +1,7 @@
 import {
   formatMinor,
   hoursLabel,
+  looksLikeFormula,
   type PayPeriod,
   type TimeSnapshot,
   type Timesheets,
@@ -59,6 +60,7 @@ export function timesheetRows(t: Timesheets): string[][] {
   const head = [
     'Staff',
     'Shifts',
+    'Rota hours',
     'Regular hours',
     'Overtime hours',
     'Break hours',
@@ -70,7 +72,8 @@ export function timesheetRows(t: Timesheets): string[][] {
     head,
     ...t.rows.map((r) => {
       const row = [
-        r.name,
+        // Typed by somebody: never a formula in their spreadsheet (as `reportCsv` does).
+        looksLikeFormula(r.name) ? `'${r.name}` : r.name,
         String(r.shifts),
         hoursLabel(r.rotaSeconds),
         hoursLabel(r.regularSeconds),
