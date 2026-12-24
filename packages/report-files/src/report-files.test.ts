@@ -184,7 +184,8 @@ describe('PDF', () => {
     const all = pages.join('\n');
     expect(all).toContain('Guest 0');
     expect(all).toContain('$14.99');
-  });
+    // Reading 1,500 rows back out of the file takes a busy CI machine longer than the default 5 s.
+  }, 30_000);
 
   it('survives an unreadable logo, no rows and a word wider than the page', async () => {
     const { body } = await reportFile(
