@@ -750,6 +750,20 @@
       "when": 1798068274141,
       "tag": "0106_public_wiccan",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1798073104001,
+      "tag": "0107_expenses",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1798073110769,
+      "tag": "0108_expenses_rules",
+      "breakpoints": true
     }
   ]
 }

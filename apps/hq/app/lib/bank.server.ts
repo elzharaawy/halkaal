@@ -15,7 +15,8 @@ export async function send(
 }
 
 /** `/card-settlements/:id` and the like: the only records an Undo form may name. */
-const UNDO_PATH = /^\/(card-settlements|bank-deposits|tax-payments|tip-payouts)\/[0-9a-f-]{36}$/;
+const UNDO_PATH =
+  /^\/(card-settlements|bank-deposits|tax-payments|tip-payouts|expenses)\/[0-9a-f-]{36}$/;
 
 export async function undo(context: Ctx, form: FormData): Promise<ActionResult> {
   const path = text(form, 'path');

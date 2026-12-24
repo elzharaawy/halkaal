@@ -83,7 +83,7 @@ export async function drawerCash(tx: Tx, row: ShiftRow) {
 }
 
 /** The shift as the API shows it (blind count rules in pos-core `shiftView`). */
-async function shiftDto(tx: Tx, row: ShiftRow, reveal = false): Promise<Shift> {
+export async function shiftDto(tx: Tx, row: ShiftRow, reveal = false): Promise<Shift> {
   const { moves, ...cash } = await drawerCash(tx, row);
   return shiftView(
     {

@@ -1,6 +1,9 @@
 import {
+  PAYMENTS_MAX_LIMIT,
   tradingDay,
+  type LiveShifts,
   type Location,
+  type PaymentList,
   type SalesItemsReport,
   type SalesReport,
   type SalesStaffReport,
@@ -79,4 +82,40 @@ export async function loadOperations<T>(request: Request, context: Ctx, report: 
     `/businesses/${businessId}/${report}?${api.toString()}`,
   );
   return { report: data, kind: query.get('kind'), ...rest };
+}
+
+const offsetOf = (query: URLSearchParams) => String(Math.max(0, Number(query.get('offset')) || 0));
+
+/** The payments list (`/reports/payments`): one page of it, or for the CSV every row. */
+export async function loadPayments(request: Request, context: Ctx, every = false) {
+  const { businessId, api, query, ...rest } = await salesQuery(request, context);
+  const kind = query.get('kind') || null;
+  const method = query.get('method') || null;
+  const staff = query.get('staff') || null;
+  if (kind) api.set('kind', kind);
+  if (method) api.set('method', method);
+  if (staff) api.set('membershipId', staff);
+  const page = (offset: string) => {
+    api.set('offset', offset);
+    return apiOrThrow<PaymentList>(context, `/businesses/${businessId}/payments?${api.toString()}`);
+  };
+  if (every) api.set('limit', String(PAYMENTS_MAX_LIMIT));
+  const report = await page(every ? '0' : offsetOf(query));
+  while (every && report.rows.length < report.total) {
+    const next = await page(String(report.rows.length));
+    if (next.rows.length === 0) break;
+    report.rows.push(...next.rows);
+  }
+  return { report, kind, method, staff, ...rest };
+}
+
+/** Live shifts (`/shifts`). */
+export async function loadShifts(request: Request, context: Ctx) {
+  const { businessId, api, query, ...rest } = await salesQuery(request, context);
+  api.set('offset', offsetOf(query));
+  const live = await apiOrThrow<LiveShifts>(
+    context,
+    `/businesses/${businessId}/live-shifts?${api.toString()}`,
+  );
+  return { live, from: api.get('from')!, to: api.get('to')!, ...rest };
 }

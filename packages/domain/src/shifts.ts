@@ -191,3 +191,58 @@ export const shiftReportSchema = z.object({
   }),
 });
 export type ShiftReport = z.infer<typeof shiftReportSchema>;
+
+// ─── Live shifts (HQ) ────────────────────────────────────────────────────────
+
+export const SHIFTS_PAGE_SIZE = 50;
+const shiftDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
+export const liveShiftsQuerySchema = z.object({
+  from: shiftDay,
+  to: shiftDay,
+  locationId: uuidSchema.optional(),
+  offset: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(200).default(SHIFTS_PAGE_SIZE),
+});
+
+export const pastShiftSchema = z.object({
+  id: uuidSchema,
+  locationName: z.string(),
+  timezone: z.string(),
+  drawerName: z.string(),
+  openedAt: z.string(),
+  openedByName: z.string(),
+  closedAt: z.string(),
+  closedByName: z.string().nullable(),
+  /** The manager who confirmed a difference outside the tolerance. */
+  closeApprovedByName: z.string().nullable(),
+  openingFloatMinor: z.number().int(),
+  cashSalesMinor: z.number().int(),
+  expectedMinor: z.number().int(),
+  countedMinor: z.number().int(),
+  /** Counted - expected: negative is short, positive is over. */
+  differenceMinor: z.number().int(),
+});
+export type PastShift = z.infer<typeof pastShiftSchema>;
+
+export const liveShiftsSchema = z.object({
+  /** Every venue asked for, with its open drawer if it has one. */
+  venues: z.array(
+    z.object({
+      id: uuidSchema,
+      name: z.string(),
+      timezone: z.string(),
+      /** At a Relay location the drawer arrives through the Relay, so it is as old as its last contact. */
+      link: z.enum(['cloud', 'relay', 'relay_offline']),
+      shift: shiftSchema.nullable(),
+    }),
+  ),
+  /** Closed on the trading days asked for, newest first. */
+  past: z.array(pastShiftSchema),
+  total: z.number().int(),
+  offset: z.number().int(),
+  limit: z.number().int(),
+  /** Of every shift of those days: what drawers were over, and short (positive), in all. */
+  overMinor: z.number().int(),
+  shortMinor: z.number().int(),
+});
+export type LiveShifts = z.infer<typeof liveShiftsSchema>;

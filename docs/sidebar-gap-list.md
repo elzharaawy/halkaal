@@ -11,26 +11,26 @@ built because of this list; it is for choosing what comes next.
 
 | Module               | Pages   | Built  | Partly built | Missing | Not needed |
 | -------------------- | ------- | ------ | ------------ | ------- | ---------- |
-| Overview             | 3       | 1      | 1            | 1       | 0          |
-| Restaurant           | 30      | 9      | 8            | 12      | 1          |
+| Overview             | 3       | 2      | 0            | 1       | 0          |
+| Restaurant           | 30      | 10     | 7            | 12      | 1          |
 | Storefront           | 3       | 0      | 2            | 1       | 0          |
 | Inventory            | 11      | 4      | 6            | 0       | 1          |
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
 | CRM & Loyalty        | 5       | 0      | 0            | 5       | 0          |
 | Services             | 2       | 0      | 0            | 0       | 2          |
-| Finance              | 37      | 13     | 7            | 7       | 10         |
+| Finance              | 37      | 16     | 4            | 7       | 10         |
 | Human Resources      | 8       | 7      | 1            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 5      | 3            | 3       | 3          |
-| **Total**            | **119** | **39** | **28**       | **29**  | **23**     |
+| **Total**            | **119** | **44** | **23**       | **29**  | **23**     |
 
 ## Overview
 
-| Rayso page  | Rayso address | Status       | Tably page        | Note                                                                                     |
-| ----------- | ------------- | ------------ | ----------------- | ---------------------------------------------------------------------------------------- |
-| Live Shifts | `shifts/live` | Partly built | `/staff` (On now) | Who is clocked in shows in HQ; the open cash drawer and past shifts only on the terminal |
-| Messages    | `inbox`       | Missing      | —                 |                                                                                          |
-| Reports     | `reports`     | Built        | `/reports`        |                                                                                          |
+| Rayso page  | Rayso address | Status  | Tably page | Note                                                                                |
+| ----------- | ------------- | ------- | ---------- | ----------------------------------------------------------------------------------- |
+| Live Shifts | `shifts/live` | Built   | `/shifts`  | Open drawers and past shifts, to look at; clocked-in staff are on `/staff` (On now) |
+| Messages    | `inbox`       | Missing | —          |                                                                                     |
+| Reports     | `reports`     | Built   | `/reports` |                                                                                     |
 
 ## Restaurant
 
@@ -64,7 +64,7 @@ built because of this list; it is for choosing what comes next.
 | Timed Usage                          | `reports/restaurant/timed-usage`     | Not needed   | —                                            | Read as tables charged by the hour, which Tably does not sell. Check if that is wrong           |
 | Sold-Out Items                       | `reports/restaurant/sold-out`        | Missing      | —                                            |                                                                                                 |
 | Table Order Requests                 | `reports/restaurant/table-orders`    | Missing      | —                                            | Needs ordering from the table (QR Codes)                                                        |
-| Payments                             | `reports/restaurant/payments`        | Partly built | `/reports/sales` (Payments card)             | Totals by type; no list of payments                                                             |
+| Payments                             | `reports/restaurant/payments`        | Built        | `/reports/payments`                          |                                                                                                 |
 | Complimentary                        | `reports/restaurant/complimentary`   | Missing      | —                                            | Free items cannot be recorded as such yet                                                       |
 
 ## Storefront
@@ -129,8 +129,8 @@ built because of this list; it is for choosing what comes next.
 | Payables › Supplier Bills                          | `accounting/bills`                       | Built        | `/purchasing/bills`                            |                                                                                               |
 | Payables › New Bill                                | `accounting/bills/new`                   | Built        | `/purchasing/bills`                            | From a delivery, or typed for supplies                                                        |
 | Payables › AP Aging                                | `reports/financial/payables`             | Partly built | `/purchasing/bills`, `/purchasing/suppliers`   | Overdue bills and what is owed per supplier; no 30 / 60 / 90 day columns                      |
-| Payables › Expenses                                | `accounting/expenses`                    | Partly built | `/purchasing/bills`                            | Bills for supplies and cash paid out of the drawer; no list of all expenses                   |
-| Payables › Record Expense                          | `accounting/expenses/new`                | Partly built | `/purchasing/bills`, `/finance/journal/new`    | Supplies only; rent and the like are a manual entry                                           |
+| Payables › Expenses                                | `accounting/expenses`                    | Built        | `/finance/expenses`                            | Everything on the expense accounts, cost of sales aside                                       |
+| Payables › Record Expense                          | `accounting/expenses/new`                | Built        | `/finance/expenses`                            | With a receipt photo; paid from the bank or the open drawer                                   |
 | Receivables › Quotations                           | `accounting/quotations`                  | Not needed   | —                                              | Guests pay at the till. Revisit with catering                                                 |
 | Receivables › Invoices                             | `accounting/invoices`                    | Missing      | —                                              | Comes with house credit                                                                       |
 | Receivables › Customer Ledger                      | `reports/financial/customer-ledger`      | Missing      | —                                              | Comes with house credit                                                                       |
@@ -141,7 +141,7 @@ built because of this list; it is for choosing what comes next.
 | Credit Transfers › Transfer Register               | `accounting/credit-transfers`            | Not needed   | —                                              | Read as moving customer credit between accounts. Revisit with house credit                    |
 | Credit Transfers › New Transfer                    | `accounting/credit-transfers/new`        | Not needed   | —                                              | As above                                                                                      |
 | Credit Transfers › Transfer Report                 | `reports/financial/credit-transfers`     | Not needed   | —                                              | As above                                                                                      |
-| Payments & Reconciliation › Payments               | `reports/financial/payments`             | Partly built | `/finance/bank`, `/reports/sales`              | Totals, deposits and payouts; no list of payments                                             |
+| Payments & Reconciliation › Payments               | `reports/financial/payments`             | Built        | `/reports/payments`                            | Totals match the sales report                                                                 |
 | Payments & Reconciliation › Banking & Cash-up      | `accounting/banking`                     | Built        | `/finance/bank`, `/finance/bank/match`         | The drawer is counted on the terminal                                                         |
 | Payments & Reconciliation › IC Settlement Clearing | `accounting/ic-settlement-clearing`      | Not needed   | —                                              | No trade between businesses                                                                   |
 | Payments & Reconciliation › Rayso Settlements      | `accounting/settlements`                 | Not needed   | —                                              | Tably does not hold customers’ money; card machine payouts are on `/finance/bank`             |

@@ -34,6 +34,14 @@ export const REPORTS = [
     built: true,
   },
   {
+    key: 'payments',
+    section: 'sales',
+    name: 'Payments',
+    sub: 'Every payment and refund, by method and staff',
+    path: '/reports/payments',
+    built: true,
+  },
+  {
     key: 'covers',
     section: 'operations',
     name: 'Covers & table turns',

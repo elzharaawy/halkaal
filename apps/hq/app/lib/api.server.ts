@@ -134,6 +134,21 @@ export async function api<T = unknown>(
   return { ok: res.ok, status: res.status, data: json as T, error };
 }
 
+/** A picture the API keeps, passed on as it is (only to who may see it: the API checks). */
+export async function apiFile(context: Ctx, path: string): Promise<Response> {
+  const res = await fetch(new URL(`${apiUrl}/api/v1${path}`), {
+    headers: { authorization: `Bearer ${getAuth(context).accessToken}` },
+  });
+  if (!res.ok) throw new Response(null, { status: res.status });
+  return new Response(res.body, {
+    headers: {
+      'content-type': res.headers.get('content-type') ?? 'application/octet-stream',
+      'content-disposition': 'inline',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
 /** For loaders: return the data, or turn an API failure into a routed error response. */
 export async function apiOrThrow<T>(context: Ctx, path: string, init?: ApiInit): Promise<T> {
   const result = await api<T>(context, path, init);

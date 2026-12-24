@@ -8,7 +8,10 @@ import {
   itemRows,
   kitchenRows,
   nextRun,
+  PAYMENTS_MAX_LIMIT,
+  paymentRows,
   profitLossExtras,
+  type PaymentList,
   profitLossLines,
   reportIsConsolidated,
   reportNeedsLocation,
@@ -100,6 +103,22 @@ async function rowsFor(
       return get<SalesItemsReport>(`${biz}/sales-items?${q}`, itemRows);
     case 'sales-staff':
       return get<SalesStaffReport>(`${biz}/sales-staff?${q}`, staffRows);
+    case 'payments': {
+      // The report comes in pages: this file is the whole of it.
+      const page = (offset: number) =>
+        fetchAs<PaymentList>(
+          claims,
+          `${biz}/payments?${q}&limit=${PAYMENTS_MAX_LIMIT}&offset=${offset}`,
+        );
+      const list = await page(0);
+      if (!list) return null;
+      while (list.rows.length < list.total) {
+        const next = await page(list.rows.length);
+        if (!next?.rows.length) break;
+        list.rows.push(...next.rows);
+      }
+      return paymentRows(list);
+    }
     case 'covers':
       return get<CoversReport>(`${biz}/covers?${q}`, coversRows);
     case 'kitchen-times':

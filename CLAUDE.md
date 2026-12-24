@@ -259,7 +259,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   **6200 Paid outs** and credits 1000 (source `cash_movement`); at close an over debits 1000 / credits **6100 Cash
   over/short**, a short the reverse (source `shift_close`, nothing when the drawer balances). Migration 0022 adds the
   three accounts to existing charts.
-- Not yet: several drawers per location; HQ shift history.
+- **HQ Live shifts** (`/shifts`, `routes/live-shifts.ts`, `GET /businesses/:id/live-shifts`): view only, `shifts:manage` (it shows an
+  uncounted drawer's expected cash, like the X report), by scope. Open drawers now; past shifts by the trading day they closed.
+- Not yet: several drawers per location.
 
 ## Kitchen display (slice 4)
 
@@ -442,6 +444,15 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   reversed, `undone_*` set once). 409 `MORE_THAN_HELD`. Everything queues on `lockBank`. Tips are owed to who took the payment
   (`earnedTips`), paid from the open drawer (`payFromDrawer`, `drawer.ts`) or the bank. Statements are matched by ticking lines
   of 1100. HQ `/finance/bank`, `/bank/match`, `/sales-tax`, `/tips` (`components/money-bar.tsx`).
+- **Expenses** (`routes/expenses.ts`, `@tably/domain` `expenses.ts`, HQ `/finance/expenses`): the list is every journal line on an expense
+  account outside 5xxx (`isExpenseAccount`), so its total is the P&L's. Recording (`expenses`, form-made id = sent twice, posted
+  once; `expenseEntry`, source `expense`, not in `POSTS_LATE`) pays from the bank, or the open drawer today (`payFromDrawer`).
+  Undo posts the opposite; a drawer already counted keeps its cash and settles against 6100 (`countedDrawerReversal`).
+  Receipt photos: `expense_receipts` (insert-only `bytea`, one each, JPEG / PNG / WebP by their bytes, 5 MB; HQ shrinks them
+  first), read only through `GET /expenses/:id/receipt`.
+- **Payments list** (`routes/payment-list.ts`, `GET /businesses/:id/payments`, `reports:read`, HQ `/reports/payments`): a payment counts on its bill's
+  sale entry's day, a refund on its own entry's; totals are compared with the sales summary (`matchesSales`). Money on bills
+  still open is listed (`billOpen`), in no total.
 - **Month end** (slice 8, `routes/month-end.ts`): `accounting_periods`, one row per month lock (never deleted, unlocked once with a
   reason; `finance:close`). Every posting goes through `openDayFor` (`ledger/periods.ts`): in a locked month POS, Relay and their
   stock entries (`POSTS_LATE`) move to the first open day with `late_of`; anything a person dated is 409 `PERIOD_LOCKED`; a

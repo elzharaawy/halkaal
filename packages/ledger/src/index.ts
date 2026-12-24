@@ -11,3 +11,4 @@ export * from './manual';
 export * from './statements';
 export * from './bank';
 export * from './payroll';
+export * from './expense';

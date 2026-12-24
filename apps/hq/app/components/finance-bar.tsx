@@ -15,6 +15,7 @@ export const FINANCE_TABS = [
   { label: 'Trial balance', to: '/finance/trial-balance' },
   { label: 'Profit & loss', to: '/finance/profit-loss' },
   { label: 'Balance sheet', to: '/finance/balance-sheet' },
+  { label: 'Expenses', to: '/finance/expenses' },
   { label: 'Bank, tax & tips', to: '/finance/bank' },
 ] as const;
 export type FinanceTab = (typeof FINANCE_TABS)[number]['label'];

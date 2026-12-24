@@ -97,6 +97,8 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
     case 'bank_deposit':
     case 'card_settlement':
       return '/finance/bank';
+    case 'expense':
+      return `/finance/expenses?${day.toString()}`;
     case 'tax_payment':
       return '/finance/sales-tax';
     case 'tip_payout':

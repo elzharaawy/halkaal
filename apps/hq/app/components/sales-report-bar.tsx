@@ -11,6 +11,7 @@ export const SALES_TABS = [
   { label: 'Summary', to: '/reports/sales' },
   { label: 'By item', to: '/reports/sales/items' },
   { label: 'By staff', to: '/reports/sales/staff' },
+  { label: 'Payments', to: '/reports/payments' },
 ] as const;
 
 /** The tabs of the operations reports (designs `kitchen-times`, `voids-refunds`). */
@@ -52,7 +53,7 @@ export function QuerySelect({
   return (
     <Form method="get" onChange={(e) => submit(e.currentTarget)}>
       {[...params].map(([k, v]) =>
-        k === name ? null : <input key={k} type="hidden" name={k} value={v} />,
+        k === name || k === 'offset' ? null : <input key={k} type="hidden" name={k} value={v} />,
       )}
       <label htmlFor={id} className="sr-only">
         {label}
@@ -103,11 +104,6 @@ export function SalesReportBar({
 }) {
   const [params] = useSearchParams();
   const link = useQueryLink();
-  const chip = (active: boolean) =>
-    cn(
-      'flex h-4.5 items-center rounded-full border px-2 text-body transition-colors',
-      active ? 'border-primary bg-primary-soft text-primary' : 'bg-surface hover:bg-muted',
-    );
   const where = shown.length === 1 ? shown[0]!.name : `${shown.length} locations`;
   return (
     <>
@@ -139,7 +135,9 @@ export function SalesReportBar({
         {tabs.map((t) => (
           <Link
             key={t.label}
-            to={t.to + link({ category: null, kind: null })}
+            to={
+              t.to + link({ category: null, kind: null, method: null, staff: null, offset: null })
+            }
             aria-current={t.label === tab ? 'page' : undefined}
             className={cn(tabNavItemClass, t.label === tab && tabNavItemActiveClass)}
           >
@@ -147,61 +145,88 @@ export function SalesReportBar({
           </Link>
         ))}
       </TabNav>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Range">
-          {SALES_RANGES.map((r) => (
-            <Link
-              key={r.key}
-              to={link({
-                range: r.key,
-                from: r.key === 'custom' ? from : null,
-                to: r.key === 'custom' ? to : null,
-              })}
-              aria-current={range === r.key ? 'true' : undefined}
-              className={chip(range === r.key)}
-            >
-              {r.label}
-            </Link>
-          ))}
-          {range === 'custom' ? (
-            <Form method="get" className="flex items-center gap-1">
-              {[...params].map(([k, v]) =>
-                k === 'from' || k === 'to' ? null : (
-                  <input key={k} type="hidden" name={k} value={v} />
-                ),
-              )}
-              <label className="sr-only" htmlFor="sales-from">
-                From
-              </label>
-              <input
-                id="sales-from"
-                type="date"
-                name="from"
-                defaultValue={from}
-                className={cn(selectClass, 'w-auto')}
-              />
-              <label className="sr-only" htmlFor="sales-to">
-                To
-              </label>
-              <input
-                id="sales-to"
-                type="date"
-                name="to"
-                defaultValue={to}
-                className={cn(selectClass, 'w-auto')}
-              />
-              <Button type="submit" variant="outline" size="sm">
-                Show
-              </Button>
-            </Form>
-          ) : null}
-        </div>
+      <RangeRow range={range} from={from} to={to}>
         {aside ?? (
           <p className="text-body text-muted-foreground">
             {daysLabel(from, to)} · {note} · {where}
           </p>
         )}
-      </div>
+      </RangeRow>
     </>
+  );
+}
+
+/** The range chips, with dates for Custom…, and whatever belongs at the end of their row. */
+export function RangeRow({
+  range,
+  from,
+  to,
+  children,
+}: {
+  range: SalesRange;
+  from: string;
+  to: string;
+  children?: ReactNode;
+}) {
+  const [params] = useSearchParams();
+  const link = useQueryLink();
+  const chip = (active: boolean) =>
+    cn(
+      'flex h-4.5 items-center rounded-full border px-2 text-body transition-colors',
+      active ? 'border-primary bg-primary-soft text-primary' : 'bg-surface hover:bg-muted',
+    );
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Range">
+        {SALES_RANGES.map((r) => (
+          <Link
+            key={r.key}
+            to={link({
+              range: r.key,
+              offset: null,
+              from: r.key === 'custom' ? from : null,
+              to: r.key === 'custom' ? to : null,
+            })}
+            aria-current={range === r.key ? 'true' : undefined}
+            className={chip(range === r.key)}
+          >
+            {r.label}
+          </Link>
+        ))}
+        {range === 'custom' ? (
+          <Form method="get" className="flex items-center gap-1">
+            {[...params].map(([k, v]) =>
+              k === 'from' || k === 'to' || k === 'offset' ? null : (
+                <input key={k} type="hidden" name={k} value={v} />
+              ),
+            )}
+            <label className="sr-only" htmlFor="sales-from">
+              From
+            </label>
+            <input
+              id="sales-from"
+              type="date"
+              name="from"
+              defaultValue={from}
+              className={cn(selectClass, 'w-auto')}
+            />
+            <label className="sr-only" htmlFor="sales-to">
+              To
+            </label>
+            <input
+              id="sales-to"
+              type="date"
+              name="to"
+              defaultValue={to}
+              className={cn(selectClass, 'w-auto')}
+            />
+            <Button type="submit" variant="outline" size="sm">
+              Show
+            </Button>
+          </Form>
+        ) : null}
+      </div>
+      {children}
+    </div>
   );
 }

@@ -2,6 +2,7 @@ import {
   addMonths,
   tradingDay,
   type ChartOfAccounts,
+  type ExpenseList,
   type GeneralLedger,
   type JournalList,
   type Location,
@@ -68,6 +69,32 @@ export async function loadJournal(request: Request, context: Ctx, limit?: number
     `/businesses/${f.businessId}/journal?${api.toString()}`,
   );
   return { ...f, journal, search: search ?? '', account };
+}
+
+/** The expenses (`/finance/expenses`): one page of them, or for the CSV every row. */
+export async function loadExpenses(request: Request, context: Ctx, every = false) {
+  const f = await financeQuery(request, context);
+  const api = new URLSearchParams({ from: f.from, to: f.to });
+  if (f.locationId !== 'all') api.set('locationId', f.locationId);
+  const category = f.query.get('category') || null;
+  const source = f.query.get('source') || null;
+  if (category) api.set('accountId', category);
+  if (source) api.set('source', source);
+  const page = (offset: number) => {
+    api.set('offset', String(offset));
+    return apiOrThrow<ExpenseList>(
+      context,
+      `/businesses/${f.businessId}/expenses?${api.toString()}`,
+    );
+  };
+  if (every) api.set('limit', '1000');
+  const list = await page(every ? 0 : Math.max(0, Number(f.query.get('offset')) || 0));
+  while (every && list.rows.length < list.total) {
+    const next = await page(list.rows.length);
+    if (next.rows.length === 0) break;
+    list.rows.push(...next.rows);
+  }
+  return { ...f, list, category, source };
 }
 
 /** The general ledger of the chosen account (`account`, default the first with lines). */

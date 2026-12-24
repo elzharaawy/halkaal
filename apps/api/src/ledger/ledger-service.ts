@@ -123,13 +123,11 @@ export class LedgerService {
     };
   }
 
-  /** Posts the opposite of the entry a record posted, so undoing the record takes it out of the books. */
-  async reverseSource(
+  /** The entry a record posted. */
+  async entryOfSource(
     tx: Tx,
     businessId: string,
     source: { type: string; id: string },
-    entryDate: string,
-    description: string,
   ): Promise<PostedJournalEntry> {
     const [row] = await tx
       .select({ id: journalEntries.id })
@@ -143,7 +141,19 @@ export class LedgerService {
         ),
       );
     if (!row) throw notFound('Journal entry not found');
-    return this.postInTx(tx, reversalOf(await this.loadEntry(tx, row.id), entryDate, description));
+    return this.loadEntry(tx, row.id);
+  }
+
+  /** Posts the opposite of the entry a record posted, so undoing the record takes it out of the books. */
+  async reverseSource(
+    tx: Tx,
+    businessId: string,
+    source: { type: string; id: string },
+    entryDate: string,
+    description: string,
+  ): Promise<PostedJournalEntry> {
+    const entry = await this.entryOfSource(tx, businessId, source);
+    return this.postInTx(tx, reversalOf(entry, entryDate, description));
   }
 }
 

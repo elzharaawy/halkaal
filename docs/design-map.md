@@ -129,6 +129,9 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   `terminal` floor plan with tables to drag or move with the arrow keys, the list beside it), **Item availability**
   (`/menu/availability`, a tab of the menu builder) and **Your profile** (`/settings/profile`, a tab of Settings, also behind
   the name at the foot of the sidebar). Pictures beside the sidebar's (`e2e/floor-setup.spec.ts`).
+- **Live shifts** (`/shifts`), **Expenses** (`/finance/expenses`, a finance tab) and **Payments** (`/reports/payments`, a tab of
+  the sales reports) have no design either: built from the finance and report pages' own bars, tiles and tables. Pictures in
+  the same folder (`e2e/money-lists.spec.ts`).
 - Later: notifications bell.
 
 **HQ sign-in** (no image): restyled with the shell's brand mark and tokens.

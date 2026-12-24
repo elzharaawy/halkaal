@@ -35,3 +35,13 @@ export const share = (part: number, whole: number) =>
   whole > 0 ? `${((part * 100) / whole).toFixed(1)}%` : '–';
 
 export const dayLabel = day;
+
+/** "Dec 24, 7:48 PM" at the location. */
+export const timeIn = (iso: string, timezone: string) =>
+  new Date(iso).toLocaleString('en-US', {
+    timeZone: timezone,
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });

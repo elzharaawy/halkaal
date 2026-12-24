@@ -2,6 +2,7 @@ import { csvOf } from '../lib/sales-report';
 import { journalRows, ledgerRows, trialBalanceRows } from '../lib/finance';
 import {
   loadBalanceSheet,
+  loadExpenses,
   loadJournal,
   loadLedger,
   loadProfitLoss,
@@ -11,6 +12,7 @@ import {
 } from '../lib/finance.server';
 import {
   balanceSheetLines,
+  expenseRows,
   profitLossExtras,
   profitLossLines,
   salesTaxRows,
@@ -30,7 +32,7 @@ const csv = (rows: string[][], name: string) =>
 
 /**
  * The finance pages as CSV, with the page's own query
- * (`/finance/export/journal|ledger|trial-balance|profit-loss|balance-sheet|sales-tax|
+ * (`/finance/export/expenses|journal|ledger|trial-balance|profit-loss|balance-sheet|sales-tax|
  * month-journal|quickbooks`).
  */
 export async function loader({ request, params, context }: Route.LoaderArgs) {
@@ -48,6 +50,10 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
       }
       const j = { ...first.journal, entries };
       return csv(journalRows(j), `journal-${j.from}-to-${j.to}`);
+    }
+    case 'expenses': {
+      const { list } = await loadExpenses(request, context, true);
+      return csv(expenseRows(list), `expenses-${list.from}-to-${list.to}`);
     }
     case 'ledger': {
       const { ledger } = await loadLedger(request, context);

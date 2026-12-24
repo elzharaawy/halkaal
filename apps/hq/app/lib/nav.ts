@@ -38,7 +38,7 @@ export const NAV: readonly Module[] = [
     key: 'operations',
     label: 'Operations',
     icon: LayoutDashboard,
-    items: ['overview', 'online-orders', 'tables'],
+    items: ['overview', 'live-shifts', 'online-orders', 'tables'],
   },
   {
     key: 'menus',
@@ -64,7 +64,10 @@ export const NAV: readonly Module[] = [
     icon: ChartColumn,
     items: [
       'reports',
-      { label: 'Sales', pages: ['report-sales', 'report-sales-items', 'report-sales-staff'] },
+      {
+        label: 'Sales',
+        pages: ['report-sales', 'report-sales-items', 'report-sales-staff', 'report-payments'],
+      },
       { label: 'Operations', pages: ['report-covers', 'report-kitchen', 'report-voids'] },
       'report-inventory',
       'report-labour',
@@ -75,6 +78,7 @@ export const NAV: readonly Module[] = [
     label: 'Finance',
     icon: Landmark,
     items: [
+      'expenses',
       { label: 'Books', pages: ['accounts', 'journal', 'general-ledger', 'trial-balance'] },
       { label: 'Statements', pages: ['profit-loss', 'balance-sheet'] },
       { label: 'Bank, tax & tips', pages: ['bank', 'bank-match', 'sales-tax', 'tips'] },
@@ -104,6 +108,7 @@ export const NAV: readonly Module[] = [
 /** Other words people type for a page. */
 const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   overview: 'dashboard home',
+  'live-shifts': 'cash drawer cash-up till float over short',
   'online-orders': 'pickup',
   tables: 'floor plan areas seats',
   'item-availability': 'sold out 86 out of stock',
@@ -114,6 +119,8 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'supplier-bills': 'payables invoices expenses',
   'report-inventory': 'stock value usage theoretical actual waste price changes',
   'report-labour': 'labor hours cost',
+  'report-payments': 'transactions refunds card cash tips',
+  expenses: 'costs spending receipts paid outs',
   'profit-loss': 'p&l income statement',
   bank: 'deposits card payouts cash',
   'bank-match': 'reconcile reconciliation',

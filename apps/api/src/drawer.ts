@@ -26,6 +26,16 @@ export async function payFromDrawer(
   return addMovement(tx, shift.id, 'out', input);
 }
 
+/** Whether the drawer a payment came from is still open and not counted, so its cash can go back (locks it). */
+export async function drawerStillCounting(tx: Tx, movementId: string): Promise<boolean> {
+  const [out] = await tx
+    .select({ shiftId: cashMovements.shiftId })
+    .from(cashMovements)
+    .where(eq(cashMovements.id, movementId));
+  const [shift] = await tx.select().from(shifts).where(eq(shifts.id, out!.shiftId)).for('update');
+  return shift?.status === 'open' && shift.countedAt === null;
+}
+
 /** Puts cash HQ paid out back into the same drawer, while it is still open and not counted. */
 export async function returnToDrawer(
   tx: Tx,

@@ -16,6 +16,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   date,
   foreignKey,
   index,
@@ -2358,18 +2359,18 @@ export const manualEntryRequests = pgTable(
  * Columns every bank record shares. What was recorded never changes; a mistake is undone once (its entry is reversed
  * and the undone_* columns say who and why), and rows are never deleted (trigger).
  */
-const bankRecord = () => ({
+const undoableRecord = () => ({
   id: id(),
   orgId: orgId(),
   businessId: uuid('business_id').notNull(),
   entryDate: date('entry_date', { mode: 'string' }).notNull(),
-  reference: text('reference'),
   byName: text('by_name').notNull(),
   createdAt: createdAt(),
   undoneAt: timestamp('undone_at', { withTimezone: true }),
   undoneByName: text('undone_by_name'),
   undoneReason: text('undone_reason'),
 });
+const bankRecord = () => ({ ...undoableRecord(), reference: text('reference') });
 
 /** Cash taken to the bank (Dr 1100, Cr 1020), and the closed drawers it came from. */
 export const bankDeposits = pgTable(
@@ -2466,6 +2467,71 @@ export const tipPayouts = pgTable(
       sql`(${t.method} = 'cash' AND ${t.cashMovementId} IS NOT NULL AND ${t.payRunId} IS NULL) OR (${t.method} = 'bank' AND ${t.cashMovementId} IS NULL AND ${t.payRunId} IS NULL) OR (${t.method} = 'payroll' AND ${t.cashMovementId} IS NULL AND ${t.payRunId} IS NOT NULL)`,
     ),
     index('tip_payouts_location_idx').on(t.locationId, t.entryDate),
+  ],
+);
+
+/**
+ * An expense someone recorded in HQ (Dr an expense account, Cr the bank or the drawer), posted once with it. The id
+ * comes from the form, so sending it twice records it once.
+ */
+export const expenses = pgTable(
+  'expenses',
+  {
+    ...undoableRecord(),
+    locationId: uuid('location_id').notNull(),
+    accountId: uuid('account_id').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    /** `bank` (1100) or `drawer` (1000, a paid-out its count sees). */
+    paidFrom: text('paid_from').notNull(),
+    note: text('note'),
+    cashMovementId: uuid('cash_movement_id'),
+  },
+  (t) => [
+    unique('expenses_id_org_unique').on(t.id, t.orgId),
+    businessFk('expenses_business_fk', t),
+    locationFk('expenses_location_fk', t),
+    foreignKey({
+      name: 'expenses_account_fk',
+      columns: [t.accountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+    foreignKey({
+      name: 'expenses_cash_movement_fk',
+      columns: [t.cashMovementId, t.orgId],
+      foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    check('expenses_amount_check', sql`${t.amountMinor} > 0`),
+    check(
+      'expenses_paid_from_check',
+      sql`(${t.paidFrom} = 'bank' AND ${t.cashMovementId} IS NULL) OR (${t.paidFrom} = 'drawer' AND ${t.cashMovementId} IS NOT NULL)`,
+    ),
+    index('expenses_business_idx').on(t.businessId, t.entryDate),
+  ],
+);
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
+
+/** The photo of an expense's receipt, at most one each, never changed. Kept here so backups and RLS cover it. */
+export const expenseReceipts = pgTable(
+  'expense_receipts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    expenseId: uuid('expense_id').notNull(),
+    /** Read from the picture's own bytes, never from what the browser said. */
+    contentType: text('content_type').notNull(),
+    image: bytea('image').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('expense_receipts_business_fk', t),
+    foreignKey({
+      name: 'expense_receipts_expense_fk',
+      columns: [t.expenseId, t.orgId],
+      foreignColumns: [expenses.id, expenses.orgId],
+    }),
+    uniqueIndex('expense_receipts_expense_unique').on(t.expenseId),
   ],
 );
 
@@ -3612,4 +3678,6 @@ export const TENANT_TABLES = [
   'online_orders',
   'subscription_changes',
   'online_order_mails',
+  'expenses',
+  'expense_receipts',
 ] as const;

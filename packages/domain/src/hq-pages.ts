@@ -32,6 +32,13 @@ export const HQ_PAGES = [
     permissions: ['pos:use'],
     feature: 'storefront',
   },
+  // View only; an open drawer's expected cash is for those who may run its X report.
+  {
+    key: 'live-shifts',
+    label: 'Live shifts',
+    path: '/shifts',
+    permissions: ['shifts:manage'],
+  },
   { key: 'tables', label: 'Tables', path: '/tables', permissions: ['location:manage'] },
   // Menus
   {
@@ -139,6 +146,12 @@ export const HQ_PAGES = [
     permissions: ['reports:read'],
   },
   {
+    key: 'report-payments',
+    label: 'Payments',
+    path: '/reports/payments',
+    permissions: ['reports:read'],
+  },
+  {
     key: 'report-covers',
     label: 'Covers & table turns',
     path: '/reports/operations',
@@ -170,6 +183,13 @@ export const HQ_PAGES = [
     permissions: ['reports:read'],
   },
   // Finance
+  {
+    key: 'expenses',
+    label: 'Expenses',
+    path: '/finance/expenses',
+    permissions: ['finance:view'],
+    businessWide: true,
+  },
   {
     key: 'accounts',
     label: 'Chart of accounts',

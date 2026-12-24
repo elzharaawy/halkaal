@@ -16,7 +16,7 @@ import { Form, Link, useSearchParams } from 'react-router';
 import { usePermissions } from '../components/bits';
 import { FinanceBar } from '../components/finance-bar';
 import { apiOrThrow } from '../lib/api.server';
-import { useQueryLink } from '../components/sales-report-bar';
+import { Pager } from '../components/pager';
 import { sourceTone } from '../lib/finance';
 import { loadJournal } from '../lib/finance.server';
 import { formatMoney } from '../lib/money';
@@ -43,9 +43,6 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
   const { journal: j, range, locationId, choices, search, open } = loaderData;
   const canManage = usePermissions().includes('finance:manage');
   const [params] = useSearchParams();
-  const link = useQueryLink();
-  const first = j.total === 0 ? 0 : j.offset + 1;
-  const last = j.offset + j.entries.length;
   return (
     <div className="grid gap-3">
       <FinanceBar
@@ -171,23 +168,7 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
           </TableBody>
         </Table>
       </Card>
-      {j.total > j.limit ? (
-        <div className="flex items-center justify-end gap-2">
-          <p className="text-body text-muted-foreground">
-            {first}–{last} of {j.total}
-          </p>
-          {j.offset > 0 ? (
-            <Button asChild variant="outline" size="sm">
-              <Link to={link({ offset: String(Math.max(0, j.offset - j.limit)) })}>Newer</Link>
-            </Button>
-          ) : null}
-          {last < j.total ? (
-            <Button asChild variant="outline" size="sm">
-              <Link to={link({ offset: String(last) })}>Older</Link>
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+      <Pager list={j} shown={j.entries.length} />
     </div>
   );
 }
