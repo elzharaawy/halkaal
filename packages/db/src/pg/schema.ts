@@ -964,6 +964,9 @@ export const orderLines = pgTable(
     check('order_lines_status_check', sql`${t.status} in ('pending', 'sent', 'void')`),
     index('order_lines_order_idx').on(t.orderId),
     index('order_lines_ticket_idx').on(t.ticketId),
+    index('order_lines_voided_idx')
+      .on(t.voidedAt)
+      .where(sql`${t.status} = 'void'`),
   ],
 );
 
@@ -1344,6 +1347,43 @@ export const approvalAlerts = pgTable(
     index('approval_alerts_open_idx')
       .on(t.orgId, t.locationId)
       .where(sql`${t.seenAt} is null`),
+  ],
+);
+
+/**
+ * A manager has seen a void, a refund, a Relay event the cloud once could not apply, or a flagged change, and it is in
+ * order (HQ > Order audit). Insert-only, once each; it changes nothing about what it signs off.
+ */
+export const orderAuditSignoffs = pgTable(
+  'order_audit_signoffs',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind', { enum: ['void', 'refund', 'sync', 'flag'] }).notNull(),
+    /** The order line, the refund, the quarantined event or the audit log entry. */
+    sourceId: uuid('source_id').notNull(),
+    signedByMembershipId: uuid('signed_by_membership_id').notNull(),
+    signedByName: text('signed_by_name').notNull(),
+    note: text('note'),
+    /** An owner signed off what they did themselves. */
+    own: boolean('own').notNull().default(false),
+    signedAt: timestamp('signed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('order_audit_signoffs_once').on(t.kind, t.sourceId),
+    foreignKey({
+      name: 'order_audit_signoffs_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'order_audit_signoffs_by_fk',
+      columns: [t.signedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('order_audit_signoffs_kind_check', sql`${t.kind} in ('void', 'refund', 'sync', 'flag')`),
+    index('order_audit_signoffs_location_idx').on(t.locationId, t.signedAt),
   ],
 );
 
@@ -3731,6 +3771,7 @@ export const onlineOrderMails = pgTable(
 export const TENANT_TABLES = [
   'photos',
   'printer_commands',
+  'order_audit_signoffs',
   'businesses',
   'locations',
   'roles',

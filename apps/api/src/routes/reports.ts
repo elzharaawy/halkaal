@@ -7,16 +7,21 @@ import {
   reportFavouritesSchema,
   reportKeySchema,
   menuEngineering,
+  modifierReportSchema,
+  operationsQuerySchema,
   salesItemsQuerySchema,
   salesItemsReportSchema,
   salesReportSchema,
   salesStaffReportSchema,
   salesSummaryQuerySchema,
+  sectionReportSchema,
   uuidSchema,
+  type ModifierReport,
   type ReportKey,
   type SalesItemsReport,
   type SalesReport,
   type SalesStaffReport,
+  type SectionReport,
 } from '@tably/domain';
 import { mergeItems, mergeStaff } from '@tably/pos-core';
 import { and, asc, eq } from 'drizzle-orm';
@@ -26,7 +31,14 @@ import { and2, assertLocationAccess, locationScope } from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
-import { ledgerSales, loadRollups, loadSalesSummary, matchesLedger } from '../reports/sales';
+import {
+  ledgerSales,
+  loadRollups,
+  loadSalesSummary,
+  matchesLedger,
+  modifierSales,
+  sectionSales,
+} from '../reports/sales';
 import { menuItemCosts } from '../stock/recipes';
 
 const { locations, menuCategories, menuItems, reportFavourites } = schema;
@@ -53,6 +65,16 @@ export async function scopeOf(
   if (q.from > q.to) throw new AppError(400, 'BAD_RANGE', 'The range ends before it starts');
   if (daysBetween(q.from, q.to).length > MAX_REPORT_DAYS)
     throw new AppError(400, 'RANGE_TOO_LONG', `At most ${MAX_REPORT_DAYS} days at a time`);
+  return placesOf(tx, c, businessId, q.locationId);
+}
+
+/** The business's locations the member may see, by name, or the one asked for. */
+export async function placesOf(
+  tx: Tx,
+  c: AccessClaims,
+  businessId: string,
+  locationId: string | undefined,
+) {
   if (c.bid && c.bid !== businessId)
     throw forbidden('That business is outside your access', 'OUT_OF_SCOPE');
   const rows = await tx
@@ -61,12 +83,12 @@ export async function scopeOf(
     .where(
       and2(
         eq(locations.businessId, businessId),
-        q.locationId ? eq(locations.id, q.locationId) : undefined,
-        q.locationId ? undefined : locationScope(c),
+        locationId ? eq(locations.id, locationId) : undefined,
+        locationId ? undefined : locationScope(c),
       ),
     )
     .orderBy(asc(locations.name));
-  if (q.locationId) {
+  if (locationId) {
     const [loc] = rows;
     if (!loc) throw notFound('Location not found');
     assertLocationAccess(c, loc);
@@ -234,6 +256,69 @@ export const reportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
           from,
           to,
           staff: mergeStaff(rollups.map((r) => r.data.staff)),
+        };
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/sales-sections',
+    {
+      preHandler: read,
+      schema: {
+        tags: ['reports'],
+        summary: 'Net sales by floor area, takeaway and online orders over a range',
+        security: bearer,
+        params: z.object({ businessId: uuidSchema }),
+        querystring: operationsQuerySchema,
+        response: { 200: sectionReportSchema, ...errors },
+      },
+    },
+    async (req): Promise<SectionReport> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        const { from, to } = req.query;
+        const rows = await scopeOf(tx, req.user, businessId, req.query);
+        const sections = await sectionSales(
+          tx,
+          { businessId, locations: rows, from, to },
+          new Map(rows.map((l) => [l.id, l.name])),
+        );
+        return {
+          businessId,
+          locations: rows.map((l) => ({ id: l.id, name: l.name })),
+          from,
+          to,
+          sections,
+          netMinor: sections.reduce((n, s) => n + s.netMinor, 0),
+          taxMinor: sections.reduce((n, s) => n + s.taxMinor, 0),
+        };
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/sales-modifiers',
+    {
+      preHandler: read,
+      schema: {
+        tags: ['reports'],
+        summary: 'Modifier options sold over a range and what they added to sales',
+        security: bearer,
+        params: z.object({ businessId: uuidSchema }),
+        querystring: operationsQuerySchema,
+        response: { 200: modifierReportSchema, ...errors },
+      },
+    },
+    async (req): Promise<ModifierReport> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        const { from, to } = req.query;
+        const rows = await scopeOf(tx, req.user, businessId, req.query);
+        return {
+          businessId,
+          locations: rows.map((l) => ({ id: l.id, name: l.name })),
+          from,
+          to,
+          ...(await modifierSales(tx, { businessId, locations: rows, from, to })),
         };
       }),
   );

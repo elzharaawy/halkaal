@@ -6,14 +6,17 @@ import {
   itemTables,
   kitchenTables,
   labourTables,
+  modifierTables,
   nextRun,
   PAYMENTS_MAX_LIMIT,
   paymentTables,
+  purchasingSpendTables,
   reportIsConsolidated,
   reportNeedsLocation,
   reportPermission,
   REPORTS,
   salesTables,
+  sectionTables,
   staffTables,
   tradingDay,
   voidsTables,
@@ -22,10 +25,13 @@ import {
   type CoversReport,
   type InventoryReport,
   type InventoryReportTab,
+  type ItemsWithoutCost,
   type KitchenReport,
   type LabourReport,
+  type ModifierReport,
   type PaymentList,
   type ProfitLoss,
+  type PurchasingSpend,
   type ReportFormat,
   type ReportKey,
   type ReportTable,
@@ -35,11 +41,13 @@ import {
   type SalesTaxReport,
   type ScheduleCadence,
   type ScheduleCovers,
+  type SectionReport,
   type VoidsRefundsReport,
 } from '@tably/domain';
 import {
   balanceSheetParts,
   inventoryParts,
+  itemsWithoutCostParts,
   profitLossParts,
   rangeParts,
   reportDocument,
@@ -137,6 +145,17 @@ async function partsFor(
       }
       return rangeParts('Payments', list, paymentTables(list));
     }
+    case 'sales-sections':
+      return ranged<SectionReport>(`sales-sections?${q}`, sectionTables);
+    case 'sales-modifiers':
+      return ranged<ModifierReport>(`sales-modifiers?${q}`, modifierTables);
+    case 'purchasing-spend':
+      return ranged<PurchasingSpend>(`purchasing-spend?${q}`, purchasingSpendTables);
+    case 'items-without-cost':
+      return get<ItemsWithoutCost>(
+        `/locations/${s.locationId}/items-without-cost`,
+        itemsWithoutCostParts,
+      );
     case 'covers':
       return ranged<CoversReport>(`covers?${q}`, coversTables);
     case 'kitchen-times':

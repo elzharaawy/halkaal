@@ -12,9 +12,9 @@ built because of this list; it is for choosing what comes next.
 | Module               | Pages   | Built  | Partly built | Missing | Not needed |
 | -------------------- | ------- | ------ | ------------ | ------- | ---------- |
 | Overview             | 3       | 2      | 0            | 1       | 0          |
-| Restaurant           | 30      | 14     | 7            | 8       | 1          |
+| Restaurant           | 30      | 19     | 4            | 6       | 1          |
 | Storefront           | 3       | 0      | 2            | 1       | 0          |
-| Inventory            | 11      | 4      | 6            | 0       | 1          |
+| Inventory            | 11      | 7      | 3            | 0       | 1          |
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
 | CRM & Loyalty        | 5       | 0      | 0            | 5       | 0          |
 | Services             | 2       | 0      | 0            | 0       | 2          |
@@ -22,7 +22,7 @@ built because of this list; it is for choosing what comes next.
 | Human Resources      | 8       | 7      | 1            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 6      | 2            | 3       | 3          |
-| **Total**            | **119** | **49** | **22**       | **25**  | **23**     |
+| **Total**            | **119** | **57** | **16**       | **23**  | **23**     |
 
 ## Overview
 
@@ -34,38 +34,38 @@ built because of this list; it is for choosing what comes next.
 
 ## Restaurant
 
-| Rayso page                           | Rayso address                        | Status       | Tably page                                   | Note                                                                                            |
-| ------------------------------------ | ------------------------------------ | ------------ | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Live Monitor                         | `restaurant/live-monitor`            | Built        | `/floor`                                     | At a Relay location HQ only looks: no moving tables                                             |
-| Orders List                          | `restaurant/orders`                  | Partly built | `/online-orders`                             | Online orders only; any order opens in a side panel; closed bills are on the terminal           |
-| Audit Inbox                          | `restaurant/orders/audit`            | Partly built | `/reports/operations/voids`, `/devices/sync` | Voids and refunds with who approved, and Relay changes to review; no single inbox with sign-off |
-| Tables                               | `restaurant/tables`                  | Built        | `/tables`                                    | Areas are the names tables carry; an area has at least one table                                |
-| Menu Management › Menu Items         | `restaurant/menus`                   | Built        | `/menu`                                      |                                                                                                 |
-| Menu Management › Modifier Groups    | `restaurant/menus/modifiers`         | Built        | `/menu/modifiers`                            |                                                                                                 |
-| Menu Management › Promotions         | `restaurant/menus/promotions`        | Missing      | —                                            | No discounts of any kind yet; plan: `promotions-plan.md`                                        |
-| Menu Management › Section Pricing    | `restaurant/menus/section-pricing`   | Missing      | —                                            | The API can set a price per location, not per section; no page for either                       |
-| Menu Management › BOM Studio         | `restaurant/bom-studio`              | Built        | `/recipes/:kind/:id`                         | Opened from a menu item or a prepared stock item                                                |
-| Menu Management › Price Optimization | `restaurant/menu/price-optimization` | Partly built | `/reports/sales/items`                       | Margin and menu class per item; no suggested prices                                             |
-| Menu Bulk Edit                       | `restaurant/menus/bulk`              | Built        | `/menu/bulk`                                 | Prices, tax, stations and what is on sale, with a preview                                       |
-| Item Availability                    | `restaurant/item-availability`       | Built        | `/menu/availability`                         | Per location; the kitchen display can do it too                                                 |
-| Recipe Changes                       | `restaurant/recipe-changes`          | Partly built | `/recipes/:kind/:id`                         | Each recipe lists its versions; no list across recipes                                          |
-| QR Codes                             | `restaurant/marketing/qr-codes`      | Built        | `/qr-codes`                                  | One per location and table, opening the online menu; no ordering from the table yet             |
-| Kitchen › Kitchen Display            | `restaurant/kds`                     | Built        | Kitchen display app (`/kds/`)                | A paired screen, not an HQ page                                                                 |
-| Kitchen › Kitchen Management         | `restaurant/settings/kitchens`       | Built        | `/menu/setup`                                | Stations and courses                                                                            |
-| Settings › General                   | `restaurant/settings/general`        | Partly built | `/locations`, `/settings`                    | Names, time zone and day rollover; no POS options                                               |
-| Settings › Security                  | `restaurant/settings/security`       | Partly built | `/staff`                                     | PINs, unlock and manager approval work; their rules are fixed                                   |
-| Settings › Preset Notes              | `settings/pos/preset-notes`          | Missing      | —                                            | Notes are typed; void, refund and free-item reasons have presets, fixed in the app              |
-| Settings › Order Flags               | `settings/pos/order-flags`           | Missing      | —                                            |                                                                                                 |
-| Settings › KPI Targets               | `settings/restaurant-kpis`           | Partly built | `/locations/:id/labour`                      | Labour % target only; kitchen times are fixed                                                   |
-| Sales Report                         | `reports/restaurant/sales`           | Built        | `/reports/sales`                             |                                                                                                 |
-| Sales Analytics                      | `reports/restaurant/sales-analytics` | Built        | `/reports/sales`                             | By day, hour, category and channel, against the previous period                                 |
-| Revenue by Section                   | `reports/restaurant/section-revenue` | Missing      | —                                            | Tables have an area, so the data is there                                                       |
-| Modifier Sales                       | `reports/restaurant/modifier-sales`  | Missing      | —                                            |                                                                                                 |
-| Timed Usage                          | `reports/restaurant/timed-usage`     | Not needed   | —                                            | Read as tables charged by the hour, which Tably does not sell. Check if that is wrong           |
-| Sold-Out Items                       | `reports/restaurant/sold-out`        | Missing      | —                                            |                                                                                                 |
-| Table Order Requests                 | `reports/restaurant/table-orders`    | Missing      | —                                            | Needs ordering from the table (QR Codes)                                                        |
-| Payments                             | `reports/restaurant/payments`        | Built        | `/reports/payments`                          |                                                                                                 |
-| Complimentary                        | `reports/restaurant/complimentary`   | Built        | `/reports/operations/complimentary`          | By item, reason and staff member; given on the terminal                                         |
+| Rayso page                           | Rayso address                        | Status       | Tably page                          | Note                                                                                                   |
+| ------------------------------------ | ------------------------------------ | ------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Live Monitor                         | `restaurant/live-monitor`            | Built        | `/floor`                            | At a Relay location HQ only looks: no moving tables                                                    |
+| Orders List                          | `restaurant/orders`                  | Built        | `/orders`                           | Every order with filters; one opens in the side panel. Online orders to answer are on `/online-orders` |
+| Audit Inbox                          | `restaurant/orders/audit`            | Built        | `/orders/audit`                     | Voids, refunds, sync problems and staff-access flags, signed off by a manager who did not do them      |
+| Tables                               | `restaurant/tables`                  | Built        | `/tables`                           | Areas are the names tables carry; an area has at least one table                                       |
+| Menu Management › Menu Items         | `restaurant/menus`                   | Built        | `/menu`                             |                                                                                                        |
+| Menu Management › Modifier Groups    | `restaurant/menus/modifiers`         | Built        | `/menu/modifiers`                   |                                                                                                        |
+| Menu Management › Promotions         | `restaurant/menus/promotions`        | Missing      | —                                   | No discounts of any kind yet; plan: `promotions-plan.md`                                               |
+| Menu Management › Section Pricing    | `restaurant/menus/section-pricing`   | Missing      | —                                   | The API can set a price per location, not per section; no page for either                              |
+| Menu Management › BOM Studio         | `restaurant/bom-studio`              | Built        | `/recipes/:kind/:id`                | Opened from a menu item or a prepared stock item                                                       |
+| Menu Management › Price Optimization | `restaurant/menu/price-optimization` | Partly built | `/reports/sales/items`              | Margin and menu class per item; no suggested prices                                                    |
+| Menu Bulk Edit                       | `restaurant/menus/bulk`              | Built        | `/menu/bulk`                        | Prices, tax, stations and what is on sale, with a preview                                              |
+| Item Availability                    | `restaurant/item-availability`       | Built        | `/menu/availability`                | Per location; the kitchen display can do it too                                                        |
+| Recipe Changes                       | `restaurant/recipe-changes`          | Built        | `/recipes/changes`                  |                                                                                                        |
+| QR Codes                             | `restaurant/marketing/qr-codes`      | Built        | `/qr-codes`                         | One per location and table, opening the online menu; no ordering from the table yet                    |
+| Kitchen › Kitchen Display            | `restaurant/kds`                     | Built        | Kitchen display app (`/kds/`)       | A paired screen, not an HQ page                                                                        |
+| Kitchen › Kitchen Management         | `restaurant/settings/kitchens`       | Built        | `/menu/setup`                       | Stations and courses                                                                                   |
+| Settings › General                   | `restaurant/settings/general`        | Partly built | `/locations`, `/settings`           | Names, time zone and day rollover; no POS options                                                      |
+| Settings › Security                  | `restaurant/settings/security`       | Partly built | `/staff`                            | PINs, unlock and manager approval work; their rules are fixed                                          |
+| Settings › Preset Notes              | `settings/pos/preset-notes`          | Missing      | —                                   | Notes are typed; void, refund and free-item reasons have presets, fixed in the app                     |
+| Settings › Order Flags               | `settings/pos/order-flags`           | Missing      | —                                   |                                                                                                        |
+| Settings › KPI Targets               | `settings/restaurant-kpis`           | Partly built | `/locations/:id/labour`             | Labour % target only; kitchen times are fixed                                                          |
+| Sales Report                         | `reports/restaurant/sales`           | Built        | `/reports/sales`                    |                                                                                                        |
+| Sales Analytics                      | `reports/restaurant/sales-analytics` | Built        | `/reports/sales`                    | By day, hour, category and channel, against the previous period                                        |
+| Revenue by Section                   | `reports/restaurant/section-revenue` | Built        | `/reports/sales/sections`           | By the area a table is in today                                                                        |
+| Modifier Sales                       | `reports/restaurant/modifier-sales`  | Built        | `/reports/sales/modifiers`          |                                                                                                        |
+| Timed Usage                          | `reports/restaurant/timed-usage`     | Not needed   | —                                   | Read as tables charged by the hour, which Tably does not sell. Check if that is wrong                  |
+| Sold-Out Items                       | `reports/restaurant/sold-out`        | Missing      | —                                   |                                                                                                        |
+| Table Order Requests                 | `reports/restaurant/table-orders`    | Missing      | —                                   | Needs ordering from the table (QR Codes)                                                               |
+| Payments                             | `reports/restaurant/payments`        | Built        | `/reports/payments`                 |                                                                                                        |
+| Complimentary                        | `reports/restaurant/complimentary`   | Built        | `/reports/operations/complimentary` | By item, reason and staff member; given on the terminal                                                |
 
 ## Storefront
 
@@ -77,19 +77,19 @@ built because of this list; it is for choosing what comes next.
 
 ## Inventory
 
-| Rayso page             | Rayso address                                | Status       | Tably page                                   | Note                                                                                                       |
-| ---------------------- | -------------------------------------------- | ------------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Dashboard              | `restaurant/inventory`                       | Built        | `/reports/inventory`                         | Stock value and low stock                                                                                  |
-| Items                  | `restaurant/inventory/items`                 | Built        | `/inventory`                                 |                                                                                                            |
-| Categories             | `restaurant/inventory/categories`            | Partly built | `/inventory`                                 | Food, beverage and packaging are fixed: they decide the accounts                                           |
-| Suppliers              | `restaurant/inventory/suppliers`             | Built        | `/purchasing/suppliers`                      |                                                                                                            |
-| Purchase Orders        | `restaurant/inventory/purchasing`            | Built        | `/purchasing`                                |                                                                                                            |
-| Locations              | `restaurant/inventory/locations`             | Partly built | `/inventory/:id`                             | Stock is kept per venue; storage areas are a text on the item                                              |
-| Transfers              | `restaurant/inventory/transfers`             | Partly built | `/inventory/:id` (Transfer)                  | The API lists transfers; HQ has no list                                                                    |
-| Inter-Company Receipts | `restaurant/inventory/receipts`              | Not needed   | —                                            | Stock moves between venues of one business. Needed only if a customer trades between two of its businesses |
-| Cost health            | `reports/inventory/cost-health`              | Partly built | `/inventory/attention`, `/reports/inventory` | Sales without a recipe, negative stock and price changes; no list of items without a cost                  |
-| Daily Closing          | `restaurant/inventory/reports/daily-closing` | Partly built | `/inventory/counts`                          | Counts by area or category; no daily closing sheet                                                         |
-| Purchasing Report      | `reports/inventory/purchasing`               | Partly built | `/reports/inventory` (Price changes)         | No spend by supplier or item                                                                               |
+| Rayso page             | Rayso address                                | Status       | Tably page                                            | Note                                                                                                       |
+| ---------------------- | -------------------------------------------- | ------------ | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Dashboard              | `restaurant/inventory`                       | Built        | `/reports/inventory`                                  | Stock value and low stock                                                                                  |
+| Items                  | `restaurant/inventory/items`                 | Built        | `/inventory`                                          |                                                                                                            |
+| Categories             | `restaurant/inventory/categories`            | Partly built | `/inventory`                                          | Food, beverage and packaging are fixed: they decide the accounts                                           |
+| Suppliers              | `restaurant/inventory/suppliers`             | Built        | `/purchasing/suppliers`                               |                                                                                                            |
+| Purchase Orders        | `restaurant/inventory/purchasing`            | Built        | `/purchasing`                                         |                                                                                                            |
+| Locations              | `restaurant/inventory/locations`             | Partly built | `/inventory/:id`                                      | Stock is kept per venue; storage areas are a text on the item                                              |
+| Transfers              | `restaurant/inventory/transfers`             | Built        | `/inventory/transfers`                                | Sent from a stock item (`/inventory/:id`); one item at a time, moved at once                               |
+| Inter-Company Receipts | `restaurant/inventory/receipts`              | Not needed   | —                                                     | Stock moves between venues of one business. Needed only if a customer trades between two of its businesses |
+| Cost health            | `reports/inventory/cost-health`              | Built        | `/reports/items-without-cost`, `/inventory/attention` |                                                                                                            |
+| Daily Closing          | `restaurant/inventory/reports/daily-closing` | Partly built | `/inventory/counts`                                   | Counts by area or category; no daily closing sheet                                                         |
+| Purchasing Report      | `reports/inventory/purchasing`               | Built        | `/reports/purchasing`                                 | By supplier and by item                                                                                    |
 
 ## Events & Experiences
 
@@ -100,13 +100,13 @@ built because of this list; it is for choosing what comes next.
 
 ## CRM & Loyalty
 
-| Rayso page         | Rayso address              | Status  | Tably page | Note                                                                                    |
-| ------------------ | -------------------------- | ------- | ---------- | --------------------------------------------------------------------------------------- |
-| Customer Directory | `crm/directory`            | Missing | —          | Guest details on online orders are deleted after 90 days, so this needs its own consent |
-| Customer Segments  | `crm/segments`             | Missing | —          |                                                                                         |
-| Loyalty Settings   | `crm/loyalty/settings`     | Missing | —          |                                                                                         |
-| Customer cards     | `crm/cards`                | Missing | —          |                                                                                         |
-| Credit Management  | `restaurant/guests-credit` | Missing | —          | House credit is not built                                                               |
+| Rayso page         | Rayso address              | Status  | Tably page | Note                                                                                                                                         |
+| ------------------ | -------------------------- | ------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Customer Directory | `crm/directory`            | Missing | —          | Guest details on online orders are deleted after 90 days, so this needs its own consent; mockups in `docs/design/09 customers and discounts` |
+| Customer Segments  | `crm/segments`             | Missing | —          |                                                                                                                                              |
+| Loyalty Settings   | `crm/loyalty/settings`     | Missing | —          |                                                                                                                                              |
+| Customer cards     | `crm/cards`                | Missing | —          |                                                                                                                                              |
+| Credit Management  | `restaurant/guests-credit` | Missing | —          | House credit is not built; mockups in `docs/design/09 customers and discounts`                                                               |
 
 ## Services
 

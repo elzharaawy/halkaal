@@ -1,15 +1,19 @@
 import { schema } from '@tably/db/pg';
 import {
   daysBetween,
+  SECTION_LABEL,
   type DayRollup,
   type LedgerSales,
   type PaymentMethod,
   type SalesChannel,
   type SalesSummary,
+  type SectionKind,
+  type SectionSales,
 } from '@tably/domain';
 import {
   mergeSummaries,
   salesByItem,
+  salesByModifier,
   salesByStaff,
   salesSummary,
   type ReportCategory,
@@ -28,6 +32,7 @@ import { loadOrders } from '../routes/orders';
 
 const {
   dailySalesRollups,
+  diningTables,
   journalEntries,
   locations,
   menuCategories,
@@ -78,6 +83,7 @@ async function entriesOf(tx: Tx, scope: SalesScope, sourceType: 'order' | 'refun
 type Sale = ReportSale & { locationId: string; at: Date };
 type Refund = ReportRefund & {
   locationId: string;
+  orderId: string;
   at: Date;
   parts: readonly { taxRatePpm: number; netMinor: number; taxMinor: number }[];
 };
@@ -141,6 +147,7 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
           taxRatePpm: orderLines.taxRatePpm,
           netMinor: refundLines.netMinor,
           taxMinor: refundLines.taxMinor,
+          modifiers: orderLines.modifiers,
         })
         .from(refundLines)
         .innerJoin(orderLines, eq(orderLines.id, refundLines.orderLineId))
@@ -153,6 +160,7 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
     : [];
   const refunds: Refund[] = refundRows.map((r) => ({
     locationId: r.locationId,
+    orderId: r.orderId,
     at: r.createdAt,
     day: dayOfRefund.get(r.id) ?? scope.from,
     channel: channelOf(r.orderId),
@@ -213,6 +221,96 @@ export async function salesTaxLines(tx: Tx, scope: SalesScope) {
       row.refundedMinor += p.taxMinor;
     }
   return { rows: [...rows.values()], refunds: refunds.length };
+}
+
+/**
+ * Net and tax by the part of the venue: the floor area a bill's table is in today, or takeaway, online orders and bills
+ * without a table. A refund comes off the section its bill was made in, so the sections add up to the sales summary.
+ */
+export async function sectionSales(
+  tx: Tx,
+  scope: SalesScope,
+  nameOf: ReadonlyMap<string, string>,
+): Promise<SectionSales[]> {
+  const { sales, refunds } = await loadSalesData(tx, scope);
+  const ids = [...new Set(refunds.map((r) => r.orderId))];
+  const billOf = new Map<string, { type: string; tableId: string | null }>(
+    sales.map((s) => [s.order.id, s.order]),
+  );
+  // A bill refunded in the range may have been paid before it.
+  if (ids.length)
+    for (const o of await tx
+      .select({ id: orders.id, type: orders.type, tableId: orders.tableId })
+      .from(orders)
+      .where(inArray(orders.id, ids)))
+      billOf.set(o.id, o);
+  const tables = await tx
+    .select({ id: diningTables.id, area: diningTables.area })
+    .from(diningTables)
+    .where(
+      inArray(
+        diningTables.locationId,
+        scope.locations.map((l) => l.id),
+      ),
+    );
+  const areaOf = new Map(tables.map((t) => [t.id, t.area]));
+  const out = new Map<string, SectionSales>();
+  const at = (locationId: string, orderId: string, channel: SalesChannel | undefined) => {
+    const bill = billOf.get(orderId);
+    const area = bill?.tableId ? areaOf.get(bill.tableId) : undefined;
+    const kind: SectionKind =
+      channel === 'online'
+        ? 'online'
+        : area !== undefined
+          ? 'area'
+          : bill?.type === 'dine_in'
+            ? 'no_table'
+            : 'takeaway';
+    const name = kind === 'area' ? area! : SECTION_LABEL[kind];
+    const key = `${locationId}|${kind}|${name}`;
+    let row = out.get(key);
+    if (!row)
+      out.set(
+        key,
+        (row = {
+          locationId,
+          locationName: nameOf.get(locationId) ?? '',
+          kind,
+          name,
+          orders: 0,
+          covers: 0,
+          soldMinor: 0,
+          netMinor: 0,
+          taxMinor: 0,
+        }),
+      );
+    return row;
+  };
+  for (const s of sales) {
+    const row = at(s.locationId, s.order.id, s.channel);
+    row.orders += 1;
+    row.covers += s.order.covers;
+    row.soldMinor += s.order.subtotalMinor;
+    row.netMinor += s.order.subtotalMinor;
+    row.taxMinor += s.order.taxMinor;
+  }
+  for (const r of refunds) {
+    const row = at(r.locationId, r.orderId, r.channel);
+    for (const p of r.parts) {
+      row.netMinor -= p.netMinor;
+      row.taxMinor -= p.taxMinor;
+    }
+  }
+  return [...out.values()].sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name));
+}
+
+/** Modifier options sold on the scope's days, and the net sales of the same bills. */
+export async function modifierSales(tx: Tx, scope: SalesScope) {
+  const data = await loadSalesData(tx, scope);
+  return {
+    modifiers: salesByModifier(data),
+    netMinor: salesSummary({ ...data, days: daysBetween(scope.from, scope.to) }).netMinor,
+  };
 }
 
 /** The sales summary of the scope's days, straight from orders and refunds (no rollups). */

@@ -2,12 +2,14 @@ import {
   balanceSheetTables,
   INVENTORY_REPORT_TABS,
   inventoryTables,
+  itemsWithoutCostTables,
   monthLabel,
   profitLossTables,
   salesTaxTables,
   type BalanceSheetReport,
   type InventoryReport,
   type InventoryReportTab,
+  type ItemsWithoutCost,
   type ProfitLoss,
   type ReportHeader,
   type ReportTable,
@@ -54,6 +56,13 @@ export const inventoryParts = (
   // Stock value is what is on the shelves now, whatever the range.
   notes: tab === 'value' ? ['On hand and value as they are now, at average cost'] : [],
   tables: inventoryTables(report, tab),
+});
+
+export const itemsWithoutCostParts = (report: ItemsWithoutCost): ReportParts => ({
+  title: 'Items without a cost',
+  location: report.location.name,
+  period: `As of ${dayText(report.day)}`,
+  tables: itemsWithoutCostTables(report),
 });
 
 export const profitLossParts = (report: ProfitLoss, location: string): ReportParts => ({

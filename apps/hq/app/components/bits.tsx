@@ -114,6 +114,7 @@ export function MenuTabs() {
       { page: 'menu-bulk', label: 'Bulk edit' },
       { page: 'item-availability', label: 'Availability' },
       { page: 'menu-modifiers', label: 'Modifiers' },
+      { page: 'recipe-changes', label: 'Recipe changes' },
       { page: 'menu-setup', label: 'Categories & tax' },
     ] as const
   )
@@ -157,6 +158,7 @@ export function InventoryTabs() {
         { to: '/inventory', label: 'Stock items', end: true },
         { to: '/inventory/counts', label: 'Counts' },
         { to: '/inventory/waste', label: 'Waste' },
+        { to: '/inventory/transfers', label: 'Transfers' },
         { to: '/inventory/attention', label: 'Needs attention' },
       ]}
     />

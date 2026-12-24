@@ -297,3 +297,15 @@ export async function purgePayroll(periodId: string, timeEntryIds: string[], sin
     await q(`delete from pay_periods where id = $1 and created_at >= $2`, [periodId, since]);
   });
 }
+
+/** Delete recipe versions saved with a note of the test's own. */
+export async function purgeRecipes(note: string) {
+  if (!note.startsWith('E2E ')) throw new Error('Only recipes noted "E2E ..." can be purged');
+  await inOwnerTransaction(async (q) => {
+    await q(
+      'delete from recipe_lines where recipe_id in (select id from recipes where note = $1)',
+      [note],
+    );
+    await q('delete from recipes where note = $1', [note]);
+  });
+}

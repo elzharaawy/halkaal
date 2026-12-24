@@ -41,6 +41,15 @@ export const HQ_PAGES = [
     path: '/shifts',
     permissions: ['shifts:manage'],
   },
+  // Every order, to look up. View only.
+  { key: 'orders', label: 'Orders', path: '/orders', permissions: ['reports:read'] },
+  // Voids, refunds and sync problems a manager signs off: for those who may approve them.
+  {
+    key: 'order-audit',
+    label: 'Order audit',
+    path: '/orders/audit',
+    permissions: ['orders:void'],
+  },
   { key: 'tables', label: 'Tables', path: '/tables', permissions: ['location:manage'] },
   {
     key: 'qr-codes',
@@ -86,6 +95,13 @@ export const HQ_PAGES = [
     path: '/menu/availability',
     permissions: ['menu:manage'],
   },
+  {
+    key: 'recipe-changes',
+    label: 'Recipe changes',
+    path: '/recipes/changes',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
   // Inventory
   {
     key: 'stock-items',
@@ -105,6 +121,13 @@ export const HQ_PAGES = [
     key: 'stock-waste',
     label: 'Waste',
     path: '/inventory/waste',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'stock-transfers',
+    label: 'Transfers',
+    path: '/inventory/transfers',
     permissions: ['inventory:view'],
     feature: 'inventory',
   },
@@ -163,6 +186,18 @@ export const HQ_PAGES = [
     permissions: ['reports:read'],
   },
   {
+    key: 'report-sales-sections',
+    label: 'Revenue by section',
+    path: '/reports/sales/sections',
+    permissions: ['reports:read'],
+  },
+  {
+    key: 'report-sales-modifiers',
+    label: 'Modifier sales',
+    path: '/reports/sales/modifiers',
+    permissions: ['reports:read'],
+  },
+  {
     key: 'report-payments',
     label: 'Payments',
     path: '/reports/payments',
@@ -196,6 +231,20 @@ export const HQ_PAGES = [
     key: 'report-inventory',
     label: 'Inventory reports',
     path: '/reports/inventory',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'report-purchasing',
+    label: 'Purchasing spend',
+    path: '/reports/purchasing',
+    permissions: ['inventory:view'],
+    feature: 'inventory',
+  },
+  {
+    key: 'report-no-cost',
+    label: 'Items without a cost',
+    path: '/reports/items-without-cost',
     permissions: ['inventory:view'],
     feature: 'inventory',
   },

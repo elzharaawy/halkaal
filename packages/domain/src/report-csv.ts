@@ -6,7 +6,12 @@ import type {
   KitchenReport,
   VoidsRefundsReport,
 } from './operations-reports';
-import { formatQuantity, STOCK_CATEGORIES, type StockCategory } from './quantity';
+import {
+  formatQuantity,
+  STOCK_CATEGORIES,
+  type StockBaseUnit,
+  type StockCategory,
+} from './quantity';
 import {
   SALES_CHANNEL_LABEL,
   type MenuClass,
@@ -437,14 +442,21 @@ export const signedReportMoney = (v: number): string =>
   v === 0 ? formatMinor(0) : `${v > 0 ? '+' : '−'}${formatMinor(Math.abs(v))}`;
 
 /** What one kg, litre or piece costs on average; null with nothing on hand. */
-function averageCost(i: InventoryReportItem): { minor: number; per: string } | null {
-  if (i.onHandMilli <= 0) return null;
-  const size = i.baseUnit === 'each' ? 1_000 : 1_000_000; // each, or one kg / L
+/** What one kg, litre or each costs when a quantity has this value; null for nothing. */
+export function costPerUnit(
+  valueMinor: number,
+  qtyMilli: number,
+  unit: StockBaseUnit,
+): { minor: number; per: string } | null {
+  if (qtyMilli <= 0) return null;
+  const size = unit === 'each' ? 1_000 : 1_000_000; // each, or one kg / L
   return {
-    minor: Math.round((i.valueMinor * size) / i.onHandMilli),
-    per: i.baseUnit === 'each' ? 'each' : i.baseUnit === 'g' ? 'kg' : 'L',
+    minor: Math.round((valueMinor * size) / qtyMilli),
+    per: unit === 'each' ? 'each' : unit === 'g' ? 'kg' : 'L',
   };
 }
+const averageCost = (i: InventoryReportItem) =>
+  costPerUnit(i.valueMinor, i.onHandMilli, i.baseUnit);
 export function averageCostLabel(i: InventoryReportItem): string {
   const cost = averageCost(i);
   return cost ? `${formatMinor(cost.minor)} / ${cost.per}` : '–';
@@ -467,7 +479,11 @@ export const theoreticalRows = (items: readonly InventoryReportItem[]): Inventor
           Math.abs(a.wasteValueMinor + a.countValueMinor) || a.name.localeCompare(b.name),
     );
 
-const quantityCell = (milli: number, i: Unit, text = reportQuantity(milli, i)): ReportValue => ({
+export const quantityCell = (
+  milli: number,
+  i: Unit,
+  text = reportQuantity(milli, i),
+): ReportValue => ({
   type: 'quantity',
   milli,
   unit: i.baseUnit,

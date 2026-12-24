@@ -297,6 +297,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   open while the address has `?order=<id>`): `pos:use` or `reports:read`, own locations only. Parts are left out, not blanked, by
   permission: money needs `payments:take` or `reports:read`, journal entries `finance:view`, the online guest `pos:use`, refused
   PINs `orders:void`. View only. Name an order on an HQ page with `OrderLink`.
+- **Orders list and audit inbox** (`routes/order-lists.ts`, HQ `/orders`, `/orders/audit`): `GET /businesses/:id/orders` (`reports:read`, by
+  scope, by the trading day an order was opened). `GET /businesses/:id/order-audit` (`orders:void`): voids, refunds, quarantined Relay
+  events and `relay.*` audit rows of the last `ORDER_AUDIT_DAYS` (90; an open sync problem stays), read from their own tables. Only the
+  **sign-off** is stored (`order_audit_signoffs`, insert-only, one per kind and record); it changes nothing on the bill. Nobody signs off
+  what they did (403 `OWN_ACTION`; owners may, recorded `own`); a sync problem must be fixed first (409 `SYNC_NOT_FIXED`).
 - **HQ Live shifts** (`/shifts`, `routes/live-shifts.ts`, `GET /businesses/:id/live-shifts`): view only, `shifts:manage` (it shows an
   uncounted drawer's expected cash, like the X report), by scope. Open drawers now; past shifts by the trading day they closed.
 - Not yet: several drawers per location.
@@ -426,6 +431,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`inventory:manage`) store `reconcileStock`'s result; `GET /locations/:id/stock-reconciliation` gives the latest. HQ:
   `/reports/inventory` (Reports in the sidebar; tabs Stock value, Usage, Theoretical vs actual, Waste, Price changes;
   CSV from `/reports/inventory/export`; helpers in `lib/reports.ts`), `StockNotice` on `/inventory` and the reports.
+- **Lists and spend** (`routes/stock-lists.ts`): `GET /businesses/:id/stock-transfers|recipe-changes|purchasing-spend`, `GET
+/locations/:id/items-without-cost` (`inventory:view`, plan `inventory`). HQ `/inventory/transfers`, `/recipes/changes`, `/reports/purchasing`,
+  `/reports/items-without-cost`. Spend = goods received with their tax and delivery, plus bills for expenses, less credit notes.
 - Not built yet: the stock-out list in the Relay snapshot (optional in the plan).
 
 ## Reports and finance (phase 5)
@@ -446,6 +454,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   add rollups up (`mergeSummaries`, `mergeItems`, `mergeStaff`); `freshSalesSummary` skips them (invariant 3 compares).
   `GET /businesses/:id/sales-items` (mix, cost each from today's recipe via `menuItemCosts`, margin, `menuEngineering`
   class) and `/sales-staff` (by who opened the order; tips by who took the payment).
+- **Sections and modifiers** (`GET /businesses/:id/sales-sections|sales-modifiers`, `sectionSales` / `modifierSales` in `reports/sales.ts`):
+  on demand from sale and refund entries, so sections add up to the sales summary. A section is the table's area **today**.
 - **Operations reports** (slice 3, `routes/operations-reports.ts`, maths in `@tably/domain` `operations-reports.ts`):
   `GET /businesses/:id/kitchen-times|covers|voids-refunds`, on demand from tickets, orders, voided lines and refunds
   (each by its own trading day). HQ `/reports/operations`, `/kitchen`, `/voids`, CSV at `/reports/operations/export/:report`.

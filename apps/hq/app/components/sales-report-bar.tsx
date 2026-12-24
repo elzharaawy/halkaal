@@ -12,6 +12,8 @@ export const SALES_TABS = [
   { label: 'Summary', to: '/reports/sales' },
   { label: 'By item', to: '/reports/sales/items' },
   { label: 'By staff', to: '/reports/sales/staff' },
+  { label: 'By section', to: '/reports/sales/sections' },
+  { label: 'Modifiers', to: '/reports/sales/modifiers' },
   { label: 'Payments', to: '/reports/payments' },
 ] as const;
 
@@ -21,6 +23,12 @@ export const OPS_TABS = [
   { label: 'Kitchen times', to: '/reports/operations/kitchen' },
   { label: 'Voids & refunds', to: '/reports/operations/voids' },
   { label: 'Complimentary', to: '/reports/operations/complimentary' },
+] as const;
+
+/** What was bought, and what it leaves without a cost. */
+export const BUYING_TABS = [
+  { label: 'Purchasing spend', to: '/reports/purchasing' },
+  { label: 'Items without a cost', to: '/reports/items-without-cost' },
 ] as const;
 
 /** `?…` with some search params changed (null removes one). */
@@ -142,7 +150,15 @@ export function SalesReportBar({
           <Link
             key={t.label}
             to={
-              t.to + link({ category: null, kind: null, method: null, staff: null, offset: null })
+              t.to +
+              link({
+                category: null,
+                kind: null,
+                method: null,
+                staff: null,
+                supplier: null,
+                offset: null,
+              })
             }
             aria-current={t.label === tab ? 'page' : undefined}
             className={cn(tabNavItemClass, t.label === tab && tabNavItemActiveClass)}

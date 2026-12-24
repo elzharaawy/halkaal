@@ -1,4 +1,10 @@
-import type { AuditEntry, Location, QuarantinedEvent, ReplayResult } from '@tably/domain';
+import {
+  relayEventLabel as what,
+  type AuditEntry,
+  type Location,
+  type QuarantinedEvent,
+  type ReplayResult,
+} from '@tably/domain';
 import {
   Button,
   Card,
@@ -59,22 +65,6 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Sy
   });
   return res.ok ? { ok: true, result: res.data } : fail(res.error?.message ?? 'Could not retry');
 }
-
-/** Event names in words (the code name stays visible for support). */
-const WHAT: Record<string, string> = {
-  'payment.captured': 'Payment',
-  'refund.issued': 'Refund',
-  'shift.opened': 'Drawer opened',
-  'shift.counted': 'Drawer counted',
-  'shift.closed': 'Drawer closed',
-  'cash.moved': 'Cash in / out',
-  'ticket.bumped': 'Ticket bumped',
-  'ticket.recalled': 'Ticket recalled',
-  'item.availability_set': 'Item 86',
-  'device.paired': 'Tablet paired',
-  'pin.locked': 'PIN locked',
-};
-const what = (type: string) => WHAT[type] ?? (type.startsWith('order.') ? 'Order change' : type);
 
 const when = (iso: string) =>
   new Date(iso).toLocaleString('en-US', {

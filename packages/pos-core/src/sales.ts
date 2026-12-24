@@ -3,9 +3,11 @@ import {
   SALES_CHANNELS,
   chargedQuantity,
   type ItemSales,
+  type ModifierSales,
   type SalesChannel,
   type StaffSales,
   type Order,
+  type OrderLine,
   type PaymentMethod,
   type SalesSummary,
   type SalesTotals,
@@ -102,6 +104,8 @@ export interface ReportRefund {
     quantity: number;
     netMinor: number;
     taxMinor: number;
+    /** What the refunded line was ordered with. */
+    modifiers?: OrderLine['modifiers'];
   }[];
 }
 
@@ -271,6 +275,48 @@ export function salesByItem(input: {
       r.taxMinor -= p.taxMinor;
     }
   return sortItems([...out.values()]);
+}
+
+/**
+ * Modifier options sold, after refunds; voids and what was given free left out. An option is known by its id, under the
+ * name of its latest sale.
+ */
+export function salesByModifier(input: {
+  sales: readonly ReportSale[];
+  refunds: readonly ReportRefund[];
+}): ModifierSales[] {
+  const out = new Map<string, ModifierSales>();
+  const add = (modifiers: OrderLine['modifiers'], units: number) => {
+    for (const m of modifiers) {
+      const row = out.get(m.optionId);
+      const extraMinor = m.priceDeltaMinor * units;
+      if (row) {
+        row.units += units;
+        row.extraMinor += extraMinor;
+        // Sales come first and in order, so only they rename it.
+        if (units > 0) Object.assign(row, { name: m.name, groupName: m.groupName });
+      } else
+        out.set(m.optionId, {
+          optionId: m.optionId,
+          name: m.name,
+          groupName: m.groupName,
+          units,
+          extraMinor,
+        });
+    }
+  };
+  const inOrder = input.sales.toSorted((a, b) => a.day.localeCompare(b.day));
+  for (const { order } of inOrder)
+    for (const l of order.lines)
+      if (l.status !== 'void' && chargedQuantity(l) > 0) add(l.modifiers, chargedQuantity(l));
+  for (const r of input.refunds) for (const p of r.parts) add(p.modifiers ?? [], -p.quantity);
+  return [...out.values()].sort(
+    (a, b) =>
+      b.extraMinor - a.extraMinor ||
+      b.units - a.units ||
+      a.groupName.localeCompare(b.groupName) ||
+      a.name.localeCompare(b.name),
+  );
 }
 
 const sortItems = (items: ItemSales[]) =>

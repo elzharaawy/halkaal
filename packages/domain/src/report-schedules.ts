@@ -40,9 +40,12 @@ export function reportPermission(key: ReportKey): Permission {
   return section === 'inventory' ? 'inventory:view' : 'reports:read';
 }
 
-/** Inventory reports are one location's; the balance sheet and sales tax are always the whole business's. */
+/**
+ * Inventory reports are one location's (what was bought can be all of them); the balance sheet and sales tax are always
+ * the whole business's.
+ */
 export const reportNeedsLocation = (key: ReportKey): boolean =>
-  REPORTS.find((r) => r.key === key)!.section === 'inventory';
+  key !== 'purchasing-spend' && REPORTS.find((r) => r.key === key)!.section === 'inventory';
 export const reportIsConsolidated = (key: ReportKey): boolean =>
   key === 'balance-sheet' || key === 'sales-tax';
 
