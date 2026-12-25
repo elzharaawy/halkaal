@@ -62,6 +62,7 @@ export function sourceTone(
     case 'supplier_credit':
       return 'info';
     case 'stock_opening':
+    case 'stock_item_opening':
     case 'stock_count':
       return 'success';
     default:
@@ -90,6 +91,8 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
     case 'stock_opening':
     case 'stock_count':
       return source.refId ? `/inventory/counts/${source.refId}` : '/inventory/counts';
+    case 'stock_item_opening':
+      return source.refId ? `/inventory/${source.refId}` : '/inventory';
     case 'stock_waste':
       return '/inventory/waste';
     case 'stock_sale':

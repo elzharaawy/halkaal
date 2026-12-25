@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   errorResponseSchema,
+  INVENTORY_ACCOUNT,
   stockCatalogueSchema,
   stockItemInputSchema,
   stockItemSchema,
@@ -13,28 +14,40 @@ import {
   supplierSchema,
   suppliersSchema,
   supplierUpdateSchema,
+  tradingDay,
   uuidSchema,
   type StockCatalogue,
+  type CurrencyCode,
+  type OpeningStockInput,
+  type StockCategory,
   type StockItem,
   type Supplier,
   type Suppliers,
 } from '@tably/domain';
-import { and, asc, eq } from 'drizzle-orm';
+import { itemOpeningEntry } from '@tably/ledger';
+import { EMPTY_LEVEL, receive } from '@tably/stock';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AccessClaims } from '../auth/claims';
 import { assertBusinessWide, conflict, isForeignKeyViolation, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
+import { assertVenue } from '../head-office';
+import type { LedgerService } from '../ledger/ledger-service';
+import { lockLevel, recordStep } from '../stock/levels';
 
 const {
   businesses,
   locations,
+  memberships,
   stockItems,
   stockItemUnits,
+  stockLevels,
   stockMovements,
   suppliers,
   supplierItems,
+  users,
 } = schema;
 
 const errors = {
@@ -84,6 +97,8 @@ export async function loadStockItems(
     category: i.category as StockItem['category'],
     baseUnit: i.baseUnit as StockItem['baseUnit'],
     parMilli: i.parMilli,
+    maxMilli: i.maxMilli,
+    ownCategory: i.ownCategory,
     area: i.area,
     isActive: i.isActive,
     isPrepared: i.isPrepared,
@@ -141,7 +156,10 @@ export async function loadSuppliers(
   }));
 }
 
-export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }> = async (
+  app,
+  { db, ledger },
+) => {
   const view = app.requirePermission('inventory:view');
   const manage = app.requirePermission('inventory:manage');
 
@@ -190,6 +208,121 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     return row;
   }
 
+  type Named = typeof stockItems.area | typeof stockItems.ownCategory;
+  /**
+   * A storage area or category as the business already spells it: both are the text their items carry, so
+   * "walk-in fridge" joins "Walk-in fridge" instead of starting a second one.
+   */
+  async function spelled(
+    tx: Tx,
+    businessId: string,
+    column: Named,
+    typed: string | null,
+    exceptId?: string,
+  ) {
+    if (!typed) return null;
+    const [same] = await tx
+      .select({ name: column })
+      .from(stockItems)
+      .where(
+        and(
+          eq(stockItems.businessId, businessId),
+          sql`lower(${column}) = lower(${typed})`,
+          exceptId ? ne(stockItems.id, exceptId) : undefined,
+        ),
+      )
+      .orderBy(sql`${column} <> ${typed}`, asc(stockItems.id))
+      .limit(1);
+    return same?.name ?? typed;
+  }
+
+  function assertLevels(par: number | null, max: number | null) {
+    if (max !== null && par !== null && max < par)
+      throw bad('The maximum cannot be below the reorder level', 'MAX_BELOW_REORDER');
+  }
+
+  /**
+   * Stock on hand when an item is added, in the transaction that adds it: one opening movement and one entry (Dr the
+   * type's inventory account, Cr 3900). A first count posted later sets the stock to what is counted and books only the
+   * difference, so it is never counted twice.
+   */
+  async function postOpening(
+    tx: Tx,
+    c: AccessClaims,
+    item: typeof stockItems.$inferSelect,
+    opening: OpeningStockInput,
+  ) {
+    const [place] = await tx
+      .select({ location: locations, currency: businesses.currency })
+      .from(locations)
+      .innerJoin(businesses, eq(businesses.id, locations.businessId))
+      .where(and(eq(locations.id, opening.locationId), eq(locations.businessId, item.businessId)));
+    if (!place) throw bad('Unknown location for this business');
+    await assertVenue(tx, place.location.id);
+    const [who] = await tx
+      .select({ name: users.displayName })
+      .from(memberships)
+      .innerJoin(users, eq(users.id, memberships.userId))
+      .where(eq(memberships.id, c.mid));
+    const now = new Date();
+    const key = {
+      orgId: item.orgId,
+      businessId: item.businessId,
+      locationId: place.location.id,
+      stockItemId: item.id,
+    };
+    await lockLevel(tx, key);
+    await recordStep(tx, key, receive(EMPTY_LEVEL, opening), {
+      kind: 'opening',
+      occurredAt: now,
+      sourceType: 'stock_item',
+      sourceId: item.id,
+      note: 'Opening stock',
+      byName: who?.name ?? 'Staff',
+    });
+    const account = await ledger.accountsByCode(tx, item.businessId);
+    const draft = itemOpeningEntry({
+      orgId: item.orgId,
+      businessId: item.businessId,
+      locationId: place.location.id,
+      entryDate: tradingDay(now, place.location.timezone, place.location.dayRolloverHour),
+      currency: place.currency as CurrencyCode,
+      stockItemId: item.id,
+      itemName: item.name,
+      locationName: place.location.name,
+      valueMinor: opening.valueMinor,
+      inventoryAccountId: account(INVENTORY_ACCOUNT[item.category as StockCategory]),
+      equityAccountId: await ledger.openingEquity(tx, item.businessId),
+    });
+    if (draft) await ledger.postInTx(tx, draft);
+  }
+
+  /** Whether a form sent again is the item already added under its id, with the same opening stock. */
+  async function isSame(
+    tx: Tx,
+    row: typeof stockItems.$inferSelect,
+    b: z.infer<typeof stockItemInputSchema>,
+  ) {
+    const [opened] = await tx
+      .select()
+      .from(stockMovements)
+      .where(
+        and(
+          eq(stockMovements.stockItemId, row.id),
+          eq(stockMovements.sourceType, 'stock_item'),
+          eq(stockMovements.sourceId, row.id),
+        ),
+      );
+    return (
+      row.name === b.name &&
+      row.category === b.category &&
+      row.baseUnit === b.baseUnit &&
+      opened?.locationId === b.opening?.locationId &&
+      opened?.qtyMilli === b.opening?.qtyMilli &&
+      opened?.valueMinor === b.opening?.valueMinor
+    );
+  }
+
   // ─── stock items ───────────────────────────────────────────────────────────
 
   app.get(
@@ -223,26 +356,46 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       config: { feature: 'inventory' },
       schema: {
         tags: ['inventory'],
-        summary: 'Add a stock item',
+        summary:
+          'Add a stock item, once per id, with its opening stock when given (Dr inventory, Cr 3900; needs inventory:count too)',
         security: bearer,
         params: businessParam,
         body: stockItemInputSchema,
-        response: { 201: stockItemSchema, ...errors },
+        response: { 200: stockItemSchema, 201: stockItemSchema, ...errors },
       },
     },
     async (req, reply) => {
       assertBusinessWide(req.user, req.params.businessId);
       const b = req.body;
+      if (b.opening && !req.user.perms.includes('inventory:count'))
+        throw forbidden('Opening stock needs inventory:count', 'MISSING_PERMISSION');
+      assertLevels(b.parMilli ?? null, b.maxMilli ?? null);
       const unitNames = (b.units ?? []).map((u) => u.name.toLowerCase());
       if (new Set(unitNames).size !== unitNames.length)
         throw bad('Two purchase units have the same name', 'DUPLICATE_NAME');
+      let isNew = true;
       const item = await guarded(
         () =>
           withTenant(db, req.user.org, async (tx) => {
             await requireBusiness(tx, req.params.businessId);
+            if (b.id) {
+              // The same form sent twice at once queues here, so the second finds the first.
+              await tx.execute(
+                sql`select pg_advisory_xact_lock(hashtextextended(${`stock-item:${b.id}`}, 0))`,
+              );
+              const [before] = await tx.select().from(stockItems).where(eq(stockItems.id, b.id));
+              if (before) {
+                if (before.businessId !== req.params.businessId || !(await isSame(tx, before, b)))
+                  throw conflict('This form was already used for another item', 'ITEM_EXISTS');
+                isNew = false;
+                const [out] = await loadStockItems(tx, before.businessId, before.id);
+                return out!;
+              }
+            }
             const [row] = await tx
               .insert(stockItems)
               .values({
+                ...(b.id ? { id: b.id } : {}),
                 orgId: req.user.org,
                 businessId: req.params.businessId,
                 name: b.name,
@@ -250,7 +403,14 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                 category: b.category,
                 baseUnit: b.baseUnit,
                 parMilli: b.parMilli ?? null,
-                area: b.area || null,
+                maxMilli: b.maxMilli ?? null,
+                area: await spelled(tx, req.params.businessId, stockItems.area, b.area || null),
+                ownCategory: await spelled(
+                  tx,
+                  req.params.businessId,
+                  stockItems.ownCategory,
+                  b.ownCategory || null,
+                ),
                 isActive: b.isActive ?? true,
                 isPrepared: b.isPrepared ?? false,
               })
@@ -270,12 +430,13 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                 isDefault: i === defaultIndex,
               });
             }
+            if (b.opening) await postOpening(tx, req.user, row!, b.opening);
             const [out] = await loadStockItems(tx, req.params.businessId, row!.id);
             return out!;
           }),
         'stock item',
       );
-      return reply.code(201).send(item);
+      return reply.code(isNew ? 201 : 200).send(item);
     },
   );
 
@@ -320,6 +481,23 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                   'BASE_UNIT_LOCKED',
                 );
             }
+            if (b.category !== undefined && b.category !== row.category) {
+              // Its value is on the old type's inventory account; moving the item alone would part stock and books.
+              const [held] = await tx
+                .select({ id: stockLevels.stockItemId })
+                .from(stockLevels)
+                .where(and(eq(stockLevels.stockItemId, row.id), ne(stockLevels.valueMinor, 0)))
+                .limit(1);
+              if (held)
+                throw conflict(
+                  `Its stock is on the books under ${INVENTORY_ACCOUNT[row.category as StockCategory]}: the type can change once there is none left`,
+                  'TYPE_LOCKED',
+                );
+            }
+            assertLevels(
+              b.parMilli === undefined ? row.parMilli : b.parMilli,
+              b.maxMilli === undefined ? row.maxMilli : b.maxMilli,
+            );
             await tx
               .update(stockItems)
               .set({
@@ -332,7 +510,29 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                 }),
                 ...(b.sku !== undefined ? { sku: b.sku || null } : {}),
                 ...(b.parMilli !== undefined ? { parMilli: b.parMilli } : {}),
-                ...(b.area !== undefined ? { area: b.area || null } : {}),
+                ...(b.maxMilli !== undefined ? { maxMilli: b.maxMilli } : {}),
+                ...(b.area !== undefined
+                  ? {
+                      area: await spelled(
+                        tx,
+                        row.businessId,
+                        stockItems.area,
+                        b.area || null,
+                        row.id,
+                      ),
+                    }
+                  : {}),
+                ...(b.ownCategory !== undefined
+                  ? {
+                      ownCategory: await spelled(
+                        tx,
+                        row.businessId,
+                        stockItems.ownCategory,
+                        b.ownCategory || null,
+                        row.id,
+                      ),
+                    }
+                  : {}),
                 updatedAt: new Date(),
               })
               .where(eq(stockItems.id, row.id));

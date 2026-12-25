@@ -48,8 +48,12 @@ export const stockItemSchema = z.object({
   sku: z.string().nullable(),
   category: stockCategorySchema,
   baseUnit: stockBaseUnitSchema,
-  /** Reorder level in milli base units; null = none. */
+  /** Reorder level in milli base units; null = none, so no low stock alert. */
   parMilli: z.number().int().nullable(),
+  /** More than this on hand is "Over maximum" (`isOverMaximum`); null = no maximum. */
+  maxMilli: z.number().int().nullable(),
+  /** The business's own category (free text, like "Dry goods"); `category` is the type that decides the accounts. */
+  ownCategory: z.string().nullable(),
   /** Storage area (free text, like "Walk-in fridge"); null = not set. */
   area: z.string().nullable(),
   isActive: z.boolean(),
@@ -60,19 +64,40 @@ export const stockItemSchema = z.object({
 });
 export type StockItem = z.infer<typeof stockItemSchema>;
 
+/** Stock on hand when an item is added: it goes on the books against 3900 Opening Balance Equity. */
+export const openingStockInputSchema = z.object({
+  locationId: uuidSchema,
+  qtyMilli: qtyMilliSchema.min(1),
+  /** What all of it cost, in cents (quantity × cost per unit, `valueAtUnitCost`). */
+  valueMinor: z.number().int().min(0).max(1_000_000_000_00),
+});
+export type OpeningStockInput = z.infer<typeof openingStockInputSchema>;
+
 export const stockItemInputSchema = z.object({
+  /** Made by the form: the same item sent twice is added, and its opening stock posted, once. */
+  id: uuidSchema.optional(),
   name: nameSchema,
   sku: optionalText(40),
   category: stockCategorySchema,
   baseUnit: stockBaseUnitSchema,
   parMilli: qtyMilliSchema.nullish(),
+  maxMilli: qtyMilliSchema.min(1).nullish(),
+  ownCategory: optionalText(40),
   area: optionalText(40),
   isActive: z.boolean().optional(),
   isPrepared: z.boolean().optional(),
   /** Purchase units to create with the item. */
   units: z.array(stockItemUnitInputSchema).max(10).optional(),
+  /** Needs `inventory:count` too, like posting a first count. */
+  opening: openingStockInputSchema.optional(),
 });
-export const stockItemUpdateSchema = stockItemInputSchema.omit({ units: true }).partial();
+export const stockItemUpdateSchema = stockItemInputSchema
+  .omit({ id: true, units: true, opening: true })
+  .partial();
+
+/** Whether a location holds more of an item than its maximum. */
+export const isOverMaximum = (qtyMilli: number, maxMilli: number | null): boolean =>
+  maxMilli !== null && qtyMilli > maxMilli;
 
 export const stockCatalogueSchema = z.object({
   businessId: uuidSchema,

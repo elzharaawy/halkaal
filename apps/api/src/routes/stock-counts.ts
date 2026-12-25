@@ -518,7 +518,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['inventory'],
         summary:
-          "Post a count. First count: the location's stock becomes exactly what was counted; the books get the difference from what deliveries put there before (more: owner's equity, less: cost of sales). Regular count (submitted): the differences are booked, losses to waste and spoilage; a net loss over the tolerance needs inventory:manage or a manager's PIN",
+          "Post a count. First count: the location's stock becomes exactly what was counted; the books get the difference from what was there before (more: 3900 opening balance equity, less: cost of sales). Regular count (submitted): the differences are booked, losses to waste and spoilage; a net loss over the tolerance needs inventory:manage or a manager's PIN",
         security: bearer,
         params: idParam,
         body: postStockCountSchema.nullish(),
@@ -621,7 +621,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
             usedAccountId: account(COST_OF_SALES_ACCOUNT[category]),
             valueMinor,
           })),
-          equityAccountId: account('3000'),
+          equityAccountId: await ledger.openingEquity(tx, row.businessId),
         });
         if (draft) await ledger.postInTx(tx, draft);
 

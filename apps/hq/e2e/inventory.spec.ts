@@ -34,10 +34,21 @@ test('catalogue: add a stock item, buy it from a new supplier (removed afterward
     await dialog.locator('#item-par').fill('5 kg');
     await dialog.locator('#unit-name').fill('Bag 25 kg');
     await dialog.locator('#unit-size').fill('25 kg');
-    await dialog.getByRole('button', { name: 'Add item' }).click();
+    await expect(dialog.getByLabel('Inventory account')).toHaveValue('1200 - Inventory - food');
+    await dialog.locator('#item-category').click();
+    await page.getByRole('option', { name: 'New category…' }).click();
+    await dialog.getByLabel('New category').fill('E2E Dry goods');
+    // 30 kg on the shelf at $1.20 a kilogram, more than the 20 kg there should be
+    await dialog.locator('#item-max').fill('20');
+    await dialog.locator('#item-opening-qty').fill('30');
+    await dialog.locator('#item-opening-cost').fill('1.20');
+    await dialog.getByRole('button', { name: 'Create item' }).click();
     const row = page.getByRole('row', { name: new RegExp(item) });
     await expect(row).toContainText('Bag 25 kg');
     await expect(row).toContainText('5.0 kg');
+    await expect(row).toContainText('E2E Dry goods');
+    await expect(row).toContainText('$36.00');
+    await expect(row).toContainText('Over maximum');
 
     // its page: add a second unit, written in pounds
     await row.getByRole('link', { name: item }).click();

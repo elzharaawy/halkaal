@@ -284,7 +284,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(menuRoutes, { db });
       await api.register(photoRoutes, { db });
       await api.register(printerRoutes, { db });
-      await api.register(stockRoutes, { db });
+      await api.register(stockRoutes, { db, ledger });
       await api.register(stockCountRoutes, { db, ledger, auth });
       await api.register(purchasingRoutes, { db, ledger });
       await api.register(recipeRoutes, { db });

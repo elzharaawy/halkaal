@@ -43,13 +43,13 @@ export interface OpeningStockInput extends StockEntryBase {
   readonly locationName: string;
   /** Per category: what the count adds to the value already on the books, or takes off it (below zero). */
   readonly amounts: readonly OpeningAmount[];
-  /** 3000 Owner's equity: what the owner put in as stock on hand at go-live. */
+  /** 3900 Opening Balance Equity: stock on hand at go-live (3000 Owner's equity before 2026-12-26). */
   readonly equityAccountId: string;
 }
 
 /**
- * The opening stock from a first count. Deliveries received before it are on the books already (they are owed to the
- * supplier), so only the difference posts: more than was on the books debits inventory and credits owner's equity;
+ * The opening stock from a first count. Stock put in before it (deliveries, an item's own opening stock) is on the
+ * books already, so only the difference posts: more than was on the books debits inventory and credits opening balance equity;
  * less was used before the stock was counted, so it debits cost of sales and credits inventory. Amounts are summed per
  * account and side, never netted across items. Nothing to change posts nothing (null).
  */
@@ -84,6 +84,38 @@ export function openingStockEntry(input: OpeningStockInput): JournalEntryDraft |
         debitMinor: a.valueMinor,
       })),
       ...side(less).map((a) => ({ accountId: a.accountId, creditMinor: a.valueMinor })),
+    ],
+  };
+}
+
+export interface ItemOpeningInput extends StockEntryBase {
+  readonly stockItemId: string;
+  readonly itemName: string;
+  readonly locationName: string;
+  readonly valueMinor: number;
+  readonly inventoryAccountId: string;
+  /** 3900 Opening Balance Equity. */
+  readonly equityAccountId: string;
+}
+
+/** Stock on hand when an item is added: inventory up, opening balance equity up. Free stock posts nothing (null). */
+export function itemOpeningEntry(input: ItemOpeningInput): JournalEntryDraft | null {
+  const [amount] = perAccount([
+    { accountId: input.inventoryAccountId, valueMinor: input.valueMinor },
+  ]);
+  if (!amount || amount.valueMinor === 0) return null;
+  return {
+    orgId: input.orgId,
+    businessId: input.businessId,
+    locationId: input.locationId ?? null,
+    entryDate: input.entryDate,
+    description: `Opening stock of ${input.itemName} at ${input.locationName}`,
+    currency: input.currency,
+    sourceType: 'stock_item_opening',
+    sourceId: input.stockItemId,
+    lines: [
+      { accountId: amount.accountId, debitMinor: amount.valueMinor },
+      { accountId: input.equityAccountId, creditMinor: amount.valueMinor },
     ],
   };
 }

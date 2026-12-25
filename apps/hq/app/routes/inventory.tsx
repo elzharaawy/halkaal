@@ -1,6 +1,8 @@
 import {
   costUnitLabel,
   formatQuantity,
+  isOverMaximum,
+  newId,
   unitCostOf,
   STOCK_BASE_UNITS,
   STOCK_CATEGORIES,
@@ -42,12 +44,21 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import {
+  AccountField,
+  InventoryAccountField,
+  NameListField,
+  namesInUse,
+  ReorderAndMaximum,
+  TypeField,
+} from '../components/stock-fields';
 import { StockNotice } from '../components/stock-notice';
 import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
 import type { StockReconciliation } from '@tably/domain';
 import { CATEGORY_LABEL, UNIT_LABEL, readQuantity } from '../lib/quantity';
+import { readItemFields, readOpening } from '../lib/stock-form';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/inventory';
 
@@ -76,17 +87,15 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
     return r.ok ? { ok: true } : fail(r.error?.message ?? 'Something went wrong');
   }
   const baseUnit = text(form, 'baseUnit') as StockBaseUnit;
-  const par = readQuantity(text(form, 'par'), baseUnit);
-  if (par === null)
-    return fail(`Reorder level must be an amount in ${UNIT_LABEL[baseUnit]}, like 5 kg`);
+  const fields = readItemFields(form, baseUnit);
+  if (!fields.ok) return fail(fields.error);
+  const opening = readOpening(form, baseUnit);
+  if (!opening.ok) return fail(opening.error);
   const body: Record<string, unknown> = {
-    name: text(form, 'name'),
-    sku: text(form, 'sku') || null,
-    category: text(form, 'category'),
+    id: text(form, 'id'),
+    ...fields.value,
     baseUnit,
-    parMilli: par ?? null,
-    area: text(form, 'area') || null,
-    isPrepared: form.get('isPrepared') === 'on',
+    opening: opening.value,
   };
   const unitName = text(form, 'unitName');
   if (unitName) {
@@ -101,10 +110,9 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
 }
 
-function AddItem({ businessId }: { businessId: string }) {
+function AddItem(props: ItemFormProps) {
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useDialogState(fetcher.data);
-  const [base, setBase] = useState<StockBaseUnit>('g');
   return (
     <Modal open={open} onOpenChange={setOpen}>
       <ModalTrigger asChild>
@@ -113,91 +121,174 @@ function AddItem({ businessId }: { businessId: string }) {
         </Button>
       </ModalTrigger>
       <ModalContent
-        title="New stock item"
-        description="Something you buy and count. Stock is kept in grams, millilitres or each; what a supplier sells it in (a case, a bag) is a purchase unit."
+        title="Add new stock item"
+        description="Something you buy and count, linked to its inventory account."
       >
-        <fetcher.Form method="post" className="grid gap-2">
-          <input type="hidden" name="businessId" value={businessId} />
-          <TextField id="item-name" name="name" label="Name" required />
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="Category" htmlFor="item-category">
-              <Select name="category" defaultValue="food">
-                <SelectTrigger id="item-category">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {STOCK_CATEGORIES.map((c) => (
-                    <SelectItem key={c} value={c}>
-                      {CATEGORY_LABEL[c]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="Kept in" htmlFor="item-base">
-              <Select
-                name="baseUnit"
-                value={base}
-                onValueChange={(v) => setBase(v as StockBaseUnit)}
-              >
-                <SelectTrigger id="item-base">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {STOCK_BASE_UNITS.map((u) => (
-                    <SelectItem key={u} value={u}>
-                      {UNIT_LABEL[u]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <TextField
-              id="item-par"
-              name="par"
-              label="Reorder level"
-              hint="Optional, like 5 kg"
-              inputMode="decimal"
-            />
-            <TextField id="item-sku" name="sku" label="Code" hint="Optional" />
-            <TextField
-              id="item-area"
-              name="area"
-              label="Storage area"
-              hint="Optional, like Walk-in fridge"
-            />
-          </div>
-          <fieldset className="grid gap-1 rounded-md border p-1.5">
-            <legend className="px-0.5 text-sm font-medium">First purchase unit (optional)</legend>
-            <div className="grid grid-cols-2 gap-2">
-              <TextField id="unit-name" name="unitName" label="Name" hint="Bag 25 kg, Case of 12" />
-              <TextField
-                id="unit-size"
-                name="unitSize"
-                label="Holds"
-                hint={`In ${UNIT_LABEL[base]}, like 25 kg`}
-                inputMode="decimal"
-              />
-            </div>
-          </fieldset>
-          <label className="flex items-center gap-1 text-sm">
-            <input type="checkbox" name="isPrepared" className="size-2 accent-primary" />
-            Made in the kitchen (a sauce or dough other recipes use)
-          </label>
-          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
-          <ModalFooter>
-            <ModalClose asChild>
-              <Button type="button" variant="outline">
-                Cancel
-              </Button>
-            </ModalClose>
-            <Button type="submit" disabled={fetcher.state !== 'idle'}>
-              {fetcher.state !== 'idle' ? 'Adding…' : 'Add item'}
-            </Button>
-          </ModalFooter>
-        </fetcher.Form>
+        <ItemForm {...props} fetcher={fetcher} />
       </ModalContent>
     </Modal>
+  );
+}
+
+interface ItemFormProps {
+  businessId: string;
+  locationId: string;
+  /** Where stock can be: the business's venues. */
+  venues: { id: string; name: string }[];
+  categories: string[];
+  areas: string[];
+}
+
+function ItemForm({
+  businessId,
+  locationId,
+  venues,
+  categories,
+  areas,
+  fetcher,
+}: ItemFormProps & { fetcher: ReturnType<typeof useFetcher<typeof action>> }) {
+  // One id per opened form: sent twice, it is still one item with its opening stock posted once.
+  const [id] = useState(() => newId());
+  const [base, setBase] = useState<StockBaseUnit>('g');
+  const [type, setType] = useState<StockCategory>('food');
+  const perms = usePermissions();
+  const canOpen = perms.includes('inventory:count') && venues.length > 0;
+  const unit = costUnitLabel(base);
+  return (
+    <fetcher.Form method="post" className="grid gap-2">
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="businessId" value={businessId} />
+      <TextField
+        id="item-name"
+        name="name"
+        label="Item name"
+        placeholder="e.g. Tomatoes"
+        required
+      />
+      <div className="grid grid-cols-2 gap-2">
+        <TextField id="item-sku" name="sku" label="SKU" placeholder="e.g. TOM-001" />
+        <Field label="Unit of measure" htmlFor="item-base">
+          <Select name="baseUnit" value={base} onValueChange={(v) => setBase(v as StockBaseUnit)}>
+            <SelectTrigger id="item-base">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {STOCK_BASE_UNITS.map((u) => (
+                <SelectItem key={u} value={u}>
+                  {UNIT_LABEL[u]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      </div>
+      <TypeField
+        id="item-type"
+        value={type}
+        onChange={setType}
+        hint="Decides the accounts its stock and its cost post to."
+      />
+      <NameListField
+        id="item-category"
+        name="ownCategory"
+        label="Category"
+        hint="Optional, your own grouping (e.g. Meats, Dry goods)."
+        names={categories}
+        none="Uncategorized"
+        add="New category…"
+      />
+      <NameListField
+        id="item-area"
+        name="area"
+        label="Storage area"
+        hint="Optional. Where it is kept; groups the count sheet."
+        names={areas}
+        none="No area"
+        add="New storage area…"
+      />
+      {canOpen ? (
+        <div className="grid grid-cols-2 gap-2">
+          <TextField
+            id="item-opening-cost"
+            name="openingCost"
+            label={`Cost per ${unit === 'each' ? 'unit' : unit}`}
+            placeholder="0.00"
+            inputMode="decimal"
+          />
+          <TextField
+            id="item-opening-qty"
+            name="openingQty"
+            label={`Opening stock (${unit})`}
+            placeholder="0"
+            inputMode="decimal"
+          />
+        </div>
+      ) : null}
+      <ReorderAndMaximum id="item" base={base} />
+      {canOpen ? (
+        <Field
+          label="Stock location"
+          htmlFor="item-opening-location"
+          hint="Where the opening stock is."
+        >
+          <Select
+            name="openingLocationId"
+            defaultValue={(venues.find((v) => v.id === locationId) ?? venues[0]!).id}
+          >
+            <SelectTrigger id="item-opening-location">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {venues.map((v) => (
+                <SelectItem key={v.id} value={v.id}>
+                  {v.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      ) : null}
+      <InventoryAccountField id="item-account" type={type} />
+      <fieldset className="grid gap-1 rounded-md border p-1.5">
+        <legend className="px-0.5 text-sm font-medium">First purchase unit (optional)</legend>
+        <div className="grid grid-cols-2 gap-2">
+          <TextField id="unit-name" name="unitName" label="Name" hint="Bag 25 kg, Case of 12" />
+          <TextField
+            id="unit-size"
+            name="unitSize"
+            label="Holds"
+            hint={`In ${UNIT_LABEL[base]}, like 25 kg`}
+            inputMode="decimal"
+          />
+        </div>
+      </fieldset>
+      <label className="flex items-center gap-1 text-sm">
+        <input type="checkbox" name="isPrepared" className="size-2 accent-primary" />
+        Made in the kitchen (a sauce or dough other recipes use)
+      </label>
+      {canOpen ? (
+        <div className="border-t pt-2">
+          <AccountField
+            id="item-opening-account"
+            label="Opening stock recorded against"
+            code="3900"
+            name="Opening Balance Equity"
+            hint="Opening stock goes on the books when the item is created: inventory up, this account up. A first count later books only the difference."
+          />
+        </div>
+      ) : null}
+      <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+      <ModalFooter>
+        <ModalClose asChild>
+          <Button type="button" variant="outline">
+            Cancel
+          </Button>
+        </ModalClose>
+        <Button type="submit" disabled={fetcher.state !== 'idle'}>
+          {fetcher.state !== 'idle' ? 'Creating…' : 'Create item'}
+        </Button>
+      </ModalFooter>
+    </fetcher.Form>
   );
 }
 
@@ -231,7 +322,9 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
   const shown = items
     .filter((i) => (filter === 'archived' ? !i.isActive : i.isActive))
     .filter((i) => filter === 'all' || filter === 'archived' || i.category === filter)
-    .filter((i) => i.name.toLowerCase().includes(query.trim().toLowerCase()));
+    .filter((i) =>
+      `${i.name}\n${i.ownCategory ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()),
+    );
   const supplierName = new Map(suppliers.map((s) => [s.id, s.name]));
   const filters: { key: Filter; label: string }[] = [
     { key: 'all', label: 'All' },
@@ -242,12 +335,22 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
     <>
       <PageHeader
         description={`What ${businessName} buys and counts. On hand and value are for ${locationName}${stockValue > 0 ? `: ${formatMoney(stockValue)} of stock` : ''}.`}
-        actions={canManage ? <AddItem businessId={businessId} /> : undefined}
+        actions={
+          canManage ? (
+            <AddItem
+              businessId={businessId}
+              locationId={loaderData.locationId}
+              venues={loaderData.venues}
+              categories={namesInUse(items.map((i) => i.ownCategory))}
+              areas={namesInUse(items.map((i) => i.area))}
+            />
+          ) : undefined
+        }
       />
       <StockNotice reconciliation={reconciliation} locationId={loaderData.locationId} quiet />
       <InventoryTabs />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div role="group" aria-label="Category" className="flex flex-wrap gap-1">
+        <div role="group" aria-label="Type" className="flex flex-wrap gap-1">
           {filters.map((f) => (
             <button
               key={f.key}
@@ -273,7 +376,7 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
         <TableHeader>
           <TableRow>
             <TableHead>Stock item</TableHead>
-            <TableHead>Category</TableHead>
+            <TableHead>Type</TableHead>
             <TableHead>Bought as</TableHead>
             <TableHead className="text-right">On hand</TableHead>
             <TableHead className="text-right">Average cost</TableHead>
@@ -323,7 +426,12 @@ function ItemRow({
         </Link>
         {i.sku ? <div className="text-xs font-normal text-muted-foreground">{i.sku}</div> : null}
       </TableCell>
-      <TableCell>{CATEGORY_LABEL[i.category]}</TableCell>
+      <TableCell>
+        {CATEGORY_LABEL[i.category]}
+        {i.ownCategory ? (
+          <div className="text-xs text-muted-foreground">{i.ownCategory}</div>
+        ) : null}
+      </TableCell>
       <TableCell>
         {unit ? unit.name : <span className="text-muted-foreground">Not bought</span>}
         {i.units.length > 1 ? (
@@ -374,6 +482,11 @@ function ItemRow({
         ) : (
           <StatusPill>Archived</StatusPill>
         )}
+        {i.isActive && level && isOverMaximum(level.qtyMilli, i.maxMilli) ? (
+          <div className="mt-0.5">
+            <StatusPill tone="warning">Over maximum</StatusPill>
+          </div>
+        ) : null}
       </TableCell>
     </TableRow>
   );

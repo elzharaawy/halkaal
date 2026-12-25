@@ -1770,6 +1770,10 @@ export const stockItems = pgTable(
     baseUnit: text('base_unit').notNull(),
     /** Reorder level, milli base units. */
     parMilli: bigint('par_milli', { mode: 'number' }),
+    /** More than this on hand is "Over maximum", milli base units; null = no maximum. */
+    maxMilli: bigint('max_milli', { mode: 'number' }),
+    /** The business's own grouping (Meats, Dry goods): free text like the area, posts nothing. */
+    ownCategory: text('own_category'),
     /** Where it is kept (Walk-in fridge, Dry store, Bar ...): groups the count sheet. */
     area: text('area'),
     isActive: boolean('is_active').notNull().default(true),
@@ -1785,6 +1789,10 @@ export const stockItems = pgTable(
     check('stock_items_category_check', sql`${t.category} in (${sqlList(STOCK_CATEGORIES)})`),
     check('stock_items_base_unit_check', sql`${t.baseUnit} in (${sqlList(STOCK_BASE_UNITS)})`),
     check('stock_items_par_check', sql`${t.parMilli} is null or ${t.parMilli} >= 0`),
+    check(
+      'stock_items_max_check',
+      sql`${t.maxMilli} is null or (${t.maxMilli} > 0 and ${t.maxMilli} >= coalesce(${t.parMilli}, 0))`,
+    ),
     index('stock_items_business_idx').on(t.businessId),
   ],
 );

@@ -918,6 +918,20 @@
       "when": 1798214439976,
       "tag": "0130_default_tax_rate_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1798233586536,
+      "tag": "0131_stock_item_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1798233591961,
+      "tag": "0132_opening_balance_equity",
+      "breakpoints": true
     }
   ]
 }

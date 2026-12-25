@@ -6,6 +6,9 @@ export interface ChartTemplateAccount {
   readonly type: AccountType;
 }
 
+/** Where opening stock comes from: a first count, or stock on hand when an item is added. */
+export const OPENING_EQUITY_CODE = '3900';
+
 /** Starter chart of accounts for a US restaurant (sales tax collected on top of prices, USD). */
 export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '1000', name: 'Cash on hand', type: 'asset' },
@@ -22,6 +25,7 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '2410', name: 'Payroll taxes payable', type: 'liability' },
   { code: '2420', name: 'Payroll deductions payable', type: 'liability' },
   { code: '3000', name: "Owner's equity", type: 'equity' },
+  { code: '3900', name: 'Opening Balance Equity', type: 'equity' },
   { code: '4000', name: 'Food sales', type: 'revenue' },
   { code: '4010', name: 'Beverage sales', type: 'revenue' },
   { code: '4900', name: 'Discounts given', type: 'revenue' },

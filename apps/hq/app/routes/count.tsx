@@ -299,10 +299,10 @@ function FirstCount({ loaderData }: { loaderData: Route.ComponentProps['loaderDa
           <Info className="mt-0.25 size-2 shrink-0 text-info" aria-hidden />
           <p>
             <strong>Go-live count.</strong> Count every item and give what it cost per unit. Posting
-            sets the stock to exactly what you counted, whatever deliveries put there before, and
-            books the difference (more: owner&apos;s equity, less: cost of sales). Count again
-            anything delivered since you counted it. It can be done once per location; after that,
-            use regular counts.
+            sets the stock to exactly what you counted, whatever was there before, and books the
+            difference (more: opening balance equity, less: cost of sales). Count again anything
+            delivered since you counted it. It can be done once per location; after that, use
+            regular counts.
             {!perms.includes('inventory:manage')
               ? ' Posting needs someone who manages inventory.'
               : ''}

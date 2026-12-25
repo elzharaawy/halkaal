@@ -104,7 +104,8 @@ Ledger side: new builders in `@tably/ledger` next to `saleEntry()` and `cashMove
 
 | Builder                  | Debit                            | Credit                       | `source`                                                                                                                     |
 | ------------------------ | -------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `openingStockEntry()`    | 1200 / 1210 / 1220 inventory     | 3000 owner's equity          | `stock_opening` (posted by the first count: the difference from what deliveries booked; less than that debits cost of sales) |
+| `openingStockEntry()`    | 1200 / 1210 / 1220 inventory     | 3900 opening balance equity  | `stock_opening` (posted by the first count: the difference from what deliveries booked; less than that debits cost of sales) |
+| `itemOpeningEntry()`     | 1200 / 1210 / 1220 inventory     | 3900 opening balance equity  | `stock_item_opening` (stock on hand when an item is added)                                                                   |
 | `goodsReceiptEntry()`    | 1200 / 1210 / 1220 inventory     | 2300 accounts payable        | `goods_receipt`                                                                                                              |
 | `supplierPaymentEntry()` | 2300 accounts payable            | 1100 bank (or 1000 cash)     | `supplier_payment`                                                                                                           |
 | `stockSaleEntry()`       | 5000 / 5010 / 5020 cost of sales | 1200 / 1210 / 1220 inventory | `stock_sale`                                                                                                                 |
@@ -331,7 +332,7 @@ answer 4; 10 to 13 come from the review's answers (§12). The rest are proposals
 9. **Naming**: this is phase 4 (the name comes from the request; the roadmap does not say what phase 3 is). The
    module is `stock` in code, "Inventory" and "Purchasing" in the product.
 10. **Opening stock is a first stock count at go-live** (answer 6): counted quantities with a unit cost each, posted
-    as opening movements (Dr inventory / Cr 3000 owner's equity). No spreadsheet import in this phase.
+    as opening movements (Dr inventory / Cr 3900 Opening Balance Equity; 3000 owner's equity before 2026-12-26). No spreadsheet import in this phase.
 11. **Purchase tax is part of the cost** (answer 4): a receipt takes the supplier's tax and fees as an amount
     spread over its lines with `allocate` (never losing a cent) into each item's cost. The payable is the full
     amount; there is no input-tax account and no reclaim.

@@ -5,6 +5,7 @@ import { post } from './post';
 import {
   countAdjustmentEntry,
   deductionRerunEntry,
+  itemOpeningEntry,
   openingStockEntry,
   splitCost,
   stockReturnEntry,
@@ -29,7 +30,7 @@ const chart = [
   acc('food', '1200', 'asset'),
   acc('bev', '1210', 'asset'),
   acc('pack', '1220', 'asset'),
-  acc('equity', '3000', 'equity'),
+  acc('equity', '3900', 'equity'),
   acc('cos-food', '5000', 'expense'),
   acc('cos-bev', '5010', 'expense'),
   acc('waste', '5100', 'expense'),
@@ -51,7 +52,7 @@ const bev = { accountId: 'bev', usedAccountId: 'cos-bev' };
 const pack = { accountId: 'pack', usedAccountId: 'cos-food' };
 
 describe('openingStockEntry()', () => {
-  it('debits each inventory account and credits owner equity with the total', () => {
+  it('debits each inventory account and credits opening balance equity with the total', () => {
     const draft = openingStockEntry({
       ...base,
       amounts: [
@@ -392,5 +393,32 @@ describe('splitCost()', () => {
     );
     expect(splitCost(100, 4, 1)).toEqual({ soldMinor: 75, freeMinor: 25 });
     expect(splitCost(100, 4, 4)).toEqual({ soldMinor: 0, freeMinor: 100 });
+  });
+});
+
+describe('itemOpeningEntry()', () => {
+  const entry = (valueMinor: number) =>
+    itemOpeningEntry({
+      ...base,
+      stockItemId: 'item-1',
+      itemName: 'Tomatoes',
+      valueMinor,
+      inventoryAccountId: 'food',
+    });
+
+  it('debits the inventory account and credits opening balance equity', () => {
+    const draft = entry(3_600)!;
+    expect(draft).toMatchObject({ sourceType: 'stock_item_opening', sourceId: 'item-1' });
+    expect(draft.lines).toEqual([
+      { accountId: 'food', debitMinor: 3_600 },
+      { accountId: 'equity', creditMinor: 3_600 },
+    ]);
+    expect(() => post(draft, chart)).not.toThrow();
+  });
+
+  it('posts nothing for free stock and refuses half cents and negatives', () => {
+    expect(entry(0)).toBeNull();
+    expect(() => entry(-1)).toThrow(LedgerError);
+    expect(() => entry(0.5)).toThrow(LedgerError);
   });
 });

@@ -169,12 +169,12 @@ describe('the first count', () => {
       sourceId: started.id,
     });
 
-    // the books: inventory up per category, owner's equity up by the total
+    // the books: inventory up per category, opening balance equity up by the total
     const b = await balances();
     expect(b['1200']).toBe(3_312 + 2_655);
     expect(b['1210']).toBe(14_220);
     expect(b['1220'] ?? 0).toBe(0);
-    expect(b['3000']).toBe(-(3_312 + 2_655 + 14_220));
+    expect(b['3900']).toBe(-(3_312 + 2_655 + 14_220));
     expect(await reconcile()).toEqual([]);
   });
 
@@ -390,7 +390,7 @@ describe('invariants', () => {
           expect(await reconcile()).toEqual([]);
           const b = await balances();
           const total = items.filter((i) => i.qty > 0).reduce((s, i) => s + i.value, 0);
-          expect(0 - (b['3000'] ?? 0)).toBe(total); // 0 - x, not -x: no -0 when nothing was counted
+          expect(0 - (b['3900'] ?? 0)).toBe(total); // 0 - x, not -x: no -0 when nothing was counted
           expect((b['1200'] ?? 0) + (b['1210'] ?? 0) + (b['1220'] ?? 0)).toBe(total);
         },
       ),
@@ -508,7 +508,7 @@ describe('a first count after deliveries', () => {
       '1200': 2_400 + 300,
       '1210': 675,
       '2300': -(2_000 + 300 + 900 + 400),
-      '3000': -400,
+      '3900': -400,
       '5000': 400, // the yeast, used before the stock was counted
       '5010': 225,
     });
@@ -525,7 +525,268 @@ describe('a first count after deliveries', () => {
       flour.again(),
     );
     expect(await levelOf(flour.id)).toMatchObject({ qtyMilli: 50_000_000, valueMinor: 4_000 });
-    expect((await balances())['3000'] ?? 0).toBe(0);
+    expect((await balances())['3900'] ?? 0).toBe(0);
     expect(await reconcile()).toEqual([]);
+  });
+});
+
+describe('opening stock when an item is added', () => {
+  const NO_ID = '019b2a00-0009-7000-8000-000000000001';
+  const add = (body: object, token = owner) =>
+    api('POST', `/businesses/${biz}/stock-items`, token, {
+      id: NO_ID,
+      name: 'Tomatoes',
+      category: 'food',
+      baseUnit: 'g',
+      opening: { locationId: loc, qtyMilli: 12_000_000, valueMinor: 3_600 },
+      ...body,
+    });
+  const movementsOf = async (id: string) =>
+    (await ok(await api('GET', `/locations/${loc}/stock-items/${id}/movements`, owner))).movements;
+  const entryCount = async () => {
+    const r = await owned.db.execute<{ n: string }>(sql`select count(*) as n from journal_entries`);
+    return Number(r.rows[0]!.n);
+  };
+  const itemCount = async () =>
+    (await ok(await api('GET', `/businesses/${biz}/stock-items`, owner))).items.length;
+
+  it('posts it with the item: inventory up, 3900 up, and stock and books agree', async () => {
+    const item = await ok(await add({}), 201);
+    expect(item.id).toBe(NO_ID);
+    await ok(
+      await add({
+        id: undefined,
+        name: 'House red',
+        category: 'beverage',
+        baseUnit: 'each',
+        opening: { locationId: loc, qtyMilli: 6_000, valueMinor: 4_800 },
+      }),
+      201,
+    );
+    expect(await balances()).toEqual({ '1200': 3_600, '1210': 4_800, '3900': -8_400 });
+    expect(await movementsOf(item.id)).toEqual([
+      expect.objectContaining({
+        kind: 'opening',
+        qtyMilli: 12_000_000,
+        valueMinor: 3_600,
+        sourceType: 'stock_item',
+        byName: 'Alice Alpha',
+      }),
+    ]);
+    expect(await reconcile()).toEqual([]);
+
+    // The journal names it and leads back to the item.
+    const entry = (
+      await owned.db.execute<{ id: string }>(
+        sql`select id from journal_entries where source_type = 'stock_item_opening' and source_id = ${item.id}`,
+      )
+    ).rows[0]!;
+    const detail = await ok(await api('GET', `/journal-entries/${entry.id}`, owner));
+    expect(detail.source).toMatchObject({ label: 'Opening stock', refId: item.id });
+  });
+
+  it('is posted once, also when the form is sent twice at the same time', async () => {
+    const both = await Promise.all([add({}), add({})]);
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+    await ok(await add({}));
+    expect(await itemCount()).toBe(1);
+    expect(await entryCount()).toBe(1);
+    expect(await balances()).toEqual({ '1200': 3_600, '3900': -3_600 });
+    // The same form with something else in it is not the same item.
+    const other = await add({ opening: { locationId: loc, qtyMilli: 1_000, valueMinor: 1 } });
+    expect(other.statusCode).toBe(409);
+    expect(other.json().error.code).toBe('ITEM_EXISTS');
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('adds no item when the opening stock cannot be posted', async () => {
+    // Another organisation's location.
+    const foreign = await add({
+      opening: { locationId: ORG_B.ids.location, qtyMilli: 1_000, valueMinor: 100 },
+    });
+    expect(foreign.statusCode).toBe(400);
+    // An account 3900 of the business's own that is not equity.
+    await owned.db.execute(sql`delete from accounts where business_id = ${biz} and code = '3900'`);
+    await owned.db.execute(sql`
+      insert into accounts (org_id, business_id, code, name, type, currency)
+      values (${ORG_A.ids.org}, ${biz}, '3900', 'Odd costs', 'expense', 'USD')`);
+    const res = await add({});
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('LEDGER_NOT_READY');
+    expect(await itemCount()).toBe(0);
+    expect(await balances()).toEqual({});
+  });
+
+  it('puts free stock on the shelf without an entry, and none without a quantity', async () => {
+    const free = await ok(
+      await add({ opening: { locationId: loc, qtyMilli: 5_000, valueMinor: 0 } }),
+      201,
+    );
+    expect(await movementsOf(free.id)).toHaveLength(1);
+    const none = await ok(await add({ id: undefined, name: 'Basil', opening: undefined }), 201);
+    expect(await movementsOf(none.id)).toEqual([]);
+    expect(
+      (await add({ opening: { locationId: loc, qtyMilli: 0, valueMinor: 0 } })).statusCode,
+    ).toBe(400);
+    expect(await entryCount()).toBe(0);
+  });
+
+  it('is for owners and managers with the stock and count permissions, business-wide', async () => {
+    const member = async (roleKey: string, email: string, locationId?: string) => {
+      await ok(
+        await api('POST', '/staff', owner, {
+          displayName: email,
+          roleKey,
+          email,
+          password: 'member-password-1',
+          ...(locationId ? { locationId } : {}),
+        }),
+        201,
+      );
+      return loginAs(ctx.app, email, 'member-password-1');
+    };
+    expect((await add({}, await member('bookkeeper', 'books@alpha.test'))).statusCode).toBe(403);
+    expect((await add({}, await member('manager', 'one@alpha.test', loc))).statusCode).toBe(403);
+    const manager = await member('manager', 'all@alpha.test');
+    await ok(await add({}, manager), 201);
+    // May change items, but not say what is on the shelf.
+    await owned.db.execute(sql`
+      update roles set permissions = array_remove(permissions, 'inventory:count')
+      where org_id = ${ORG_A.ids.org} and key = 'manager'`);
+    const refused = await add({ id: undefined, name: 'Basil' }, manager);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().error.code).toBe('MISSING_PERMISSION');
+    await ok(await add({ id: undefined, name: 'Basil', opening: undefined }, manager), 201);
+    expect(await entryCount()).toBe(1);
+  });
+
+  it('is not counted twice by a first count: only the difference is booked', async () => {
+    const item = await ok(await add({}), 201);
+    const same = await ok(
+      await add({
+        id: undefined,
+        name: 'Basil',
+        opening: { locationId: loc, qtyMilli: 1_000_000, valueMinor: 900 },
+      }),
+      201,
+    );
+    const c = await ok(
+      await api('POST', `/locations/${loc}/stock-counts`, owner, { kind: 'first' }),
+      201,
+    );
+    await ok(
+      await api('PUT', `/stock-counts/${c.id}/lines`, owner, {
+        lines: [
+          { stockItemId: item.id, countedMilli: 13_000_000, valueMinor: 3_900 },
+          { stockItemId: same.id, countedMilli: 1_000_000, valueMinor: 900 },
+        ],
+      }),
+    );
+    await ok(await api('POST', `/stock-counts/${c.id}/post`, owner));
+    expect(await balances()).toEqual({ '1200': 4_800, '3900': -4_800 });
+    expect(
+      (await movementsOf(item.id)).map((m: { qtyMilli: number }) => m.qtyMilli).sort(),
+    ).toEqual([1_000_000, 12_000_000]);
+    expect(await movementsOf(same.id)).toHaveLength(1);
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('agrees with the books whatever opening stock and counts say', async () => {
+    const cents = fc.integer({ min: 0, max: 500_000 });
+    const qty = fc.integer({ min: 1, max: 50_000_000 });
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(
+          fc.record({
+            category: fc.constantFrom('food', 'beverage', 'packaging'),
+            opening: fc.option(fc.record({ qtyMilli: qty, valueMinor: cents }), { nil: undefined }),
+            counted: fc.record({ countedMilli: qty, valueMinor: cents }),
+          }),
+          { minLength: 1, maxLength: 4 },
+        ),
+        async (rows) => {
+          await resetDatabase();
+          owner = await loginAs(ctx.app, ORG_A.ownerEmail);
+          const lines: object[] = [];
+          for (const [i, r] of rows.entries()) {
+            const item = await ok(
+              await add({
+                id: undefined,
+                name: `Item ${i}`,
+                category: r.category,
+                opening: r.opening ? { locationId: loc, ...r.opening } : undefined,
+              }),
+              201,
+            );
+            lines.push({ stockItemId: item.id, ...r.counted });
+          }
+          const opened = rows.reduce((s, r) => s + (r.opening?.valueMinor ?? 0), 0);
+          expect(0 - ((await balances())['3900'] ?? 0)).toBe(opened);
+          expect(await reconcile()).toEqual([]);
+          const c = await ok(
+            await api('POST', `/locations/${loc}/stock-counts`, owner, { kind: 'first' }),
+            201,
+          );
+          await ok(await api('PUT', `/stock-counts/${c.id}/lines`, owner, { lines }));
+          await ok(await api('POST', `/stock-counts/${c.id}/post`, owner));
+          const b = await balances();
+          expect((b['1200'] ?? 0) + (b['1210'] ?? 0) + (b['1220'] ?? 0)).toBe(
+            rows.reduce((s, r) => s + r.counted.valueMinor, 0),
+          );
+          expect(await reconcile()).toEqual([]);
+        },
+      ),
+      { numRuns: 8 },
+    );
+  }, 60_000);
+
+  it('keeps the type while there is stock on the books', async () => {
+    const item = await ok(await add({}), 201);
+    const res = await api('PATCH', `/stock-items/${item.id}`, owner, { category: 'beverage' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('TYPE_LOCKED');
+    expect(await reconcile()).toEqual([]);
+    const empty = await ok(await add({ id: undefined, name: 'Basil', opening: undefined }), 201);
+    await ok(await api('PATCH', `/stock-items/${empty.id}`, owner, { category: 'beverage' }));
+  });
+});
+
+describe('maximum stock, categories and areas', () => {
+  it('keeps them, joins a name already in use, and refuses a maximum below the reorder level', async () => {
+    const make = (body: object) =>
+      api('POST', `/businesses/${biz}/stock-items`, owner, {
+        category: 'food',
+        baseUnit: 'g',
+        ...body,
+      });
+    const a = await ok(
+      await make({
+        name: 'Flour',
+        ownCategory: 'Dry goods',
+        area: 'Walk-in fridge',
+        parMilli: 5_000,
+        maxMilli: 9_000,
+      }),
+      201,
+    );
+    expect(a).toMatchObject({ ownCategory: 'Dry goods', maxMilli: 9_000, parMilli: 5_000 });
+    const b = await ok(
+      await make({ name: 'Salt', ownCategory: 'dry Goods', area: 'walk-in fridge' }),
+      201,
+    );
+    expect(b).toMatchObject({
+      ownCategory: 'Dry goods',
+      area: 'Walk-in fridge',
+      parMilli: null,
+      maxMilli: null,
+    });
+    const low = await make({ name: 'Rice', parMilli: 5_000, maxMilli: 4_000 });
+    expect(low.json().error.code).toBe('MAX_BELOW_REORDER');
+    const patched = await api('PATCH', `/stock-items/${a.id}`, owner, { parMilli: 10_000 });
+    expect(patched.json().error.code).toBe('MAX_BELOW_REORDER');
+    const cleared = await ok(
+      await api('PATCH', `/stock-items/${a.id}`, owner, { maxMilli: null, ownCategory: null }),
+    );
+    expect(cleared).toMatchObject({ maxMilli: null, ownCategory: null, area: 'Walk-in fridge' });
   });
 });

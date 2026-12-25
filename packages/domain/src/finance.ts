@@ -69,6 +69,7 @@ export const JOURNAL_SOURCE_LABEL: Record<string, string> = {
   supplier_payment: 'Bill payment',
   supplier_credit: 'Supplier credit',
   stock_opening: 'Opening stock',
+  stock_item_opening: 'Opening stock',
   stock_count: 'Stock count',
   stock_sale: 'Cost of sales',
   stock_shortfall: 'Stock shortfall',

@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/pg';
 import {
+  OPENING_EQUITY_CODE,
   post,
   reversalOf,
   type Account,
@@ -46,6 +47,23 @@ export class LedgerService {
       if (!id) throw conflict(`The chart of accounts has no account ${code}`, 'LEDGER_NOT_READY');
       return id;
     };
+  }
+
+  /**
+   * 3900 Opening Balance Equity. A business may have made an account 3900 of its own before Tably had one: any other
+   * type than equity would put opening stock in the wrong place, so nothing posts then.
+   */
+  async openingEquity(tx: Tx, businessId: string): Promise<string> {
+    const [row] = await tx
+      .select({ id: accounts.id, type: accounts.type })
+      .from(accounts)
+      .where(and(eq(accounts.businessId, businessId), eq(accounts.code, OPENING_EQUITY_CODE)));
+    if (row?.type !== 'equity')
+      throw conflict(
+        `Opening stock needs account ${OPENING_EQUITY_CODE} to be an equity account`,
+        'LEDGER_NOT_READY',
+      );
+    return row.id;
   }
 
   /** Validate and write an entry inside the caller's tenant. */

@@ -52,7 +52,7 @@ test('finance: chart of accounts, journal, general ledger and trial balance', as
     .click();
   await expect(page.getByRole('heading', { name: 'General ledger' })).toBeVisible();
   await expect(page.getByRole('main').getByLabel('Account')).toHaveValue(/.+/);
-  await expect(page.getByText('Opening balance').first()).toBeVisible();
+  await expect(page.getByText('Opening balance', { exact: true }).first()).toBeVisible();
   await page.getByRole('main').getByRole('link', { name: 'This year' }).click();
   await expect(page).toHaveURL(/range=year/);
   await expect(page.getByRole('main').getByRole('link', { name: 'This year' })).toHaveAttribute(

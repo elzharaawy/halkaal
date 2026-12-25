@@ -158,7 +158,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   there and to `NAV` in `lib/nav.ts` (one module open at a time, at most 3 levels, search `KEYWORDS`). A page outside the
   plan shows a lock; it opens with a banner when records are kept there from before, else as the upgrade page (`RouteError`,
   from the API's `NOT_IN_PLAN`; loaders of such a page must use `apiOrThrow`). Hub cards: `canOpenReport`. Live counts: `GET /me/nav-counts`
-  (`routes/hq-shell.ts`; low stock (`stock/low.ts` `isLow`: at or below par, also at zero and never moved once the first count is posted), online orders waiting, devices silent for 2 min; tablets behind an active Relay are not
+  (`routes/hq-shell.ts`; low stock (`stock/low.ts` `isLow`: below par, also at zero and never moved once the first count is posted), online orders waiting, devices silent for 2 min; tablets behind an active Relay are not
   counted), polled through `/nav-counts`. Favourites: `page_favourites`, per membership. In e2e, move with `openPage`
   (`e2e/nav.ts`) and scope in-page links to `getByRole('main')`. What Rayso has and Tably lacks: `docs/sidebar-gap-list.md`.
 - **Dashboard** (`/`, `routes/overview.tsx`, `GET /businesses/:id/dashboard`, `routes/dashboard.ts`, `reports/dashboard.ts`): each
@@ -404,6 +404,13 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`inventory:view`, any scope reaching the business), writes need `inventory:manage` **business-wide** (like the menu).
   A unit a supplier sells can be renamed but not resized or removed (409 `UNIT_IN_USE`); the base unit is locked once an item
   has purchase units (409 `BASE_UNIT_LOCKED`). There is no delete: items and suppliers are archived (`is_active`).
+  `category` is shown as **Type**; the business's own category (`own_category`) and the storage `area` are the text their items carry: HQ lists
+  the names in use, and saving one spelled in another case joins it (`spelled`). `max_milli`: more on hand is "Over maximum" (`isOverMaximum`).
+  A type cannot change while the item has stock value (409 `TYPE_LOCKED`: the value is on the old type's account).
+- **Opening stock with a new item** (`opening` in `POST /businesses/:id/stock-items`: location, quantity, total value; `inventory:manage` **and**
+  `inventory:count`): posted in the transaction that adds the item (`opening` movement source `stock_item`, `itemOpeningEntry` source
+  `stock_item_opening`: Dr 1200-1220, Cr 3900 through `ledger.openingEquity`). The form makes the item's `id`: sent twice, it is added once
+  (409 `ITEM_EXISTS` when something else is in it).
 - Permissions `inventory:view`, `inventory:manage`, `inventory:receive`, `inventory:count`: managers have all four by default
   (re-run `pnpm db:seed` on dev databases). Migration 0037 adds 1220, 5020, 6300 (and any of the plan's other accounts a
   chart lacks) to existing businesses; `US_HOSPITALITY_CHART` has them for new ones. `seedDemoStock` adds 16 stock items
@@ -427,7 +434,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   in cents; HQ turns a typed cost per kg / L / each into it with `valueAtUnitCost`), `POST /stock-counts/:id/post`
   (needs `inventory:manage` too; every active item must be counted, 409 `UNCOUNTED_ITEMS`, and every counted item costed, 409
   `MISSING_COST`). It **sets** the stock to what was counted (`setTo`), whatever deliveries put there before, and books only the
-  difference per item: more credits 3000, less debits cost of sales (`openingStockEntry`; `opening` movements dated the trading day). Also `GET /locations/:id/stock-levels`,
+  difference per item: more credits **3900 Opening Balance Equity** (3000 before 2026-12-26), less debits cost of sales (`openingStockEntry`; `opening` movements dated the trading day). Also `GET /locations/:id/stock-levels`,
   `GET /locations/:id/stock-items/:itemId/movements`, `GET /locations/:id/stock-counts`, `GET /stock-counts/:id`. Once an item
   has a movement its base unit is locked. HQ: `/inventory` shows on hand, average cost and value for the selected location,
   `/inventory/:id` its movements, `/inventory/counts` and `/inventory/counts/:id` (type "1.8 kg"; a bare number is kg / L / each).

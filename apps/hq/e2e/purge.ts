@@ -142,6 +142,11 @@ export async function purgeCatalogue(names: { items?: string[]; suppliers?: stri
     await q(`delete from stock_transfers where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_returns where stock_item_id in ${item}`, [items]);
     await q(`delete from supplier_credits where stock_item_id in ${item}`, [items]);
+    // Stock on hand when an item was added has an entry of its own.
+    const opened = `(select id from journal_entries where source_type = 'stock_item_opening'
+      and source_id in (select id::text from stock_items where name = any($1)))`;
+    await q(`delete from journal_lines where entry_id in ${opened}`, [items]);
+    await q(`delete from journal_entries where id in ${opened}`, [items]);
     await q(`delete from stock_movements where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_levels where stock_item_id in ${item}`, [items]);
     await q(

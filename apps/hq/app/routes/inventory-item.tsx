@@ -1,10 +1,9 @@
 import {
   costUnitLabel,
   formatQuantity,
-  milliToDecimal,
+  isOverMaximum,
   unitCostOf,
   type StockMovements,
-  STOCK_CATEGORIES,
   type StockItem,
   type StockItemUnit,
 } from '@tably/domain';
@@ -34,6 +33,7 @@ import {
   TableRow,
 } from '@tably/ui';
 import { ArrowLeft, ArrowRightLeft, Star, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import {
   Field,
@@ -46,12 +46,20 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import {
+  InventoryAccountField,
+  NameListField,
+  namesInUse,
+  ReorderAndMaximum,
+  TypeField,
+} from '../components/stock-fields';
 import { useClockOf } from '../components/location-clock';
 import { api } from '../lib/api.server';
 import { apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL, COUNT_UNIT, UNIT_LABEL, readQuantity } from '../lib/quantity';
+import { readItemFields } from '../lib/stock-form';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/inventory-item';
 
@@ -83,21 +91,12 @@ export async function action({
   const done = (r: Awaited<ReturnType<typeof api>>): ActionResult =>
     r.ok ? { ok: true } : fail(r.error?.message ?? 'Something went wrong');
   if (kind === 'edit') {
-    const par = readQuantity(text(form, 'par'), baseUnit);
-    if (par === null)
-      return fail(`Reorder level must be an amount in ${UNIT_LABEL[baseUnit]}, like 5 kg`);
+    const fields = readItemFields(form, baseUnit);
+    if (!fields.ok) return fail(fields.error);
     return done(
       await api(context, `/stock-items/${params.id}`, {
         method: 'PATCH',
-        body: {
-          name: text(form, 'name'),
-          sku: text(form, 'sku') || null,
-          category: text(form, 'category'),
-          parMilli: par ?? null,
-          area: text(form, 'area') || null,
-          isActive: form.get('isActive') === 'on',
-          isPrepared: form.get('isPrepared') === 'on',
-        },
+        body: { ...fields.value, isActive: form.get('isActive') === 'on' },
       }),
     );
   }
@@ -142,8 +141,19 @@ export async function action({
   return fail('Unknown action');
 }
 
-function EditCard({ item, canManage }: { item: StockItem; canManage: boolean }) {
+function EditCard({
+  item,
+  categories,
+  areas,
+  canManage,
+}: {
+  item: StockItem;
+  categories: string[];
+  areas: string[];
+  canManage: boolean;
+}) {
   const fetcher = useFetcher<typeof action>();
+  const [type, setType] = useState(item.category);
   return (
     <Card>
       <CardHeader>
@@ -154,45 +164,47 @@ function EditCard({ item, canManage }: { item: StockItem; canManage: boolean }) 
           <input type="hidden" name="kind" value="edit" />
           <input type="hidden" name="baseUnit" value={item.baseUnit} />
           <fieldset disabled={!canManage} className="grid gap-2">
-            <TextField id="name" name="name" label="Name" defaultValue={item.name} required />
+            <TextField id="name" name="name" label="Item name" defaultValue={item.name} required />
+            <TextField
+              id="sku"
+              name="sku"
+              label="SKU"
+              defaultValue={item.sku ?? ''}
+              hint={`Kept in ${UNIT_LABEL[item.baseUnit]}`}
+            />
+            <TypeField
+              id="category"
+              value={type}
+              onChange={setType}
+              hint="Decides the accounts. It can change while there is no stock on the books."
+            />
+            <InventoryAccountField id="account" type={type} />
             <div className="grid grid-cols-2 gap-2">
-              <Field label="Category" htmlFor="category">
-                <Select name="category" defaultValue={item.category}>
-                  <SelectTrigger id="category">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {STOCK_CATEGORIES.map((c) => (
-                      <SelectItem key={c} value={c}>
-                        {CATEGORY_LABEL[c]}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <TextField
-                id="sku"
-                name="sku"
-                label="Code"
-                defaultValue={item.sku ?? ''}
-                hint={`Kept in ${UNIT_LABEL[item.baseUnit]}`}
+              <NameListField
+                id="own-category"
+                name="ownCategory"
+                label="Category"
+                hint="Your own grouping (e.g. Meats, Dry goods)."
+                names={categories}
+                none="Uncategorized"
+                add="New category…"
+                defaultValue={item.ownCategory}
               />
-              <TextField
-                id="par"
-                name="par"
-                label="Reorder level"
-                hint="Like 5 kg; empty for none"
-                inputMode="decimal"
-                defaultValue={
-                  item.parMilli === null ? '' : formatQuantity(item.parMilli, item.baseUnit)
-                }
-              />
-              <TextField
+              <NameListField
                 id="area"
                 name="area"
                 label="Storage area"
-                hint="Like Walk-in fridge; groups the count sheet"
-                defaultValue={item.area ?? ''}
+                hint="Where it is kept; groups the count sheet."
+                names={areas}
+                none="No area"
+                add="New storage area…"
+                defaultValue={item.area}
+              />
+              <ReorderAndMaximum
+                id="item"
+                base={item.baseUnit}
+                parMilli={item.parMilli}
+                maxMilli={item.maxMilli}
               />
             </div>
             <label className="flex items-center gap-1 text-sm">
@@ -435,7 +447,7 @@ function TransferStock({
 }
 
 export default function InventoryItem({ loaderData }: Route.ComponentProps) {
-  const { item, suppliers, levels, movements, locationName, locationId, otherLocations } =
+  const { item, items, suppliers, levels, movements, locationName, locationId, otherLocations } =
     loaderData;
   const canReceive = usePermissions().includes('inventory:receive');
   const level = levels.find((l) => l.stockItemId === item.id);
@@ -450,7 +462,9 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
     <>
       <PageHeader
         description={`${item.name} · ${CATEGORY_LABEL[item.category]} · kept in ${UNIT_LABEL[item.baseUnit]}${
-          item.parMilli === null ? '' : ` · reorder at ${milliToDecimal(item.parMilli)}`
+          item.parMilli === null
+            ? ''
+            : ` · reorder at ${formatQuantity(item.parMilli, item.baseUnit)}`
         }`}
         actions={
           <>
@@ -484,6 +498,11 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
               ? formatQuantity(level.qtyMilli, item.baseUnit)
               : `0 ${item.baseUnit === 'each' ? 'each' : item.baseUnit}`
           }
+          detail={
+            level && isOverMaximum(level.qtyMilli, item.maxMilli) ? (
+              <StatusPill tone="warning">Over maximum</StatusPill>
+            ) : undefined
+          }
         />
         <StatTile
           label="Average cost"
@@ -492,7 +511,14 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
         <StatTile label="Value" value={level ? formatMoney(level.valueMinor) : '$0.00'} />
       </div>
       <div className="grid items-start gap-2 lg:grid-cols-2">
-        <EditCard key={item.id} item={item} canManage={canManage} />
+        <EditCard
+          // Saved names join the lists, so the fields start again from what was saved.
+          key={`${item.id}:${item.ownCategory}:${item.area}`}
+          item={item}
+          categories={namesInUse(items.map((i) => i.ownCategory))}
+          areas={namesInUse(items.map((i) => i.area))}
+          canManage={canManage}
+        />
         <div className="grid gap-2">
           <UnitsCard item={item} canManage={canManage} />
           <Card>
