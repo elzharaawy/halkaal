@@ -49,18 +49,18 @@ export interface OnlineLink {
 const idParam = z.object({ id: z.uuid() });
 const locationParam = z.object({ locationId: z.uuid() });
 
-const unreachable = () =>
+const unreachable = (what = 'Online orders need') =>
   new RelayError(
     503,
     'CLOUD_UNREACHABLE',
-    "Online orders need the internet, and the Relay can't reach Tably right now: try again in a moment",
+    `${what} the internet, and the Relay can't reach Tably right now: try again in a moment`,
   );
 
 /** A refusal from the cloud as the terminal should see it; anything else means the cloud was not reached. */
-function fromCloud(err: unknown): RelayError {
+export function fromCloud(err: unknown, what?: string): RelayError {
   if (err instanceof CloudError && err.status >= 400 && err.status < 500)
     return new RelayError(err.status, err.code, err.message, err.details);
-  return unreachable();
+  return unreachable(what);
 }
 const refused = (err: unknown) =>
   err instanceof CloudError &&

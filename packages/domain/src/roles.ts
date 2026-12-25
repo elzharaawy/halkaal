@@ -1,0 +1,176 @@
+import { z } from 'zod';
+import { PERMISSIONS, SYSTEM_ROLES, type Permission } from './enums';
+import { uuidSchema } from './schemas';
+
+/*
+ * Roles: the five that come with Tably never change; owners add their own by copying one and choosing what it may do.
+ * Nobody gives more access than they have, and only an owner is an owner (`org:manage` is in no role made here).
+ */
+
+/** Makes somebody an owner: adding owners and roles. Never in a role made by copying. */
+export const OWNER_ONLY_PERMISSIONS: readonly Permission[] = ['org:manage'];
+
+/** Kept in the list but asked for by no route: not shown, and never a reason to refuse somebody a role. */
+export const UNUSED_PERMISSIONS: readonly Permission[] = ['ledger:read', 'ledger:post', 'kds:use'];
+
+/** What a role may do, as people choose it. Every permission is here, or in one of the two lists above. */
+export const PERMISSION_GROUPS: readonly {
+  label: string;
+  items: readonly { key: Permission; label: string; hint?: string }[];
+}[] = [
+  {
+    label: 'On the tablets',
+    items: [
+      { key: 'pos:use', label: 'Use the tablets', hint: 'Orders, tables, the open drawer' },
+      { key: 'payments:take', label: 'Take payments' },
+      { key: 'orders:void', label: 'Void items and give them free' },
+      { key: 'orders:discount', label: 'Give discounts above the staff limit' },
+      { key: 'payments:refund', label: 'Refund bills' },
+      {
+        key: 'shifts:manage',
+        label: 'Run the cash drawer',
+        hint: 'Cash out, recounts, differences, X reports',
+      },
+    ],
+  },
+  {
+    label: 'Customers',
+    items: [
+      { key: 'customers:manage', label: 'Customers and guest credit' },
+      { key: 'customers:write_off', label: 'Write off guest credit or pay it back' },
+    ],
+  },
+  {
+    label: 'Menu and storefront',
+    items: [
+      { key: 'menu:manage', label: 'Menu, prices and discounts list' },
+      { key: 'storefront:manage', label: 'Storefront and QR codes' },
+    ],
+  },
+  {
+    label: 'Inventory and purchasing',
+    items: [
+      { key: 'inventory:view', label: 'See stock, orders and bills' },
+      { key: 'inventory:receive', label: 'Receive deliveries, log waste, transfer stock' },
+      { key: 'inventory:count', label: 'Count stock' },
+      { key: 'inventory:manage', label: 'Change items, recipes, suppliers, orders and bills' },
+    ],
+  },
+  {
+    label: 'Reports and finance',
+    items: [
+      { key: 'reports:read', label: 'See sales and staff reports' },
+      { key: 'finance:view', label: 'See the books', hint: 'Whole business only' },
+      { key: 'finance:manage', label: 'Record expenses, banking and journal entries' },
+      { key: 'finance:approve', label: 'Approve journal entries' },
+      { key: 'finance:close', label: 'Lock and unlock months' },
+    ],
+  },
+  {
+    label: 'Staff',
+    items: [
+      {
+        key: 'staff:manage',
+        label: 'Add and change staff',
+        hint: 'Only with roles that can do no more than this one',
+      },
+      { key: 'staff:schedule', label: 'Plan the rota' },
+      { key: 'time:approve', label: 'Approve timesheets and leave' },
+      { key: 'payroll:run', label: 'Pay rates, leave policies and payroll' },
+    ],
+  },
+  {
+    label: 'Setup',
+    items: [
+      { key: 'location:manage', label: 'Locations, tables and labour rules' },
+      { key: 'devices:manage', label: 'Tablets, printers and the Relay' },
+      { key: 'business:manage', label: 'Business details and receipts' },
+      { key: 'billing:manage', label: "Tably's plan and billing" },
+    ],
+  },
+];
+
+export const permissionLabel = (key: string): string =>
+  PERMISSION_GROUPS.flatMap((g) => g.items).find((p) => p.key === key)?.label ?? key;
+
+/** What a permission is of no use without. */
+export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
+  'payments:take': 'pos:use',
+  'customers:write_off': 'customers:manage',
+  'inventory:receive': 'inventory:view',
+  'inventory:count': 'inventory:view',
+  'inventory:manage': 'inventory:view',
+  'finance:manage': 'finance:view',
+  'finance:approve': 'finance:view',
+  'finance:close': 'finance:view',
+};
+
+/** The permissions with everything they need, in the usual order, each once. */
+export function withNeeded(permissions: readonly string[]): Permission[] {
+  const all = new Set<string>(permissions);
+  for (const p of permissions) {
+    const need = PERMISSION_NEEDS[p as Permission];
+    if (need) all.add(need);
+  }
+  return PERMISSIONS.filter((p) => all.has(p));
+}
+
+/** What a role may do that this person may not: with anything here, they cannot give it or change who has it. */
+export const beyondAccess = (role: readonly string[], mine: readonly string[]): readonly string[] =>
+  role.filter((p) => !mine.includes(p) && !(UNUSED_PERMISSIONS as readonly string[]).includes(p));
+
+/** Who a manager's PIN can speak for on the tablets. */
+export const APPROVAL_PERMISSIONS = [
+  'orders:void',
+  'orders:discount',
+  'customers:manage',
+  'payments:refund',
+  'shifts:manage',
+] as const satisfies readonly Permission[];
+export type ApprovalPermission = (typeof APPROVAL_PERMISSIONS)[number];
+export const approvalsOf = (permissions: readonly string[]): ApprovalPermission[] =>
+  APPROVAL_PERMISSIONS.filter((p) => permissions.includes(p));
+
+const roleName = z.string().trim().min(2).max(40);
+const chosen = z
+  .array(z.enum(PERMISSIONS))
+  .max(PERMISSIONS.length)
+  .refine((p) => p.some((x) => !UNUSED_PERMISSIONS.includes(x)), 'Choose what the role may do');
+
+export const createRoleSchema = z.object({
+  name: roleName,
+  copyOf: z.enum(SYSTEM_ROLES),
+  permissions: chosen,
+});
+export type CreateRole = z.infer<typeof createRoleSchema>;
+export const updateRoleSchema = z.object({ name: roleName, permissions: chosen });
+export type UpdateRole = z.infer<typeof updateRoleSchema>;
+
+export const roleSchema = z.object({
+  id: uuidSchema,
+  key: z.string(),
+  name: z.string(),
+  /** One of the five: never changes. */
+  isSystem: z.boolean(),
+  /** The name of the role it was copied from. */
+  copiedFrom: z.string().nullable(),
+  permissions: z.array(z.string()),
+  /** People who have it, also those who cannot sign in any more. */
+  people: z.number().int(),
+  /** The signed-in person may give it: it does nothing they may not do themselves. */
+  canGive: z.boolean(),
+  updatedByName: z.string().nullable(),
+});
+export type Role = z.infer<typeof roleSchema>;
+
+export const rolesPageSchema = z.object({
+  roles: z.array(roleSchema),
+  /** Owners of the whole organisation only. */
+  canEdit: z.boolean(),
+  /** Locations whose Relay is too old to check "Take payments", or to drop access before the next sign-in. */
+  oldRelays: z.array(z.string()),
+});
+export type RolesPage = z.infer<typeof rolesPageSchema>;
+
+/** The first Relay that checks `payments:take` and reads a person's access again on every request. */
+export const ROLES_RELAY_VERSION = '0.1.7';

@@ -65,6 +65,10 @@ export const staffListItemSchema = z.object({
   role: z.string(),
   /** Can approve voids and refunds with their PIN (a manager). */
   canApprove: z.boolean(),
+  /** What their PIN can approve (`APPROVAL_PERMISSIONS`); missing from a Relay older than 0.1.7. */
+  approves: z.array(z.string()).optional(),
+  /** The role's name, as HQ shows it; missing from a Relay older than 0.1.7. */
+  roleName: z.string().optional(),
   /** Clocked in at this location now (on a break too). */
   onShift: z.boolean(),
 });

@@ -6,7 +6,7 @@ import {
   type TimeEntryView,
 } from '@tably/domain';
 import { Button, Card, cn, StatusPill } from '@tably/ui';
-import { ArrowLeft, Clock, Coffee } from 'lucide-react';
+import { ArrowLeft, CalendarDays, Clock, Coffee } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError } from './api';
 import { clockOps, useQueue } from './offline';
@@ -48,7 +48,15 @@ function useLiveSeconds(entry: TimeEntryView | null, at: number) {
  * Clock in and out (phase 6 slice 2, design `terminal-clock`): choose one of your job roles, clock in, take breaks, clock
  * out. The terminal never shows pay.
  */
-export function ClockScreen({ me, onDone }: { me: Staff; onDone: () => void }) {
+export function ClockScreen({
+  me,
+  onLeave,
+  onDone,
+}: {
+  me: Staff;
+  onLeave: () => void;
+  onDone: () => void;
+}) {
   const [state, setState] = useState<ClockState | null>(null);
   const [at, setAt] = useState(() => Date.now());
   const [role, setRole] = useState<string | null>(null);
@@ -247,6 +255,9 @@ export function ClockScreen({ me, onDone }: { me: Staff; onDone: () => void }) {
               manager to change a shift.
             </p>
           ) : null}
+          <Button size="lg" variant="outline" onClick={onLeave}>
+            <CalendarDays aria-hidden /> Ask for leave
+          </Button>
           <h2 className="mt-1 text-title-sm font-semibold">Today</h2>
           {state && state.today.length === 0 ? (
             <p className="text-body-lg text-muted-foreground">Nothing clocked today yet.</p>

@@ -1,7 +1,9 @@
 import { schema } from '@tably/db/pg';
 import {
+  beyondAccess,
   createStaffSchema,
   errorResponseSchema,
+  permissionLabel,
   resetPinSchema,
   staffMemberSchema,
   updateStaffSchema,
@@ -41,6 +43,7 @@ const staffColumns = {
   email: users.email,
   roleKey: roles.key,
   roleName: roles.name,
+  rolePermissions: roles.permissions,
   businessId: memberships.businessId,
   locationId: memberships.locationId,
   locationName: locations.name,
@@ -58,7 +61,7 @@ const baseQuery = (tx: Tx) =>
     .innerJoin(roles, eq(roles.id, memberships.roleId))
     .leftJoin(locations, eq(locations.id, memberships.locationId));
 
-const toDto = (r: Awaited<ReturnType<typeof listRows>>[number]) => ({
+const toDto = ({ rolePermissions: _, ...r }: Awaited<ReturnType<typeof listRows>>[number]) => ({
   ...r,
   pinLockedUntil:
     r.pinLockedUntil && r.pinLockedUntil.getTime() > Date.now()
@@ -68,13 +71,35 @@ const toDto = (r: Awaited<ReturnType<typeof listRows>>[number]) => ({
 const listRows = (tx: Tx, where?: ReturnType<typeof and>) =>
   baseQuery(tx).where(where).orderBy(asc(users.displayName));
 
+/**
+ * Nobody gives more access than they have, nor changes (or sets the PIN of) someone who may do more: a new PIN is a way
+ * to sign in as them.
+ */
+function assertWithin(c: AccessClaims, role: { name: string; permissions: readonly string[] }) {
+  const more = beyondAccess(role.permissions, c.perms);
+  if (more.length)
+    throw forbidden(
+      `${role.name} can do more than you: ${more.slice(0, 3).map(permissionLabel).join('; ')}`,
+      'BEYOND_YOUR_ACCESS',
+    );
+}
+
+/** The role somebody is given, held so that it cannot change meanwhile. */
+async function roleToGive(tx: Tx, c: AccessClaims, key: string) {
+  const [role] = await tx.select().from(roles).where(eq(roles.key, key)).for('share');
+  if (!role) throw notFound('Role not found');
+  assertWithin(c, role);
+  return role;
+}
+
 export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
   const manage = app.requirePermission('staff:manage');
 
-  /** Load one membership the principal is allowed to manage, or throw 404/403. */
+  /** Load one membership the principal is allowed to change, or throw 404/403. */
   async function loadManaged(tx: Tx, claims: AccessClaims, id: string) {
     const [row] = await baseQuery(tx).where(and2(eq(memberships.id, id), membershipScope(claims)));
     if (!row) throw notFound('Staff member not found');
+    assertWithin(claims, { name: row.displayName, permissions: row.rolePermissions });
     return row;
   }
 
@@ -120,12 +145,6 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     async (req, reply) => {
       const c = req.user;
       const body = req.body;
-      if (body.roleKey === 'owner' && !c.perms.includes('org:manage'))
-        throw forbidden('Only owners can create owners');
-      if (body.roleKey === 'bookkeeper' && !c.perms.includes('finance:manage'))
-        throw forbidden('Only finance managers can add bookkeepers');
-      if (body.roleKey === 'payroll_admin' && !c.perms.includes('payroll:run'))
-        throw forbidden('Only people who run payroll can add payroll admins');
       if (!body.locationId && !isOrgWide(c))
         throw forbidden('You can only add staff to a location', 'OUT_OF_SCOPE');
 
@@ -136,8 +155,7 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
 
       try {
         const created = await withTenant(db, c.org, async (tx) => {
-          const [role] = await tx.select().from(roles).where(eq(roles.key, body.roleKey));
-          if (!role) throw notFound('Role not found');
+          const role = await roleToGive(tx, c, body.roleKey);
 
           let businessId: string | null = null;
           if (body.locationId) {
@@ -216,27 +234,8 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
         if (target.membershipId === c.mid && patch.isActive === false) {
           throw new AppError(400, 'CANNOT_DEACTIVATE_SELF', 'You cannot deactivate yourself');
         }
-        if (
-          (patch.roleKey === 'owner' || target.roleKey === 'owner') &&
-          !c.perms.includes('org:manage')
-        ) {
-          throw forbidden('Only owners can change owners');
-        }
-        if (
-          (patch.roleKey === 'bookkeeper' || target.roleKey === 'bookkeeper') &&
-          !c.perms.includes('finance:manage')
-        ) {
-          throw forbidden('Only finance managers can change bookkeepers');
-        }
-        if (
-          (patch.roleKey === 'payroll_admin' || target.roleKey === 'payroll_admin') &&
-          !c.perms.includes('payroll:run')
-        ) {
-          throw forbidden('Only people who run payroll can change payroll admins');
-        }
         if (patch.roleKey) {
-          const [role] = await tx.select().from(roles).where(eq(roles.key, patch.roleKey));
-          if (!role) throw notFound('Role not found');
+          const role = await roleToGive(tx, c, patch.roleKey);
           await tx
             .update(memberships)
             .set({ roleId: role.id })

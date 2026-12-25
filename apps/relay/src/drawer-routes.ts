@@ -250,6 +250,7 @@ export function registerDrawerRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(cashMovementInputSchema, req.body);
+    if (b.customerId) auth.takesPayments(claims);
     // Taking cash out needs a manager (checked before the change: the PIN check takes its own turn).
     const approver =
       b.kind === 'out'

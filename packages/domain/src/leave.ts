@@ -61,6 +61,22 @@ export const leavePolicySchema = z.object({
 });
 export type LeavePolicy = z.infer<typeof leavePolicySchema>;
 
+type Check = [(r: Days) => boolean, { message: string; path: string[] }];
+type Days = { startsOn: string; endsOn: string };
+const leaveSeconds = z
+  .number()
+  .int()
+  .min(60)
+  .max(MAX_LEAVE_DAYS * 24 * 3600);
+const endsAfterStart: Check = [
+  (r: Days) => r.endsOn >= r.startsOn,
+  { message: 'The leave ends before it starts', path: ['endsOn'] },
+];
+const notTooLong: Check = [
+  (r: Days) => Date.parse(r.endsOn) - Date.parse(r.startsOn) < MAX_LEAVE_DAYS * 86_400_000,
+  { message: `At most ${MAX_LEAVE_DAYS} days at a time`, path: ['endsOn'] },
+];
+
 export const leaveRequestInputSchema = z
   .object({
     membershipId: uuidSchema,
@@ -68,22 +84,58 @@ export const leaveRequestInputSchema = z
     startsOn: day,
     endsOn: day,
     /** The hours it takes (part days are fine), in seconds. */
-    seconds: z
-      .number()
-      .int()
-      .min(60)
-      .max(MAX_LEAVE_DAYS * 24 * 3600),
+    seconds: leaveSeconds,
     note: z.string().trim().max(300).nullable().optional(),
   })
-  .refine((r) => r.endsOn >= r.startsOn, {
-    message: 'The leave ends before it starts',
-    path: ['endsOn'],
-  })
-  .refine((r) => Date.parse(r.endsOn) - Date.parse(r.startsOn) < MAX_LEAVE_DAYS * 86_400_000, {
-    message: `At most ${MAX_LEAVE_DAYS} days at a time`,
-    path: ['endsOn'],
-  });
+  .refine(...endsAfterStart)
+  .refine(...notTooLong);
 export type LeaveRequestInput = z.infer<typeof leaveRequestInputSchema>;
+
+/** Leave asked for on the terminal, for oneself. `id` is the tablet's: sent twice, asked for once. */
+export const myLeaveRequestSchema = z
+  .object({
+    id: uuidSchema,
+    policyId: uuidSchema,
+    startsOn: day,
+    endsOn: day,
+    seconds: leaveSeconds,
+    note: z.string().trim().max(300).nullable().optional(),
+  })
+  .refine(...endsAfterStart)
+  .refine(...notTooLong);
+export type MyLeaveRequest = z.infer<typeof myLeaveRequestSchema>;
+
+export const myLeaveQuerySchema = z.object({ startsOn: day.optional(), endsOn: day.optional() });
+
+/** What the terminal shows somebody of their own leave. */
+export const myLeaveSchema = z.object({
+  today: day,
+  policies: z.array(
+    z.object({
+      id: uuidSchema,
+      name: z.string(),
+      kind: z.enum(LEAVE_KINDS),
+      /** Null: unpaid leave, or a provider that has not reported a balance. */
+      availableSeconds: z.number().int().nullable(),
+      reportedOn: day.nullable(),
+    }),
+  ),
+  /** Waiting, approved from today on, and rejected in the last 30 days. */
+  requests: z.array(
+    z.object({
+      id: uuidSchema,
+      policyName: z.string(),
+      startsOn: day,
+      endsOn: day,
+      seconds: z.number().int(),
+      status: z.enum(LEAVE_STATUSES),
+      rejectReason: z.string().nullable(),
+    }),
+  ),
+  /** Their rota shifts on the days asked about. */
+  rota: z.object({ shifts: z.number().int(), seconds: z.number().int() }),
+});
+export type MyLeave = z.infer<typeof myLeaveSchema>;
 
 export const leaveRequestSchema = z.object({
   id: uuidSchema,

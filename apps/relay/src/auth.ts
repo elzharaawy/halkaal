@@ -117,6 +117,9 @@ export interface StaffClaims {
 const QUEUED_PATHS =
   /^\/api\/v1\/(orders(\/[^/]+(\/(lines(\/[^/]+(\/uncomp)?)?|send|cancel|comps|close))?)?|shifts\/[^/]+\/cash|terminal\/(clock-in|clock-out|break-start|break-end))$/;
 
+/** What a queued change may still do under the token it was made with. */
+const QUEUED_PERMISSIONS = new Set(['pos:use', 'payments:take']);
+
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCK_MINUTES = 15;
 export const STAFF_TOKEN_TTL_SECONDS = 15 * 60;
@@ -256,11 +259,19 @@ export class RelayAuth {
     // Removed in HQ since sign-in (and the copy has caught up): the token stops working.
     const person = this.venue().snapshot.staff.find((m) => m.membershipId === claims.mid);
     if (!person) throw fail();
-    // It says who made the change; what only a manager may do needs a PIN by then (a token kept on a tablet for
-    // days must not open more than that).
-    if (expired) return { ...claims, perms: claims.perms.filter((p) => p === 'pos:use') };
+    // A change the tablet queued was theirs to make when they made it, also when their role changed since. It opens
+    // everyday things only: what only a manager may do needs a PIN by then (a token kept on a tablet for days must
+    // not open more than that).
+    const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
+    const then = expired || queued ? claims.perms.filter((p) => QUEUED_PERMISSIONS.has(p)) : [];
+    if (expired) return { ...claims, perms: then };
     this.touch(claims.did, person.displayName);
-    return claims;
+    // What the role allows in the copy the Relay has now, not at sign-in: a right HQ took away stops at once.
+    return {
+      ...claims,
+      role: person.roleKey,
+      perms: [...new Set([...person.permissions, ...then])],
+    };
   }
 
   /**
@@ -367,6 +378,12 @@ export class RelayAuth {
     if (!claims.perms.includes('pos:use'))
       throw new RelayError(403, 'MISSING_PERMISSION', 'Missing permission pos:use');
     return claims;
+  }
+
+  /** Payments, and cash from a guest paying what they owe. */
+  takesPayments(claims: StaffClaims): void {
+    if (!claims.perms.includes('payments:take'))
+      throw new RelayError(403, 'MISSING_PERMISSION', 'Your role does not take payments');
   }
 
   /**

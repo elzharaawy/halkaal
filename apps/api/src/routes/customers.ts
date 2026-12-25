@@ -128,8 +128,17 @@ const uuids = (ids: readonly string[]) =>
     sql`, `,
   );
 
-/** Visits, what they spent (from the books: before tax, discounts and refunds taken off) and the last visit. */
-async function visitsOf(tx: Tx, businessId: string, places: Places, customerId?: string) {
+/**
+ * Visits, what they spent (from the books: before tax, discounts and refunds taken off) and the last visit. With `from`,
+ * visits and spending count bills opened from that day on (with whatever was refunded of them); the last visit is ever.
+ */
+export async function visitsOf(
+  tx: Tx,
+  businessId: string,
+  places: Places,
+  { customerId, from }: { customerId?: string; from?: string } = {},
+) {
+  const counted = from ? sql`b.trading_day >= ${from}::date` : sql`true`;
   const rows = await tx.execute<{ id: string; visits: string; spent: string; last: string }>(sql`
     with bills as (
       select o.id, coalesce(c.merged_into_id, c.id) as customer_id, o.trading_day from orders o
@@ -140,17 +149,19 @@ async function visitsOf(tx: Tx, businessId: string, places: Places, customerId?:
     ), entries as (
       select b.customer_id, e.id from bills b
       join journal_entries e on e.business_id = ${businessId} and e.source_type = 'order' and e.source_id = b.id::text
+      where ${counted}
       union all
       select b.customer_id, e.id from bills b
       join payments p on p.order_id = b.id and p.kind = 'refund'
       join journal_entries e on e.business_id = ${businessId} and e.source_type = 'refund' and e.source_id = p.id::text
+      where ${counted}
     ), spent as (
       select x.customer_id, sum(l.credit_minor - l.debit_minor) as spent from entries x
       join journal_lines l on l.entry_id = x.id
       join accounts a on a.id = l.account_id and a.type = 'revenue'
       group by 1
     )
-    select b.customer_id as id, count(*) as visits, coalesce(max(s.spent), 0) as spent, max(b.trading_day)::text as last
+    select b.customer_id as id, count(*) filter (where ${counted}) as visits, coalesce(max(s.spent), 0) as spent, max(b.trading_day)::text as last
     from bills b left join spent s on s.customer_id = b.customer_id group by 1`);
   return new Map(
     rows.rows.map((r) => [
@@ -512,7 +523,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         const ids = await idsOf(tx, c.id);
         const today = await businessDay(tx, c.businessId);
         const account = (await loadAccounts(tx, c.businessId, [c.id])).get(c.id);
-        const seen = (await visitsOf(tx, c.businessId, places, c.id)).get(c.id);
+        const seen = (await visitsOf(tx, c.businessId, places, { customerId: c.id })).get(c.id);
         const placeName = new Map(places.map((p) => [p.id, p.name]));
         const mine = and(
           inArray(orders.customerId, ids),
@@ -1195,7 +1206,8 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     wide(c, keep.businessId);
     const [other] = await tx.select().from(customers).where(eq(customers.id, otherId));
     if (other?.businessId !== keep.businessId) throw notFound('Customer not found');
-    const seen = async (id: string) => (await visitsOf(tx, keep.businessId, places, id)).get(id);
+    const seen = async (id: string) =>
+      (await visitsOf(tx, keep.businessId, places, { customerId: id })).get(id);
     return { keep, other, seen };
   }
 

@@ -102,6 +102,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   tokens and checked by `requireAuth`, and revokes every session; the caller gets new tokens. **Anything that signs a `typ: 'user'`
   token must set `ep`.** A revoked refresh token counts as stolen only when it had been replaced.
   Terminals = registered device token + tap-your-name + PIN (hashed per membership, 5 failures locks 15 min).
+- **Access is read live**: `requireAuth` takes the role and permissions from `auth_access(user, membership)` (`SECURITY DEFINER`) on every request,
+  never from the token's claims; somebody deactivated gets 401 `SESSION_ENDED`. The Relay reads them from its copy of HQ on each request.
+- **Roles** (`routes/roles.ts`, `@tably/domain` `roles.ts`, HQ `/staff/roles`): the five system roles never change (409 `SYSTEM_ROLE`, trigger). Owners of the whole
+  organisation (403 `OWNERS_ONLY`) copy one (key `custom-<id>`) and choose its permissions; `org:manage` is in the Owner role only. **Nobody gives a role
+  that may do more than they may, or changes somebody who has one** (`assertWithin` in `routes/staff.ts`, 403 `BEYOND_YOUR_ACCESS`). Rules that go by role
+  key (self-approval, reversing a pay run) do not hold for a copy. **A new permission** goes into `PERMISSIONS` and a group of `PERMISSION_GROUPS`
+  (what it needs into `PERMISSION_NEEDS`). `payments:take` is checked for payments and for cash from a guest who pays a debt. A manager's PIN speaks for the
+  permission asked about (`approves` in the staff list). Full enforcement on a Relay needs 0.1.7 (`ROLES_RELAY_VERSION`; HQ names older ones).
 - **POS rules live in `@tably/pos-core`** (pure, no I/O): the API and the Relay load records, call it, and save the
   result. A rule that both need goes there, not into a route. It throws `PosError(status, code, message)`, which
   the API sends like an `AppError`.
@@ -315,6 +323,10 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Paying credit back** (`POST /customers/:id/credit/payouts`, `customers:write_off`, owners only): a `guest_credit_entries` row of kind `payout`, Dr 1050, Cr 1100 or
   1000 (`guestCreditPayoutEntry`), by bank or from the open cloud drawer (`payFromDrawer`: 409 `RELAY_OWNED` at a Relay location); 409 `MORE_THAN_CREDIT`.
   `notInSync` names locations whose Relay may still send bills; HQ warns with it.
+- **Segments** (`routes/customer-segments.ts`, `@tably/domain` `segments.ts`, table `customer_segments`, HQ `/customers/segments`): saved rules (visits, spending over a period,
+  last visit), worked out on each read over the reader's locations, to look at and export only: **nothing is sent**. Every row and file says who agreed
+  to offers (`offers_ok_on`). Saving needs `customers:manage` business-wide.
+- Loyalty is planned, not built: `docs/loyalty-plan.md`, mockups in `docs/design/10 loyalty/`.
 - Not built: monthly statements, invoices, undoing a merge.
 
 ## Shifts and cash-up
@@ -619,7 +631,7 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   reported, `leave_adjustments` kind `reported`) or `none`), `leave_adjustments` (insert-only), `leave_requests` (forward-only
   status, trigger: `OWN_TIME` unless owner, `TIMESHEET_LOCKED`). Policies and balances need `payroll:run`; `time:approve`
   decides. Approving opens the person's rota shifts on those days (409 `ON_LEAVE` to plan one there); the rota week carries
-  `leave`. `leaveSecondsBetween` gives approved leave hours by kind for the pay run. HQ `/leave`.
+  `leave`. Staff ask on the terminal (`routes/terminal-leave.ts`, own requests only; a Relay passes it on, it needs the internet). `leaveSecondsBetween` gives approved leave hours by kind for the pay run. HQ `/leave`.
 - Slice 7 (`routes/payroll.ts`, `@tably/ledger` `payrollEntry`, `@tably/domain` `payroll.ts`): role `payroll_admin` (only
   `payroll:run` holders grant it); accounts 7000 / 7010 / 7020 / 2410 / 2420. `pay_runs` (one per locked pay period, forward
   only), `pay_run_lines` / `pay_run_imports` / `pay_run_results` (insert-only; net = gross + tips - employee taxes -

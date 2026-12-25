@@ -185,6 +185,7 @@ export function StaffTabs() {
   const permissions = usePermissions();
   const tabs = [
     { to: '/staff', label: 'Staff', end: true, show: permissions.includes('staff:manage') },
+    { to: '/staff/roles', label: 'Roles', show: permissions.includes('staff:manage') },
     {
       to: '/rota',
       label: 'Rota',

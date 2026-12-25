@@ -61,15 +61,20 @@ async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: strin
     } catch {
       throw unauthorized();
     }
-    // A password change signs out the person's other HQ sessions at once, not when their token runs out.
-    if (req.user.typ === 'user') {
-      const [user] = await opts.db
-        .select({ epoch: schema.users.sessionEpoch })
-        .from(schema.users)
-        .where(eq(schema.users.id, req.user.sub));
-      if (!user || user.epoch !== (req.user.ep ?? 0))
-        throw unauthorized('Your password was changed: sign in again', 'SESSION_ENDED');
-    }
+    // What they may do is read again each time: a role changed or taken away counts at once, not when the token runs out.
+    const { rows } = await opts.db.execute<{
+      session_epoch: number;
+      role_key: string | null;
+      permissions: string[] | null;
+    }>(sql`select * from auth_access(${req.user.sub}, ${req.user.mid})`);
+    const now = rows[0];
+    // A password change signs out the person's other HQ sessions.
+    if (!now || (req.user.typ === 'user' && now.session_epoch !== (req.user.ep ?? 0)))
+      throw unauthorized('Your password was changed: sign in again', 'SESSION_ENDED');
+    if (!now.role_key || !now.permissions)
+      throw unauthorized('Your access was removed', 'SESSION_ENDED');
+    req.user.role = now.role_key;
+    req.user.perms = now.permissions;
   });
 
   app.decorate('requireUser', async (req: FastifyRequest) => {

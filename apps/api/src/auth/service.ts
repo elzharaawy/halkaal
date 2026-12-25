@@ -1,4 +1,5 @@
 import { schema } from '@tably/db/pg';
+import { approvalsOf } from '@tably/domain';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { Config } from '../config';
@@ -230,13 +231,14 @@ export class AuthService {
 
   /** Staff who can sign in with a PIN on this device's location. */
   async staffForDevice(device: { orgId: string; businessId: string; locationId: string }) {
-    return withTenant(this.db, device.orgId, (tx) =>
+    const rows = await withTenant(this.db, device.orgId, (tx) =>
       tx
         .select({
           membershipId: memberships.id,
           displayName: users.displayName,
           role: roles.key,
-          canApprove: sql<boolean>`${roles.permissions} @> array['orders:void']::text[]`,
+          roleName: roles.name,
+          permissions: roles.permissions,
           onShift: sql<boolean>`${timeEntries.id} is not null`,
         })
         .from(memberships)
@@ -261,6 +263,11 @@ export class AuthService {
         )
         .orderBy(users.displayName),
     );
+    return rows.map(({ permissions, ...r }) => ({
+      ...r,
+      canApprove: permissions.includes('orders:void'),
+      approves: approvalsOf(permissions),
+    }));
   }
 
   /** Staff with a PIN at a location who hold a permission: who can approve something there. */

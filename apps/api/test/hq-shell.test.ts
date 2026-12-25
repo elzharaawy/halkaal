@@ -84,6 +84,8 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'order-audit': [`/businesses/${biz}/order-audit`],
   tables: [`/locations/${loc}/tables`],
   customers: [`/businesses/${biz}/customers`],
+  'customer-segments': [`/businesses/${biz}/customer-segments`],
+  roles: ['/roles'],
   'guest-credit': [`/businesses/${biz}/guest-credit`],
   'qr-codes': [`/locations/${loc}/storefront`, `/locations/${loc}/tables`],
   'item-availability': [`/locations/${loc}/item-availability`],

@@ -832,6 +832,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     },
     async (req, reply) => {
       const b = req.body;
+      if (!req.user.perms.includes('payments:take'))
+        throw forbidden('Your role does not take payments', 'MISSING_PERMISSION');
       let paymentId = '';
       // A PIN is asked for only when the account needs one, so without it `chargeAccount` decides.
       const approvedByName =

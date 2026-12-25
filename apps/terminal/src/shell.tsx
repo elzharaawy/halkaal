@@ -10,6 +10,7 @@ import { formatMoney } from './selection';
 export interface Staff {
   membershipId: string;
   displayName: string;
+  canTakePayments: boolean;
   canVoid: boolean;
   /** Any discount without a manager's PIN. */
   canDiscount: boolean;

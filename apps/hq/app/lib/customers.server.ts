@@ -19,7 +19,7 @@ import { readLocationId } from './session.server';
 const ID = /^[0-9a-f-]{36}$/;
 
 /** The business of the selected location: customers belong to a business, not to a location. */
-async function businessOf(request: Request, context: Ctx) {
+export async function businessOf(request: Request, context: Ctx) {
   const { locations } = await apiOrThrow<{ locations: Location[] }>(context, '/locations');
   const saved = await readLocationId(request);
   const location = locations.find((l) => l.id === saved) ?? locations[0];

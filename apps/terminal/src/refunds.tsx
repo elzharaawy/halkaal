@@ -382,6 +382,7 @@ export function RefundScreen({
           description={`${orderTitle(order)} · to ${methodLabel({ method }).toLowerCase()}`}
           reasons={REFUND_REASONS}
           needsApproval={!me?.canRefund}
+          permission="payments:refund"
           confirmLabel={me?.canRefund ? 'Refund' : 'Approve refund'}
           note="Posted to the ledger as a reversal with this reason, the requester and the approver."
           onClose={() => setApproving(false)}

@@ -376,6 +376,8 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
     },
     async (req) => {
       const b = req.body;
+      if (b.customerId && !req.user.perms.includes('payments:take'))
+        throw forbidden('Your role does not take payments', 'MISSING_PERMISSION');
       // Taking cash out needs a manager.
       const approvedBy =
         b.kind === 'out' ? await authorise(req, 'shifts:manage', b.approval) : null;

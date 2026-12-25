@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DEVICE_KINDS, PAIRABLE_DEVICE_KINDS, SYSTEM_ROLES } from './enums';
+import { DEVICE_KINDS, PAIRABLE_DEVICE_KINDS } from './enums';
 import { emailSchema, passwordSchema, pinSchema, uuidSchema } from './schemas';
 
 /** Request/response schemas for the HQ management API (locations, staff, devices). */
@@ -86,7 +86,8 @@ export type StaffMember = z.infer<typeof staffMemberSchema>;
 export const createStaffSchema = z
   .object({
     displayName: z.string().trim().min(1).max(120),
-    roleKey: z.enum(SYSTEM_ROLES),
+    /** One of the five, or the key of a role the owner made. */
+    roleKey: z.string().min(1).max(60),
     /** null/absent = whole organisation (needs an HQ login) */
     locationId: uuidSchema.nullish(),
     pin: pinSchema.optional(),
@@ -109,7 +110,7 @@ export type CreateStaff = z.infer<typeof createStaffSchema>;
 
 export const updateStaffSchema = z.object({
   displayName: z.string().trim().min(1).max(120).optional(),
-  roleKey: z.enum(SYSTEM_ROLES).optional(),
+  roleKey: z.string().min(1).max(60).optional(),
   isActive: z.boolean().optional(),
 });
 export type UpdateStaff = z.infer<typeof updateStaffSchema>;

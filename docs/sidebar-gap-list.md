@@ -1,6 +1,6 @@
 # Sidebar gap list: Rayso against Tably HQ
 
-Every page in the Rayso sidebar report (Dec 23, 2026: 11 modules, 119 pages) and where Tably stands on Dec 24, 2026.
+Every page in the Rayso sidebar report (Dec 23, 2026: 11 modules, 119 pages) and where Tably stands on Dec 25, 2026.
 The report shows menus only, not the screens behind them, so a page is judged by its name and address. Nothing here is
 built because of this list; it is for choosing what comes next.
 
@@ -16,13 +16,13 @@ built because of this list; it is for choosing what comes next.
 | Storefront           | 3       | 0      | 2            | 1       | 0          |
 | Inventory            | 11      | 7      | 3            | 0       | 1          |
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
-| CRM & Loyalty        | 5       | 2      | 0            | 3       | 0          |
+| CRM & Loyalty        | 5       | 3      | 0            | 2       | 0          |
 | Services             | 2       | 0      | 0            | 0       | 2          |
 | Finance              | 37      | 18     | 5            | 3       | 11         |
-| Human Resources      | 8       | 7      | 1            | 0       | 0          |
+| Human Resources      | 8       | 8      | 0            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
-| Settings             | 14      | 7      | 2            | 2       | 3          |
-| **Total**            | **119** | **62** | **17**       | **16**  | **24**     |
+| Settings             | 14      | 8      | 1            | 2       | 3          |
+| **Total**            | **119** | **65** | **15**       | **15**  | **24**     |
 
 ## Overview
 
@@ -100,13 +100,13 @@ built because of this list; it is for choosing what comes next.
 
 ## CRM & Loyalty
 
-| Rayso page         | Rayso address              | Status  | Tably page      | Note                                                                                |
-| ------------------ | -------------------------- | ------- | --------------- | ----------------------------------------------------------------------------------- |
-| Customer Directory | `crm/directory`            | Built   | `/customers`    | Added by staff with the person’s consent; guests of online orders are not copied in |
-| Customer Segments  | `crm/segments`             | Missing | —               |                                                                                     |
-| Loyalty Settings   | `crm/loyalty/settings`     | Missing | —               |                                                                                     |
-| Customer cards     | `crm/cards`                | Missing | —               |                                                                                     |
-| Credit Management  | `restaurant/guests-credit` | Built   | `/guest-credit` | Limits, holds and payments; a bill goes on an account on the terminal               |
+| Rayso page         | Rayso address              | Status  | Tably page            | Note                                                                                    |
+| ------------------ | -------------------------- | ------- | --------------------- | --------------------------------------------------------------------------------------- |
+| Customer Directory | `crm/directory`            | Built   | `/customers`          | Added by staff with the person’s consent; guests of online orders are not copied in     |
+| Customer Segments  | `crm/segments`             | Built   | `/customers/segments` | Saved groups by visits, spending and last visit, to look at and export; nothing is sent |
+| Loyalty Settings   | `crm/loyalty/settings`     | Missing | —                     | Planned with mockups: `docs/loyalty-plan.md`                                            |
+| Customer cards     | `crm/cards`                | Missing | —                     |                                                                                         |
+| Credit Management  | `restaurant/guests-credit` | Built   | `/guest-credit`       | Limits, holds and payments; a bill goes on an account on the terminal                   |
 
 ## Services
 
@@ -159,16 +159,16 @@ built because of this list; it is for choosing what comes next.
 
 ## Human Resources
 
-| Rayso page          | Rayso address       | Status       | Tably page                                            | Note                                                                   |
-| ------------------- | ------------------- | ------------ | ----------------------------------------------------- | ---------------------------------------------------------------------- |
-| Employees           | `hr/directory`      | Built        | `/staff`                                              |                                                                        |
-| Attendance          | `hr/attendance`     | Built        | `/timesheets`                                         | Clocking in is on the terminal                                         |
-| Shifts & Roster     | `hr/roster`         | Built        | `/rota`                                               |                                                                        |
-| Leave               | `hr/leave/requests` | Built        | `/leave`                                              |                                                                        |
-| Payroll             | `hr/payroll`        | Built        | `/payroll`                                            | Tably estimates gross pay; a payroll provider works out taxes and pays |
-| Roles & Permissions | `hr/roles`          | Partly built | `/staff`                                              | People get one of five roles; roles cannot be edited or added          |
-| Reports             | `hr/reports`        | Built        | `/reports/labour`                                     |                                                                        |
-| Configuration       | `hr/configuration`  | Built        | `/staff/job-roles`, `/locations/:id/labour`, `/leave` | Job roles, overtime and breaks, leave policies                         |
+| Rayso page          | Rayso address       | Status | Tably page                                            | Note                                                                   |
+| ------------------- | ------------------- | ------ | ----------------------------------------------------- | ---------------------------------------------------------------------- |
+| Employees           | `hr/directory`      | Built  | `/staff`                                              |                                                                        |
+| Attendance          | `hr/attendance`     | Built  | `/timesheets`                                         | Clocking in is on the terminal                                         |
+| Shifts & Roster     | `hr/roster`         | Built  | `/rota`                                               |                                                                        |
+| Leave               | `hr/leave/requests` | Built  | `/leave`                                              | Staff also ask on the terminal                                         |
+| Payroll             | `hr/payroll`        | Built  | `/payroll`                                            | Tably estimates gross pay; a payroll provider works out taxes and pays |
+| Roles & Permissions | `hr/roles`          | Built  | `/staff/roles`                                        | The five stay as they are; owners copy one and choose what it may do   |
+| Reports             | `hr/reports`        | Built  | `/reports/labour`                                     |                                                                        |
+| Configuration       | `hr/configuration`  | Built  | `/staff/job-roles`, `/locations/:id/labour`, `/leave` | Job roles, overtime and breaks, leave policies                         |
 
 ## Customer App
 
@@ -186,7 +186,7 @@ built because of this list; it is for choosing what comes next.
 | Company Settings  | `settings/company`         | Built        | `/settings`                               |                                                               |
 | Bill Print        | `settings/bill-print`      | Built        | `/settings/receipts`, `/devices/printers` | Logo, address, tax number, footer; printers                   |
 | Document designs  | `settings/documents`       | Missing      | —                                         |                                                               |
-| Users & Roles     | `settings/roles`           | Partly built | `/staff`                                  | As Roles & Permissions                                        |
+| Users & Roles     | `settings/roles`           | Built        | `/staff`, `/staff/roles`                  | As Roles & Permissions                                        |
 | User Profile      | `settings/profile`         | Built        | `/settings/profile`                       | Own name and password                                         |
 | Payment Methods   | `settings/payment-methods` | Partly built | Terminal: cash and card                   | Fixed; no page to add or switch off a method                  |
 | Payment Providers | `settings/payments`        | Missing      | —                                         | Postponed: online card payments are switched off              |

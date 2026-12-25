@@ -291,7 +291,9 @@ export function PaymentScreen({
   const amount = method === 'cash' && tip === 0 ? Math.min(tendered, due) : due;
   const change = method === 'cash' ? changeDue(tendered, toCollect) : 0;
   const enoughCash = tip === 0 ? tendered > 0 : tendered >= toCollect;
-  const canPay = online && !busy && due > 0 && amount > 0 && (method !== 'cash' || enoughCash);
+  const mayTake = me?.canTakePayments ?? false;
+  const canPay =
+    mayTake && online && !busy && due > 0 && amount > 0 && (method !== 'cash' || enoughCash);
 
   const label = target?.label ?? null;
   const take = async (body: TakePayment) => {
@@ -644,6 +646,7 @@ export function PaymentScreen({
           description={orderTitle(order)}
           reason={approving.reason}
           needsApproval
+          permission="customers:manage"
           destructive={false}
           confirmLabel="Approve"
           note="The guest owes this money until they pay. The bill keeps who approved it."

@@ -81,7 +81,7 @@ Planned for later phases (back office); the chart of accounts and the journal en
 | `hq-devices.png`                    | `Devices.dc.html`  | Devices: counts, filters, device table                         | HQ `/devices`                            | Built (slice 1), restyled; Relays added (Relay slice 2); a tablet at a venue with a Relay says "On the Relay", not offline; printers with their status (HQ `/devices/printers`)                                                                                                                        |
 | `hq-relay-pairing.png`              | `Pairing.dc.html`  | Pair a Relay: steps, 6-character code, network check           | HQ `/devices/relay`                      | Built (Relay slice 2). Terminals and kitchen screens still pair with a 6-digit code in a dialog                                                                                                                                                                                                        |
 | `hq-settings-taxes-currency.png`    | `Taxes.dc.html`    | Settings › Taxes & currency                                    | HQ `/settings`                           | Built, restyled (tax rates are edited in Menu › Categories & tax)                                                                                                                                                                                                                                      |
-| `hq-settings-roles-permissions.png` | `Roles.dc.html`    | Settings › Roles & permissions matrix                          | HQ, planned                              | Planned: phase 1 slice 5 (roles are seeded system roles today)                                                                                                                                                                                                                                         |
+| `hq-settings-roles-permissions.png` | `Roles.dc.html`    | Settings › Roles & permissions matrix                          | HQ `/staff/roles`                        | built differently: `/staff/roles`, a list with a dialog                                                                                                                                                                                                                                                |
 
 Built screens with no image: HQ sign-in (`/login`), HQ locations (`/locations`, shown as a Settings tab as
 the image tabs suggest), HQ staff (`/staff`), menu modifiers (`/menu/modifiers`), menu categories and tax
@@ -198,7 +198,7 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 - Kept: ledger account is **2100** Sales tax payable (our chart); the image says 2200. Rounding shows
   "Per line, half-even" (what `computeTax()` does); the image says "half up". "Ledger currency" and
   "Number format" pickers are read-only facts (USD only). "Add rate" links to Menu › Categories & tax.
-- Later: Suggested tips (payments), Filing, the Roles & permissions and Payments tabs.
+- Later: Suggested tips (payments), Filing, the Payments tab.
 
 **HQ Menu builder** (`Menus – Menu builder.png`)
 
@@ -490,6 +490,15 @@ it?", and **Guest pays what they owe** on the cash drawer; the refund screen say
 account. In HQ, without a mockup either: **Merge a copy** (`/customers/:id/merge`: choose, then before and after side by side) and **Pay back credit**
 (owners), a dialog like Record payment. What
 they assume, and the questions they leave, are in that folder's README; the discount rules are in `docs/promotions-plan.md`.
+
+Built without a mockup, in the look of the pages beside them (2026-12-25): **Segments** (`/customers/segments`, `/customers/segments/:id`: tiles, chips
+and table like Customers), **Roles** (`/staff/roles`; the planned matrix `hq-settings-roles-permissions` became a list with a dialog of ticks, under Staff)
+and **Ask for leave** on the terminal (from the clock screen, two cards like it).
+
+## Loyalty (`docs/design/10 loyalty/`)
+
+**Waiting for approval, nothing is built.** Eight boards for `docs/loyalty-plan.md`: `loyalty`, `loyalty-settings`, `customer-points` (HQ);
+`terminal-loyalty-find`, `terminal-loyalty-reward`, `terminal-loyalty-split`, `terminal-loyalty-refund`, `receipt-loyalty` (terminal).
 
 ## Subscriptions and the storefront (phase 7, `docs/design/07 storefront/`)
 

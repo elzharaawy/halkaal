@@ -19,8 +19,8 @@ import {
   type LeaveRequest,
   type LeaveStatus,
 } from '@tably/domain';
-import { leaveBalance, plannedSeconds, workedSeconds, type LeaveEvent } from '@tably/labour';
-import { and, asc, eq, gte, inArray, isNotNull, lte, ne, or, sql } from 'drizzle-orm';
+import { plannedSeconds } from '@tably/labour';
+import { and, asc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -33,8 +33,9 @@ import {
 } from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
-import { AppError, forbidden, notFound } from '../errors';
+import { forbidden, notFound } from '../errors';
 import { nameOf } from '../finance/bank';
+import { askForLeave, balancesOf, checkBalance, policiesOf, shiftsOn } from '../leave/requests';
 import { lockedFrom } from './timesheets';
 
 const {
@@ -44,8 +45,6 @@ const {
   locations,
   memberships,
   rotaShifts,
-  timeBreaks,
-  timeEntries,
   users,
 } = schema;
 
@@ -107,14 +106,6 @@ export const leaveRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
 
   const todayAt = (p: Place) => tradingDay(new Date(), p.timezone, p.dayRolloverHour);
 
-  async function policiesOf(tx: Tx, businessId: string) {
-    return tx
-      .select()
-      .from(leavePolicies)
-      .where(eq(leavePolicies.businessId, businessId))
-      .orderBy(asc(leavePolicies.name));
-  }
-
   async function namesOf(tx: Tx, ids: string[]) {
     if (!ids.length) return new Map<string, string>();
     const rows = await tx
@@ -123,162 +114,6 @@ export const leaveRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       .innerJoin(users, eq(users.id, memberships.userId))
       .where(inArray(memberships.id, ids));
     return new Map(rows.map((r) => [r.id, r.name]));
-  }
-
-  /** Worked seconds per person and trading day, across the business (clocked-out entries). */
-  async function workedOf(tx: Tx, businessId: string, people: string[]) {
-    if (!people.length) return new Map<string, LeaveEvent[]>();
-    const entries = await tx
-      .select()
-      .from(timeEntries)
-      .where(
-        and(
-          eq(timeEntries.businessId, businessId),
-          inArray(timeEntries.membershipId, people),
-          isNotNull(timeEntries.clockedOutAt),
-        ),
-      );
-    const bs = entries.length
-      ? await tx
-          .select()
-          .from(timeBreaks)
-          .where(
-            inArray(
-              timeBreaks.entryId,
-              entries.map((e) => e.id),
-            ),
-          )
-      : [];
-    const now = new Date().toISOString();
-    const out = new Map<string, LeaveEvent[]>();
-    for (const e of entries) {
-      const seconds = workedSeconds(
-        {
-          clockedInAt: e.clockedInAt.toISOString(),
-          clockedOutAt: e.clockedOutAt!.toISOString(),
-          breaks: bs
-            .filter((b) => b.entryId === e.id)
-            .map((b) => ({
-              startedAt: b.startedAt.toISOString(),
-              endedAt: b.endedAt?.toISOString() ?? null,
-              paid: b.paid,
-            })),
-        },
-        now,
-        { autoBreakMinutes: null, autoBreakAfterMinutes: null },
-      );
-      const list = out.get(e.membershipId) ?? [];
-      list.push({ day: e.tradingDay, kind: 'worked', seconds });
-      out.set(e.membershipId, list);
-    }
-    return out;
-  }
-
-  /**
-   * Balances of people under every policy on `asOf`. Tably-kept: the policy's rules over time worked, approved leave and
-   * adjustments (with `extraTaken`, e.g. a pending request, as if approved). Provider-kept: the latest reported balance.
-   */
-  async function balancesOf(
-    tx: Tx,
-    businessId: string,
-    people: string[],
-    policies: PolicyRow[],
-    asOf: string,
-  ) {
-    const worked = await workedOf(tx, businessId, people);
-    const approved = people.length
-      ? await tx
-          .select()
-          .from(leaveRequests)
-          .where(
-            and(
-              eq(leaveRequests.businessId, businessId),
-              inArray(leaveRequests.membershipId, people),
-              eq(leaveRequests.status, 'approved'),
-            ),
-          )
-      : [];
-    const adjustments = people.length
-      ? await tx
-          .select()
-          .from(leaveAdjustments)
-          .where(
-            and(
-              eq(leaveAdjustments.businessId, businessId),
-              inArray(leaveAdjustments.membershipId, people),
-            ),
-          )
-          .orderBy(asc(leaveAdjustments.day), asc(leaveAdjustments.createdAt))
-      : [];
-    const year = asOf.slice(0, 4);
-    return (membershipId: string, policy: PolicyRow, extraTaken: LeaveEvent[] = []) => {
-      const mine = approved.filter(
-        (r) => r.membershipId === membershipId && r.policyId === policy.id,
-      );
-      const takenSeconds = mine
-        .filter((r) => r.startsOn.slice(0, 4) === year)
-        .reduce((n, r) => n + r.seconds, 0);
-      if (policy.trackedBy === 'none')
-        return { policyId: policy.id, availableSeconds: null, reportedOn: null, takenSeconds };
-      const adj = adjustments.filter(
-        (a) => a.membershipId === membershipId && a.policyId === policy.id,
-      );
-      if (policy.trackedBy === 'provider') {
-        const last = adj.filter((a) => a.kind === 'reported' && a.day <= asOf).at(-1);
-        return {
-          policyId: policy.id,
-          availableSeconds: last?.seconds ?? null,
-          reportedOn: last?.day ?? null,
-          takenSeconds,
-        };
-      }
-      const b = leaveBalance(
-        {
-          accrualPpm: policy.accrualPpm,
-          yearlyGrantSeconds: policy.yearlyGrantSeconds,
-          capSeconds: policy.capSeconds,
-          carryOverSeconds: policy.carryOverSeconds,
-        },
-        [
-          ...(worked.get(membershipId) ?? []),
-          ...mine.map((r) => ({ day: r.startsOn, kind: 'taken' as const, seconds: r.seconds })),
-          ...adj
-            .filter((a) => a.kind === 'adjust')
-            .map((a) => ({ day: a.day, kind: 'adjusted' as const, seconds: a.seconds })),
-          ...extraTaken,
-        ],
-        asOf,
-      );
-      return {
-        policyId: policy.id,
-        availableSeconds: b.availableSeconds,
-        reportedOn: null,
-        takenSeconds,
-      };
-    };
-  }
-
-  /** The person's rota shifts on the request's days, at any location of the business. */
-  async function shiftsOn(
-    tx: Tx,
-    businessId: string,
-    membershipId: string,
-    from: string,
-    to: string,
-  ) {
-    return tx
-      .select({ s: rotaShifts, locationName: locations.name })
-      .from(rotaShifts)
-      .innerJoin(locations, eq(locations.id, rotaShifts.locationId))
-      .where(
-        and(
-          eq(rotaShifts.businessId, businessId),
-          eq(rotaShifts.membershipId, membershipId),
-          gte(rotaShifts.tradingDay, from),
-          lte(rotaShifts.tradingDay, to),
-        ),
-      )
-      .orderBy(asc(rotaShifts.startsAt));
   }
 
   async function dtos(tx: Tx, c: AccessClaims, rows: RequestRow[], asOf: string) {
@@ -647,47 +482,6 @@ export const leaveRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       }),
   );
 
-  /** A Tably-kept balance must cover the request with the others waiting or approved. */
-  async function checkBalance(
-    tx: Tx,
-    row: Pick<
-      RequestRow,
-      'id' | 'businessId' | 'membershipId' | 'policyId' | 'startsOn' | 'seconds'
-    >,
-    today: string,
-  ) {
-    const policies = await policiesOf(tx, row.businessId);
-    const policy = policies.find((x) => x.id === row.policyId)!;
-    if (policy.trackedBy !== 'tably') return;
-    const waiting = await tx
-      .select()
-      .from(leaveRequests)
-      .where(
-        and(
-          eq(leaveRequests.membershipId, row.membershipId),
-          eq(leaveRequests.policyId, row.policyId),
-          eq(leaveRequests.status, 'pending'),
-          ne(leaveRequests.id, row.id),
-        ),
-      );
-    const left = (await balancesOf(tx, row.businessId, [row.membershipId], policies, today))(
-      row.membershipId,
-      policy,
-      [row, ...waiting].map((r) => ({
-        day: r.startsOn,
-        kind: 'taken' as const,
-        seconds: r.seconds,
-      })),
-    ).availableSeconds!;
-    if (left < 0)
-      throw new AppError(
-        409,
-        'NOT_ENOUGH_LEAVE',
-        `Not enough ${policy.name.toLowerCase()} left: ${(-left / 3600).toFixed(2)} h short`,
-        { shortSeconds: -left },
-      );
-  }
-
   app.post(
     '/locations/:locationId/leave-requests',
     {
@@ -716,31 +510,7 @@ export const leaveRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
             .from(memberships)
             .where(and(eq(memberships.id, b.membershipId), eq(memberships.isActive, true)));
           if (!person) throw notFound('Person not found');
-          const [policy] = await tx
-            .select()
-            .from(leavePolicies)
-            .where(
-              and(eq(leavePolicies.id, b.policyId), eq(leavePolicies.businessId, p.businessId)),
-            );
-          if (!policy) throw notFound('Leave policy not found');
-          if (!policy.isActive) throw conflict('That leave policy is archived', 'POLICY_ARCHIVED');
-          // One person's requests queue, so two overlapping ones cannot both pass the check.
-          await tx.execute(
-            sql`select pg_advisory_xact_lock(hashtext(${`leave:${b.membershipId}`}))`,
-          );
-          const [overlap] = await tx
-            .select({ id: leaveRequests.id })
-            .from(leaveRequests)
-            .where(
-              and(
-                eq(leaveRequests.membershipId, b.membershipId),
-                inArray(leaveRequests.status, ['pending', 'approved']),
-                lte(leaveRequests.startsOn, b.endsOn),
-                gte(leaveRequests.endsOn, b.startsOn),
-              ),
-            );
-          if (overlap) throw conflict('That overlaps leave already asked for', 'LEAVE_OVERLAPS');
-          const values = {
+          const row = await askForLeave(tx, {
             orgId: c.org,
             businessId: p.businessId,
             locationId: p.id,
@@ -752,14 +522,9 @@ export const leaveRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
             note: b.note ?? null,
             requestedByMembershipId: c.mid,
             requestedByName: await nameOf(tx, c.sub),
-          };
-          await checkBalance(
-            tx,
-            { id: '00000000-0000-0000-0000-000000000000', ...values },
-            todayAt(p),
-          );
-          const [row] = await tx.insert(leaveRequests).values(values).returning();
-          return (await dtos(tx, c, [row!], todayAt(p)))[0]!;
+            today: todayAt(p),
+          });
+          return (await dtos(tx, c, [row], todayAt(p)))[0]!;
         });
         return reply.code(201).send(out);
       } catch (e) {

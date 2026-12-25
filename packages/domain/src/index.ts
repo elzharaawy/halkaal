@@ -1,6 +1,7 @@
 export * from './ids';
 export * from './money';
 export * from './enums';
+export * from './roles';
 export * from './tenant';
 export * from './schemas';
 export * from './hq-schemas';
@@ -32,6 +33,7 @@ export * from './report-csv';
 export * from './expenses';
 export * from './payment-list';
 export * from './customers';
+export * from './segments';
 export * from './statement-lines';
 export * from './month-end';
 export * from './accountant-export';

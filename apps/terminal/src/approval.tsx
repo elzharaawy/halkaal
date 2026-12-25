@@ -1,4 +1,4 @@
-import { newId } from '@tably/domain';
+import { newId, type ApprovalPermission } from '@tably/domain';
 import { Button, cn, Input, Modal, ModalContent, PinPad } from '@tably/ui';
 import { Lock } from 'lucide-react';
 import { useContext, useState, type ReactNode } from 'react';
@@ -16,6 +16,7 @@ export function ApprovalDialog({
   description,
   reasons = [],
   needsApproval,
+  permission = 'orders:void',
   confirmLabel,
   note = 'Recorded with this reason, who asked and who approved.',
   reason: fixed,
@@ -29,6 +30,8 @@ export function ApprovalDialog({
   description: string;
   reasons?: readonly string[];
   needsApproval: boolean;
+  /** What the manager must be allowed to do: only those who are can be chosen. */
+  permission?: ApprovalPermission;
   confirmLabel: string;
   note?: string;
   /** The reason when it is already known: nothing to choose. */
@@ -49,7 +52,9 @@ export function ApprovalDialog({
 }) {
   const { staff, me } = useContext(ShellContext);
   const approvers = staff.filter(
-    (s) => s.canApprove && (offline || s.membershipId !== me?.membershipId),
+    (s) =>
+      (s.approves ? s.approves.includes(permission) : s.canApprove) &&
+      (offline || s.membershipId !== me?.membershipId),
   );
   const [commandId] = useState(newId);
   const [choice, setChoice] = useState<string | null>(null);

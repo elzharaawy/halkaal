@@ -129,6 +129,7 @@ export function DiscountDialog({
         reasons={DISCOUNT_REASONS}
         reason={reason.trim() || undefined}
         needsApproval={!canDiscount || offline}
+        permission="orders:discount"
         offline={offline}
         destructive={false}
         confirmLabel={canDiscount && !offline ? `Give ${off} off` : `Approve ${off} off`}

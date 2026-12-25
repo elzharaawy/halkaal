@@ -363,6 +363,8 @@ export const relaySnapshotSchema = z.object({
       userId: uuidSchema,
       displayName: z.string(),
       roleKey: z.string(),
+      /** As HQ shows it (missing in a copy from before owners made their own roles). */
+      roleName: z.string().optional(),
       permissions: z.array(z.string()),
       /** argon2id hash of the PIN: checked on the Relay when the internet is down. */
       pinHash: z.string(),

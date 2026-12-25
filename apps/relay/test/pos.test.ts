@@ -129,7 +129,7 @@ beforeAll(async () => {
         userId: id(142),
         displayName: 'Marco Rossi',
         roleKey: 'server',
-        permissions: ['pos:use'],
+        permissions: ['pos:use', 'payments:take'],
         pinHash: await pinHash('1234'),
       },
       {
@@ -139,6 +139,7 @@ beforeAll(async () => {
         roleKey: 'manager',
         permissions: [
           'pos:use',
+          'payments:take',
           'orders:void',
           'orders:discount',
           'customers:manage',
@@ -264,14 +265,19 @@ describe('relay terminal API', () => {
         membershipId: ANA,
         displayName: 'Ana Costa',
         role: 'manager',
+        // An older copy of HQ names no roles: the key stands in.
+        roleName: 'manager',
         canApprove: true,
+        approves: ['orders:void', 'orders:discount', 'customers:manage'],
         onShift: false,
       },
       {
         membershipId: MARCO,
         displayName: 'Marco Rossi',
         role: 'server',
+        roleName: 'server',
         canApprove: false,
+        approves: [],
         onShift: false,
       },
     ]);
@@ -281,7 +287,12 @@ describe('relay terminal API', () => {
 
     const token = await signIn(MARCO, '1234');
     const claims = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString());
-    expect(claims).toMatchObject({ mid: MARCO, lid: L, perms: ['pos:use'], did: id(180) });
+    expect(claims).toMatchObject({
+      mid: MARCO,
+      lid: L,
+      perms: ['pos:use', 'payments:take'],
+      did: id(180),
+    });
     expect((await call('GET', `/api/v1/locations/${L}/menu`, { token })).statusCode).toBe(200);
     expect(
       (await call('GET', `/api/v1/locations/${L}/menu`, { token: `${token}x` })).statusCode,

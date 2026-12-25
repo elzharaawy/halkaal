@@ -440,6 +440,7 @@ export function DrawerScreen({
           }
           destructive={!spent}
           offline={offline}
+          permission="shifts:manage"
           needsApproval={moving === 'out' && (offline || !me?.canManageShifts)}
           confirmLabel={
             moving === 'in'
@@ -734,6 +735,7 @@ export function CloseShiftScreen({
           description={`new count ${formatMoney(counted)}`}
           reasons={['Miscounted', 'Found more cash', 'Notes stuck together']}
           needsApproval
+          permission="shifts:manage"
           confirmLabel="Approve recount"
           note="The expected cash has been shown, so a manager approves the recount. The new count replaces the first."
           onClose={() => setApproving(null)}
@@ -746,6 +748,7 @@ export function CloseShiftScreen({
           description={shift.drawerName}
           reasons={['Counted twice', 'Cash went to the safe', 'Unexplained difference']}
           needsApproval
+          permission="shifts:manage"
           confirmLabel="Approve and close"
           onClose={() => setApproving(null)}
           onConfirm={async (_reason, approval) => close(approval)}

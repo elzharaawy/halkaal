@@ -4,6 +4,7 @@ import { ServerOff } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './api';
 import { ClockScreen } from './clock';
+import { LeaveScreen } from './leave';
 import { FloorScreen } from './floor';
 import { drawer, setActor, startReplay, useQueue } from './offline';
 import { AlertsContext, useApprovalAlerts } from './approval-alerts';
@@ -117,6 +118,7 @@ function SignIn({
       onSignedIn({
         membershipId: token.membershipId,
         displayName: token.displayName,
+        canTakePayments: claims.perms.includes('payments:take'),
         canVoid: claims.perms.includes('orders:void'),
         canDiscount: claims.perms.includes('orders:discount'),
         canCredit: claims.perms.includes('customers:manage'),
@@ -163,7 +165,7 @@ function SignIn({
                     {s.displayName}
                   </span>
                   <span className="block text-body-lg capitalize text-muted-foreground">
-                    {s.role}
+                    {s.roleName ?? s.role}
                   </span>
                 </span>
                 {s.onShift ? <StatusPill tone="success">On shift</StatusPill> : null}
@@ -203,6 +205,7 @@ type View =
   | { name: 'closed' }
   | { name: 'drawer' }
   | { name: 'clock' }
+  | { name: 'leave' }
   | { name: 'online' }
   | { name: 'close-shift'; shiftId: string }
   | { name: 'shift-report'; shiftId: string }
@@ -396,7 +399,13 @@ export function App() {
                 onOpenOrder={(orderId) => setView({ name: 'order', orderId })}
               />
             ) : view.name === 'clock' ? (
-              <ClockScreen me={me} onDone={() => setView({ name: 'floor' })} />
+              <ClockScreen
+                me={me}
+                onLeave={() => setView({ name: 'leave' })}
+                onDone={() => setView({ name: 'floor' })}
+              />
+            ) : view.name === 'leave' ? (
+              <LeaveScreen onDone={() => setView({ name: 'clock' })} />
             ) : view.name === 'order' ? (
               <OrderScreen
                 key={view.orderId}

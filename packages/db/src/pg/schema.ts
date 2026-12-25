@@ -14,6 +14,7 @@ import {
   type RelayPrinter,
   type RelayPrinterSettings,
   type RelaySoftware,
+  type SegmentRules,
 } from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import {
@@ -195,12 +196,17 @@ export const roles = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
+    /** One of the five (`SYSTEM_ROLES`): written by the seed and migrations only, a trigger refuses the app. */
     isSystem: boolean('is_system').notNull().default(false),
+    /** A role the owner made: the key of the one it was copied from. */
+    copiedFrom: text('copied_from'),
+    updatedByName: text('updated_by_name'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique('roles_org_key_unique').on(t.orgId, t.key),
+    uniqueIndex('roles_org_name_unique').on(t.orgId, sql`lower(${t.name})`),
     unique('roles_id_org_unique').on(t.id, t.orgId),
   ],
 );
@@ -659,6 +665,25 @@ const customerFk = (name: string, t: { customerId: AnyPgColumn; orgId: AnyPgColu
     columns: [t.customerId, t.orgId],
     foreignColumns: [customers.id, customers.orgId],
   });
+
+/** A saved group of customers (HQ > Customers > Segments): the rules only, who is in it is worked out when it is read. */
+export const customerSegments = pgTable(
+  'customer_segments',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    rules: jsonb('rules').$type<SegmentRules>().notNull(),
+    updatedByName: text('updated_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('customer_segments_business_fk', t),
+    uniqueIndex('customer_segments_name_unique').on(t.businessId, sql`lower(${t.name})`),
+  ],
+);
 
 /** Who merged two copies of a customer, and what moved. Insert-only; no names of customers, which can be deleted. */
 export const customerMerges = pgTable(
@@ -4020,6 +4045,7 @@ export const onlineOrderMails = pgTable(
 export const TENANT_TABLES = [
   'customers',
   'customer_merges',
+  'customer_segments',
   'guest_accounts',
   'guest_credit_entries',
   'discounts',

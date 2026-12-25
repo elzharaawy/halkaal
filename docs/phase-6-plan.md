@@ -319,7 +319,10 @@ role get all three. Staff see only their own shifts, time and leave.
    - HQ `/leave` (design `leave`): Waiting for approval (Reject / Approve, clashes, balance after), Approved leave (cancel),
      Balances (Tably-kept left, taken this year, sick from the provider), Request leave dialog with the rota clash warning,
      and for payroll the policies (edit) and Adjust a balance. e2e `leave.spec.ts`.
-   - Not built: asking for leave on the terminal (HQ only for now); cancelling approved leave does not put the person back
+   - **On the terminal** (2026-12-25, `routes/terminal-leave.ts`, `leave/requests.ts`): Clock in / out > Ask for leave shows a
+     person their own balances and requests and sends a new one, which a manager decides in HQ. It needs the internet, also at
+     a Relay location (the Relay passes it on, 503 `CLOUD_UNREACHABLE`): balances live in the cloud.
+   - Not built: changing or cancelling a request on the terminal; cancelling approved leave does not put the person back
      on the shifts it opened (they are open shifts by then, maybe taken); leave in the Relay snapshot.
 7. **Pay runs and the books**: `PayrollExport` (first provider, §13), `PayrollResults` import with a mapping step,
    comparison with Tably's estimates, `payrollEntry` posting, accrual with auto-reversal, the new accounts, tips sent

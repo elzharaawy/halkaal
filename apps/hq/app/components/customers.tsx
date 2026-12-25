@@ -45,12 +45,13 @@ export function CustomerTabs() {
     <TabNav label="Customer sections">
       {[
         { to: '/customers', label: 'Customers' },
+        { to: '/customers/segments', label: 'Segments', end: false },
         { to: '/guest-credit', label: 'Guest credit' },
       ].map((t) => (
         <NavLink
           key={t.to}
           to={t.to}
-          end
+          end={t.end ?? true}
           className={({ isActive }) => cn(tabNavItemClass, isActive && tabNavItemActiveClass)}
         >
           {t.label}

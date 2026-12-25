@@ -57,7 +57,9 @@ import { sendDueReports, type FetchAs } from './reports/schedules';
 import { authRoutes } from './routes/auth';
 import { deviceRoutes } from './routes/devices';
 import { locationRoutes } from './routes/locations';
+import { roleRoutes } from './routes/roles';
 import { staffRoutes } from './routes/staff';
+import { terminalLeaveRoutes } from './routes/terminal-leave';
 import { healthRoutes } from './routes/health';
 import { meRoutes } from './routes/me';
 import { menuRoutes } from './routes/menu';
@@ -86,6 +88,7 @@ import { printerRoutes } from './routes/printers';
 import { orderRoutes } from './routes/orders';
 import { tableRoutes } from './routes/tables';
 import { availabilityRoutes } from './routes/availability';
+import { customerSegmentRoutes } from './routes/customer-segments';
 import { customerRoutes } from './routes/customers';
 import { discountRoutes } from './routes/discounts';
 
@@ -276,6 +279,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(approvalAlertRoutes, { db });
       await api.register(locationRoutes, { db });
       await api.register(staffRoutes, { db });
+      await api.register(roleRoutes, { db });
       await api.register(deviceRoutes, { db });
       await api.register(menuRoutes, { db });
       await api.register(photoRoutes, { db });
@@ -308,6 +312,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(timesheetRoutes, { db, ledger });
       await api.register(rotaRoutes, { db });
       await api.register(leaveRoutes, { db });
+      await api.register(terminalLeaveRoutes, { db });
       await api.register(payrollRoutes, { db, ledger });
       await api.register(labourReportRoutes, { db });
       await api.register(storefrontRoutes, { db });
@@ -345,6 +350,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(availabilityRoutes, { db });
       await api.register(discountRoutes, { db });
       await api.register(customerRoutes, { db, ledger });
+      await api.register(customerSegmentRoutes, { db });
       await api.register(kitchenRoutes, { db, guestMail });
       await api.register(shiftRoutes, { db, auth, ledger });
       await api.register(relayRoutes, {

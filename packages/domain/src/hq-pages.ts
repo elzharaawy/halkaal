@@ -67,6 +67,12 @@ export const HQ_PAGES = [
     permissions: ['customers:manage'],
   },
   {
+    key: 'customer-segments',
+    label: 'Segments',
+    path: '/customers/segments',
+    permissions: ['customers:manage'],
+  },
+  {
     key: 'guest-credit',
     label: 'Guest credit',
     path: '/guest-credit',
@@ -367,6 +373,7 @@ export const HQ_PAGES = [
   },
   // Staff
   { key: 'staff', label: 'Staff', path: '/staff', permissions: ['staff:manage'] },
+  { key: 'roles', label: 'Roles', path: '/staff/roles', permissions: ['staff:manage'] },
   {
     key: 'job-roles',
     label: 'Job roles',

@@ -20,6 +20,7 @@ import { registerClockRoutes } from './clock-routes';
 import { registerDrawerRoutes } from './drawer-routes';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { LogBook, redact } from './log-book';
+import { registerLeaveRoutes } from './leave-routes';
 import { registerOnlineRoutes, type OnlineLink } from './online-routes';
 import { PhotoStore, registerPhotoRoutes } from './photos';
 import { registerPosRoutes } from './pos-routes';
@@ -322,6 +323,7 @@ export async function buildRelay(
   registerDrawerRoutes(app, { auth, store });
   registerApprovalAlerts(app, { auth, store });
   registerClockRoutes(app, { auth, store });
+  registerLeaveRoutes(app, { auth, link: () => onlineLink });
   registerConsoleRoutes(app, {
     auth,
     store,

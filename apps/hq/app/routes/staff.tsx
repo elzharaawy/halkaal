@@ -3,6 +3,8 @@ import {
   hourlyLabel,
   type Location,
   type OnNow,
+  type Role,
+  type RolesPage,
   type StaffMember,
   type StaffPayRow,
 } from '@tably/domain';
@@ -52,14 +54,6 @@ export const meta: Route.MetaFunction = () => [{ title: 'Staff · Tably HQ' }];
 
 export const handle: PageHandle = { section: 'Staff', title: 'Staff' };
 
-const ROLES = [
-  { key: 'staff', label: 'Staff' },
-  { key: 'manager', label: 'Manager' },
-  { key: 'bookkeeper', label: 'Bookkeeper' },
-  { key: 'payroll_admin', label: 'Payroll admin' },
-  { key: 'owner', label: 'Owner' },
-] as const;
-
 export async function loader({ request, context }: Route.LoaderArgs) {
   const locs = await apiOrThrow<{ locations: Location[] }>(context, '/locations');
   const saved = await readLocationId(request);
@@ -69,9 +63,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       : locs.locations.some((l) => l.id === saved)
         ? saved
         : null;
-  const staff = await apiOrThrow<{ staff: StaffMember[] }>(context, '/staff', {
-    query: { locationId: currentLocationId },
-  });
+  const [staff, { roles }] = await Promise.all([
+    apiOrThrow<{ staff: StaffMember[] }>(context, '/staff', {
+      query: { locationId: currentLocationId },
+    }),
+    apiOrThrow<RolesPage>(context, '/roles'),
+  ]);
   // Pay is for payroll only (plan §13 answer 12): the API refuses the rest.
   const anchor =
     locs.locations.find((l) => l.id === (currentLocationId ?? saved)) ?? locs.locations[0];
@@ -80,6 +77,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     : null;
   return {
     staff: staff.staff,
+    roles,
     locations: locs.locations,
     currentLocationId,
     pay: pay?.ok ? pay.data.staff : null,
@@ -137,7 +135,16 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
 }
 
-function RoleSelect({ id, defaultValue }: { id: string; defaultValue: string }) {
+/** The roles this person may give: none that may do more than they may themselves. */
+function RoleSelect({
+  id,
+  defaultValue,
+  roles,
+}: {
+  id: string;
+  defaultValue: string;
+  roles: readonly Role[];
+}) {
   return (
     <Field label="Role" htmlFor={id}>
       <Select name="roleKey" defaultValue={defaultValue}>
@@ -145,11 +152,13 @@ function RoleSelect({ id, defaultValue }: { id: string; defaultValue: string }) 
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {ROLES.map((r) => (
-            <SelectItem key={r.key} value={r.key}>
-              {r.label}
-            </SelectItem>
-          ))}
+          {roles
+            .filter((r) => r.canGive)
+            .map((r) => (
+              <SelectItem key={r.key} value={r.key}>
+                {r.name}
+              </SelectItem>
+            ))}
         </SelectContent>
       </Select>
     </Field>
@@ -159,8 +168,10 @@ function RoleSelect({ id, defaultValue }: { id: string; defaultValue: string }) 
 function AddStaff({
   locations,
   currentLocationId,
+  roles,
 }: {
   locations: Location[];
+  roles: readonly Role[];
   currentLocationId: string | null;
 }) {
   const fetcher = useFetcher<typeof action>({ key: 'add-staff' });
@@ -181,7 +192,11 @@ function AddStaff({
           <input type="hidden" name="intent" value="create" />
           <TextField id="add-name" name="displayName" label="Name" required />
           <div className="grid grid-cols-2 gap-2">
-            <RoleSelect id="add-role" defaultValue="staff" />
+            <RoleSelect
+              id="add-role"
+              defaultValue={roles.find((r) => r.key === 'staff' && r.canGive)?.key ?? ''}
+              roles={roles}
+            />
             <Field label="Location" htmlFor="add-location">
               <Select name="locationId" defaultValue={currentLocationId ?? locations[0]?.id}>
                 <SelectTrigger id="add-location">
@@ -240,10 +255,17 @@ function AddStaff({
   );
 }
 
-function ManageStaff({ member }: { member: StaffMember }) {
+function ManageStaff({ member, roles }: { member: StaffMember; roles: readonly Role[] }) {
   const details = useFetcher<typeof action>();
   const pin = useFetcher<typeof action>();
   const unlock = useFetcher<typeof action>();
+  if (!roles.some((r) => r.key === member.roleKey && r.canGive))
+    return (
+      <p className="text-body text-muted-foreground">
+        {member.roleName} may do things you may not, so only somebody with that access can change{' '}
+        {member.displayName}.
+      </p>
+    );
   return (
     <div className="grid gap-3">
       <details.Form method="post" className="grid gap-2">
@@ -256,7 +278,7 @@ function ManageStaff({ member }: { member: StaffMember }) {
           defaultValue={member.displayName}
           required
         />
-        <RoleSelect id={`r-${member.membershipId}`} defaultValue={member.roleKey} />
+        <RoleSelect id={`r-${member.membershipId}`} defaultValue={member.roleKey} roles={roles} />
         <label className="flex items-center gap-1 text-sm">
           <input
             type="checkbox"
@@ -386,7 +408,7 @@ function payLabel(p: StaffPayRow | undefined): string {
 }
 
 export default function Staff({ loaderData }: Route.ComponentProps) {
-  const { staff, locations, currentLocationId, pay, onNow } = loaderData;
+  const { staff, roles, locations, currentLocationId, pay, onNow } = loaderData;
   const perms = usePermissions();
   const payOf = new Map((pay ?? []).map((p) => [p.membershipId, p]));
   const current = locations.find((l) => l.id === currentLocationId);
@@ -403,7 +425,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
                 <Link to="/staff/job-roles">Job roles</Link>
               </Button>
             ) : null}
-            <AddStaff locations={locations} currentLocationId={currentLocationId} />
+            <AddStaff locations={locations} currentLocationId={currentLocationId} roles={roles} />
           </>
         }
       />
@@ -474,7 +496,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
                     title={m.displayName}
                     description={`${m.roleName} · ${m.locationName ?? 'All locations'}`}
                   >
-                    <ManageStaff member={m} />
+                    <ManageStaff member={m} roles={roles} />
                   </SheetContent>
                 </Sheet>
               </TableCell>

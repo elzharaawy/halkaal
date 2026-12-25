@@ -24,6 +24,8 @@ import type {
   Shift,
   ShiftReport,
   ClockState,
+  MyLeave,
+  MyLeaveRequest,
   NotCollectedResult,
   OnlineOrder,
   OnlineOrdersList,
@@ -158,6 +160,11 @@ export const api = {
       as: 'device',
     }),
   menu: (locationId: string) => request<PosMenu>(`/locations/${locationId}/menu`),
+  /** The signed-in person's own leave, with their rota on the days given. */
+  leave: (days?: { startsOn: string; endsOn: string }) =>
+    request<MyLeave>(`/terminal/leave${days ? `?${new URLSearchParams(days)}` : ''}`),
+  askForLeave: (body: MyLeaveRequest) =>
+    request<MyLeave>('/terminal/leave-requests', { method: 'POST', body, commandId: body.id }),
   /** The signed-in person's clock (phase 6 slice 2). */
   clock: () => request<ClockState>('/terminal/clock'),
   clockIn: (body: { jobRoleId: string | null; id?: string }, commandId?: string) =>

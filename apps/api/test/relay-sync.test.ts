@@ -4539,3 +4539,128 @@ describe('printers and pictures set up in HQ at a Relay location', () => {
     await vi.waitFor(async () => expect((await photo(photoId)).statusCode).toBe(404));
   });
 });
+
+describe('roles and leave at a Relay location', () => {
+  const token = ORG_A.deviceToken;
+  /** A role copied from Staff and given to the staff member. */
+  async function shiftLead(permissions: string[]) {
+    const role = await ok<{ id: string; key: string }>(
+      cloud('POST', '/roles', { name: 'Shift lead', copyOf: 'staff', permissions }),
+      201,
+    );
+    await ok(cloud('PATCH', `/staff/${ORG_A.ids.staffMembership}`, { roleKey: role.key }));
+    return role;
+  }
+  const change = (id: string, permissions: string[]) =>
+    ok(cloud('PUT', `/roles/${id}`, { name: 'Shift lead', permissions }));
+
+  it('a role made in HQ works offline as chosen, and a right taken away stops with the next copy', async () => {
+    const role = await shiftLead(['pos:use', 'payments:take', 'orders:void']);
+    const net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    net.down = true;
+
+    const list = await ok<{ staff: Record<string, unknown>[] }>(
+      r.app.inject({ url: '/api/v1/terminal/staff', headers: { 'x-device-token': token } }),
+    );
+    expect(list.staff.find((s) => s.membershipId === ORG_A.ids.staffMembership)).toMatchObject({
+      roleName: 'Shift lead',
+      canApprove: true,
+      approves: ['orders:void'],
+    });
+
+    const pos = await staffOn(r);
+    const sent = async () => {
+      const o = await ok<{ id: string }>(
+        pos('POST', '/orders', { locationId: loc, type: 'takeaway' }),
+        201,
+      );
+      await ok(pos('POST', `/orders/${o.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+      return ok<{ order: { id: string; version: number; lines: { id: string }[] } }>(
+        pos('POST', `/orders/${o.id}/send`, {}),
+      ).then((x) => x.order);
+    };
+    const pay = (o: { id: string; version: number }) =>
+      pos('POST', `/orders/${o.id}/payments`, {
+        method: 'card',
+        amountMinor: 1306,
+        tipMinor: 0,
+        version: o.version,
+      });
+    // Offline, by its own right: no manager's PIN.
+    const first = await sent();
+    await ok(
+      pos('POST', `/orders/${first.id}/lines/${first.lines[0]!.id}/void`, {
+        reason: 'Dropped',
+        version: first.version,
+      }),
+    );
+    const second = await sent();
+    await ok(pay(second), 201);
+
+    // HQ takes both rights away; the Relay's copy says so from its next check, for whoever is signed in already.
+    await change(role.id, ['pos:use']);
+    const third = await sent();
+    net.down = false;
+    await r.sync.tick();
+    net.down = true;
+    const refused = await pay(third);
+    expect(refused.statusCode, refused.body).toBe(403);
+    expect(refused.json().error.code).toBe('MISSING_PERMISSION');
+    const voided = await pos('POST', `/orders/${third.id}/lines/${third.lines[0]!.id}/void`, {
+      reason: 'Dropped',
+      version: third.version,
+    });
+    expect(voided.json().error.code).toBe('APPROVAL_REQUIRED');
+
+    // What was done while it was allowed is in the cloud all the same.
+    net.down = false;
+    await r.sync.tick();
+    const held = await ok<{ events: unknown[] }>(cloud('GET', '/sync-quarantine'));
+    expect(held.events).toEqual([]);
+  });
+
+  it('passes a request for leave on to HQ once, and says that it needs the internet', async () => {
+    const policy = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/leave-policies`, {
+        name: 'Unpaid',
+        kind: 'unpaid',
+        trackedBy: 'none',
+      }),
+      201,
+    );
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const seen = await ok<{ policies: { name: string }[]; requests: unknown[] }>(
+      pos('GET', '/terminal/leave?startsOn=2027-01-04&endsOn=2027-01-05'),
+    );
+    expect(seen).toMatchObject({ policies: [{ name: 'Unpaid' }], requests: [] });
+
+    const body = {
+      id: newId(),
+      policyId: policy.id,
+      startsOn: '2027-01-04',
+      endsOn: '2027-01-05',
+      seconds: 57_600,
+    };
+    // The answer is lost: the tablet cannot tell, asks again, and it is still one request.
+    net.loseAnswerFor = /leave-requests$/;
+    const lost = await pos('POST', '/terminal/leave-requests', body);
+    expect(lost.statusCode).toBe(503);
+    expect(lost.json().error.message).toMatch(/^Asking for leave needs the internet/);
+    net.loseAnswerFor = undefined;
+    await ok(pos('POST', '/terminal/leave-requests', body), 201);
+    const page = await ok<{ pending: { personName: string; requestedByName: string }[] }>(
+      cloud('GET', `/locations/${loc}/leave`),
+    );
+    expect(page.pending).toMatchObject([
+      { personName: ORG_A.staffName, requestedByName: ORG_A.staffName },
+    ]);
+    // The cloud's own refusals come through.
+    const overlap = await pos('POST', '/terminal/leave-requests', { ...body, id: newId() });
+    expect(overlap.json().error.code).toBe('LEAVE_OVERLAPS');
+    net.down = true;
+    expect((await pos('GET', '/terminal/leave')).statusCode).toBe(503);
+  });
+});

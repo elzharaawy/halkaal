@@ -34,6 +34,7 @@ import {
   type StaffToken,
   type TillCustomer,
   type VenueInfo,
+  approvalsOf,
 } from '@tably/domain';
 import {
   checkCancel,
@@ -265,6 +266,8 @@ export function registerPosRoutes(
           displayName: m.displayName,
           role: m.roleKey,
           canApprove: m.permissions.includes('orders:void'),
+          approves: approvalsOf(m.permissions),
+          roleName: m.roleName ?? m.roleKey,
           onShift: onShift.has(m.membershipId),
         }))
         .sort((a, b) => a.displayName.localeCompare(b.displayName)),
@@ -947,6 +950,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(takePaymentSchema, req.body);
+    auth.takesPayments(claims);
     const { identity, snapshot } = auth.venue();
     // Checked before the change (the PIN takes its own turn); without a PIN `checkCredit` says whether one is needed.
     const approver =

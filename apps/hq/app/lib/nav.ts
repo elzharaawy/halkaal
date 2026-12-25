@@ -68,7 +68,7 @@ export const NAV: readonly Module[] = [
     key: 'customers',
     label: 'Customers',
     icon: BookUser,
-    items: ['customers', 'guest-credit'],
+    items: ['customers', 'customer-segments', 'guest-credit'],
   },
   {
     key: 'inventory',
@@ -129,7 +129,7 @@ export const NAV: readonly Module[] = [
     key: 'staff',
     label: 'Staff',
     icon: Users,
-    items: ['staff', 'job-roles', 'rota', 'timesheets', 'leave', 'payroll'],
+    items: ['staff', 'roles', 'job-roles', 'rota', 'timesheets', 'leave', 'payroll'],
   },
   {
     key: 'devices',
@@ -161,6 +161,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'menu-setup': 'stations courses kitchen alcohol',
   discounts: 'promotions staff limit percent off regular guest manager',
   customers: 'crm guests regulars contacts loyalty visits',
+  'customer-segments': 'groups crm regulars vip lapsed marketing offers consent',
   'guest-credit': 'house account tab debt owes receivable pay later limit',
   'stock-items': 'ingredients low stock',
   'stock-transfers': 'stock sent received between locations',
@@ -182,6 +183,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'bank-match': 'reconcile reconciliation',
   'month-end': 'close lock period export quickbooks accountant',
   staff: 'employees people pin',
+  roles: 'permissions access rights manager owner bookkeeper',
   rota: 'schedule roster shifts',
   timesheets: 'attendance hours clock overtime',
   leave: 'time off vacation pto sick holiday',

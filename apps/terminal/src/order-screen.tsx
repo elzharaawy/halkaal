@@ -832,7 +832,10 @@ export function OrderScreen({
               {order.balanceMinor > 0 ? (
                 <Button
                   size="lg"
-                  disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
+                  disabled={
+                    busy || order.pendingCount > 0 || relayDown || unsynced || !me.canTakePayments
+                  }
+                  title={me.canTakePayments ? undefined : 'Your role does not take payments'}
                   onClick={onPay}
                 >
                   <Wallet aria-hidden /> Pay {formatMoney(order.balanceMinor)}
