@@ -160,6 +160,8 @@ export const businessMenuSchema = z.object({
   /** Course 1 is courseNames[0]. */
   courseNames: z.array(z.string()),
   taxCategories: z.array(taxCategorySchema),
+  /** What a new item starts with (`businesses.default_tax_category_id`). */
+  defaultTaxCategoryId: uuidSchema.nullable(),
   stations: z.array(stationSchema),
   categories: z.array(menuCategorySchema),
   items: z.array(menuItemSchema),

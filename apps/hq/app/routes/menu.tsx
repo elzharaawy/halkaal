@@ -152,7 +152,7 @@ function ItemForm({
         <Field label="Tax rate" htmlFor={`tax-${key}`}>
           <Select
             name="taxCategoryId"
-            defaultValue={item?.taxCategoryId ?? menu.taxCategories[0]?.id}
+            defaultValue={item?.taxCategoryId ?? menu.defaultTaxCategoryId ?? undefined}
           >
             <SelectTrigger id={`tax-${key}`}>
               <SelectValue placeholder="Choose" />
@@ -344,14 +344,20 @@ function ItemCost({
   priceMinor: number;
 }) {
   if (!cost) return <span className="text-caption text-muted-foreground">No recipe</span>;
+  // Not every ingredient has a cost: what is known is the least it can be, and says nothing about the margin.
+  if (!cost.complete)
+    return (
+      <span className="text-caption tabular-nums text-muted-foreground">
+        {cost.costMinor > 0 ? `Cost ${formatMoney(cost.costMinor)}+ · ` : ''}some costs unknown
+      </span>
+    );
   const share = foodCostPpm(cost.costMinor, priceMinor);
   const high = share !== null && share > FOOD_COST_TARGET_PPM;
   return (
     <span
       className={`text-caption tabular-nums ${high ? 'text-warning' : 'text-muted-foreground'}`}
     >
-      Cost {formatMoney(cost.costMinor)}
-      {cost.complete ? '' : '+'} · margin {formatMoney(priceMinor - cost.costMinor)}
+      Cost {formatMoney(cost.costMinor)} · margin {formatMoney(priceMinor - cost.costMinor)}
       {share === null ? '' : ` · ${shareText(share)}`}
     </span>
   );

@@ -34,6 +34,7 @@ import {
   undoneClass,
 } from '../components/money-bar';
 import { selectClass } from '../components/po-form';
+import { useClockOf } from '../components/location-clock';
 import { apiOrThrow } from '../lib/api.server';
 import { send, text, undo } from '../lib/bank.server';
 import { financeQuery } from '../lib/finance.server';
@@ -245,11 +246,16 @@ function PayoutDialog({ places }: { places: Place[] }) {
 }
 
 function DepositForm({ places, close }: { places: Place[]; close: ReturnType<typeof useFetcher> }) {
+  const clockOf = useClockOf();
   const first = places.find((p) => p.cashMinor > 0) ?? places[0]!;
   const [placeId, setPlaceId] = useState(first.id);
   const place = places.find((p) => p.id === placeId)!;
   const total = (p: Place, ids: ReadonlySet<string>) =>
-    p.drawers.filter((d) => ids.has(d.id)).reduce((s, d) => s + d.takingsMinor, 0);
+    // A later drawer that closed below its float was topped up from these: only what is left can go.
+    Math.min(
+      p.cashMinor,
+      p.drawers.filter((d) => ids.has(d.id)).reduce((s, d) => s + d.takingsMinor, 0),
+    );
   const all = (p: Place) => new Set(p.drawers.map((d) => d.id));
   const typed = (minor: number) => (minor > 0 ? toMajor(minor) : '');
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => all(first));
@@ -294,7 +300,7 @@ function DepositForm({ places, close }: { places: Place[]; close: ReturnType<typ
                   }}
                 />
                 <span className="flex-1">
-                  {d.name} · {day(d.closedAt.slice(0, 10))}
+                  {d.name} · {day(clockOf(place.id).isoDay(d.closedAt))}
                 </span>
                 <span className="tabular-nums">{formatMoney(d.takingsMinor)}</span>
               </label>

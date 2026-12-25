@@ -395,6 +395,25 @@ describe('the states', () => {
     expect(d.lowStock!.items[0]!.canOrder).toBe(false); // nothing to buy it in
   });
 
+  it('counts an item with none left that never had a delivery, once stock is counted', async () => {
+    const id = newId();
+    const count = newId();
+    await asOwner(async (tx) => {
+      await tx.execute(sql`insert into stock_items (id, org_id, business_id, name, category, base_unit, par_milli)
+        values (${id}, ${ORG_A.ids.org}, ${biz}, 'Saffron', 'food', 'g', 5000)`);
+    });
+    expect((await dashboard()).lowStock!.count).toBe(0); // nothing is counted yet: Tably cannot know
+    await asOwner(async (tx) => {
+      await tx.execute(sql`insert into stock_counts (id, org_id, business_id, location_id, kind, status, posted_at, entry_date)
+        values (${count}, ${ORG_A.ids.org}, ${biz}, ${loc}, 'first', 'posted', now(), current_date)`);
+    });
+    const d = await dashboard();
+    expect(d.lowStock).toMatchObject({
+      count: 1,
+      items: [{ name: 'Saffron', qtyMilli: 0, parMilli: 5_000 }],
+    });
+  });
+
   it('shows each person their own part only', async () => {
     await sell([{ menuItemId: m.pizza }]);
     const other = await post('/locations', { businessId: biz, name: 'Other', timezone: NY });

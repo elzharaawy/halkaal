@@ -5,9 +5,9 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
-  StatusPill,
   Table,
   TableBody,
+  TableCaption,
   TableCell,
   TableHead,
   TableHeader,
@@ -63,6 +63,8 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
       legalName: text(form, 'legalName') || null,
       taxNumber: text(form, 'taxNumber') || null,
       fiscalYearStartMonth: Number(text(form, 'fiscalYearStartMonth') || 1),
+      // Not on the page for somebody who may not see the rates.
+      defaultTaxCategoryId: text(form, 'defaultTaxCategoryId') || undefined,
     },
   });
   return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
@@ -117,25 +119,33 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                       <TableHead>Name</TableHead>
                       <TableHead className="text-right">Rate</TableHead>
                       <TableHead>Ledger account</TableHead>
-                      <TableHead>
-                        <span className="sr-only">Default</span>
-                      </TableHead>
+                      <TableHead>Default</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {taxRates.map((t, i) => (
+                    {taxRates.map((t) => (
                       <TableRow key={t.id}>
                         <TableCell>{t.name}</TableCell>
                         <TableCell className="text-right tabular-nums">
                           {formatRate(t.ratePpm)}
                         </TableCell>
                         <TableCell>2100 Sales tax payable</TableCell>
-                        <TableCell className="text-right">
-                          {i === 0 ? <StatusPill tone="success">Default</StatusPill> : null}
+                        <TableCell>
+                          <input
+                            type="radio"
+                            name="defaultTaxCategoryId"
+                            value={t.id}
+                            aria-label={`${t.name} is the default`}
+                            defaultChecked={t.id === business.defaultTaxCategoryId}
+                            className="size-2 accent-primary"
+                          />
                         </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
+                  <TableCaption className="mt-1 text-left text-body-sm text-muted-foreground">
+                    New menu items start with the default rate. Items you already have keep theirs.
+                  </TableCaption>
                 </Table>
               ) : (
                 <p className="text-muted-foreground">You need menu access to see the tax rates.</p>

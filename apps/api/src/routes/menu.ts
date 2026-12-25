@@ -23,7 +23,7 @@ import {
   type BusinessMenu,
   type PosMenu,
 } from '@tably/domain';
-import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -79,7 +79,10 @@ const definedOnly = (obj: object) =>
 export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<BusinessMenu> {
   // One after another: a transaction is one connection, and pg forbids overlapping queries on it.
   const [biz] = await tx
-    .select({ courseNames: businesses.courseNames })
+    .select({
+      courseNames: businesses.courseNames,
+      defaultTaxCategoryId: businesses.defaultTaxCategoryId,
+    })
     .from(businesses)
     .where(eq(businesses.id, businessId));
   const taxes = await tx
@@ -133,6 +136,7 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
       ratePpm: t.ratePpm,
       isActive: t.isActive,
     })),
+    defaultTaxCategoryId: biz?.defaultTaxCategoryId ?? null,
     stations: stations.map((s) => ({
       id: s.id,
       name: s.name,
@@ -488,13 +492,20 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
     isActive: r.isActive,
   });
 
+  /** A business without a default tax rate takes this one; a default somebody has is never changed here. */
+  const defaultIfNone = (tx: Tx, rate: typeof taxCategories.$inferSelect) =>
+    tx
+      .update(businesses)
+      .set({ defaultTaxCategoryId: rate.id })
+      .where(and(eq(businesses.id, rate.businessId), isNull(businesses.defaultTaxCategoryId)));
+
   app.post(
     '/businesses/:businessId/tax-categories',
     {
       preHandler: manage,
       schema: {
         tags: ['menu'],
-        summary: 'Add a tax rate',
+        summary: "Add a tax rate (a business's first one becomes its default)",
         security: bearer,
         params: businessParam,
         body: taxCategoryInputSchema,
@@ -517,6 +528,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
                 isActive: req.body.isActive ?? true,
               })
               .returning();
+            if (r!.isActive) await defaultIfNone(tx, r!);
             return r!;
           }),
         'tax category',
@@ -548,6 +560,18 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
               .where(eq(taxCategories.id, req.params.id));
             const existing = manageable(req.user, found, 'Tax category');
             const set = definedOnly(req.body);
+            if (req.body.isActive === false) {
+              const [biz] = await tx
+                .select({ defaultId: businesses.defaultTaxCategoryId })
+                .from(businesses)
+                .where(eq(businesses.id, existing.businessId))
+                .for('update');
+              if (biz?.defaultId === existing.id)
+                throw conflict(
+                  'This is the default tax rate: choose another default in Settings first',
+                  'DEFAULT_TAX_RATE',
+                );
+            }
             const [row] = Object.keys(set).length
               ? await tx
                   .update(taxCategories)
@@ -555,6 +579,7 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
                   .where(eq(taxCategories.id, existing.id))
                   .returning()
               : [existing];
+            if (row!.isActive) await defaultIfNone(tx, row!);
             return taxDto(row!);
           }),
         'tax category',

@@ -220,7 +220,13 @@ export const billingRoutes: FastifyPluginAsyncZod<
       if (!processor || row.processor !== processor.name || !row.processorCustomerId)
         return { invoices: [] };
       const customerId = row.processorCustomerId;
-      const list = await viaProcessor(() => processor.listInvoices(customerId));
+      // Choosing a plan again during the trial makes another $0.00 invoice for the same days: the latest says it all.
+      const trials = new Set<string>();
+      const list = (await viaProcessor(() => processor.listInvoices(customerId))).filter((i) => {
+        if (i.amountMinor !== 0 || !i.periodEnd) return true;
+        const until = i.periodEnd.toISOString();
+        return !trials.has(until) && !!trials.add(until);
+      });
       return {
         invoices: list.map((i) => ({
           ...i,

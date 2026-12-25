@@ -1,9 +1,10 @@
 import { schema } from '@tably/db/pg';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { Db } from '../db';
 
 const {
   accounts,
+  businesses,
   taxCategories,
   kitchenStations,
   menuCategories,
@@ -245,6 +246,10 @@ export async function seedDemoMenu(
       .insert(taxCategories)
       .values({ orgId, businessId, name: 'Sales tax', ratePpm: SALES_TAX_PPM })
       .returning();
+    await tx
+      .update(businesses)
+      .set({ defaultTaxCategoryId: salesTax!.id })
+      .where(and(eq(businesses.id, businessId), isNull(businesses.defaultTaxCategoryId)));
 
     const stations = await tx
       .insert(kitchenStations)

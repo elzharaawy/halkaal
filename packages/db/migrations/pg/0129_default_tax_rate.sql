@@ -1,0 +1,1 @@
+ALTER TABLE "businesses" ADD COLUMN "default_tax_category_id" uuid;

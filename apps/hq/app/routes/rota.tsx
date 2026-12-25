@@ -66,6 +66,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
 const DAY_MS = 86_400_000;
+const shifts = (n = 0) => `${n} ${n === 1 ? 'shift' : 'shifts'}`;
 
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
   const form = await request.formData();
@@ -107,9 +108,9 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
         ok: true,
         message:
           intent === 'copy'
-            ? `Copied ${result.data.copied} shifts from last week. Publish when ready.`
+            ? `Copied ${shifts(result.data.copied)} from last week. Publish when ready.`
             : result.data.published
-              ? `Published ${result.data.published} shifts: staff see them on the terminal.`
+              ? `Published ${shifts(result.data.published)}: staff see them on the terminal.`
               : 'Nothing new to publish.',
       };
   } else return fail('Unknown action');

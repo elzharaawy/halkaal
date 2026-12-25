@@ -43,29 +43,50 @@ const draft = (
 export interface ShiftTakingsInput extends BankBase {
   readonly shiftId: string;
   readonly drawerName: string;
-  /** What was counted at close, and the float the shift started with (which stays for the next one). */
-  readonly countedMinor: number;
-  readonly floatMinor: number;
+  /** From cash on hand to cash in transit; below zero, the other way (`drawerHandover`). */
+  readonly amountMinor: number;
   readonly cashAccountId: string;
   readonly transitAccountId: string;
 }
 
+export interface DrawerHandoverInput {
+  /** What was counted at close, and the float the shift started with (which stays for the next one). */
+  readonly countedMinor: number;
+  readonly floatMinor: number;
+  /** The location's cash in transit just before the close. */
+  readonly inTransitMinor: number;
+  /** What this shift put in the drawer as cash in: it was taken from cash in transit. */
+  readonly paidInMinor: number;
+}
+
 /**
- * A closed drawer hands over what it took: counted cash less the float moves from cash on hand to cash in transit, so
- * the shift leaves nothing in cash on hand (sales, refunds, cash in and out, over or short all add up to it). A drawer
- * that ends below its float moves the other way; one that ends at its float posts nothing (null).
+ * What a closing drawer moves from cash on hand to cash in transit: its takings (counted less float), so the shift
+ * leaves nothing in cash on hand. A drawer that ends below its float is topped up from the cash that is waiting, and
+ * only as far as that goes: **cash waiting for the bank is never less than nothing**, the rest stays as a shortage in
+ * cash on hand. Change brought from the safe while nothing was waiting is settled when its shift closes; a balance
+ * that was below zero before the shift (closes before 2026-12-25) is made good.
  */
-export function shiftTakingsEntry(input: ShiftTakingsInput): JournalEntryDraft | null {
+export function drawerHandover(input: DrawerHandoverInput): number {
   const takings =
     cents(input.countedMinor, 'The count', 0) - cents(input.floatMinor, 'The float', 0);
-  if (takings === 0) return null;
+  const paidIn = cents(input.paidInMinor, 'Cash in', 0);
+  const beforeShift = Math.max(0, input.inTransitMinor + paidIn);
+  const after = Math.max(0, beforeShift - paidIn + takings);
+  return after - input.inTransitMinor;
+}
+
+/** A closed drawer hands over what `drawerHandover` says; nothing to move posts nothing (null). */
+export function shiftTakingsEntry(input: ShiftTakingsInput): JournalEntryDraft | null {
+  const amount = input.amountMinor;
+  if (amount === 0) return null;
+  cents(Math.abs(amount), 'The takings');
   const [debit, credit] =
-    takings > 0
+    amount > 0
       ? [input.transitAccountId, input.cashAccountId]
       : [input.cashAccountId, input.transitAccountId];
   return draft(input, `${input.drawerName} takings at close`, 'shift_takings', input.shiftId, [
-    { accountId: debit, debitMinor: Math.abs(takings) },
-    { accountId: credit, creditMinor: Math.abs(takings) },
+    { accountId: debit, debitMinor: Math.abs(amount) },
+    { accountId: credit, creditMinor: Math.abs(amount) },
   ]);
 }
 

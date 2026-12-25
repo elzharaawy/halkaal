@@ -32,23 +32,41 @@ function perAccount(amounts: readonly InventoryAmount[]): InventoryAmount[] {
   return [...sums].map(([accountId, valueMinor]) => ({ accountId, valueMinor }));
 }
 
+export interface OpeningAmount extends InventoryAmount {
+  /** Cost of sales 5000 / 5010 / 5020: where stock delivered before go-live, and gone by the count, belongs. */
+  readonly usedAccountId: string;
+}
+
 export interface OpeningStockInput extends StockEntryBase {
   /** The first count that is being posted. */
   readonly countId: string;
   readonly locationName: string;
-  readonly amounts: readonly InventoryAmount[];
+  /** Per category: what the count adds to the value already on the books, or takes off it (below zero). */
+  readonly amounts: readonly OpeningAmount[];
   /** 3000 Owner's equity: what the owner put in as stock on hand at go-live. */
   readonly equityAccountId: string;
 }
 
 /**
- * The opening stock from a first count: debit each inventory account with what was counted, credit owner's equity.
- * Nothing counted worth money posts nothing (null).
+ * The opening stock from a first count. Deliveries received before it are on the books already (they are owed to the
+ * supplier), so only the difference posts: more than was on the books debits inventory and credits owner's equity;
+ * less was used before the stock was counted, so it debits cost of sales and credits inventory. Amounts are summed per
+ * account and side, never netted across items. Nothing to change posts nothing (null).
  */
 export function openingStockEntry(input: OpeningStockInput): JournalEntryDraft | null {
-  const debits = perAccount(input.amounts).filter((a) => a.valueMinor > 0);
-  const total = debits.reduce((s, a) => s + a.valueMinor, 0);
-  if (total === 0) return null;
+  const side = (
+    keep: (n: number) => boolean,
+    accountOf: (a: OpeningAmount) => string = (a) => a.accountId,
+  ) =>
+    perAccount(
+      input.amounts
+        .filter((a) => !Number.isSafeInteger(a.valueMinor) || keep(a.valueMinor))
+        .map((a) => ({ accountId: accountOf(a), valueMinor: Math.abs(a.valueMinor) })),
+    );
+  const added = side((n) => n > 0);
+  const total = added.reduce((s, a) => s + a.valueMinor, 0);
+  const less = (n: number) => n < 0;
+  if (total === 0 && !input.amounts.some((a) => less(a.valueMinor))) return null;
   return {
     orgId: input.orgId,
     businessId: input.businessId,
@@ -59,8 +77,13 @@ export function openingStockEntry(input: OpeningStockInput): JournalEntryDraft |
     sourceType: 'stock_opening',
     sourceId: input.countId,
     lines: [
-      ...debits.map((a) => ({ accountId: a.accountId, debitMinor: a.valueMinor })),
-      { accountId: input.equityAccountId, creditMinor: total },
+      ...added.map((a) => ({ accountId: a.accountId, debitMinor: a.valueMinor })),
+      ...(total > 0 ? [{ accountId: input.equityAccountId, creditMinor: total }] : []),
+      ...side(less, (a) => a.usedAccountId).map((a) => ({
+        accountId: a.accountId,
+        debitMinor: a.valueMinor,
+      })),
+      ...side(less).map((a) => ({ accountId: a.accountId, creditMinor: a.valueMinor })),
     ],
   };
 }

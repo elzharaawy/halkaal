@@ -20,6 +20,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { formatMoney } from '../lib/money';
 import { PO_LABEL, PO_TONE, poNumber, shortDate, unitsText } from '../lib/purchasing';
@@ -70,6 +71,7 @@ function orderText(o: PurchaseOrder): string {
 
 export default function PurchaseOrderPage({ loaderData }: Route.ComponentProps) {
   const { order: o } = loaderData;
+  const clock = useClockOf()(o.locationId);
   const perms = usePermissions();
   const fetcher = useFetcher<typeof action>();
   const [copied, setCopied] = useState(false);
@@ -127,7 +129,7 @@ export default function PurchaseOrderPage({ loaderData }: Route.ComponentProps) 
         <StatusPill tone={PO_TONE[o.status]}>{PO_LABEL[o.status]}</StatusPill>
         <p className="text-body text-muted-foreground">
           {o.sentAt
-            ? `Sent ${new Date(o.sentAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })} by ${o.sentByName ?? 'staff'} · `
+            ? `Sent ${clock.day(o.sentAt)} by ${o.sentByName ?? 'staff'} · `
             : `Drafted by ${o.createdByName ?? 'staff'} · `}
           expected {shortDate(o.expectedDate)} · terms Net {o.paymentTermsDays}
         </p>

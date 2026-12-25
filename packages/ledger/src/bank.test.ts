@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   cardSettlementEntry,
   depositEntry,
+  drawerHandover,
   openDays,
   salesTaxPaymentEntry,
   shiftTakingsEntry,
@@ -50,20 +51,23 @@ function balances(entries: (JournalEntryDraft | null)[]) {
   }
   return out;
 }
-const takings = (countedMinor: number, floatMinor: number) =>
+const takings = (
+  countedMinor: number,
+  floatMinor: number,
+  { inTransitMinor = 0, paidInMinor = 0 } = {},
+) =>
   shiftTakingsEntry({
     ...base,
     shiftId: 's',
     drawerName: 'Drawer 1',
-    countedMinor,
-    floatMinor,
+    amountMinor: drawerHandover({ countedMinor, floatMinor, inTransitMinor, paidInMinor }),
     cashAccountId: 'cash',
     transitAccountId: 'transit',
   });
 const cents = (max = 5_000_000) => fc.integer({ min: 0, max });
 
 describe('a closed drawer', () => {
-  it('leaves nothing in cash on hand, whatever happened in the shift (invariant 7)', () => {
+  it('leaves nothing in cash on hand while enough is waiting for the bank (invariant 7)', () => {
     fc.assert(
       fc.property(
         cents(50_000),
@@ -95,7 +99,11 @@ describe('a closed drawer', () => {
               cashAccountId: 'cash',
               overShortAccountId: 'over',
             }),
-            takings(counted, float),
+            // A float's worth was waiting, and the cash in came out of it.
+            takings(counted, float, {
+              inTransitMinor: 50_000,
+              paidInMinor: sum(ins),
+            }),
           ]);
           expect(b.cash ?? 0).toBe(0);
         },
@@ -103,9 +111,42 @@ describe('a closed drawer', () => {
     );
   });
 
-  it('posts nothing at the float, and takes from transit below it', () => {
+  it('posts nothing at the float, and below it takes what is waiting, never more', () => {
     expect(takings(20_000, 20_000)).toBeNull();
-    expect(balances([takings(18_000, 20_000)])).toEqual({ cash: 2_000, transit: -2_000 });
+    const below = (inTransitMinor: number) =>
+      balances([takings(18_000, 20_000, { inTransitMinor })]);
+    expect(below(5_000)).toEqual({ cash: 2_000, transit: -2_000 });
+    expect(below(1_500)).toEqual({ cash: 1_500, transit: -1_500 });
+    expect(below(0)).toEqual({});
+  });
+
+  it('settles change from the safe, and an old balance below zero', () => {
+    // $20 of change while nothing was waiting: it goes back when the shift closes.
+    expect(
+      balances([takings(12_000, 10_000, { inTransitMinor: -2_000, paidInMinor: 2_000 })]),
+    ).toEqual({ cash: -2_000, transit: 2_000 });
+    expect(balances([takings(13_000, 10_000, { inTransitMinor: -207_778 })])).toEqual({
+      cash: -210_778,
+      transit: 210_778,
+    });
+  });
+
+  it('never leaves less than nothing waiting', () => {
+    fc.assert(
+      fc.property(
+        cents(),
+        cents(),
+        fc.integer({ min: -100_000, max: 5_000_000 }),
+        cents(90_000),
+        (countedMinor, floatMinor, before, paidInMinor) => {
+          const inTransitMinor = before - paidInMinor;
+          const moved = drawerHandover({ countedMinor, floatMinor, inTransitMinor, paidInMinor });
+          expect(inTransitMinor + moved).toBe(
+            Math.max(0, Math.max(0, before) - paidInMinor + countedMinor - floatMinor),
+          );
+        },
+      ),
+    );
   });
 });
 

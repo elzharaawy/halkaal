@@ -111,6 +111,11 @@ export async function publishedShifts(
   }));
 }
 
+/** The job roles somebody has on any of these days. */
+const rolesDuring = (versions: Parameters<typeof ratesOn>[0], days: readonly string[]) => [
+  ...new Set(days.flatMap((day) => ratesOn(versions, day).map((v) => v.jobRoleId))),
+];
+
 /**
  * Rotas (phase 6 slice 5): the planned week per location. `staff:schedule` plans (managers and owners); those who approve
  * time or run payroll may look. Only `payroll:run` sees costs at people's own pay rates; everyone else sees them at the
@@ -151,8 +156,8 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
     };
   }
 
-  /** People who can be on this location's rota: active, with a PIN that works here, and a job role in the business. */
-  async function peopleOf(tx: Tx, p: Place, day: string) {
+  /** People who can be on this location's rota: active, with a PIN that works here, and the job roles they have on these days. */
+  async function peopleOf(tx: Tx, p: Place, days: readonly string[]) {
     const rows = await tx
       .select({ id: memberships.id, name: users.displayName })
       .from(memberships)
@@ -190,10 +195,10 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
     return rows.map((r) => ({
       membershipId: r.id,
       name: r.name,
-      jobRoleIds: ratesOn(
+      jobRoleIds: rolesDuring(
         rates.filter((x) => x.membershipId === r.id),
-        day,
-      ).map((x) => x.jobRoleId),
+        days,
+      ),
     }));
   }
 
@@ -357,7 +362,7 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
       if (!role.active) throw conflict('That job role is archived', 'JOB_ROLE_ARCHIVED');
     }
     if (input.membershipId) {
-      const person = (await peopleOf(tx, p, day)).find(
+      const person = (await peopleOf(tx, p, [day])).find(
         (x) => x.membershipId === input.membershipId,
       );
       if (!person) throw conflict('That person cannot work at this location', 'NOT_HERE');
@@ -421,8 +426,9 @@ export const rotaRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
           'weekly40',
           await workweekStartOf(tx, p.id),
         );
-        const listed = await peopleOf(tx, p, week.start);
-        // Everyone with a job role here, and anyone already on this week's rota.
+        const listed = await peopleOf(tx, p, week.days);
+        // Everyone with a job role on a day of this week (somebody may start on the Thursday), and anyone already on
+        // this week's rota.
         const people = listed.filter(
           (x) => x.jobRoleIds.length > 0 || rows.some((r) => r.membershipId === x.membershipId),
         );

@@ -31,6 +31,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
@@ -143,6 +144,7 @@ function StartCount({ locationId, areas }: { locationId: string; areas: string[]
 
 export default function Counts({ loaderData }: Route.ComponentProps) {
   const { locationId, locationName, counts, areas } = loaderData;
+  const clock = useClockOf()(locationId);
   const canCount = usePermissions().includes('inventory:count');
   const fetcher = useFetcher<typeof action>();
   const firstDone = counts.some((c) => c.kind === 'first' && c.status === 'posted');
@@ -207,13 +209,7 @@ export default function Counts({ loaderData }: Route.ComponentProps) {
                   {countName(c)}
                 </Link>
               </TableCell>
-              <TableCell>
-                {new Date(c.startedAt).toLocaleDateString('en-US', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                })}
-              </TableCell>
+              <TableCell>{clock.date(c.startedAt)}</TableCell>
               <TableCell>{c.postedByName ?? c.startedByName ?? '—'}</TableCell>
               <TableCell className="text-right tabular-nums">{c.lineCount}</TableCell>
               <TableCell className="text-right tabular-nums">

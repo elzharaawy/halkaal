@@ -28,6 +28,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { side, sourcePath, sourceTone } from '../lib/finance';
 import { api, apiOrThrow } from '../lib/api.server';
 import { formatMoney } from '../lib/money';
@@ -79,6 +80,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
   const d = loaderData.detail;
   const e = d.entry;
+  const clock = useClockOf()(e.locationId);
   const path = sourcePath(d);
   const debits = d.lines.reduce((s, l) => s + l.debitMinor, 0);
   const credits = d.lines.reduce((s, l) => s + l.creditMinor, 0);
@@ -166,12 +168,7 @@ export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
                 </Fact>
               ) : null}
               <Fact label="Location">{e.locationName ?? 'Whole business'}</Fact>
-              <Fact label="Posted">
-                {new Date(e.postedAt).toLocaleString('en-US', {
-                  dateStyle: 'medium',
-                  timeStyle: 'short',
-                })}
-              </Fact>
+              <Fact label="Posted">{clock.dateTime(e.postedAt)}</Fact>
               {d.reverses ? (
                 <Fact label="Reverses">
                   <Link

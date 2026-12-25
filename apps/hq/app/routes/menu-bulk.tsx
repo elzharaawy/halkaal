@@ -557,9 +557,7 @@ function ManyBar({
   const column = picked && columns.includes(picked) ? picked : columns[0];
   if (!column) return null;
   const sale = column.startsWith('sale:');
-  const value =
-    typed ??
-    (column === 'tax' ? (menu.taxCategories.find((t) => t.isActive)?.id ?? '') : sale ? 'no' : '');
+  const value = typed ?? (column === 'tax' ? (menu.defaultTaxCategoryId ?? '') : sale ? 'no' : '');
   return (
     <form
       aria-label="Change the selected items"

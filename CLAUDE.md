@@ -158,14 +158,17 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   there and to `NAV` in `lib/nav.ts` (one module open at a time, at most 3 levels, search `KEYWORDS`). A page outside the
   plan shows a lock; it opens with a banner when records are kept there from before, else as the upgrade page (`RouteError`,
   from the API's `NOT_IN_PLAN`; loaders of such a page must use `apiOrThrow`). Hub cards: `canOpenReport`. Live counts: `GET /me/nav-counts`
-  (`routes/hq-shell.ts`; low stock, online orders waiting, devices silent for 2 min; tablets behind an active Relay are not
+  (`routes/hq-shell.ts`; low stock (`stock/low.ts` `isLow`: at or below par, also at zero and never moved once the first count is posted), online orders waiting, devices silent for 2 min; tablets behind an active Relay are not
   counted), polled through `/nav-counts`. Favourites: `page_favourites`, per membership. In e2e, move with `openPage`
   (`e2e/nav.ts`) and scope in-page links to `getByRole('main')`. What Rayso has and Tably lacks: `docs/sidebar-gap-list.md`.
 - **Dashboard** (`/`, `routes/overview.tsx`, `GET /businesses/:id/dashboard`, `routes/dashboard.ts`, `reports/dashboard.ts`): each
   part is null without its permission. Current figures are `loadSalesSummary`'s, so they equal the sales report's; the
+  average order is net sales **after refunds** over the orders, here and in every sales report but the staff one; the
   comparison is the same weekdays whole weeks earlier (`comparisonShift`), cut at the same local time on each location's clock
   (`planOf`; a silent Relay's last sync instead of now). "Closed today" comes from the storefront's hours. Getting started
   (`SETUP_STEPS`) shows until the location's first sale.
+- **Times are the location's**, never the browser's: `useClock()` (selected location) or `useClockOf()(locationId)`
+  (`components/location-clock.tsx`, `lib/clock.ts`). `routes/pages.test.tsx` fails on a date formatted without a `timeZone`.
 - Dialog forms use `useFetcher` + `useDialogState` (closes on success, no setState-in-effect).
 - e2e (`pnpm test:e2e`) starts the real API and HQ; it needs `pnpm db:up && pnpm db:migrate && pnpm db:seed`.
   `e2e/inventory.spec.ts` makes its own locations, items and suppliers and **removes them again, with their stock, bills and
@@ -203,6 +206,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   thumbs in Dexie (`apps/terminal/src/photos.ts`): the order screen never waits for one, and they show offline.
 - HQ builder: `/menu` (items), `/menu/modifiers`, `/menu/setup` (categories, tax, stations, courses). It edits the business of
   the selected location. `seedDemoMenu` only seeds a business that has no categories yet.
+
+- **Default tax rate**: `businesses.default_tax_category_id`, chosen in HQ Settings (`PATCH /businesses/:id`); new items start with it.
+  Adding a rate never changes it (only a business's first rate becomes it by itself); it cannot be archived (409 `DEFAULT_TAX_RATE`).
 
 ## Orders & terminal (phase 1)
 
@@ -420,7 +426,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   one in progress; 409 `FIRST_COUNT_DONE` once posted), `PUT /stock-counts/:id/lines` (counted quantity and the **total value**
   in cents; HQ turns a typed cost per kg / L / each into it with `valueAtUnitCost`), `POST /stock-counts/:id/post`
   (needs `inventory:manage` too; every active item must be counted, 409 `UNCOUNTED_ITEMS`, and every counted item costed, 409
-  `MISSING_COST`; writes `opening` movements and the entry dated the trading day). Also `GET /locations/:id/stock-levels`,
+  `MISSING_COST`). It **sets** the stock to what was counted (`setTo`), whatever deliveries put there before, and books only the
+  difference per item: more credits 3000, less debits cost of sales (`openingStockEntry`; `opening` movements dated the trading day). Also `GET /locations/:id/stock-levels`,
   `GET /locations/:id/stock-items/:itemId/movements`, `GET /locations/:id/stock-counts`, `GET /stock-counts/:id`. Once an item
   has a movement its base unit is locked. HQ: `/inventory` shows on hand, average cost and value for the selected location,
   `/inventory/:id` its movements, `/inventory/counts` and `/inventory/counts/:id` (type "1.8 kg"; a bare number is kg / L / each).
@@ -553,7 +560,8 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   "Retained earnings" and "Current year result" are computed from `businesses.fiscal_year_start_month`. HQ
   `/finance/profit-loss|balance-sheet` (`StatementTable`, `lib/statements.ts`).
 - **Bank and clearing** (slice 7, `routes/bank.ts`, reads in `finance/bank.ts`, builders in `@tably/ledger` `bank.ts`): closing a
-  drawer moves its takings (count less float) 1000 → **1020 Cash in transit** (`postDrawerClose`, source `shift_takings`); a
+  drawer moves its takings (count less float) 1000 → **1020 Cash in transit** (`postDrawerClose`, source `shift_takings`). A drawer
+  that ends below its float takes from 1020 only what waits there and stays short in 1000, made good by the next close (`drawerHandover`); a
   deposit takes them 1020 → 1100, a card payout clears 1010 → 1100 + **6400** fees (per location). `bank_deposits`,
   `card_settlements`, `tax_payments`, `tip_payouts` never change; a mistake is undone (`POST /<record>/:id/undo`, entry
   reversed, `undone_*` set once). 409 `MORE_THAN_HELD`. Everything queues on `lockBank`. Tips are owed to who took the payment

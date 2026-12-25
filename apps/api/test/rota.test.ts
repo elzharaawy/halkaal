@@ -84,6 +84,26 @@ async function staffToken() {
 }
 
 describe('rota (phase 6 slice 5)', () => {
+  it('lists somebody whose job starts in the middle of the week', async () => {
+    const server = await role('Server', 1_600);
+    await ok(
+      api('POST', `/businesses/${biz}/staff/${sam}/rates`, owner, {
+        jobRoleId: server,
+        rateMinor: 1_700,
+        validFrom: addDays(MON, 3),
+      }),
+      201,
+    );
+    const mine = async (day: string) =>
+      (await week(day)).people.find((p: { membershipId: string }) => p.membershipId === sam);
+    expect(await mine(MON)).toMatchObject({ jobRoleIds: [server] });
+    expect(await mine(addDays(MON, 7))).toBeDefined();
+    expect(await mine(addDays(MON, -7))).toBeUndefined();
+    const shift = (day: string) =>
+      plan({ membershipId: sam, jobRoleId: server, startsAt: at(day, 16), endsAt: at(day, 20) });
+    expect((await shift(addDays(MON, 4))).statusCode).toBe(201);
+  });
+
   it('plans shifts and open shifts, costs them at the rates, publishes, and copies a week', async () => {
     const server = await role('Server', 1_600, 2_000);
     const bartender = await role('Bartender', 1_800);

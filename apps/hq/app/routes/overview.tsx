@@ -51,6 +51,7 @@ import { useViewer } from '../components/bits';
 import { SalesByHour, TrendLine } from '../components/dashboard-chart';
 import { selectClass } from '../components/po-form';
 import { ago, RELAY_STATE, useLatestRelayStatus } from '../components/relay-status';
+import { useClockOf } from '../components/location-clock';
 import { apiOrThrow } from '../lib/api.server';
 import {
   comparedWith,
@@ -455,6 +456,7 @@ function RelayStatus({
   now: number;
 }) {
   const viewer = useViewer();
+  const clockOf = useClockOf();
   const manage = canOpenPage(hqPage('devices'), viewer);
   if (relays.length === 0 && !manage) return null;
   const covered = new Set(d.offline.map((o) => o.locationId));
@@ -508,7 +510,7 @@ function RelayStatus({
               <div className="grid justify-items-end gap-0.25">
                 <StatusPill tone={state.tone}>{state.label}</StatusPill>
                 <span className="text-caption text-muted-foreground">
-                  {seen ? `synced ${ago(seen, now)}` : 'never synced'}
+                  {seen ? `synced ${ago(seen, now, clockOf(r.locationId))}` : 'never synced'}
                 </span>
               </div>
             </div>

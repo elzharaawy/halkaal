@@ -32,6 +32,8 @@ import {
   fail,
   type ActionResult,
 } from '../components/bits';
+import { useClock, useClockOf } from '../components/location-clock';
+import type { Clock } from '../lib/clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { needsLook, printerStatus, printsOf } from '../lib/printers';
 import { readLocationId } from '../lib/session.server';
@@ -109,6 +111,7 @@ function PairDevice({
   locations: Location[];
   currentLocationId: string | null;
 }) {
+  const clock = useClock();
   const fetcher = useFetcher<DevicesActionResult>({ key: 'pair-device' });
   const data = fetcher.data;
   const pairing = data && data.ok && 'pairing' in data ? data.pairing : null;
@@ -134,13 +137,7 @@ function PairDevice({
               {pairing.code}
             </p>
             <p className="text-sm text-muted-foreground">
-              Expires at{' '}
-              {new Date(pairing.expiresAt).toLocaleTimeString('en-US', {
-                hourCycle: 'h23',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-              .
+              Expires at {clock.time(pairing.expiresAt)}.
             </p>
             <ModalFooter>
               <ModalClose asChild>
@@ -233,14 +230,14 @@ const KIND = {
   relay: { label: 'Relay', detail: 'Venue service (offline mode)', Icon: Server },
 } as const;
 
-function ago(iso: string, now: number) {
+function ago(iso: string, now: number, clock: Clock) {
   const s = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
   if (s < 5) return 'now';
   if (s < 60) return `${s}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86_400)
     return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m ago`;
-  return new Date(iso).toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+  return clock.day(iso);
 }
 
 function DeviceStatus({ device, now }: { device: Device; now: number }) {
@@ -261,6 +258,7 @@ function DeviceStatus({ device, now }: { device: Device; now: number }) {
 type Filter = 'all' | Device['kind'] | 'printer';
 
 export default function Devices({ loaderData }: Route.ComponentProps) {
+  const clockOf = useClockOf();
   const { devices, locations, currentLocationId, now, held, printers } = loaderData;
   const [filter, setFilter] = useState<Filter>('all');
   const live = devices.filter((d) => !d.revokedAt);
@@ -401,7 +399,9 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
                   <DeviceStatus device={d} now={now} />
                 </TableCell>
                 <TableCell className="tabular-nums">
-                  {d.lastSeenAt && !d.behindRelay ? ago(d.lastSeenAt, now) : '—'}
+                  {d.lastSeenAt && !d.behindRelay
+                    ? ago(d.lastSeenAt, now, clockOf(d.locationId))
+                    : '—'}
                 </TableCell>
                 <TableCell className="text-right">
                   {d.revokedAt ? null : <RevokeButton device={d} />}
@@ -430,7 +430,9 @@ export default function Devices({ loaderData }: Route.ComponentProps) {
                   <StatusPill tone={s.tone}>{s.label}</StatusPill>
                 </TableCell>
                 <TableCell className="tabular-nums">
-                  {place.relay?.reportedAt ? ago(place.relay.reportedAt, now) : '—'}
+                  {place.relay?.reportedAt
+                    ? ago(place.relay.reportedAt, now, clockOf(place.locationId))
+                    : '—'}
                 </TableCell>
                 <TableCell className="text-right">
                   <Button asChild variant="ghost" size="sm" aria-label={`Manage ${p.name}`}>

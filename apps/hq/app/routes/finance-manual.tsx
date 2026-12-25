@@ -26,6 +26,7 @@ import {
   useDialogState,
   type ActionResult,
 } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { side } from '../lib/finance';
 import { api, apiOrThrow } from '../lib/api.server';
 import { formatMoney } from '../lib/money';
@@ -75,9 +76,6 @@ const STATUS_TONE = {
   withdrawn: 'neutral',
 } as const;
 
-const when = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
-
 function Rule({ label, ok, children }: { label: string; ok: boolean; children: string }) {
   return (
     <div className="flex items-center justify-between gap-2 py-0.5">
@@ -96,6 +94,7 @@ function Rule({ label, ok, children }: { label: string; ok: boolean; children: s
 
 export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
   const m = loaderData.manual;
+  const clock = useClockOf()(m.locationId);
   const fetcher = useFetcher<typeof action>();
   const busy = fetcher.state !== 'idle';
   const balanced = m.debitMinor === m.creditMinor && m.debitMinor > 0;
@@ -149,9 +148,9 @@ export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusPill tone={STATUS_TONE[m.status]}>{MANUAL_STATUS_LABEL[m.status]}</StatusPill>
           <span className="text-body text-muted-foreground">
-            Typed by {m.requestedByName} · {when(m.requestedAt)}
+            Typed by {m.requestedByName} · {clock.dateTime(m.requestedAt)}
             {m.decidedByName && m.decidedAt
-              ? ` · ${m.status === 'posted' ? (m.needsApproval ? 'approved' : 'posted') : m.status} by ${m.decidedByName} · ${when(m.decidedAt)}`
+              ? ` · ${m.status === 'posted' ? (m.needsApproval ? 'approved' : 'posted') : m.status} by ${m.decidedByName} · ${clock.dateTime(m.decidedAt)}`
               : ''}
           </span>
         </div>

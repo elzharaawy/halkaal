@@ -345,6 +345,7 @@ export default function Bills({ loaderData }: Route.ComponentProps) {
           : b.status !== 'paid',
   );
   const owed = bills.reduce((s, b) => s + b.balanceMinor, 0);
+  const unpaid = bills.filter((b) => b.balanceMinor > 0).length;
   const overdue = bills.filter((b) => b.status === 'overdue');
   const soon = bills.filter(
     (b) =>
@@ -370,7 +371,7 @@ export default function Bills({ loaderData }: Route.ComponentProps) {
         <StatTile
           label="We owe suppliers"
           value={formatMoney(owed)}
-          detail={`${bills.filter((b) => b.balanceMinor > 0).length} unpaid bills`}
+          detail={`${unpaid} unpaid bill${unpaid === 1 ? '' : 's'}`}
         />
         <StatTile
           label="Overdue"

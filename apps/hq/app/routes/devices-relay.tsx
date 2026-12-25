@@ -20,6 +20,7 @@ import { AlertTriangle, Check, QrCode, ShieldCheck } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import { Field, FormError, TextField, fail, type ActionResult } from '../components/bits';
+import { useClock } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { formatMoney } from '../lib/money';
 import { readLocationId } from '../lib/session.server';
@@ -191,14 +192,12 @@ function CheckRow({ ok, label, value }: { ok: boolean | 'warn'; label: string; v
   );
 }
 
-const at = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
-
 /**
  * What a forced replacement leaves on the old Relay (plan §8.5), as the cloud last heard from it. Its changes from
  * before the replacement still count when it next goes online; later ones wait in Sync issues.
  */
 function LeftBehind({ relay, replaced = false }: { relay: RelayLeftBehind; replaced?: boolean }) {
+  const clock = useClock();
   const queued = relay.queuedEvents;
   const nothing = queued === 0 && !relay.openShift;
   return (
@@ -224,12 +223,12 @@ function LeftBehind({ relay, replaced = false }: { relay: RelayLeftBehind; repla
               ? 'No unsent changes'
               : `${queued} unsent ${queued === 1 ? 'change' : 'changes'}`}
             {relay.lastSyncAt
-              ? ` at its last sync (${at(relay.lastSyncAt)})`
+              ? ` at its last sync (${clock.dateTime(relay.lastSyncAt)})`
               : ' (it never synced)'}
           </li>
           {relay.openShift ? (
             <li>
-              An open cash drawer: opened {at(relay.openShift.openedAt)} by{' '}
+              An open cash drawer: opened {clock.dateTime(relay.openShift.openedAt)} by{' '}
               {relay.openShift.openedByName}, float {formatMoney(relay.openShift.openingFloatMinor)}
             </li>
           ) : null}

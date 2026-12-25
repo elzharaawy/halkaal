@@ -137,7 +137,7 @@ describe('sales summary (phase 5 slice 1)', () => {
       netMinor: 4_500,
       taxMinor: pizza.taxMinor + pizza2.taxMinor,
       tipsMinor: 500,
-      averageOrderMinor: 2_850,
+      averageOrderMinor: 2_250, // $45.00 net after the refund, over 2 orders
     });
     expect(r.current.byDay).toEqual([{ day, orders: 2, netMinor: 4_500 }]);
     expect(r.current.byCategory).toEqual([

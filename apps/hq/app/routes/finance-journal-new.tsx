@@ -355,6 +355,10 @@ export default function NewJournalPage({ loaderData }: Route.ComponentProps) {
             ? `Over ${formatMoney(MANUAL_ENTRY_APPROVAL_MINOR)}: someone else with finance approval must approve it before it posts.`
             : 'Ready to post.'}
         </Banner>
+      ) : debits === 0 && credits === 0 ? (
+        <p className="text-body text-muted-foreground">
+          Enter the debits and credits. They must be equal before the journal can be posted.
+        </p>
       ) : (
         <Banner tone="danger">
           Out of balance by {formatMoney(Math.abs(debits - credits))}. Post is disabled until debits

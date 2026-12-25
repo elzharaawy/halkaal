@@ -30,9 +30,7 @@ export const sectionSalesSchema = z.object({
   name: z.string(),
   orders: count,
   covers: count,
-  /** Before refunds, for the averages. */
-  soldMinor: cents,
-  /** After refunds; the sections add up to the sales summary's. */
+  /** After refunds; the sections add up to the sales summary's. The averages are of this, like the summary's. */
   netMinor: cents,
   taxMinor: cents,
 });
@@ -78,7 +76,6 @@ export function sectionTables(r: SectionReport): ReportTable[] {
   const s = r.sections;
   const orders = sum(s, (x) => x.orders);
   const covers = sum(s, (x) => x.covers);
-  const sold = sum(s, (x) => x.soldMinor);
   return [
     {
       title: 'Revenue by section',
@@ -101,8 +98,8 @@ export function sectionTables(r: SectionReport): ReportTable[] {
             numberCell(x.covers),
             moneyCell(x.netMinor),
             moneyCell(x.taxMinor),
-            averageCell(x.soldMinor, x.orders),
-            averageCell(x.soldMinor, x.covers),
+            averageCell(x.netMinor, x.orders),
+            averageCell(x.netMinor, x.covers),
           ),
         ),
         filesTotal(
@@ -112,8 +109,8 @@ export function sectionTables(r: SectionReport): ReportTable[] {
           numberCell(covers),
           moneyCell(r.netMinor),
           moneyCell(r.taxMinor),
-          averageCell(sold, orders),
-          averageCell(sold, covers),
+          averageCell(r.netMinor, orders),
+          averageCell(r.netMinor, covers),
         ),
       ],
     },

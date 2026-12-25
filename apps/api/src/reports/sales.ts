@@ -274,7 +274,6 @@ export async function sectionSales(
           name,
           orders: 0,
           covers: 0,
-          soldMinor: 0,
           netMinor: 0,
           taxMinor: 0,
         }),
@@ -285,7 +284,6 @@ export async function sectionSales(
     const row = at(s.locationId, s.order.id, s.channel);
     row.orders += 1;
     row.covers += s.order.covers;
-    row.soldMinor += s.order.subtotalMinor;
     row.netMinor += s.order.subtotalMinor;
     row.taxMinor += s.order.taxMinor;
   }

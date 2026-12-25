@@ -690,6 +690,7 @@ export function inventoryTables(report: InventoryReport, tab: InventoryReportTab
                 text: new Date(p.receivedAt).toLocaleDateString('en-US', {
                   month: 'short',
                   day: 'numeric',
+                  timeZone: report.timezone,
                 }),
               },
               p.itemName,

@@ -99,7 +99,19 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
         const fromDay = tradingDay(from, loc.timezone, loc.dayRolloverHour);
         const toDay = tradingDay(now, loc.timezone, loc.dayRolloverHour);
 
-        // Every item with stock or a movement here, with what moved in the range per kind.
+        const [firstCount] = await tx
+          .select({ id: stockCounts.id })
+          .from(stockCounts)
+          .where(
+            and(
+              eq(stockCounts.locationId, loc.id),
+              eq(stockCounts.kind, 'first'),
+              eq(stockCounts.status, 'posted'),
+            ),
+          );
+
+        // Every item with stock or a movement here (and, once stock is counted, those with a reorder level that never
+        // had any: they are at zero), with what moved in the range per kind.
         const rows = await tx.execute<{
           id: string;
           name: string;
@@ -123,7 +135,8 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
             where location_id = ${loc.id} and occurred_at > ${fromIso}
             group by 1, 2
           ) m on m.stock_item_id = i.id
-          where i.business_id = ${loc.businessId} and (l.stock_item_id is not null or m.kind is not null)
+          where i.business_id = ${loc.businessId} and (l.stock_item_id is not null or m.kind is not null
+            or (${!!firstCount} and i.is_active and i.par_milli > 0))
           order by i.name, i.id`);
         const byId = new Map<string, InventoryReportItem>();
         for (const r of rows.rows) {
@@ -156,7 +169,9 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           if (!r.kind) continue;
           const q = Number(r.qty ?? 0);
           const v = Number(r.val ?? 0);
-          switch (BUCKET[r.kind]) {
+          // A first count that found less than was delivered: what is missing was used, like any count difference.
+          const bucket = r.kind === 'opening' && (q < 0 || v < 0) ? 'count' : BUCKET[r.kind];
+          switch (bucket) {
             case 'received':
               item.receivedMilli += q;
               item.receivedValueMinor += v;
@@ -254,6 +269,7 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           range,
           from: fromIso,
           to: now.toISOString(),
+          timezone: loc.timezone,
           fromDay,
           toDay,
           lastCountAt: lastCountAt?.toISOString() ?? null,

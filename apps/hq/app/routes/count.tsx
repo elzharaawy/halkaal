@@ -165,7 +165,7 @@ export default function CountPage({ loaderData }: Route.ComponentProps) {
 }
 
 function FirstCount({ loaderData }: { loaderData: Route.ComponentProps['loaderData'] }) {
-  const { count, items, suppliers, locationName, businessId } = loaderData;
+  const { count, items, suppliers, levels, locationName, businessId } = loaderData;
   const perms = usePermissions();
   const posted = count.status === 'posted';
   const active = items.filter((i) => i.isActive);
@@ -214,10 +214,14 @@ function FirstCount({ loaderData }: { loaderData: Route.ComponentProps['loaderDa
   const counted = states.filter((s) => s.counted).length;
   const complete = states.filter((s) => s.counted && s.value !== null).length;
   const total = states.reduce((sum, s) => sum + (s.value ?? 0), 0);
-  const perCategory = STOCK_CATEGORIES.map((c) => ({
+  // What posting changes: the counted value less what deliveries already put on the books.
+  const booked = new Map(levels.map((l) => [l.stockItemId, l.valueMinor]));
+  const changes = STOCK_CATEGORIES.map((c) => ({
     category: c,
-    value: states.filter((s) => s.item.category === c).reduce((sum, s) => sum + (s.value ?? 0), 0),
-  }));
+    change: states
+      .filter((s) => s.item.category === c && s.value !== null)
+      .reduce((sum, s) => sum + s.value! - (booked.get(s.item.id) ?? 0), 0),
+  })).filter((c) => c.change !== 0);
   const readyToPost = complete === active.length && active.length > 0;
   // Areas in name order, "No area" last; an area is done when all its items are counted.
   const areas = [...new Set(active.map((i) => i.area).filter((a): a is string => a !== null))]
@@ -286,7 +290,8 @@ function FirstCount({ loaderData }: { loaderData: Route.ComponentProps['loaderDa
           <Check className="mt-0.25 size-2 shrink-0 text-success" aria-hidden />
           <p>
             <strong>Posted</strong> on {count.entryDate} by {count.postedByName}:{' '}
-            {formatMoney(count.totalValueMinor)} of opening stock is in the books.
+            {formatMoney(count.totalValueMinor)} of opening stock is in the books. Stock here is
+            what was counted.
           </p>
         </div>
       ) : (
@@ -294,8 +299,10 @@ function FirstCount({ loaderData }: { loaderData: Route.ComponentProps['loaderDa
           <Info className="mt-0.25 size-2 shrink-0 text-info" aria-hidden />
           <p>
             <strong>Go-live count.</strong> Count every item and give what it cost per unit. Posting
-            it makes this the opening stock in the books (inventory up, owner&apos;s equity up). It
-            can be done once per location; after that, use regular counts.
+            sets the stock to exactly what you counted, whatever deliveries put there before, and
+            books the difference (more: owner&apos;s equity, less: cost of sales). Count again
+            anything delivered since you counted it. It can be done once per location; after that,
+            use regular counts.
             {!perms.includes('inventory:manage')
               ? ' Posting needs someone who manages inventory.'
               : ''}
@@ -433,14 +440,14 @@ function FirstCount({ loaderData }: { loaderData: Route.ComponentProps['loaderDa
           </div>
           <p className="max-w-40 text-body text-muted-foreground">
             On posting:{' '}
-            {perCategory
-              .filter((c) => c.value > 0)
-              .map(
-                (c) =>
-                  `${INVENTORY_ACCOUNT[c.category]} Inventory - ${c.category} +${formatMoney(c.value)}`,
-              )
-              .join(', ') || 'nothing yet'}
-            {total > 0 ? `, 3000 Owner's equity +${formatMoney(total)}.` : '.'}
+            {changes.length
+              ? `${changes
+                  .map(
+                    (c) =>
+                      `${INVENTORY_ACCOUNT[c.category]} Inventory - ${c.category} ${c.change > 0 ? '+' : '−'}${formatMoney(Math.abs(c.change))}`,
+                  )
+                  .join(', ')}.`
+              : 'nothing changes in the books yet.'}
           </p>
         </CardContent>
       </Card>

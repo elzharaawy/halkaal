@@ -145,7 +145,7 @@ describe('the first count', () => {
     expect(posted.postedByName).toBe('Alice Alpha');
     expect(posted.entryDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
-    // the levels hold what was counted; the empty one has no level movement
+    // the levels hold what was counted, the empty one nothing
     const levels = (await ok(await api('GET', `/locations/${loc}/stock-levels`, owner))).levels as {
       stockItemId: string;
       qtyMilli: number;
@@ -155,7 +155,7 @@ describe('the first count', () => {
     expect(level(f.guanciale.id)).toMatchObject({ qtyMilli: 1_800_000, valueMinor: 3_312 });
     expect(level(f.oil.id)).toMatchObject({ qtyMilli: 4_500_000, valueMinor: 2_655 });
     expect(level(f.wine.id)).toMatchObject({ qtyMilli: 18_000, valueMinor: 14_220 });
-    expect(level(f.box.id)).toBeUndefined();
+    expect(level(f.box.id)).toMatchObject({ qtyMilli: 0, valueMinor: 0 });
 
     const moves = await ok(
       await api('GET', `/locations/${loc}/stock-items/${f.guanciale.id}/movements`, owner),
@@ -415,8 +415,117 @@ describe('invariants', () => {
       }),
     );
     await ok(await api('POST', `/stock-counts/${c.id}/post`, owner));
-    await owned.db.execute(sql`update stock_levels set value_minor = value_minor + 1`);
+    await owned.db.execute(
+      sql`update stock_levels set value_minor = value_minor + 1 where qty_milli > 0`,
+    );
     const found = await reconcile();
     expect(found.map((d) => d.what).sort()).toEqual(['level_vs_movements', 'value_vs_ledger']);
+  });
+});
+
+describe('a first count after deliveries', () => {
+  /** One delivery of `qtyMilli` of an item for `priceMinor`, received at the location. */
+  async function deliver(name: string, category: string, qtyMilli: number, priceMinor: number) {
+    const item = await ok(
+      await api('POST', `/businesses/${biz}/stock-items`, owner, {
+        name,
+        category,
+        baseUnit: 'g',
+        units: [{ name: 'Delivery', factorMilli: qtyMilli, isDefault: true }],
+      }),
+      201,
+    );
+    const supplier = await ok(
+      await api('POST', `/businesses/${biz}/suppliers`, owner, {
+        name: `${name} supplier`,
+        paymentTermsDays: 14,
+      }),
+      201,
+    );
+    const again = async () => {
+      const po = await ok(
+        await api('POST', `/locations/${loc}/purchase-orders`, owner, {
+          supplierId: supplier.id,
+          lines: [
+            {
+              stockItemId: item.id,
+              unitId: item.units[0].id,
+              orderedMilli: 1_000,
+              unitPriceMinor: priceMinor,
+            },
+          ],
+        }),
+        201,
+      );
+      await ok(await api('POST', `/purchase-orders/${po.id}/send`, owner));
+      await ok(
+        await api('POST', `/purchase-orders/${po.id}/receive`, owner, {
+          lines: [{ poLineId: po.lines[0].id, receivedMilli: 1_000, unitPriceMinor: priceMinor }],
+        }),
+        201,
+      );
+    };
+    await again();
+    return { id: item.id as string, again };
+  }
+  const levelOf = async (id: string) =>
+    (await ok(await api('GET', `/locations/${loc}/stock-levels`, owner))).levels.find(
+      (l: { stockItemId: string }) => l.stockItemId === id,
+    );
+  async function count(
+    lines: { stockItemId: string; countedMilli: number; valueMinor?: number }[],
+    beforePosting: () => Promise<void> = async () => undefined,
+  ) {
+    const c = await ok(
+      await api('POST', `/locations/${loc}/stock-counts`, owner, { kind: 'first' }),
+      201,
+    );
+    await ok(await api('PUT', `/stock-counts/${c.id}/lines`, owner, { lines }));
+    await beforePosting();
+    return ok(await api('POST', `/stock-counts/${c.id}/post`, owner));
+  }
+
+  it('sets the stock to what was counted, and books only the difference', async () => {
+    const flour = await deliver('Flour', 'food', 25_000_000, 2_000); // 25 kg, $20.00
+    const salt = await deliver('Salt', 'food', 1_000_000, 300);
+    const syrup = await deliver('Syrup', 'beverage', 2_000_000, 900);
+    const gone = await deliver('Yeast', 'food', 500_000, 400);
+    const posted = await count([
+      { stockItemId: flour.id, countedMilli: 30_000_000, valueMinor: 2_400 }, // 5 kg more, $4.00 more
+      { stockItemId: salt.id, countedMilli: 1_000_000, valueMinor: 300 }, // exactly what came
+      { stockItemId: syrup.id, countedMilli: 1_500_000, valueMinor: 675 }, // some was used before going live
+      { stockItemId: gone.id, countedMilli: 0 },
+    ]);
+    expect(posted.totalValueMinor).toBe(2_400 + 300 + 675);
+    expect(await levelOf(flour.id)).toMatchObject({ qtyMilli: 30_000_000, valueMinor: 2_400 });
+    expect(await levelOf(salt.id)).toMatchObject({ qtyMilli: 1_000_000, valueMinor: 300 });
+    expect(await levelOf(syrup.id)).toMatchObject({ qtyMilli: 1_500_000, valueMinor: 675 });
+    expect(await levelOf(gone.id)).toMatchObject({ qtyMilli: 0, valueMinor: 0 });
+
+    // The deliveries put 2,700 / 900 in inventory and in accounts payable; the count adds the difference only.
+    const b = await balances();
+    expect(b).toMatchObject({
+      '1200': 2_400 + 300,
+      '1210': 675,
+      '2300': -(2_000 + 300 + 900 + 400),
+      '3000': -400,
+      '5000': 400, // the yeast, used before the stock was counted
+      '5010': 225,
+    });
+    expect(await reconcile()).toEqual([]);
+    const { movements } = await ok(
+      await api('GET', `/locations/${loc}/stock-items/${salt.id}/movements`, owner),
+    );
+    expect(movements.map((x: { kind: string }) => x.kind)).toEqual(['receipt']); // nothing to correct
+  });
+
+  it('holds what was counted also when a delivery is entered before posting', async () => {
+    const flour = await deliver('Flour', 'food', 25_000_000, 2_000);
+    await count([{ stockItemId: flour.id, countedMilli: 50_000_000, valueMinor: 4_000 }], () =>
+      flour.again(),
+    );
+    expect(await levelOf(flour.id)).toMatchObject({ qtyMilli: 50_000_000, valueMinor: 4_000 });
+    expect((await balances())['3000'] ?? 0).toBe(0);
+    expect(await reconcile()).toEqual([]);
   });
 });

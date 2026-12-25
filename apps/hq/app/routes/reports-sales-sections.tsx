@@ -35,7 +35,6 @@ export default function SectionsPage({ loaderData }: Route.ComponentProps) {
     r.sections.reduce((n, s) => n + f(s), 0);
   const orders = sum((s) => s.orders);
   const covers = sum((s) => s.covers);
-  const sold = sum((s) => s.soldMinor);
   const best = r.sections[0];
   const several = r.locations.length > 1;
   return (
@@ -65,12 +64,12 @@ export default function SectionsPage({ loaderData }: Route.ComponentProps) {
         />
         <StatTile
           label="Average order"
-          value={average(sold, orders)}
-          detail={`${orders.toLocaleString('en-US')} ${orders === 1 ? 'order' : 'orders'}, before refunds`}
+          value={average(r.netMinor, orders)}
+          detail={`${orders.toLocaleString('en-US')} ${orders === 1 ? 'order' : 'orders'}`}
         />
         <StatTile
           label="Average per cover"
-          value={average(sold, covers)}
+          value={average(r.netMinor, covers)}
           detail={`${covers.toLocaleString('en-US')} covers`}
         />
       </div>
@@ -114,10 +113,10 @@ export default function SectionsPage({ loaderData }: Route.ComponentProps) {
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{salesMoney(s.taxMinor)}</TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {average(s.soldMinor, s.orders)}
+                  {average(s.netMinor, s.orders)}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {average(s.soldMinor, s.covers)}
+                  {average(s.netMinor, s.covers)}
                 </TableCell>
               </TableRow>
             ))}

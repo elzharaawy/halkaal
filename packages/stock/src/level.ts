@@ -110,6 +110,27 @@ export function adjustTo(
   };
 }
 
+/**
+ * Make the level exactly what a first count found, quantity and value: the movement is the difference from what was
+ * there before (deliveries received before go-live), which may go either way, and may be value only.
+ */
+export function setTo(
+  level: StockLevel,
+  counted: { qtyMilli: number; valueMinor: number },
+): StockStep {
+  if (!isInt(counted.qtyMilli) || counted.qtyMilli < 0)
+    throw badRequest('INVALID_QUANTITY', 'A count cannot be negative');
+  if (!isInt(counted.valueMinor) || counted.valueMinor < 0)
+    throw badRequest('INVALID_VALUE', 'Counted stock needs a value of zero or more');
+  return {
+    level: { qtyMilli: counted.qtyMilli, valueMinor: counted.valueMinor },
+    movement: {
+      qtyMilli: safe(BigInt(counted.qtyMilli) - BigInt(level.qtyMilli), 'Quantity'),
+      valueMinor: safe(BigInt(counted.valueMinor) - BigInt(level.valueMinor), 'Value'),
+    },
+  };
+}
+
 /** The average cost in cents per whole base unit, as a decimal number for display only (never stored). */
 export function averageCostMinor(level: StockLevel): number | null {
   if (level.qtyMilli <= 0) return null;

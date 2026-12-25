@@ -17,6 +17,7 @@ import { and2, assertLocationAccess, locationScope } from '../authz';
 import { loadAccounts } from '../customers/accounts';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
+import { isLow, levelHere } from '../stock/low';
 
 const { devices, locations, onlineOrders, pageFavourites, stockItems, stockLevels } = schema;
 const bearer = [{ bearerAuth: [] }];
@@ -67,22 +68,15 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         const now = new Date();
         const n = (rows: { n: number }[]) => Number(rows[0]?.n ?? 0);
 
-        // The inventory report's "Low stock": below par where the item is held (each location counts by itself).
+        // The inventory report's "Low stock": below par (each location counts by itself).
         const lowStock = c.perms.includes('inventory:view')
           ? n(
               await tx
                 .select({ n: count() })
-                .from(stockLevels)
-                .innerJoin(stockItems, eq(stockItems.id, stockLevels.stockItemId))
-                .innerJoin(locations, eq(locations.id, stockLevels.locationId))
-                .where(
-                  and2(
-                    where,
-                    eq(stockItems.isActive, true),
-                    gt(stockItems.parMilli, 0),
-                    lt(stockLevels.qtyMilli, stockItems.parMilli),
-                  ),
-                ),
+                .from(stockItems)
+                .innerJoin(locations, eq(locations.businessId, stockItems.businessId))
+                .leftJoin(stockLevels, levelHere)
+                .where(and2(where, isLow(tx))),
             )
           : null;
 

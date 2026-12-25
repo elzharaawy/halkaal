@@ -28,6 +28,7 @@ import {
 import { AlertTriangle, ArrowLeft, Check, Delete, Eye, Lock } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
+import { useClockOf } from './location-clock';
 import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL, COUNT_UNIT, readQuantity } from '../lib/quantity';
 import { FormError, InventoryTabs, PageHeader, usePermissions, type ActionResult } from './bits';
@@ -125,17 +126,15 @@ function BlindCount({ businessId, count, items, locationName }: Props) {
       },
       { method: 'post' },
     );
-  const started = new Date(count.startedAt).toLocaleTimeString('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  const clock = useClockOf()(count.locationId);
+  const started = clock.time(count.startedAt);
   const scopeName =
     count.scopeArea ?? (count.scopeCategory ? CATEGORY_LABEL[count.scopeCategory] : null);
 
   return (
     <>
       <PageHeader
-        description={`Count of ${new Date(count.startedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} at ${locationName}${scopeName ? ` · ${scopeName} only` : ''}`}
+        description={`Count of ${clock.day(count.startedAt)} at ${locationName}${scopeName ? ` · ${scopeName} only` : ''}`}
         actions={
           <Button asChild variant="outline">
             <Link to="/inventory/counts">
@@ -345,10 +344,8 @@ function Review({ count, items, approvers }: Props) {
       },
       { method: 'post' },
     );
-  const title = new Date(count.submittedAt ?? count.startedAt).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  });
+  const clock = useClockOf()(count.locationId);
+  const title = clock.day(count.submittedAt ?? count.startedAt);
 
   return (
     <>

@@ -38,6 +38,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
@@ -91,17 +92,6 @@ export const REASON_TONE: Record<WasteReason, BadgeTone> = {
   staff_meal: 'success',
   other: 'neutral',
   not_collected: 'danger',
-};
-
-const when = (iso: string) => {
-  const d = new Date(iso);
-  const now = new Date();
-  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === now.toDateString()) return `Today ${time}`;
-  if (d.toDateString() === yesterday.toDateString()) return `Yesterday ${time}`;
-  return `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${time}`;
 };
 
 /** What the wasted quantity costs at the item's average cost here (0 with nothing on hand). */
@@ -308,6 +298,7 @@ function LogWaste({
 
 export default function InventoryWaste({ loaderData }: Route.ComponentProps) {
   const { waste, locationId, locationName, items, levels } = loaderData;
+  const clock = useClockOf()(locationId);
   const canLog = usePermissions().includes('inventory:receive');
   return (
     <>
@@ -338,7 +329,7 @@ export default function InventoryWaste({ loaderData }: Route.ComponentProps) {
             ) : (
               waste.waste.map((w) => (
                 <TableRow key={w.id}>
-                  <TableCell className="whitespace-nowrap">{when(w.occurredAt)}</TableCell>
+                  <TableCell className="whitespace-nowrap">{clock.recent(w.occurredAt)}</TableCell>
                   <TableCell>
                     <div className="font-medium">{w.stockItemName}</div>
                     {w.note ? (

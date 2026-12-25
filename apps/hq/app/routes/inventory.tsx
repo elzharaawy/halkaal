@@ -202,10 +202,20 @@ function AddItem({ businessId }: { businessId: string }) {
 }
 
 type Filter = 'all' | StockCategory | 'archived';
+/** Once stock is counted here, an item without a level has none left. */
+const NONE_LEFT = { qtyMilli: 0, valueMinor: 0 };
 
 export default function Inventory({ loaderData }: Route.ComponentProps) {
-  const { businessId, businessName, locationName, items, suppliers, levels, reconciliation } =
-    loaderData;
+  const {
+    businessId,
+    businessName,
+    locationName,
+    items,
+    suppliers,
+    levels,
+    counted,
+    reconciliation,
+  } = loaderData;
   const levelOf = new Map(levels.map((l) => [l.stockItemId, l]));
   const stockValue = levels.reduce((sum, l) => sum + l.valueMinor, 0);
   const canManage = usePermissions().includes('inventory:manage');
@@ -282,7 +292,12 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
             </TableRow>
           ) : null}
           {shown.map((i) => (
-            <ItemRow key={i.id} item={i} supplierName={supplierName} level={levelOf.get(i.id)} />
+            <ItemRow
+              key={i.id}
+              item={i}
+              supplierName={supplierName}
+              level={levelOf.get(i.id) ?? (counted ? NONE_LEFT : undefined)}
+            />
           ))}
         </TableBody>
       </Table>

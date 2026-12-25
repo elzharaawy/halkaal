@@ -146,7 +146,7 @@ describe('salesSummary', () => {
     expect(s.netMinor).toBe(6000 - 1200);
     expect(s.taxMinor).toBe(a.taxMinor + b.taxMinor - wineBack.taxMinor);
     expect(s.tipsMinor).toBe(500);
-    expect(s.averageOrderMinor).toBe(3000);
+    expect(s.averageOrderMinor).toBe(2400);
     expect(s.totals.payments.find((p) => p.method === 'card')?.amountMinor).toBe(a.totalMinor);
   });
 

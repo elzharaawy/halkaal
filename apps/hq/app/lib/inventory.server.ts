@@ -27,6 +27,9 @@ export async function loadInventoryContext(request: Request, context: Ctx) {
       .filter((l) => l.businessId === businessId && l.id !== location.id && l.kind === 'venue')
       .map((l) => ({ id: l.id, name: l.name })),
     levels: levels.levels,
+    /** The location's first count is posted: an item without a level has none left. */
+    counted: levels.counted,
+    timezone: location.timezone,
     items: catalogue.items,
     suppliers: suppliers.suppliers,
   };

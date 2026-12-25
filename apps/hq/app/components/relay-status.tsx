@@ -3,6 +3,8 @@ import { StatusPill, cn } from '@tably/ui';
 import { Cloud, CloudOff, Server, TriangleAlert } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { Link, useFetcher } from 'react-router';
+import type { Clock } from '../lib/clock';
+import { useClockOf } from './location-clock';
 
 type Tone = 'success' | 'warning' | 'danger' | 'neutral';
 
@@ -13,23 +15,20 @@ export const RELAY_STATE: Record<RelaySyncState, { label: string; tone: Tone }> 
   attention: { label: 'Needs attention', tone: 'danger' },
 };
 
-/** "12s ago", "4m ago", "2h ago", or the time. */
-export function ago(iso: string, now: number): string {
+/** "12s ago", "4m ago", "2h ago", or the day. */
+export function ago(iso: string, now: number, clock: Clock): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
   if (s < 5) return 'just now';
   if (s < 60) return `${s}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
-  return new Date(iso).toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+  return clock.day(iso);
 }
-
-const clock = (iso: string) =>
-  new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The second line of the card, as in the design: "4 tablets · last sync 12s ago". */
-export function relayDetail(r: RelayLocationStatus, now: number): string {
+export function relayDetail(r: RelayLocationStatus, now: number, clock: Clock): string {
   switch (r.state) {
     case 'attention':
       return `${plural(r.held, 'change')} to review in Relay sync`;
@@ -37,7 +36,7 @@ export function relayDetail(r: RelayLocationStatus, now: number): string {
       return [
         'Trading locally',
         r.queuePending ? `${r.queuePending} queued` : null,
-        r.lastSeenAt ? `since ${clock(r.lastSeenAt)}` : null,
+        r.lastSeenAt ? `since ${clock.time(r.lastSeenAt)}` : null,
       ]
         .filter(Boolean)
         .join(' · ');
@@ -47,7 +46,7 @@ export function relayDetail(r: RelayLocationStatus, now: number): string {
       return [
         plural(r.tablets, 'tablet'),
         r.kitchenScreens ? plural(r.kitchenScreens, 'kitchen screen') : null,
-        r.lastSyncAt ? `last sync ${ago(r.lastSyncAt, now)}` : null,
+        r.lastSyncAt ? `last sync ${ago(r.lastSyncAt, now, clock)}` : null,
       ]
         .filter(Boolean)
         .join(' · ');
@@ -119,6 +118,7 @@ export function RelayCard({
   linkTo: string | null;
 }) {
   const state = RELAY_STATE[relay.state];
+  const clock = useClockOf()(relay.locationId);
   return (
     <MaybeLink
       to={linkTo}
@@ -129,7 +129,9 @@ export function RelayCard({
         <span className="flex-1 font-semibold">Relay</span>
         <StatusPill tone={state.tone}>{state.label}</StatusPill>
       </span>
-      <span className="truncate text-caption text-muted-foreground">{relayDetail(relay, now)}</span>
+      <span className="truncate text-caption text-muted-foreground">
+        {relayDetail(relay, now, clock)}
+      </span>
     </MaybeLink>
   );
 }

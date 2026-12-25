@@ -50,6 +50,8 @@ export const inventoryReportItemSchema = z.object({
 export type InventoryReportItem = z.infer<typeof inventoryReportItemSchema>;
 
 export const inventoryReportSchema = z.object({
+  /** The location's, for the times below. */
+  timezone: z.string(),
   range: z.enum(REPORT_RANGES),
   from: z.iso.datetime({ offset: true }),
   to: z.iso.datetime({ offset: true }),

@@ -3,12 +3,14 @@ import { type CurrencyCode, type Order } from '@tably/domain';
 import {
   cashMovementEntry,
   cashOverShortEntry,
+  drawerHandover,
   refundEntry,
   saleEntry,
   shiftTakingsEntry,
 } from '@tably/ledger';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
+import { balanceOf, lockCashInTransit } from '../finance/bank';
 import type { LedgerService } from './ledger-service';
 
 /*
@@ -16,7 +18,7 @@ import type { LedgerService } from './ledger-service';
  * on the trading day the event happened). `entryDate` is always the caller's choice.
  */
 
-const { orderLines } = schema;
+const { accounts, cashMovements, journalEntries, journalLines, orderLines } = schema;
 
 /** Discounts given: a revenue account that carries a debit, so it lowers sales. */
 export const DISCOUNT_ACCOUNT = '4900';
@@ -189,7 +191,8 @@ export async function postCashMovement(
 
 /**
  * At close: an over or short goes to cash over/short (a drawer that balances posts nothing), and what the drawer took
- * (count less float) moves to cash in transit, where a bank deposit takes it from.
+ * (count less float) moves to cash in transit, where a bank deposit takes it from. That never goes below zero
+ * (`drawerHandover`).
  */
 export async function postDrawerClose(
   tx: Tx,
@@ -219,10 +222,30 @@ export async function postDrawerClose(
     differenceMinor: input.differenceMinor,
     overShortAccountId: account('6100'),
   });
+  await lockCashInTransit(tx, shift.locationId);
+  // What this shift took out of cash in transit as cash in (a guest's debt paid in cash is cash in too, but not that).
+  const [paidIn] = await tx
+    .select({ sum: sql<string>`coalesce(sum(${journalLines.creditMinor}), 0)` })
+    .from(cashMovements)
+    .innerJoin(
+      journalEntries,
+      and(
+        eq(journalEntries.businessId, shift.businessId),
+        eq(journalEntries.sourceType, 'cash_movement'),
+        eq(journalEntries.sourceId, sql`${cashMovements.id}::text`),
+      ),
+    )
+    .innerJoin(journalLines, eq(journalLines.entryId, journalEntries.id))
+    .innerJoin(accounts, and(eq(accounts.id, journalLines.accountId), eq(accounts.code, '1020')))
+    .where(eq(cashMovements.shiftId, shift.id));
   const takings = shiftTakingsEntry({
     ...base,
-    countedMinor: input.countedMinor,
-    floatMinor: shift.openingFloatMinor,
+    amountMinor: drawerHandover({
+      countedMinor: input.countedMinor,
+      floatMinor: shift.openingFloatMinor,
+      inTransitMinor: await balanceOf(tx, shift.businessId, '1020', shift.locationId),
+      paidInMinor: Number(paidIn?.sum ?? 0),
+    }),
     transitAccountId: account('1020'),
   });
   for (const entry of [overShort, takings]) if (entry) await ledger.postInTx(tx, entry);

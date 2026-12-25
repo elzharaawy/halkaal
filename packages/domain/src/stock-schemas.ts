@@ -146,6 +146,8 @@ export const stockLevelSchema = z.object({
 export type StockLevelRow = z.infer<typeof stockLevelSchema>;
 export const stockLevelsSchema = z.object({
   locationId: uuidSchema,
+  /** The location's first count is posted: an item without a level here has none left, not an unknown amount. */
+  counted: z.boolean(),
   levels: z.array(stockLevelSchema),
 });
 export type StockLevels = z.infer<typeof stockLevelsSchema>;

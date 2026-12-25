@@ -41,6 +41,7 @@ import {
 import { UndoCell, undoneClass } from '../components/money-bar';
 import { OrderLink } from '../components/order-panel';
 import { useQueryLink } from '../components/sales-report-bar';
+import { useClock } from '../components/location-clock';
 import { apiOrThrow } from '../lib/api.server';
 import { customerAction, loadCustomer } from '../lib/customers.server';
 import { formatMoney } from '../lib/money';
@@ -297,6 +298,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export default function CustomerPage({ loaderData }: Route.ComponentProps) {
+  const clock = useClock();
   const { customer: c, locationId, settings } = loaderData;
   const [params] = useSearchParams();
   const link = useQueryLink();
@@ -406,7 +408,7 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                 </Fact>
                 {c.mergedFrom.map((m) => (
                   <Fact key={m.at} label="Merged in">
-                    {m.name}, {day(m.at.slice(0, 10))}, by {m.byName}
+                    {m.name}, {day(clock.isoDay(m.at))}, by {m.byName}
                   </Fact>
                 ))}
               </dl>
@@ -450,7 +452,7 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                   {credit.hold ? (
                     <p className="rounded-md bg-danger-soft px-1.5 py-1 text-body-sm text-danger">
                       {account?.held
-                        ? `On hold since ${day(account.held.at.slice(0, 10))}, by ${account.held.byName}: ${account.held.reason}`
+                        ? `On hold since ${day(clock.isoDay(account.held.at))}, by ${account.held.byName}: ${account.held.reason}`
                         : 'On hold because a bill is late. It ends once the late bills are paid.'}{' '}
                       New bills need a manager&rsquo;s PIN.
                     </p>

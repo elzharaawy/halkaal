@@ -20,11 +20,9 @@ import {
   count,
   eq,
   exists,
-  gt,
   inArray,
   isNotNull,
   isNull,
-  lt,
   min,
   ne,
   or,
@@ -35,6 +33,7 @@ import { z } from 'zod';
 import { hasFeatureData, loadSubscription } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { clock, dashboardSales, hasSold, silentRelays } from '../reports/dashboard';
+import { isLow, levelHere, onHandMilli } from '../stock/low';
 import { scopeOf } from './reports';
 
 const {
@@ -117,18 +116,14 @@ async function dayOf(tx: Tx, loc: Loc, now: Date): Promise<NonNullable<Dashboard
   };
 }
 
-/** Items below par where they are held, the emptiest first: the sidebar's count and the inventory report's. */
+/** Items below par, none left included, the emptiest first: the sidebar's count and the inventory report's. */
 async function lowStock(tx: Tx, ids: string[], mayOrder: boolean) {
-  const where = and(
-    inArray(stockLevels.locationId, ids),
-    eq(stockItems.isActive, true),
-    gt(stockItems.parMilli, 0),
-    lt(stockLevels.qtyMilli, stockItems.parMilli),
-  );
+  const where = and(inArray(locations.id, ids), isLow(tx));
   const [n] = await tx
     .select({ n: count() })
-    .from(stockLevels)
-    .innerJoin(stockItems, eq(stockItems.id, stockLevels.stockItemId))
+    .from(stockItems)
+    .innerJoin(locations, eq(locations.businessId, stockItems.businessId))
+    .leftJoin(stockLevels, levelHere)
     .where(where);
   const rows = await tx
     .select({
@@ -137,7 +132,7 @@ async function lowStock(tx: Tx, ids: string[], mayOrder: boolean) {
       locationId: locations.id,
       locationName: locations.name,
       baseUnit: stockItems.baseUnit,
-      qtyMilli: stockLevels.qtyMilli,
+      qtyMilli: onHandMilli,
       parMilli: stockItems.parMilli,
       isPrepared: stockItems.isPrepared,
       hasUnit: sql<boolean>`${exists(
@@ -147,12 +142,12 @@ async function lowStock(tx: Tx, ids: string[], mayOrder: boolean) {
           .where(eq(stockItemUnits.stockItemId, stockItems.id)),
       )}`,
     })
-    .from(stockLevels)
-    .innerJoin(stockItems, eq(stockItems.id, stockLevels.stockItemId))
-    .innerJoin(locations, eq(locations.id, stockLevels.locationId))
+    .from(stockItems)
+    .innerJoin(locations, eq(locations.businessId, stockItems.businessId))
+    .leftJoin(stockLevels, levelHere)
     .where(where)
     .orderBy(
-      sql`${stockLevels.qtyMilli}::numeric / ${stockItems.parMilli}`,
+      sql`${onHandMilli}::numeric / ${stockItems.parMilli}`,
       asc(stockItems.name),
       asc(locations.name),
     )

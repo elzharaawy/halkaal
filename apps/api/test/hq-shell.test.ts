@@ -258,6 +258,18 @@ describe('live counts', () => {
         })),
       );
 
+    // None left and never delivered: no stock level, but the location counts its stock.
+    await db.insert(schema.stockItems).values(item('None left', 700));
+    await db.insert(schema.stockCounts).values({
+      orgId: org,
+      businessId: biz,
+      locationId: otherLocation,
+      kind: 'first',
+      status: 'posted',
+      postedAt: new Date(),
+      entryDate: '2026-12-20',
+    });
+
     // Devices: online, silent, never seen, revoked; at the other venue a silent tablet behind a Relay that answers.
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
     const device = (
@@ -325,13 +337,13 @@ describe('live counts', () => {
       creditOverLimit: 0,
     });
     expect(await counts(owner, otherLocation)).toEqual({
-      lowStock: 1,
+      lowStock: 2,
       ordersToReview: 0,
       offlineDevices: 0,
       creditOverLimit: 0,
     });
     expect(await counts(owner)).toEqual({
-      lowStock: 2,
+      lowStock: 3,
       ordersToReview: 1,
       offlineDevices: 1,
       creditOverLimit: 0,

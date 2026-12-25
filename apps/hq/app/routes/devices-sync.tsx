@@ -19,6 +19,7 @@ import {
 import { CircleCheck, RotateCcw, TriangleAlert } from 'lucide-react';
 import { useFetcher } from 'react-router';
 import { PageHeader, fail, type ActionResult } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { readLocationId } from '../lib/session.server';
 import type { PageHandle } from './app-layout';
@@ -66,14 +67,6 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Sy
   return res.ok ? { ok: true, result: res.data } : fail(res.error?.message ?? 'Could not retry');
 }
 
-const when = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-
 function RetryButton({ event }: { event: QuarantinedEvent }) {
   const fetcher = useFetcher<SyncActionResult>();
   const data = fetcher.data;
@@ -100,6 +93,7 @@ function RetryButton({ event }: { event: QuarantinedEvent }) {
 
 /** Why the audit log flagged it: removed in HQ, or a PIN HQ had replaced (with when HQ did it). */
 function FlagReason({ entry }: { entry: AuditEntry }) {
+  const clockOf = useClockOf();
   const removed = entry.kind === 'relay.removed_staff';
   const at = removed ? entry.details.removedAt : entry.details.pinChangedAt;
   return (
@@ -107,7 +101,7 @@ function FlagReason({ entry }: { entry: AuditEntry }) {
       <StatusPill tone="warning">{removed ? 'Removed in HQ' : 'Old PIN'}</StatusPill>
       {typeof at === 'string' ? (
         <div className="mt-0.5 text-body-sm text-muted-foreground tabular-nums">
-          {removed ? 'Removed' : 'New PIN set'} {when(at)}
+          {removed ? 'Removed' : 'New PIN set'} {clockOf(entry.locationId).dayTime(at)}
         </div>
       ) : null}
     </div>
@@ -115,6 +109,7 @@ function FlagReason({ entry }: { entry: AuditEntry }) {
 }
 
 export default function DevicesSync({ loaderData }: Route.ComponentProps) {
+  const clockOf = useClockOf();
   const { events, flagged } = loaderData;
   const open = events.filter((e) => e.status === 'open');
   const replayed = events
@@ -167,7 +162,7 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
                   </div>
                 </TableCell>
                 <TableCell className="whitespace-nowrap tabular-nums">
-                  {when(e.occurredAt)}
+                  {clockOf(e.locationId).dayTime(e.occurredAt)}
                 </TableCell>
                 <TableCell>
                   <div className="leading-tight">
@@ -234,7 +229,7 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
                     </span>
                   </TableCell>
                   <TableCell className="whitespace-nowrap tabular-nums">
-                    {when(e.occurredAt)}
+                    {clockOf(e.locationId).dayTime(e.occurredAt)}
                   </TableCell>
                   <TableCell>
                     <div className="leading-tight">
@@ -261,13 +256,15 @@ export default function DevicesSync({ loaderData }: Route.ComponentProps) {
                       seq {e.seq}
                     </span>
                   </TableCell>
-                  <TableCell className="tabular-nums">{when(e.occurredAt)}</TableCell>
+                  <TableCell className="tabular-nums">
+                    {clockOf(e.locationId).dayTime(e.occurredAt)}
+                  </TableCell>
                   <TableCell>
                     <StatusPill tone="success">Applied</StatusPill>
                   </TableCell>
                   <TableCell className="text-muted-foreground">
                     {e.resolvedByName ? `Retried by ${e.resolvedByName}` : null}
-                    {e.resolvedAt ? ` · ${when(e.resolvedAt)}` : null}
+                    {e.resolvedAt ? ` · ${clockOf(e.locationId).dayTime(e.resolvedAt)}` : null}
                   </TableCell>
                 </TableRow>
               ))}

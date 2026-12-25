@@ -27,7 +27,7 @@ import {
   salesTaxPaymentEntry,
   tipPayoutEntry,
 } from '@tably/ledger';
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertBusinessWide, conflict } from '../authz';
@@ -40,6 +40,7 @@ import {
   LIST,
   loadBusiness,
   lockBank,
+  lockCashInTransit,
   nameOf,
   placeIn,
   placeOf,
@@ -167,7 +168,7 @@ export const bankRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }
             and(
               eq(shifts.businessId, businessId),
               eq(shifts.status, 'closed'),
-              ne(shifts.countedMinor, shifts.openingFloatMinor),
+              gt(shifts.countedMinor, shifts.openingFloatMinor),
             ),
           )
           .orderBy(asc(shifts.closedAt));
@@ -228,7 +229,8 @@ export const bankRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }
                     .map((r) => ({ day: r.day, amountMinor: Number(r.net) })),
                   settled === 0 ? 0 : settled,
                 ),
-                cashMinor: sum(own.filter((r) => r.code === '1020')),
+                // Below zero while a drawer holds change from the safe: nothing is waiting then.
+                cashMinor: Math.max(0, sum(own.filter((r) => r.code === '1020'))),
                 drawers: closed
                   .filter((s) => s.locationId === p.id && !done.has(s.id))
                   .map((s) => ({
@@ -368,6 +370,7 @@ export const bankRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }
           if (shiftIds.some((id) => done.has(id)))
             throw conflict('One of these drawers is already deposited', 'ALREADY_DEPOSITED');
         }
+        await lockCashInTransit(tx, place.id);
         refuseMoreThan(
           amountMinor,
           await balanceOf(tx, businessId, '1020', place.id),

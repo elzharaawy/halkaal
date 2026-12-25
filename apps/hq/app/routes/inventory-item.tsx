@@ -46,6 +46,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { api } from '../lib/api.server';
 import { apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
@@ -539,7 +540,12 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
               )}
             </CardContent>
           </Card>
-          <MovementsCard item={item} movements={movements} locationName={locationName} />
+          <MovementsCard
+            item={item}
+            movements={movements}
+            locationId={locationId}
+            locationName={locationName}
+          />
         </div>
       </div>
     </>
@@ -562,12 +568,15 @@ const KIND_LABEL: Record<string, string> = {
 function MovementsCard({
   item,
   movements,
+  locationId,
   locationName,
 }: {
   item: StockItem;
   movements: StockMovements['movements'];
+  locationId: string;
   locationName: string;
 }) {
+  const clock = useClockOf()(locationId);
   return (
     <Card>
       <CardHeader>
@@ -590,10 +599,7 @@ function MovementsCard({
               {movements.map((m) => (
                 <TableRow key={m.id}>
                   <TableCell className="whitespace-nowrap">
-                    {new Date(m.occurredAt).toLocaleDateString('en-US', {
-                      month: 'short',
-                      day: 'numeric',
-                    })}
+                    {clock.day(m.occurredAt)}
                     {m.byName ? (
                       <div className="text-xs text-muted-foreground">{m.byName}</div>
                     ) : null}

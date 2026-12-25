@@ -32,6 +32,7 @@ import { Check, Info } from 'lucide-react';
 import { useState } from 'react';
 import { Form, redirect, useNavigation } from 'react-router';
 import { FormError, PageHeader, SettingsTabs, usePermissions } from '../components/bits';
+import { useClock } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/settings-plan';
@@ -82,11 +83,6 @@ const INVOICE_TONE: Record<BillingInvoice['status'], BadgeTone> = {
   void: 'neutral',
   uncollectible: 'danger',
 };
-
-const longDate = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-const shortDate = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 /** "Price not set" until Tably's operator sets a real price (phase 7 §14.5). */
 const priceText = (plan: Plan) =>
@@ -170,6 +166,7 @@ function ChangePlan({ plans, current }: { plans: Plan[]; current: Plan }) {
 }
 
 export default function SettingsPlan({ loaderData, actionData }: Route.ComponentProps) {
+  const clock = useClock();
   const { subscription: s, invoices, checkoutDone } = loaderData;
   const { plan } = s;
   const status = STATUS[s.status];
@@ -223,7 +220,7 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
             <strong>
               {plan.name} trial: {s.trialDaysLeft === 0 ? 'ended' : `${s.trialDaysLeft} days left`}
             </strong>{' '}
-            (ends {longDate(s.trialEndsAt)}). No card is needed until then;{' '}
+            (ends {clock.date(s.trialEndsAt)}). No card is needed until then;{' '}
             {s.processor ? 'add one' : 'contact Tably'} to keep {plan.name} after the trial.
           </p>
         </div>
@@ -235,11 +232,11 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
           value={plan.name}
           detail={
             s.status === 'trialing' && s.trialEndsAt
-              ? `Trial until ${longDate(s.trialEndsAt)}`
+              ? `Trial until ${clock.date(s.trialEndsAt)}`
               : s.manual && s.currentPeriodEnd && s.status === 'active'
-                ? `Paid until ${longDate(s.currentPeriodEnd)}`
+                ? `Paid until ${clock.date(s.currentPeriodEnd)}`
                 : s.cancelAtPeriodEnd && s.currentPeriodEnd
-                  ? `Ends ${longDate(s.currentPeriodEnd)}`
+                  ? `Ends ${clock.date(s.currentPeriodEnd)}`
                   : priceText(plan)
           }
         />
@@ -265,7 +262,7 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
             nextCharge === null
               ? 'Tably sets the price before billing starts'
               : `${s.locationsUsed} locations × ${formatMinor(plan.priceMinor)}${
-                  s.currentPeriodEnd ? ` · ${shortDate(s.currentPeriodEnd)}` : ''
+                  s.currentPeriodEnd ? ` · ${clock.day(s.currentPeriodEnd)}` : ''
                 }`
           }
         />
@@ -301,10 +298,10 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
                   <TableBody>
                     {invoices.map((i) => (
                       <TableRow key={i.id}>
-                        <TableCell>{longDate(i.date)}</TableCell>
+                        <TableCell>{clock.date(i.date)}</TableCell>
                         <TableCell>
                           {i.periodStart && i.periodEnd
-                            ? `${shortDate(i.periodStart)} – ${shortDate(i.periodEnd)}`
+                            ? `${clock.day(i.periodStart)} – ${clock.day(i.periodEnd)}`
                             : '–'}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
@@ -378,6 +375,7 @@ export default function SettingsPlan({ loaderData, actionData }: Route.Component
 
 /** No payment processor (plan §0): Tably keeps plans by hand, so the owner contacts Tably to pay or change plan. */
 export function PayByContact({ view: s }: { view: SubscriptionView }) {
+  const clock = useClock();
   return (
     <Card>
       <CardHeader>
@@ -391,7 +389,7 @@ export function PayByContact({ view: s }: { view: SubscriptionView }) {
         </p>
         {s.manual && s.currentPeriodEnd ? (
           <p className="text-muted-foreground">
-            Your plan is paid until {longDate(s.currentPeriodEnd)}.
+            Your plan is paid until {clock.date(s.currentPeriodEnd)}.
           </p>
         ) : null}
       </CardContent>

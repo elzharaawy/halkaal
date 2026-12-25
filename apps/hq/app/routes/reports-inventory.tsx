@@ -29,6 +29,7 @@ import { fail, PageHeader, type ActionResult } from '../components/bits';
 import { ExportMenu } from '../components/export-menu';
 import { StockNotice } from '../components/stock-notice';
 import { api, apiOrThrow } from '../lib/api.server';
+import { clockOf } from '../lib/clock';
 import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL } from '../lib/quantity';
 import {
@@ -435,6 +436,7 @@ function Waste({ report }: { report: InventoryReport }) {
 }
 
 function Prices({ report }: { report: InventoryReport }) {
+  const clock = clockOf(report.timezone);
   return (
     <Card className="overflow-hidden p-0">
       <Table>
@@ -454,12 +456,7 @@ function Prices({ report }: { report: InventoryReport }) {
           ) : null}
           {report.priceChanges.map((p, n) => (
             <TableRow key={n}>
-              <TableCell>
-                {new Date(p.receivedAt).toLocaleDateString('en-US', {
-                  month: 'short',
-                  day: 'numeric',
-                })}
-              </TableCell>
+              <TableCell>{clock.day(p.receivedAt)}</TableCell>
               <TableCell>
                 <div className="font-medium">{p.itemName}</div>
                 <div className="text-body-sm text-muted-foreground">{p.unitName}</div>

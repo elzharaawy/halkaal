@@ -15,6 +15,7 @@ import {
 import { Plus } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
 import { PageHeader, PurchasingTabs, usePermissions } from '../components/bits';
+import { clockOf } from '../lib/clock';
 import { apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
@@ -41,7 +42,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     orders,
     owedMinor: bills.reduce((s, b) => s + b.balanceMinor, 0),
     dueSoon: bills.filter((b) => b.balanceMinor > 0 && b.status !== 'paid').length,
-    today: new Date().toISOString().slice(0, 10),
+    today: clockOf(data.timezone).isoDay(new Date()),
   };
 }
 
@@ -65,8 +66,11 @@ export default function PurchaseOrders({ loaderData }: Route.ComponentProps) {
   week.setUTCDate(week.getUTCDate() + 7);
   const weekEnd = week.toISOString().slice(0, 10);
   const arriving = open
-    .filter((o) => o.expectedDate && o.expectedDate <= weekEnd)
+    .filter((o) => o.expectedDate && o.expectedDate >= today && o.expectedDate <= weekEnd)
     .sort((a, b) => (a.expectedDate ?? '').localeCompare(b.expectedDate ?? ''));
+  const overdue = new Set(
+    open.filter((o) => o.expectedDate && o.expectedDate < today).map((o) => o.id),
+  );
   const partial = orders.filter((o) => o.status === 'part_received');
   const count = (s: PurchaseOrderStatus) => orders.filter((o) => o.status === s).length;
   const setFilter = (s: string | null) => {
@@ -104,11 +108,12 @@ export default function PurchaseOrders({ loaderData }: Route.ComponentProps) {
         <StatTile
           label="Arriving this week"
           value={arriving.length}
-          detail={
+          detail={[
             arriving[0]
               ? `Next: ${arriving[0].supplierName}, ${shortDate(arriving[0].expectedDate)}`
-              : 'Nothing expected'
-          }
+              : 'Nothing expected',
+            ...(overdue.size ? [`${overdue.size} overdue`] : []),
+          ].join(' · ')}
         />
         <StatTile
           label="Part received"
@@ -183,7 +188,12 @@ export default function PurchaseOrders({ loaderData }: Route.ComponentProps) {
               <TableCell>
                 <StatusPill tone={PO_TONE[o.status]}>{PO_LABEL[o.status]}</StatusPill>
               </TableCell>
-              <TableCell>{shortDate(o.expectedDate)}</TableCell>
+              <TableCell>
+                {shortDate(o.expectedDate)}
+                {overdue.has(o.id) ? (
+                  <div className="text-body-sm text-warning">Overdue</div>
+                ) : null}
+              </TableCell>
               <TableCell className="text-right tabular-nums">{o.lineCount}</TableCell>
               <TableCell className="text-right tabular-nums">{formatMoney(o.totalMinor)}</TableCell>
               <TableCell>{o.createdByName ?? '—'}</TableCell>

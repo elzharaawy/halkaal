@@ -276,9 +276,8 @@ export default function ReceiveGoods({ loaderData, actionData }: Route.Component
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="flex items-center gap-1 text-body-sm text-muted-foreground">
-            <Lock aria-hidden className="size-1.5" /> Needs the permission{' '}
-            <strong>inventory:receive</strong>. Posts: Inventory +{formatMoney(total)}, Accounts
-            payable +{formatMoney(total)}.
+            <Lock aria-hidden className="size-1.5" /> Only people who may receive deliveries can do
+            this. Posts: Inventory +{formatMoney(total)}, Accounts payable +{formatMoney(total)}.
           </p>
           <div className="flex gap-1">
             <Button asChild variant="outline">

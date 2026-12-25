@@ -8,7 +8,7 @@ import {
   updateLocationSchema,
   uuidSchema,
 } from '@tably/domain';
-import { asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
@@ -21,9 +21,9 @@ import {
 } from '../authz';
 import { assertLocationRoom } from '../billing/plans';
 import { withTenant, type Db } from '../db';
-import { forbidden, notFound } from '../errors';
+import { AppError, forbidden, notFound } from '../errors';
 
-const { businesses, locations } = schema;
+const { businesses, locations, taxCategories } = schema;
 const errors = {
   400: errorResponseSchema,
   401: errorResponseSchema,
@@ -79,6 +79,7 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
             legalName: businesses.legalName,
             taxNumber: businesses.taxNumber,
             fiscalYearStartMonth: businesses.fiscalYearStartMonth,
+            defaultTaxCategoryId: businesses.defaultTaxCategoryId,
           })
           .from(businesses)
           .orderBy(asc(businesses.name)),
@@ -93,7 +94,8 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
       preHandler: app.requirePermission('business:manage'),
       schema: {
         tags: ['locations'],
-        summary: 'Edit the business name and tax registration number (currency is fixed to USD)',
+        summary:
+          'Edit the business name, tax registration number and default tax rate (currency is fixed to USD)',
         security: bearer,
         params: z.object({ id: uuidSchema }),
         body: updateBusinessSchema,
@@ -104,6 +106,31 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
       assertBusinessWide(req.user, req.params.id);
       return withTenant(db, req.user.org, async (tx) => {
         const set = Object.fromEntries(Object.entries(req.body).filter(([, v]) => v !== undefined));
+        const { defaultTaxCategoryId } = req.body;
+        if (defaultTaxCategoryId) {
+          // The business row first, like archiving a rate does: the default is always an active one.
+          await tx
+            .select({ id: businesses.id })
+            .from(businesses)
+            .where(eq(businesses.id, req.params.id))
+            .for('update');
+          const [rate] = await tx
+            .select({ id: taxCategories.id })
+            .from(taxCategories)
+            .where(
+              and(
+                eq(taxCategories.id, defaultTaxCategoryId),
+                eq(taxCategories.businessId, req.params.id),
+                eq(taxCategories.isActive, true),
+              ),
+            );
+          if (!rate)
+            throw new AppError(
+              400,
+              'INVALID_REFERENCE',
+              'The default tax rate must be one of the active rates of this business',
+            );
+        }
         if (Object.keys(set).length > 0)
           await tx.update(businesses).set(set).where(eq(businesses.id, req.params.id));
         const [row] = await tx
@@ -115,6 +142,7 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
             legalName: businesses.legalName,
             taxNumber: businesses.taxNumber,
             fiscalYearStartMonth: businesses.fiscalYearStartMonth,
+            defaultTaxCategoryId: businesses.defaultTaxCategoryId,
           })
           .from(businesses)
           .where(eq(businesses.id, req.params.id));

@@ -45,6 +45,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { useClock, useClockOf } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { readLocationId } from '../lib/session.server';
 import type { PageHandle } from './app-layout';
@@ -256,6 +257,7 @@ function AddStaff({
 }
 
 function ManageStaff({ member, roles }: { member: StaffMember; roles: readonly Role[] }) {
+  const clock = useClock();
   const details = useFetcher<typeof action>();
   const pin = useFetcher<typeof action>();
   const unlock = useFetcher<typeof action>();
@@ -326,13 +328,7 @@ function ManageStaff({ member, roles }: { member: StaffMember; roles: readonly R
           <input type="hidden" name="intent" value="unlock" />
           <input type="hidden" name="id" value={member.membershipId} />
           <p className="text-sm text-warning">
-            Locked after too many wrong PINs until{' '}
-            {new Date(member.pinLockedUntil).toLocaleTimeString('en-US', {
-              hourCycle: 'h23',
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
-            .
+            Locked after too many wrong PINs until {clock.time(member.pinLockedUntil)}.
           </p>
           <Button type="submit" variant="outline" disabled={unlock.state !== 'idle'}>
             <Unlock aria-hidden /> Unlock PIN
@@ -343,11 +339,9 @@ function ManageStaff({ member, roles }: { member: StaffMember; roles: readonly R
   );
 }
 
-const clockTime = (iso: string) =>
-  new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-
 /** Who is clocked in now and who worked today at the selected location (phase 6 slice 2). */
 function OnNowCard({ onNow }: { onNow: OnNow }) {
+  const clock = useClockOf()(onNow.locationId);
   const on = onNow.people.filter((p) => !p.clockedOutAt);
   return (
     <Table aria-label="On now">
@@ -373,7 +367,7 @@ function OnNowCard({ onNow }: { onNow: OnNow }) {
             <TableCell className="font-medium">{p.name}</TableCell>
             <TableCell>{p.jobRoleName ?? 'No job role'}</TableCell>
             <TableCell className="whitespace-nowrap tabular-nums">
-              {clockTime(p.clockedInAt)} – {p.clockedOutAt ? clockTime(p.clockedOutAt) : 'now'}
+              {clock.time(p.clockedInAt)} – {p.clockedOutAt ? clock.time(p.clockedOutAt) : 'now'}
               {p.onBreakSince ? (
                 <StatusPill tone="info" className="ml-1">
                   On a break

@@ -116,6 +116,7 @@ export function segmentText(r: SegmentRules): string {
     max: number | null,
     show: (n: number) => string,
     unit: (n: number) => string,
+    atMost: string,
   ) =>
     min !== null && max !== null
       ? min === max
@@ -123,10 +124,14 @@ export function segmentText(r: SegmentRules): string {
         : `${show(min)} to ${show(max)}${unit(max)}`
       : min !== null
         ? `${show(min)} or more${unit(2)}`
-        : `${show(max!)} or less${unit(2)}`;
+        : max === 0
+          ? `${show(0)}${unit(0)}`
+          : `${show(max!)} or ${atMost}${unit(2)}`;
   const parts: string[] = [];
   if (r.minVisits !== null || r.maxVisits !== null)
-    parts.push(range(r.minVisits, r.maxVisits, String, (n) => (n === 1 ? ' visit' : ' visits')));
+    parts.push(
+      range(r.minVisits, r.maxVisits, String, (n) => (n === 1 ? ' visit' : ' visits'), 'fewer'),
+    );
   if (r.minSpentMinor !== null || r.maxSpentMinor !== null)
     parts.push(
       `spent ${range(
@@ -134,6 +139,7 @@ export function segmentText(r: SegmentRules): string {
         r.maxSpentMinor,
         (n) => formatMinor(n),
         () => '',
+        'less',
       )}`,
     );
   let text = parts.join(' and ');

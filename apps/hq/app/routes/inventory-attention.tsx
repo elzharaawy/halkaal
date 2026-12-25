@@ -37,6 +37,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { COUNT_UNIT, readQuantity } from '../lib/quantity';
 import { loadInventoryContext } from '../lib/inventory.server';
@@ -108,9 +109,8 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   return done.ok ? { ok: true } : fail(done.error?.message ?? 'Could not return the stock');
 }
 
-const isoDay = (d: Date) => d.toISOString().slice(0, 10);
-
 function Rerun({ locationId, since }: { locationId: string; since: string }) {
+  const clock = useClockOf()(locationId);
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useDialogState(fetcher.data);
   return (
@@ -141,7 +141,7 @@ function Rerun({ locationId, since }: { locationId: string; since: string }) {
               name="to"
               type="date"
               label="To"
-              defaultValue={isoDay(new Date())}
+              defaultValue={clock.isoDay(new Date())}
               required
             />
           </div>
@@ -212,18 +212,10 @@ function ReturnStock({ sale, item }: { sale: RefundedSale; item: RefundedSale['i
   );
 }
 
-const when = (iso: string) => {
-  const d = new Date(iso);
-  const today = new Date();
-  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-  return d.toDateString() === today.toDateString()
-    ? `Today ${time}`
-    : `${d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' })} ${time}`;
-};
-
 export default function InventoryAttention({ loaderData }: Route.ComponentProps) {
   const { attention, items, locationId, locationName, sales, runs } = loaderData;
   const perms = usePermissions();
+  const clock = useClockOf()(locationId);
   const itemOf = new Map(items.map((i) => [i.id, i]));
   const soldWithout = attention.noRecipe.reduce((n, r) => n + r.quantity, 0);
   return (
@@ -332,7 +324,7 @@ export default function InventoryAttention({ loaderData }: Route.ComponentProps)
                       <TableCell className="pl-3">
                         <OrderLink id={f.orderId}>#{f.orderNumber}</OrderLink>
                         <div className="text-caption text-muted-foreground">
-                          {when(f.occurredAt)}
+                          {clock.recent(f.occurredAt)}
                         </div>
                       </TableCell>
                       <TableCell>{f.message ?? f.name}</TableCell>
@@ -504,7 +496,7 @@ export default function InventoryAttention({ loaderData }: Route.ComponentProps)
                       {formatMoney(r.valueMinor)}
                     </TableCell>
                     <TableCell className="pr-3">
-                      {r.byName} · {when(r.createdAt)}
+                      {r.byName} · {clock.recent(r.createdAt)}
                     </TableCell>
                   </TableRow>
                 ))}

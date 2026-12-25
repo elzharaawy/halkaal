@@ -102,6 +102,11 @@ export const businesses = pgTable(
     receiptShowTaxNumber: boolean('receipt_show_tax_number').notNull().default(true),
     /** A `photos` row of kind logo (foreign key in SQL: the two tables point at each other). */
     receiptLogoId: uuid('receipt_logo_id'),
+    /**
+     * The tax rate a new menu item starts with, chosen in Settings (foreign key in SQL, as above). The first rate added
+     * becomes it; adding another never changes it, and it cannot be archived.
+     */
+    defaultTaxCategoryId: uuid('default_tax_category_id'),
     /** What staff may give off a bill without a manager: a share (parts per million) and at most this much. */
     discountStaffPpm: integer('discount_staff_ppm').notNull().default(100_000),
     discountStaffMaxMinor: minor('discount_staff_max_minor').notNull().default(1_000),

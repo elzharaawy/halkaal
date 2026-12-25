@@ -14,6 +14,7 @@ import {
 import { CirclePause, CirclePlay, Info, Rocket, TriangleAlert } from 'lucide-react';
 import { useFetcher } from 'react-router';
 import { PageHeader, fail, type ActionResult } from '../components/bits';
+import { useClock, useClockOf } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/devices-updates';
@@ -87,16 +88,6 @@ function stateDetail(l: RelayRolloutLocation): string | null {
   }
 }
 
-const when = (iso: string | null) =>
-  iso
-    ? new Date(iso).toLocaleString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      })
-    : 'Never';
-
 function ActionButton({
   intent,
   fields = {},
@@ -133,6 +124,8 @@ function ActionButton({
 }
 
 export default function DevicesUpdates({ loaderData }: Route.ComponentProps) {
+  const clock = useClock();
+  const clockOf = useClockOf();
   const r = loaderData;
   const newest = r.releases[0] ?? null;
   const pilots = r.locations.filter((l) => l.pilot).length;
@@ -169,8 +162,10 @@ export default function DevicesUpdates({ loaderData }: Route.ComponentProps) {
           <p className="text-body-lg">
             <strong>Updates are paused.</strong> No Relay downloads or installs a new version until
             they are resumed
-            {r.updatedByName ? ` (paused by ${r.updatedByName}, ${when(r.updatedAt)})` : ''}. A
-            version already downloaded still waits.
+            {r.updatedByName && r.updatedAt
+              ? ` (paused by ${r.updatedByName}, ${clock.dayTime(r.updatedAt)})`
+              : ''}
+            . A version already downloaded still waits.
           </p>
         </Card>
       ) : null}
@@ -181,7 +176,7 @@ export default function DevicesUpdates({ loaderData }: Route.ComponentProps) {
           <div className="text-title-sm tabular-nums">{newest ? newest.version : 'None yet'}</div>
           {newest ? (
             <div className="text-body-sm text-muted-foreground">
-              Published {when(newest.createdAt)}
+              Published {clock.dayTime(newest.createdAt)}
             </div>
           ) : null}
         </div>
@@ -239,7 +234,11 @@ export default function DevicesUpdates({ loaderData }: Route.ComponentProps) {
                     </div>
                   </TableCell>
                   <TableCell className="tabular-nums text-muted-foreground">
-                    {l.relay ? when(l.relay.lastSeenAt) : '—'}
+                    {l.relay
+                      ? l.relay.lastSeenAt
+                        ? clockOf(l.locationId).dayTime(l.relay.lastSeenAt)
+                        : 'Never'
+                      : '—'}
                   </TableCell>
                   <TableCell className="text-right">
                     {r.canManage ? (

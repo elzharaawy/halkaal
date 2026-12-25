@@ -240,6 +240,72 @@ describe('cash deposits', () => {
   });
 });
 
+describe('cash waiting to be deposited', () => {
+  it('is never below zero when a drawer closes with less than its float', async () => {
+    const shift = await openDrawer(); // $100.00
+    await post(
+      `/shifts/${shift.id}/cash`,
+      { kind: 'out', amountMinor: 2_500, reason: 'Milk' },
+      owner,
+      200,
+    );
+    await closeDrawer(shift.id, { '1000': 7, '500': 1 }); // $75.00
+    const b = await books();
+    expect(b['1020'] ?? 0).toBe(0);
+    expect(b['1000']).toBe(-2_500); // paid from the float, which stays the drawer's
+    expect((await overview()).here).toMatchObject({ cashMinor: 0, drawers: [] });
+
+    // The next drawer starts at its full float: all it takes waits for the bank.
+    const next = await openDrawer();
+    await sell('cash', 1_367); // $30.00
+    await closeDrawer(next.id, { '10000': 1, '1000': 3 });
+    expect((await overview()).here).toMatchObject({
+      cashMinor: 3_000,
+      drawers: [{ id: next.id, takingsMinor: 3_000 }],
+    });
+  });
+
+  it('tops the drawer up from what is waiting, as far as that goes', async () => {
+    const first = await openDrawer();
+    await sell('cash'); // $16.33
+    await closeDrawer(first.id, { '10000': 1, '1000': 1, '500': 1, '100': 1, '1': 33 });
+    const second = await openDrawer();
+    await post(
+      `/shifts/${second.id}/cash`,
+      { kind: 'out', amountMinor: 1_000, reason: 'Milk' },
+      owner,
+      200,
+    );
+    await closeDrawer(second.id, { '1000': 9 });
+    expect((await overview()).here.cashMinor).toBe(633);
+    // Only what is there can be taken to the bank.
+    await fails(
+      api('POST', `/businesses/${biz}/bank-deposits`, owner, {
+        locationId: loc,
+        paidOn: today,
+        amountMinor: SALE,
+        shiftIds: [first.id],
+      }),
+      409,
+      'MORE_THAN_HELD',
+    );
+  });
+
+  it('is not made negative by change brought from the safe', async () => {
+    const shift = await openDrawer();
+    await post(
+      `/shifts/${shift.id}/cash`,
+      { kind: 'in', amountMinor: 2_000, reason: 'Change' },
+      owner,
+      200,
+    );
+    expect((await overview()).here.cashMinor).toBe(0);
+    await closeDrawer(shift.id, { '10000': 1, '1000': 2 });
+    expect((await overview()).here.cashMinor).toBe(0);
+    expect((await books())['1020'] ?? 0).toBe(0);
+  });
+});
+
 describe('matching the bank statement', () => {
   it('matches only when the lines add up, each line once, newest taken back first', async () => {
     await sell('card');
@@ -410,7 +476,10 @@ describe('tips', () => {
       409,
       'SHIFT_CLOSED',
     );
-    expect((await books())['1000']).toBeUndefined();
+    // The tips came out of the float: the drawer is short of it, nothing less than nothing waits for the bank.
+    const closed = await books();
+    expect(closed['1000']).toBe(-200);
+    expect(closed['1020']).toBeUndefined();
   });
 
   it('pays from the bank too, and a refunded tip comes off the person who took it', async () => {

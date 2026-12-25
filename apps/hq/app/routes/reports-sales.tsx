@@ -101,7 +101,7 @@ export default function SalesSummaryPage({ loaderData }: Route.ComponentProps) {
         />
         <StatTile
           label="Average order"
-          value={formatMoney(s.averageOrderMinor)}
+          value={s.totals.orders ? formatMoney(s.averageOrderMinor) : '–'}
           detail={
             <Change now={s.averageOrderMinor} before={p?.averageOrderMinor} suffix="before tax" />
           }

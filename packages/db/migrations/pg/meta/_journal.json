@@ -904,6 +904,20 @@
       "when": 1798205785648,
       "tag": "0128_roles_and_segments_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1798214418852,
+      "tag": "0129_default_tax_rate",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1798214439976,
+      "tag": "0130_default_tax_rate_rules",
+      "breakpoints": true
     }
   ]
 }

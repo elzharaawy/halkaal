@@ -29,6 +29,11 @@ describe('customer segments', () => {
     expect(
       segmentText({ ...NO_RULES, minVisits: 1, maxVisits: 1, maxSpentMinor: 2_000, periodDays: 7 }),
     ).toBe('1 visit and spent $20.00 or less in the last 7 days');
+    const words = (rules: object) => segmentText({ ...NO_RULES, ...rules });
+    expect(words({ maxVisits: 0 })).toBe('0 visits');
+    expect(words({ maxVisits: 1 })).toBe('1 or fewer visits');
+    expect(words({ maxVisits: 3, periodDays: 30 })).toBe('3 or fewer visits in the last 30 days');
+    expect(words({ minVisits: 0, maxVisits: 0 })).toBe('0 visits');
     for (const s of SEGMENT_IDEAS) segmentRulesSchema.parse(s.rules);
   });
 });

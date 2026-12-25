@@ -28,6 +28,7 @@ import { useMemo, useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import { FormError, PageHeader, fail, usePermissions, type ActionResult } from '../components/bits';
 import { selectClass } from '../components/po-form';
+import { useClock } from '../components/location-clock';
 import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
@@ -118,10 +119,8 @@ export async function action({
   return res.ok ? { ok: true } : fail(res.error?.message ?? 'Something went wrong');
 }
 
-const dateText = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
-
 export default function RecipePage({ loaderData }: Route.ComponentProps) {
+  const clock = useClock();
   const { detail, items, businessId, locationName } = loaderData;
   const { target, current } = detail;
   const canManage = usePermissions().includes('inventory:manage');
@@ -267,14 +266,16 @@ export default function RecipePage({ loaderData }: Route.ComponentProps) {
           />
           <StatTile
             label="Food cost"
-            value={share === null || !rows.length ? '—' : shareText(share)}
+            value={share === null || !rows.length || unknown ? '—' : shareText(share)}
             detail={`Target ${shareText(FOOD_COST_TARGET_PPM).replace('.0', '')} or less`}
-            className={share !== null && share > FOOD_COST_TARGET_PPM ? 'border-warning' : ''}
+            className={
+              !unknown && share !== null && share > FOOD_COST_TARGET_PPM ? 'border-warning' : ''
+            }
           />
           <StatTile
             label="Margin"
-            value={rows.length ? formatMoney(price - total) : '—'}
-            detail="Per portion"
+            value={rows.length && !unknown ? formatMoney(price - total) : '—'}
+            detail={unknown ? 'Known once every ingredient has a cost' : 'Per portion'}
           />
         </div>
       )}
@@ -287,7 +288,7 @@ export default function RecipePage({ loaderData }: Route.ComponentProps) {
             </CardTitle>
             <span className="text-body text-muted-foreground">
               {current
-                ? `Valid from ${dateText(current.validFrom)} · for every location`
+                ? `Valid from ${clock.date(current.validFrom)} · for every location`
                 : 'No recipe yet'}
             </span>
           </CardHeader>
@@ -536,7 +537,7 @@ export default function RecipePage({ loaderData }: Route.ComponentProps) {
                 {detail.versions.map((v) => (
                   <div key={v.id} className="flex items-center justify-between gap-1 text-body">
                     <span>
-                      From {dateText(v.validFrom)}
+                      From {clock.date(v.validFrom)}
                       <span className="text-muted-foreground">
                         {' '}
                         · {v.lines.length} ingredient{v.lines.length === 1 ? '' : 's'}

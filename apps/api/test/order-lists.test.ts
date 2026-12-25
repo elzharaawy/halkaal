@@ -388,7 +388,6 @@ describe('sales by section and modifier', () => {
       kind: 'area',
       orders: 1,
       covers: 2,
-      soldMinor: 3_000,
       netMinor: 1_500,
       locationName: ORG_A.locationName,
     });

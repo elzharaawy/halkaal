@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   approversSchema,
+  COST_OF_SALES_ACCOUNT,
   COUNT_TOLERANCE_MINOR,
   divRoundHalfEven,
   errorResponseSchema,
@@ -24,8 +25,8 @@ import {
   type StockMovementKind,
 } from '@tably/domain';
 import { countAdjustmentEntry, openingStockEntry, type StockShift } from '@tably/ledger';
-import { adjustBy, EMPTY_LEVEL, receive, StockError, type StockLevel } from '@tably/stock';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { adjustBy, EMPTY_LEVEL, setTo, StockError, type StockLevel } from '@tably/stock';
+import { and, asc, count as countRows, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -246,8 +247,19 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           .select()
           .from(stockLevels)
           .where(eq(stockLevels.locationId, req.params.locationId));
+        const [counted] = await tx
+          .select({ n: countRows() })
+          .from(stockCounts)
+          .where(
+            and(
+              eq(stockCounts.locationId, req.params.locationId),
+              eq(stockCounts.kind, 'first'),
+              eq(stockCounts.status, 'posted'),
+            ),
+          );
         return {
           locationId: req.params.locationId,
+          counted: (counted?.n ?? 0) > 0,
           levels: rows.map((r) => ({
             stockItemId: r.stockItemId,
             qtyMilli: r.qtyMilli,
@@ -506,7 +518,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['inventory'],
         summary:
-          "Post a count. First count: the counted stock becomes the location's opening stock (inventory up, owner's equity up). Regular count (submitted): the differences are booked, losses to waste and spoilage; a net loss over the tolerance needs inventory:manage or a manager's PIN",
+          "Post a count. First count: the location's stock becomes exactly what was counted; the books get the difference from what deliveries put there before (more: owner's equity, less: cost of sales). Regular count (submitted): the differences are booked, losses to waste and spoilage; a net loss over the tolerance needs inventory:manage or a manager's PIN",
         security: bearer,
         params: idParam,
         body: postStockCountSchema.nullish(),
@@ -562,11 +574,11 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
         const entryDate = tradingDay(now, place.location.timezone, place.location.dayRolloverHour);
         const who = await whoAmI(tx, req.user.mid);
 
-        const perCategory = new Map<StockCategory, number>();
+        const changes: { category: StockCategory; valueMinor: number }[] = [];
         try {
-          for (const item of items) {
+          // in item id order, like every other writer, so two writers never lock levels in opposite orders
+          for (const item of [...items].sort((a, b) => (a.id < b.id ? -1 : 1))) {
             const l = lineOf.get(item.id)!;
-            if (l.countedMilli <= 0) continue;
             const key = {
               orgId: row.orgId,
               businessId: row.businessId,
@@ -574,10 +586,12 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
               stockItemId: item.id,
             };
             const level = await lockLevel(tx, key);
-            const step = receive(level, {
+            const step = setTo(level, {
               qtyMilli: l.countedMilli,
-              valueMinor: l.valueMinor ?? 0,
+              valueMinor: l.countedMilli > 0 ? (l.valueMinor ?? 0) : 0,
             });
+            const { qtyMilli, valueMinor } = step.movement;
+            if (qtyMilli === 0 && valueMinor === 0) continue; // what was delivered is what is there
             await recordStep(tx, key, step, {
               kind: 'opening',
               occurredAt: now,
@@ -586,8 +600,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
               note: 'Opening stock',
               byName: who,
             });
-            const cat = item.category as StockCategory;
-            perCategory.set(cat, (perCategory.get(cat) ?? 0) + step.movement.valueMinor);
+            changes.push({ category: item.category as StockCategory, valueMinor });
           }
         } catch (err) {
           if (err instanceof StockError) throw new AppError(err.statusCode, err.code, err.message);
@@ -603,8 +616,9 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           currency: place.currency as CurrencyCode,
           countId: row.id,
           locationName: place.location.name,
-          amounts: [...perCategory].map(([category, valueMinor]) => ({
+          amounts: changes.map(({ category, valueMinor }) => ({
             accountId: account(INVENTORY_ACCOUNT[category]),
+            usedAccountId: account(COST_OF_SALES_ACCOUNT[category]),
             valueMinor,
           })),
           equityAccountId: account('3000'),

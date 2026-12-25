@@ -46,15 +46,19 @@ const base = {
   equityAccountId: 'equity',
 };
 
+const food = { accountId: 'food', usedAccountId: 'cos-food' };
+const bev = { accountId: 'bev', usedAccountId: 'cos-bev' };
+const pack = { accountId: 'pack', usedAccountId: 'cos-food' };
+
 describe('openingStockEntry()', () => {
   it('debits each inventory account and credits owner equity with the total', () => {
     const draft = openingStockEntry({
       ...base,
       amounts: [
-        { accountId: 'food', valueMinor: 781_210 },
-        { accountId: 'bev', valueMinor: 299_015 },
-        { accountId: 'pack', valueMinor: 23_415 },
-        { accountId: 'food', valueMinor: 90 },
+        { ...food, valueMinor: 781_210 },
+        { ...bev, valueMinor: 299_015 },
+        { ...pack, valueMinor: 23_415 },
+        { ...food, valueMinor: 90 },
       ],
     })!;
     expect(draft.sourceType).toBe('stock_opening');
@@ -68,34 +72,47 @@ describe('openingStockEntry()', () => {
   });
   it('posts nothing when nothing counted is worth money', () => {
     expect(openingStockEntry({ ...base, amounts: [] })).toBeNull();
-    expect(
-      openingStockEntry({ ...base, amounts: [{ accountId: 'food', valueMinor: 0 }] }),
-    ).toBeNull();
+    expect(openingStockEntry({ ...base, amounts: [{ ...food, valueMinor: 0 }] })).toBeNull();
   });
-  it('refuses fractions and negative values', () => {
-    for (const valueMinor of [-1, 1.5, Number.NaN])
-      expect(() =>
-        openingStockEntry({ ...base, amounts: [{ accountId: 'food', valueMinor }] }),
-      ).toThrow(LedgerError);
+  it('books only the difference: less than was delivered was used before the count', () => {
+    const draft = openingStockEntry({
+      ...base,
+      amounts: [
+        { ...food, valueMinor: 400 },
+        { ...food, valueMinor: -150 },
+        { ...bev, valueMinor: -225 },
+      ],
+    })!;
+    const net: Record<string, number> = {};
+    for (const l of post(draft, chart).lines)
+      net[l.accountId] = (net[l.accountId] ?? 0) + l.debitMinor - l.creditMinor;
+    expect(net).toEqual({ food: 250, bev: -225, equity: -400, 'cos-food': 150, 'cos-bev': 225 });
+  });
+  it('refuses fractions', () => {
+    for (const valueMinor of [1.5, -1.5, Number.NaN])
+      expect(() => openingStockEntry({ ...base, amounts: [{ ...food, valueMinor }] })).toThrow(
+        LedgerError,
+      );
   });
   it('always balances', () => {
     fc.assert(
       fc.property(
         fc.array(
           fc.record({
-            accountId: fc.constantFrom('food', 'bev', 'pack'),
-            valueMinor: fc.integer({ min: 0, max: 10_000_000 }),
+            account: fc.constantFrom(food, bev, pack),
+            valueMinor: fc.integer({ min: -10_000_000, max: 10_000_000 }),
           }),
           { maxLength: 40 },
         ),
-        (amounts) => {
+        (rows) => {
+          const amounts = rows.map((r) => ({ ...r.account, valueMinor: r.valueMinor }));
           const draft = openingStockEntry({ ...base, amounts });
           if (!draft) return;
           const entry = post(draft, chart);
           const debit = entry.lines.reduce((s, l) => s + l.debitMinor, 0);
           const credit = entry.lines.reduce((s, l) => s + l.creditMinor, 0);
           expect(debit).toBe(credit);
-          expect(debit).toBe(amounts.reduce((s, a) => s + a.valueMinor, 0));
+          expect(debit).toBe(amounts.reduce((s, a) => s + Math.abs(a.valueMinor), 0));
         },
       ),
     );

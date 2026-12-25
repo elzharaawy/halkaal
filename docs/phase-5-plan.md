@@ -331,6 +331,9 @@ compare=previous|year|none&by=period|location` and `GET /businesses/:id/balance-
      counted cash less the float, 1000 to 1020 (the other way when it ends below its float). So 1000 is the open drawers'
      cash and a closed one leaves nothing there (property test), and 1020 is what waits for the bank. Migration 0065
      posts it for drawers closed before. This is what makes invariant 7 hold.
+     Changed 2026-12-25: a drawer below its float took from 1020 also when nothing waited there, so "cash waiting to be
+     deposited" went below zero. Now it takes only what waits; the rest stays short in 1000 until the next close at the
+     location makes it good (`drawerHandover`). Entries posted before are left as they are.
    - `@tably/ledger` `bank.ts`: `shiftTakingsEntry`, `depositEntry`, `cardSettlementEntry`, `salesTaxPaymentEntry`,
      `tipPayoutEntry`, and `openDays` (which days card clearing still waits for, oldest paid first). `@tably/domain`
      `bank.ts`: schemas, `earnedTips`, month and week helpers.

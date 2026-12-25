@@ -36,6 +36,7 @@ import {
 import { ExportMenu } from '../components/export-menu';
 import { DialogButtons, MoneyTabs } from '../components/money-bar';
 import { QuerySelect } from '../components/sales-report-bar';
+import { useClock } from '../components/location-clock';
 import { send, text } from '../lib/bank.server';
 import { financeQuery, loadJournalExport, loadMonthEnd } from '../lib/finance.server';
 import { day, money } from '../lib/reports';
@@ -132,8 +133,6 @@ function UnlockDialog({ id, name }: { id: string; name: string }) {
   );
 }
 
-const when = (iso: string) => day(iso.slice(0, 10));
-
 /** "Jan–Dec 2026", or "Apr 2026 – Mar 2027". */
 function fiscalYear(month: string, start: number): string {
   const y = Number(month.slice(0, 4));
@@ -153,6 +152,7 @@ function Fact({ label, value }: { label: string; value: string }) {
 }
 
 export default function MonthEndPage({ loaderData }: Route.ComponentProps) {
+  const clock = useClock();
   const { report: m, today, parts } = loaderData;
   const canClose = usePermissions().includes('finance:close');
   const name = monthLabel(m.month).split(' ')[0]!;
@@ -294,10 +294,10 @@ export default function MonthEndPage({ loaderData }: Route.ComponentProps) {
               <ul className="grid gap-1 border-t pt-1.5 text-body" aria-label="Locks">
                 {m.history.map((h) => (
                   <li key={h.id}>
-                    Locked by {h.lockedByName}, {when(h.lockedAt)}
+                    Locked by {h.lockedByName}, {clock.date(h.lockedAt)}
                     {h.warnings.length ? `, with ${h.warnings.length} still open` : ''}
                     {h.unlocked
-                      ? `. Unlocked by ${h.unlocked.byName}, ${when(h.unlocked.at)}: ${h.unlocked.reason}`
+                      ? `. Unlocked by ${h.unlocked.byName}, ${clock.date(h.unlocked.at)}: ${h.unlocked.reason}`
                       : ''}
                   </li>
                 ))}

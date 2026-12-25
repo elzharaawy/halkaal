@@ -221,7 +221,7 @@ export function salesSummary(input: {
     netMinor,
     taxMinor: totals.taxMinor - totals.refunds.taxMinor,
     tipsMinor: totals.tipsMinor - totals.refunds.tipMinor,
-    averageOrderMinor: totals.orders ? Math.round(totals.netSalesMinor / totals.orders) : 0,
+    averageOrderMinor: totals.orders ? Math.round(netMinor / totals.orders) : 0,
     byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
     byHour: [...byHour.values()].sort((a, b) => a.hour - b.hour),
     byCategory: [...byCategory.values()]
@@ -484,12 +484,13 @@ export function mergeSummaries(
       have.netMinor += d.netMinor;
     } else byDay.set(d.day, { ...d });
   }
+  const netMinor = sum(parts, (p) => p.netMinor);
   return {
     totals,
-    netMinor: sum(parts, (p) => p.netMinor),
+    netMinor,
     taxMinor: sum(parts, (p) => p.taxMinor),
     tipsMinor: sum(parts, (p) => p.tipsMinor),
-    averageOrderMinor: orders ? Math.round(netSalesMinor / orders) : 0,
+    averageOrderMinor: orders ? Math.round(netMinor / orders) : 0,
     byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
     byHour: addBy(
       parts.flatMap((p) => p.byHour),

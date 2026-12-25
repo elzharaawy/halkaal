@@ -203,7 +203,7 @@ export const salesSummarySchema = z.object({
   netMinor: z.number().int(),
   taxMinor: z.number().int(),
   tipsMinor: z.number().int(),
-  /** Net per order, before tax and refunds, rounded. */
+  /** `netMinor` per order: before tax, after refunds, rounded. */
   averageOrderMinor: z.number().int(),
   /** Every day of the period, net after refunds. */
   byDay: z.array(

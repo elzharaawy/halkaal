@@ -2,9 +2,7 @@ import type { SubscriptionView } from '@tably/domain';
 import { Button } from '@tably/ui';
 import { AlertTriangle, Lock } from 'lucide-react';
 import { Link } from 'react-router';
-
-const day = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+import { useClock } from './location-clock';
 
 /**
  * Every HQ page's billing banner (phase 7 §14.6, design `billing-read-only`): a warning during the 14 days of grace,
@@ -29,6 +27,7 @@ export function BillingBanner({
   canPay: boolean;
   canExport: boolean;
 }) {
+  const clock = useClock();
   if (s.access === 'full') return null;
   const pay = canPay ? (
     <Button asChild>
@@ -52,8 +51,8 @@ export function BillingBanner({
           <AlertTriangle className="mt-0.5 size-2.5 shrink-0 text-warning" aria-hidden />
           <p>
             <strong>{what}.</strong> Your venues keep working
-            {s.graceEndsAt ? `; HQ becomes read-only on ${day(s.graceEndsAt)}` : ''} unless the bill
-            is paid.
+            {s.graceEndsAt ? `; HQ becomes read-only on ${clock.day(s.graceEndsAt)}` : ''} unless
+            the bill is paid.
           </p>
         </div>
         {pay}
@@ -63,7 +62,7 @@ export function BillingBanner({
   const since =
     s.status === 'cancelled'
       ? 'the subscription has ended'
-      : `the subscription has been past due since ${day(
+      : `the subscription has been past due since ${clock.day(
           (s.status === 'active' && s.manual ? s.currentPeriodEnd : null) ??
             s.pastDueSince ??
             s.trialEndsAt ??

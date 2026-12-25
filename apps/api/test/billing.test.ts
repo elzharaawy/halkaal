@@ -104,6 +104,14 @@ describe('checkout, webhooks and invoices', () => {
     );
   });
 
+  it('lists one $0.00 invoice for a trial, however often a plan was chosen in it', async () => {
+    await subscribe('pro');
+    await subscribe('core');
+    const { invoices } = (await api('GET', '/billing/invoices')).json();
+    expect(invoices).toHaveLength(1);
+    expect(invoices[0]).toMatchObject({ amountMinor: 0, status: 'paid' });
+  });
+
   it('refuses unsigned, wrongly signed and stale webhooks; a replay applies once', async () => {
     const subId = await subscribe();
     const { body, headers } = fake.signedEvent('invoice.paid', subId);

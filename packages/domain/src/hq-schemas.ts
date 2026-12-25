@@ -15,6 +15,8 @@ export const businessSchema = z.object({
   taxNumber: z.string().nullable(),
   /** Month (1-12) the fiscal year starts in. */
   fiscalYearStartMonth: z.number().int(),
+  /** The tax rate a new menu item starts with; null until the business has a rate. */
+  defaultTaxCategoryId: uuidSchema.nullable(),
 });
 export type Business = z.infer<typeof businessSchema>;
 
@@ -24,6 +26,8 @@ export const updateBusinessSchema = z
     legalName: z.string().trim().max(160).nullable(),
     taxNumber: z.string().trim().max(40).nullable(),
     fiscalYearStartMonth: z.number().int().min(1).max(12),
+    /** One of the business's active tax rates. */
+    defaultTaxCategoryId: uuidSchema,
   })
   .partial();
 

@@ -212,7 +212,9 @@ export const monthEndRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { d
         text:
           cash === 0
             ? `Cash deposited: cash in transit is ${formatMinor(0)}`
-            : `Cash not deposited: ${formatMinor(cash)} in cash in transit`,
+            : cash > 0
+              ? `Cash not deposited: ${formatMinor(cash)} in cash in transit`
+              : `Cash in transit is below zero (${formatMinor(cash)}): more was taken out than was waiting`,
       },
       {
         key: 'card',

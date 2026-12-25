@@ -30,6 +30,7 @@ import { RouteError } from '../components/route-error';
 import { AppNav, useNavCounts } from '../components/app-nav';
 import { ApprovalAlerts, useApprovalAlerts } from '../components/approval-alerts';
 import { BillingBanner } from '../components/billing-banner';
+import { LocationClock } from '../components/location-clock';
 import { OrderPanel } from '../components/order-panel';
 import { RelayCard, SyncPill, useRelayStatus } from '../components/relay-status';
 import { api, apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
@@ -282,80 +283,82 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
   );
 
   return (
-    <div className="flex h-dvh bg-background print:block print:h-auto">
-      <Sidebar className="max-lg:hidden print:hidden">
-        <SidebarHeader>
-          <BrandMark />
-          <span className="text-title-sm font-bold">Tably</span>
-          <span className="text-caption font-semibold text-muted-foreground">HQ</span>
-        </SidebarHeader>
-        {sidebar(true)}
-      </Sidebar>
+    <LocationClock locations={locations} currentLocationId={currentLocationId}>
+      <div className="flex h-dvh bg-background print:block print:h-auto">
+        <Sidebar className="max-lg:hidden print:hidden">
+          <SidebarHeader>
+            <BrandMark />
+            <span className="text-title-sm font-bold">Tably</span>
+            <span className="text-caption font-semibold text-muted-foreground">HQ</span>
+          </SidebarHeader>
+          {sidebar(true)}
+        </Sidebar>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface px-4 max-lg:px-2 print:hidden">
-          <Sheet open={menuAt === visit} onOpenChange={(open) => setMenuAt(open ? visit : null)}>
-            <SheetTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Open the menu"
-                className="size-6 lg:hidden [&_svg]:size-2.5"
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface px-4 max-lg:px-2 print:hidden">
+            <Sheet open={menuAt === visit} onOpenChange={(open) => setMenuAt(open ? visit : null)}>
+              <SheetTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Open the menu"
+                  className="size-6 lg:hidden [&_svg]:size-2.5"
+                >
+                  <Menu />
+                </Button>
+              </SheetTrigger>
+              <SheetContent
+                side="left"
+                title="Tably HQ"
+                // The panel, not the search box inside it: that would bring up a phone's keyboard.
+                onOpenAutoFocus={(e) => {
+                  e.preventDefault();
+                  (e.currentTarget as HTMLElement).focus();
+                }}
+                className="w-[min(88%,320px)] gap-1.5 px-0 pb-0 pt-2 [&>div:first-child]:pl-3"
               >
-                <Menu />
-              </Button>
-            </SheetTrigger>
-            <SheetContent
-              side="left"
-              title="Tably HQ"
-              // The panel, not the search box inside it: that would bring up a phone's keyboard.
-              onOpenAutoFocus={(e) => {
-                e.preventDefault();
-                (e.currentTarget as HTMLElement).focus();
-              }}
-              className="w-[min(88%,320px)] gap-1.5 px-0 pb-0 pt-2 [&>div:first-child]:pl-3"
-            >
-              <div className="flex h-full flex-col">{sidebar(false)}</div>
-            </SheetContent>
-          </Sheet>
-          <div className="min-w-0 flex-1 leading-tight">
-            {page ? (
-              <>
-                <div className="text-body-sm text-muted-foreground">{page.section}</div>
-                <h1 className="truncate text-title font-semibold">{page.title}</h1>
-              </>
-            ) : null}
-          </div>
-          <div className="flex items-center gap-1.5">
-            {/* A phone has no room for it; the menu's Relay card says the same. */}
-            <div className="max-sm:hidden">
-              <SyncPill
-                relays={relayStatus.relays}
-                linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
-              />
+                <div className="flex h-full flex-col">{sidebar(false)}</div>
+              </SheetContent>
+            </Sheet>
+            <div className="min-w-0 flex-1 leading-tight">
+              {page ? (
+                <>
+                  <div className="text-body-sm text-muted-foreground">{page.section}</div>
+                  <h1 className="truncate text-title font-semibold">{page.title}</h1>
+                </>
+              ) : null}
             </div>
-            <ThemeToggle />
-            <Avatar name={me.user.displayName} tone="primary" title={me.user.displayName} />
-          </div>
-        </header>
-        {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}
-        <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 max-sm:p-2 [&>*]:shrink-0 print:block print:overflow-visible print:p-0">
-          <div className="contents print:hidden">
-            {subscription ? (
-              <BillingBanner
-                subscription={subscription}
-                canPay={perms.includes('billing:manage')}
-                canExport={perms.includes('finance:view')}
-              />
-            ) : null}
-            <ApprovalAlerts alerts={alerts} />
-            {subscription ? <PlanBanner subscription={subscription} /> : null}
-          </div>
-          <Outlet />
-          <OrderPanel />
-        </main>
+            <div className="flex items-center gap-1.5">
+              {/* A phone has no room for it; the menu's Relay card says the same. */}
+              <div className="max-sm:hidden">
+                <SyncPill
+                  relays={relayStatus.relays}
+                  linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
+                />
+              </div>
+              <ThemeToggle />
+              <Avatar name={me.user.displayName} tone="primary" title={me.user.displayName} />
+            </div>
+          </header>
+          {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}
+          <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 max-sm:p-2 [&>*]:shrink-0 print:block print:overflow-visible print:p-0">
+            <div className="contents print:hidden">
+              {subscription ? (
+                <BillingBanner
+                  subscription={subscription}
+                  canPay={perms.includes('billing:manage')}
+                  canExport={perms.includes('finance:view')}
+                />
+              ) : null}
+              <ApprovalAlerts alerts={alerts} />
+              {subscription ? <PlanBanner subscription={subscription} /> : null}
+            </div>
+            <Outlet />
+            <OrderPanel />
+          </main>
+        </div>
       </div>
-    </div>
+    </LocationClock>
   );
 }
 

@@ -89,6 +89,15 @@ export async function placeOf(tx: Tx, c: AccessClaims, locationId: string) {
 export const lockBank = (tx: Tx, businessId: string) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`bank:${businessId}`}, 0))`);
 
+/**
+ * A location's cash in transit, one change at a time: a drawer's close and a bank deposit both look at the balance
+ * before they post. Always taken last (after `lockBank` and the drawer's row), so nothing waits for a holder of it.
+ */
+export const lockCashInTransit = (tx: Tx, locationId: string) =>
+  tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`cash-in-transit:${locationId}`}, 0))`,
+  );
+
 /** Debits less credits of one account, at one location or up to a day when given. */
 export async function balanceOf(
   tx: Tx,

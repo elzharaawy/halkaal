@@ -9,9 +9,38 @@ import {
   averageCostMinor,
   issue,
   receive,
+  setTo,
   settleShortfall,
   type StockLevel,
 } from './level';
+
+describe('setTo (the first count)', () => {
+  it('ends at what was counted, whatever was there, with the difference as the movement', () => {
+    fc.assert(
+      fc.property(
+        fc.record({
+          qtyMilli: fc.integer({ min: -1_000_000, max: 1_000_000_000 }),
+          valueMinor: fc.nat(10_000_000),
+        }),
+        fc.record({ qtyMilli: fc.nat(1_000_000_000), valueMinor: fc.nat(10_000_000) }),
+        (before, counted) => {
+          const { level, movement } = setTo(before, counted);
+          expect(level).toEqual(counted);
+          expect(before.qtyMilli + movement.qtyMilli).toBe(counted.qtyMilli);
+          expect(before.valueMinor + movement.valueMinor).toBe(counted.valueMinor);
+        },
+      ),
+    );
+  });
+  it('refuses a negative count, a negative value and fractions', () => {
+    for (const bad of [
+      { qtyMilli: -1, valueMinor: 0 },
+      { qtyMilli: 1.5, valueMinor: 0 },
+      { qtyMilli: 1, valueMinor: -1 },
+    ])
+      expect(() => setTo(EMPTY_LEVEL, bad)).toThrow(StockError);
+  });
+});
 
 describe('receive', () => {
   it('adds quantity and total value', () => {

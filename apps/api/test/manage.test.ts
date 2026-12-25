@@ -436,6 +436,49 @@ describe('business settings', () => {
     });
   });
 
+  it('has a default tax rate the owner chooses; adding a rate never changes it', async () => {
+    const rate = async (name: string, ratePpm: number) =>
+      (
+        await api('POST', `/businesses/${ORG_A.ids.business}/tax-categories`, owner, {
+          name,
+          ratePpm,
+        })
+      ).json().id as string;
+    const choose = (defaultTaxCategoryId: string | null) =>
+      api('PATCH', `/businesses/${ORG_A.ids.business}`, owner, { defaultTaxCategoryId });
+    const current = async () => {
+      const mine = (await api('GET', '/businesses', owner)).json().businesses[0];
+      const menu = (await api('GET', `/businesses/${ORG_A.ids.business}/menu`, owner)).json();
+      expect(menu.defaultTaxCategoryId).toBe(mine.defaultTaxCategoryId);
+      return mine.defaultTaxCategoryId;
+    };
+    expect(await current()).toBeNull();
+    const standard = await rate('Standard', 88_750);
+    expect(await current()).toBe(standard); // the first one
+    const alcohol = await rate('Alcohol', 10_000); // lower, and first by name
+    expect(await current()).toBe(standard);
+
+    const chosen = await choose(alcohol);
+    expect(chosen.statusCode, chosen.body).toBe(200);
+    expect(await current()).toBe(alcohol);
+    await rate('A new one', 0);
+    expect(await current()).toBe(alcohol);
+    // Another setting leaves it alone.
+    await api('PATCH', `/businesses/${ORG_A.ids.business}`, owner, { name: 'Alpha Bistro' });
+    expect(await current()).toBe(alcohol);
+
+    const archive = (id: string) =>
+      api('PATCH', `/tax-categories/${id}`, owner, { isActive: false });
+    const refused = await archive(alcohol);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.code).toBe('DEFAULT_TAX_RATE');
+    expect((await archive(standard)).statusCode).toBe(200);
+    // Only an active rate of this business.
+    expect((await choose(standard)).statusCode).toBe(400);
+    expect((await choose(ORG_B.ids.business)).statusCode).toBe(400);
+    expect(await current()).toBe(alcohol);
+  });
+
   it('cannot change the currency, and needs business:manage', async () => {
     const res = await api('PATCH', `/businesses/${ORG_A.ids.business}`, owner, { currency: 'GBP' });
     // unknown keys are ignored: the currency stays USD

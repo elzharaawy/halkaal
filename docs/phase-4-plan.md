@@ -102,17 +102,17 @@ saves the result.
 
 Ledger side: new builders in `@tably/ledger` next to `saleEntry()` and `cashMovementEntry()`:
 
-| Builder                  | Debit                            | Credit                       | `source`                                    |
-| ------------------------ | -------------------------------- | ---------------------------- | ------------------------------------------- |
-| `openingStockEntry()`    | 1200 / 1210 / 1220 inventory     | 3000 owner's equity          | `stock_opening` (posted by the first count) |
-| `goodsReceiptEntry()`    | 1200 / 1210 / 1220 inventory     | 2300 accounts payable        | `goods_receipt`                             |
-| `supplierPaymentEntry()` | 2300 accounts payable            | 1100 bank (or 1000 cash)     | `supplier_payment`                          |
-| `stockSaleEntry()`       | 5000 / 5010 / 5020 cost of sales | 1200 / 1210 / 1220 inventory | `stock_sale`                                |
-| `wasteEntry()`           | 5100 waste and spoilage          | 1200 / 1210 / 1220 inventory | `stock_waste`                               |
-| `countAdjustmentEntry()` | 5100 (loss) or inventory         | inventory or 5100 (gain)     | `stock_count`                               |
-| `stockReturnEntry()`     | 1200 / 1210 / 1220 inventory     | 5000 / 5010 / 5020           | `stock_return`                              |
-| `supplierCreditEntry()`  | 2300 accounts payable            | inventory (+ cost of sales)  | `supplier_credit`                           |
-| `deductionRerunEntry()`  | cost of sales or inventory       | inventory or cost of sales   | `stock_rerun`                               |
+| Builder                  | Debit                            | Credit                       | `source`                                                                                                                     |
+| ------------------------ | -------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `openingStockEntry()`    | 1200 / 1210 / 1220 inventory     | 3000 owner's equity          | `stock_opening` (posted by the first count: the difference from what deliveries booked; less than that debits cost of sales) |
+| `goodsReceiptEntry()`    | 1200 / 1210 / 1220 inventory     | 2300 accounts payable        | `goods_receipt`                                                                                                              |
+| `supplierPaymentEntry()` | 2300 accounts payable            | 1100 bank (or 1000 cash)     | `supplier_payment`                                                                                                           |
+| `stockSaleEntry()`       | 5000 / 5010 / 5020 cost of sales | 1200 / 1210 / 1220 inventory | `stock_sale`                                                                                                                 |
+| `wasteEntry()`           | 5100 waste and spoilage          | 1200 / 1210 / 1220 inventory | `stock_waste`                                                                                                                |
+| `countAdjustmentEntry()` | 5100 (loss) or inventory         | inventory or 5100 (gain)     | `stock_count`                                                                                                                |
+| `stockReturnEntry()`     | 1200 / 1210 / 1220 inventory     | 5000 / 5010 / 5020           | `stock_return`                                                                                                               |
+| `supplierCreditEntry()`  | 2300 accounts payable            | inventory (+ cost of sales)  | `supplier_credit`                                                                                                            |
+| `deductionRerunEntry()`  | cost of sales or inventory       | inventory or cost of sales   | `stock_rerun`                                                                                                                |
 
 The split follows the stock item's category: food, beverage or **packaging** (takeaway boxes, bags, cups: a stock item
 that recipes can use). The chart already has 1200/1210 and 5000/5010; **1220 Inventory - packaging** and **5020 Cost of
