@@ -1,5 +1,23 @@
-import { MAX_COURSE, percentToPpm, ppmToPercent } from '@tably/domain';
-import { Button, Card, CardContent, CardHeader, CardTitle, Input, StatusPill } from '@tably/ui';
+import {
+  DEFAULT_SALES_ACCOUNT_CODE,
+  MAX_COURSE,
+  percentToPpm,
+  ppmToPercent,
+  salesAccountHint,
+  type MenuCategory,
+  type RevenueAccountOption,
+} from '@tably/domain';
+import {
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  cn,
+  Input,
+  Label,
+  StatusPill,
+} from '@tably/ui';
 import { useFetcher } from 'react-router';
 import {
   FormError,
@@ -9,6 +27,7 @@ import {
   fail,
   type ActionResult,
 } from '../components/bits';
+import { selectClass } from '../components/po-form';
 import { api } from '../lib/api.server';
 import { loadMenuContext } from '../lib/menu.server';
 import type { PageHandle } from './app-layout';
@@ -61,6 +80,11 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
       return fail('Rate must be between 0% and 100%, like 8.875');
     body.ratePpm = percentToPpm(pct);
   }
+  if (kind === 'category') {
+    const account = text(form, 'revenueAccountId');
+    if (!account) return fail('Choose the account its sales go to');
+    body.revenueAccountId = account;
+  }
   if (id) body.isActive = form.get('isActive') === 'on';
   if (id && kind === 'category') body.isAlcohol = form.get('isAlcohol') === 'on';
   const result = id
@@ -72,25 +96,64 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
 }
 
+/** Which account a category's sales post to. Left without a choice when its own is not among them (archived). */
+function AccountSelect({
+  id,
+  label,
+  accounts,
+  value,
+}: {
+  id?: string;
+  label?: string;
+  accounts: RevenueAccountOption[];
+  value: string;
+}) {
+  return (
+    <select
+      id={id}
+      aria-label={label}
+      name="revenueAccountId"
+      defaultValue={value}
+      required
+      className={selectClass}
+    >
+      <option value="">Choose…</option>
+      {accounts.map((a) => (
+        <option key={a.id} value={a.id}>
+          {a.code} {a.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function EditRow({
   kind,
   id,
   name,
   isActive,
   percent,
-  isAlcohol,
+  category,
+  accounts = [],
 }: {
   kind: keyof typeof PATHS;
   id: string;
   name: string;
   isActive: boolean;
   percent?: number;
-  /** Categories: a discount only takes money off alcohol when it says so. */
-  isAlcohol?: boolean;
+  category?: MenuCategory;
+  accounts?: RevenueAccountOption[];
 }) {
   const fetcher = useFetcher<typeof action>();
+  const hint = category?.isActive ? salesAccountHint(category, accounts) : null;
+  // Without an account of its own a category sells to food sales.
+  const accountId =
+    category?.revenueAccountId ?? accounts.find((a) => a.code === DEFAULT_SALES_ACCOUNT_CODE)?.id;
   return (
-    <fetcher.Form method="post" className="flex flex-wrap items-center gap-1">
+    <fetcher.Form
+      method="post"
+      className={cn('flex flex-wrap items-center gap-1', category && 'border-b pb-1.5')}
+    >
       <input type="hidden" name="kind" value={kind} />
       <input type="hidden" name="id" value={id} />
       <input
@@ -109,12 +172,23 @@ function EditRow({
           className="h-5 w-8 rounded-md border bg-surface px-1.5 text-sm"
         />
       ) : null}
-      {isAlcohol !== undefined ? (
+      {category ? (
+        <div className="w-full">
+          <AccountSelect
+            label={`Sales account of ${name}`}
+            accounts={accounts}
+            value={accounts.some((a) => a.id === accountId) ? accountId! : ''}
+          />
+          {hint ? <p className="pt-0.5 text-body-sm text-warning">{hint}</p> : null}
+        </div>
+      ) : null}
+      {category ? (
+        // A discount only takes money off alcohol when it says so.
         <label className="flex items-center gap-0.5 text-xs">
           <input
             type="checkbox"
             name="isAlcohol"
-            defaultChecked={isAlcohol}
+            defaultChecked={category.isAlcohol}
             className="size-2 accent-primary"
           />
           Alcohol
@@ -148,22 +222,25 @@ function AddRow({
   kind,
   businessId,
   label,
+  accounts,
 }: {
   kind: keyof typeof PATHS;
   businessId: string;
   label: string;
+  /** Categories: what their sales can post to. */
+  accounts?: RevenueAccountOption[];
 }) {
   const fetcher = useFetcher<typeof action>();
   return (
     <fetcher.Form
       key={fetcher.data?.ok ? 'reset' : 'form'}
       method="post"
-      className="grid gap-1 border-t pt-2"
+      className={cn('grid gap-1', kind === 'category' ? 'pt-0.5' : 'border-t pt-2')}
     >
       <input type="hidden" name="kind" value={kind} />
       <input type="hidden" name="businessId" value={businessId} />
-      <div className="flex items-end gap-1">
-        <div className="flex-1">
+      <div className="flex flex-wrap items-end gap-1">
+        <div className="min-w-0 flex-1">
           <TextField id={`add-${kind}`} name="name" label={label} required />
         </div>
         {kind === 'tax' ? (
@@ -175,6 +252,12 @@ function AddRow({
               inputMode="decimal"
               required
             />
+          </div>
+        ) : null}
+        {accounts ? (
+          <div className="grid w-full gap-0.5">
+            <Label htmlFor="add-account">Sales account</Label>
+            <AccountSelect id="add-account" accounts={accounts} value="" />
           </div>
         ) : null}
         <Button type="submit" disabled={fetcher.state !== 'idle'}>
@@ -238,7 +321,9 @@ export default function MenuSetup({ loaderData }: Route.ComponentProps) {
           <CardHeader>
             <CardTitle>Categories</CardTitle>
             <p className="text-body text-muted-foreground">
-              Mark the ones that sell alcohol: discounts skip them unless you turn alcohol on.
+              Choose the account each one's sales go to: a change counts for what is ordered from
+              now on, past sales stay where they are. Mark the ones that sell alcohol: discounts
+              skip them unless you turn alcohol on.
             </p>
           </CardHeader>
           <CardContent className="grid gap-1.5">
@@ -249,10 +334,16 @@ export default function MenuSetup({ loaderData }: Route.ComponentProps) {
                 id={c.id}
                 name={c.name}
                 isActive={c.isActive}
-                isAlcohol={c.isAlcohol}
+                category={c}
+                accounts={menu.revenueAccounts}
               />
             ))}
-            <AddRow kind="category" businessId={businessId} label="New category" />
+            <AddRow
+              kind="category"
+              businessId={businessId}
+              label="New category"
+              accounts={menu.revenueAccounts}
+            />
           </CardContent>
         </Card>
         <Card>

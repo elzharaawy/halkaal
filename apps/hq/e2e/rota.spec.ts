@@ -80,8 +80,9 @@ test('plan and publish a shift in HQ, seen on the terminal', async ({ page, requ
   await page.setViewportSize({ width: 1194, height: 834 });
   await page.goto(TERMINAL);
   await page.getByRole('button', { name: /Marco Rossi/ }).click();
-  await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+  await page.getByRole('group', { name: 'Enter your PIN' }).focus();
   await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
   await page.getByRole('button', { name: 'Clock in / out' }).click();
   const week = page.getByRole('list', { name: 'My week' }).getByRole('listitem');
   await expect(week).toHaveCount(before + 1);

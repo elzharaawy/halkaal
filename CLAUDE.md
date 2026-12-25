@@ -102,6 +102,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   tokens and checked by `requireAuth`, and revokes every session; the caller gets new tokens. **Anything that signs a `typ: 'user'`
   token must set `ep`.** A revoked refresh token counts as stolen only when it had been replaced.
   Terminals = registered device token + tap-your-name + PIN (hashed per membership, 5 failures locks 15 min).
+  A PIN is `PIN_MIN_LENGTH` to `PIN_MAX_LENGTH` (4 to 6) digits and nothing tells the tablet how many: `PinPad` with `minLength` shows a button
+  (and takes Enter); only a fixed-length code (pairing) submits by itself.
 - **Access is read live**: `requireAuth` takes the role and permissions from `auth_access(user, membership)` (`SECURITY DEFINER`) on every request,
   never from the token's claims; somebody deactivated gets 401 `SESSION_ENDED`. The Relay reads them from its copy of HQ on each request.
 - **Roles** (`routes/roles.ts`, `@tably/domain` `roles.ts`, HQ `/staff/roles`): the five system roles never change (409 `SYSTEM_ROLE`, trigger). Owners of the whole
@@ -195,6 +197,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Bulk edit** (HQ `/menu/bulk`, `lib/bulk-edit.ts`, `PATCH /businesses/:id/menu-items/bulk`, `menu:manage` business-wide): prices
   (standard and per location), tax, station and availability of up to 500 items in one transaction, after a preview. Each
   change carries `from`, what the person saw; when that is no longer so nothing is saved (409 `MENU_CHANGED`).
+- **Sales account** (`menu_categories.revenue_account_id`, HQ `/menu/setup`): chosen when a category is added or edited, from the menu's
+  `revenueAccounts` (active revenue accounts, never 4900: 400 otherwise). None = 4000 Food sales. Order lines snapshot it, so a change counts for
+  what is ordered from then on. `salesAccountHint` (`@tably/domain`) marks drinks that sell to 4000 and food that sells to 4010: a hint only.
 - Courses: order lines store a course number; `businesses.course_names` names them (default Starters, Mains, Desserts,
   at most `MAX_COURSE`). `PUT /businesses/:id/course-names` (`menu:manage`); POS menu and KDS board carry `courseNames`;
   show them with `courseName(names, n)` (falls back to "Course n").

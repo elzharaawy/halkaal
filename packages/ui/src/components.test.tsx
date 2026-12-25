@@ -65,6 +65,43 @@ describe('PinPad', () => {
     expect(onComplete).toHaveBeenCalledWith('9123');
   });
 
+  it.each(['1234', '12345', '123456'])('takes a PIN of 4 to 6 digits whole: %s', (pin) => {
+    const onComplete = vi.fn();
+    render(<PinPad minLength={4} length={6} submitLabel="Sign in" onComplete={onComplete} />);
+    const signIn = () => screen.getByRole('button', { name: 'Sign in' });
+    for (const d of pin.slice(0, 3)) fireEvent.click(screen.getByRole('button', { name: d }));
+    expect(signIn().hasAttribute('disabled')).toBe(true);
+    for (const d of pin.slice(3)) fireEvent.click(screen.getByRole('button', { name: d }));
+    // Six digits is the longest there is: nothing left to wait for.
+    if (pin.length < 6) {
+      expect(onComplete).not.toHaveBeenCalled();
+      fireEvent.click(signIn());
+    }
+    expect(onComplete.mock.calls).toEqual([[pin]]);
+    // Cleared for the next try.
+    expect(signIn().hasAttribute('disabled')).toBe(true);
+  });
+
+  it('takes Enter for a PIN of 4 to 6 digits, not before the fourth', () => {
+    const onComplete = vi.fn();
+    render(<PinPad minLength={4} length={6} onComplete={onComplete} />);
+    const pad = screen.getByRole('group');
+    for (const key of ['1', '2', '3', 'Enter']) fireEvent.keyDown(pad, { key });
+    expect(onComplete).not.toHaveBeenCalled();
+    for (const key of ['4', '5', 'Enter']) fireEvent.keyDown(pad, { key });
+    expect(onComplete.mock.calls).toEqual([['12345']]);
+  });
+
+  it('keeps the PIN when another button confirms it, and stops at the longest', () => {
+    const onChange = vi.fn();
+    render(<PinPad minLength={4} length={6} onChange={onChange} />);
+    const pad = screen.getByRole('group');
+    for (const key of ['1', '2', '3', '4', '5', '6', '7']) fireEvent.keyDown(pad, { key });
+    expect(onChange).toHaveBeenLastCalledWith('123456');
+    expect(screen.getByLabelText('6 digits entered')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+  });
+
   it('ignores input when disabled', () => {
     const onComplete = vi.fn();
     render(<PinPad length={4} onComplete={onComplete} disabled />);

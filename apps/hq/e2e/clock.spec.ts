@@ -32,8 +32,9 @@ test('clock in and out on the terminal, seen in HQ', async ({ page, request }) =
   await page.setViewportSize({ width: 1194, height: 834 });
   await page.goto(TERMINAL);
   await page.getByRole('button', { name: /Marco Rossi/ }).click();
-  await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+  await page.getByRole('group', { name: 'Enter your PIN' }).focus();
   await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
   await page.getByRole('button', { name: 'Clock in / out' }).click();
   await expect(page.getByRole('heading', { name: 'Marco, you are not clocked in' })).toBeVisible();
   await expect(page.getByRole('radio', { name: 'Server' })).toHaveAttribute('aria-checked', 'true');

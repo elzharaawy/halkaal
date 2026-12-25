@@ -1,4 +1,4 @@
-import { newId, type ApprovalPermission } from '@tably/domain';
+import { newId, PIN_MAX_LENGTH, PIN_MIN_LENGTH, type ApprovalPermission } from '@tably/domain';
 import { Button, cn, Input, Modal, ModalContent, PinPad } from '@tably/ui';
 import { Lock } from 'lucide-react';
 import { useContext, useState, type ReactNode } from 'react';
@@ -61,11 +61,13 @@ export function ApprovalDialog({
   const [other, setOther] = useState('');
   const [approverId, setApproverId] = useState(approvers[0]?.membershipId ?? '');
   const [pin, setPin] = useState('');
+  const [tries, setTries] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const approver = approvers.find((a) => a.membershipId === approverId);
   const reason = fixed ?? (choice === 'Other' ? other.trim() : (choice ?? ''));
-  const ready = reason !== '' && (!needsApproval || (approver && pin.length >= 4)) && !busy;
+  const ready =
+    reason !== '' && (!needsApproval || (approver && pin.length >= PIN_MIN_LENGTH)) && !busy;
 
   const confirm = async () => {
     setBusy(true);
@@ -80,6 +82,7 @@ export function ApprovalDialog({
       );
     } catch (e) {
       setPin('');
+      setTries((n) => n + 1);
       setError(e instanceof ApiError ? e.message : 'Something went wrong');
     } finally {
       setBusy(false);
@@ -173,15 +176,14 @@ export function ApprovalDialog({
                     </div>
                   ) : null}
                   <PinPad
-                    key={`${approverId}:${error ?? ''}`}
-                    length={4}
+                    key={`${approverId}:${tries}`}
+                    minLength={PIN_MIN_LENGTH}
+                    length={PIN_MAX_LENGTH}
                     label={`${approver?.displayName ?? 'Manager'} (Manager) PIN`}
-                    onComplete={setPin}
-                    onChange={(p) => p.length < 4 && setPin('')}
+                    onChange={setPin}
                     error={error}
                     disabled={busy}
                   />
-                  {pin.length >= 4 ? <p className="text-body text-success">PIN entered</p> : null}
                 </>
               )}
             </div>

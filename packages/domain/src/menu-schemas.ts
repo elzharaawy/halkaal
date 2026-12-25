@@ -57,6 +57,44 @@ export const menuCategoryInputSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+/** An account a menu category can post its sales to. */
+export const revenueAccountOptionSchema = z.object({
+  id: uuidSchema,
+  code: z.string(),
+  name: z.string(),
+});
+export type RevenueAccountOption = z.infer<typeof revenueAccountOptionSchema>;
+
+/** Where a category without an account of its own sells to: 4000 Food sales. */
+export const DEFAULT_SALES_ACCOUNT_CODE = '4000';
+const BEVERAGE_SALES_ACCOUNT_CODE = '4010';
+
+const DRINK_WORDS =
+  /\b(drinks?|beverages?|bar|wines?|beers?|ciders?|ales?|lagers?|cocktails?|mocktails?|spirits?|liquors?|liqueurs?|whisk(e)?ys?|whiskies|gins?|vodkas?|rums?|tequilas?|champagnes?|prosecco|sparkling|aperitifs?|digestifs?|coffees?|espressos?|teas?|juices?|smoothies|sodas?|waters?|lemonades?|milkshakes?|shakes)\b/i;
+const FOOD_WORDS =
+  /\b(food|starters?|appeti[sz]ers?|mains?|entr[eé]es?|desserts?|puddings?|pizzas?|pastas?|salads?|soups?|burgers?|sandwiches|grills?|steaks?|seafood|fish|sides?|breakfast|brunch|lunch|dinner|snacks?|cakes?|pastries|bakery|breads?)\b/i;
+
+/**
+ * Says so when a category's sales account looks wrong for its name: drinks that sell to food sales, or food to beverage
+ * sales. A hint for a person to judge, never a rule: other accounts and names that say neither are left alone.
+ */
+export function salesAccountHint(
+  category: Pick<MenuCategory, 'name' | 'revenueAccountId' | 'isAlcohol'>,
+  accounts: readonly RevenueAccountOption[],
+): string | null {
+  const account = category.revenueAccountId
+    ? accounts.find((a) => a.id === category.revenueAccountId)
+    : accounts.find((a) => a.code === DEFAULT_SALES_ACCOUNT_CODE);
+  if (!account) return null;
+  const drinks = category.isAlcohol || DRINK_WORDS.test(category.name);
+  const food = FOOD_WORDS.test(category.name);
+  if (drinks && !food && account.code === DEFAULT_SALES_ACCOUNT_CODE)
+    return `Looks like drinks, but sells to ${account.code} ${account.name}.`;
+  if (food && !drinks && account.code === BEVERAGE_SALES_ACCOUNT_CODE)
+    return `Looks like food, but sells to ${account.code} ${account.name}.`;
+  return null;
+}
+
 export const modifierOptionSchema = z.object({
   id: uuidSchema,
   name: z.string(),
@@ -164,6 +202,8 @@ export const businessMenuSchema = z.object({
   defaultTaxCategoryId: uuidSchema.nullable(),
   stations: z.array(stationSchema),
   categories: z.array(menuCategorySchema),
+  /** What a category's sales can post to: active revenue accounts, without 4900 Discounts given. */
+  revenueAccounts: z.array(revenueAccountOptionSchema),
   items: z.array(menuItemSchema),
   modifierGroups: z.array(modifierGroupSchema),
 });

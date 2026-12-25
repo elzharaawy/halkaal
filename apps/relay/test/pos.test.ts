@@ -1239,6 +1239,67 @@ describe('relay terminal API', () => {
     await r.app.close();
   });
 
+  it('takes PINs of 4 to 6 digits: sign-in, approval, sealed offline, the console', async () => {
+    const own = snapshot;
+    const pins = { [MARCO]: '12345', [ANA]: '432101' } as Record<string, string>;
+    snapshot = {
+      ...own,
+      staff: await Promise.all(
+        own.staff.map(async (s) => ({ ...s, pinHash: await pinHash(pins[s.membershipId]!) })),
+      ),
+    };
+    try {
+      const { r, call, signIn } = await pairedRelay();
+      const short = await call('POST', '/api/v1/auth/pin-login', {
+        device: TABLET,
+        body: { membershipId: MARCO, pin: '1234' },
+      });
+      expect(short.json().error.code).toBe('INVALID_PIN');
+      const key = (await call('GET', '/api/v1/venue')).json().approvalKey as string;
+      const token = await signIn(MARCO, '12345');
+      const post = (url: string, body: object, extra: object = {}) =>
+        call('POST', `/api/v1${url}`, { token, body, ...extra });
+      const o = (await post('/orders', { locationId: L, type: 'takeaway', covers: 1 })).json();
+      const { lines } = (
+        await post(`/orders/${o.id}/lines`, { menuItemId: LEMONADE, quantity: 5 })
+      ).json();
+      await post(`/orders/${o.id}/send`, {});
+      const half = {
+        discountId: STAFF_MEAL,
+        kind: 'percent',
+        value: 500_000,
+        lineId: lines[0].id,
+        reason: 'Wrong dish',
+      };
+      const typed = await post(`/orders/${o.id}/discount`, {
+        ...half,
+        approval: { membershipId: ANA, pin: '432101' },
+      });
+      expect(typed.json()).toMatchObject({ discountMinor: 1_000 });
+      await post(`/orders/${o.id}/discount/remove`, { lineId: lines[0].id });
+      const command = randomUUID();
+      const sealed = await post(
+        `/orders/${o.id}/discount`,
+        { ...half, approval: seal(key, ANA, '432101', command) },
+        {
+          command,
+          headers: {
+            'x-occurred-at': new Date(Date.now() - 60_000).toISOString(),
+            'x-tablet-time': new Date().toISOString(),
+          },
+        },
+      );
+      expect(sealed.json()).toMatchObject({ discountMinor: 1_000 });
+      const console = await call('POST', '/relay/console/sign-in', {
+        body: { membershipId: ANA, pin: '432101' },
+      });
+      expect(console.statusCode).toBe(200);
+      await r.app.close();
+    } finally {
+      snapshot = own;
+    }
+  });
+
   it("opens the console to a manager's PIN once paired", async () => {
     const { r, call } = await pairedRelay();
     const status = async (cookie?: string) =>

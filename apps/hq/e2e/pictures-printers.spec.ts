@@ -257,8 +257,9 @@ test('a menu photo: uploaded in HQ, shown there, on the terminal and on the onli
     await tablet.setViewportSize({ width: 1180, height: 820 });
     await tablet.goto(TERMINAL);
     await tablet.getByRole('button', { name: /Marco Rossi/ }).click();
-    await tablet.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+    await tablet.getByRole('group', { name: 'Enter your PIN' }).focus();
     await tablet.keyboard.type('1234');
+    await tablet.keyboard.press('Enter');
     await tablet.getByRole('button', { name: 'Takeaway', exact: true }).click();
     await tablet.getByRole('button', { name: 'Start order' }).click();
     await tablet.getByRole('tab', { name: E2E_CATEGORY, exact: true }).click();

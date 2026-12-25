@@ -1,4 +1,9 @@
-import type { PairedDevice, StaffListItem } from '@tably/domain';
+import {
+  PIN_MAX_LENGTH,
+  PIN_MIN_LENGTH,
+  type PairedDevice,
+  type StaffListItem,
+} from '@tably/domain';
 import { Avatar, Button, Card, cn, PinPad, StatusPill, useRelayLink } from '@tably/ui';
 import { ServerOff } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
@@ -180,8 +185,12 @@ function SignIn({
         </Card>
         <Card className="flex w-full max-w-48 flex-col items-center gap-2 p-4">
           <PinPad
-            length={4}
-            label={selected ? 'Enter your 4-digit PIN' : 'Choose your name first'}
+            // The next person's PIN never starts with what was typed for another.
+            key={selected?.membershipId}
+            minLength={PIN_MIN_LENGTH}
+            length={PIN_MAX_LENGTH}
+            label={selected ? 'Enter your PIN' : 'Choose your name first'}
+            submitLabel="Sign in"
             onComplete={onPin}
             disabled={busy || !selected}
             error={error}

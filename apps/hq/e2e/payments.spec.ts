@@ -81,8 +81,9 @@ test('split by seat: seat 1 pays cash with change, seat 2 by card, then the rece
 
   await page.goto(TERMINAL);
   await page.getByRole('button', { name: /Marco Rossi/ }).click();
-  await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+  await page.getByRole('group', { name: 'Enter your PIN' }).focus();
   await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
   await page.getByRole('tab', { name: 'E2E room' }).click();
   await page.getByRole('button', { name: new RegExp(`^Table ${name}, open order`) }).click();
 

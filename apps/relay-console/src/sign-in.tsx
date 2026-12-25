@@ -1,3 +1,4 @@
+import { PIN_MAX_LENGTH, PIN_MIN_LENGTH } from '@tably/domain';
 import { Avatar, Button, Card, cn, PinPad } from '@tably/ui';
 import { LockKeyhole } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -114,7 +115,10 @@ export function ConsoleSignIn({ onSignedIn }: { onSignedIn: () => void }) {
         </Card>
         <Card className="flex w-full max-w-48 flex-col items-center gap-2 p-4">
           <PinPad
-            length={4}
+            key={selected}
+            minLength={PIN_MIN_LENGTH}
+            length={PIN_MAX_LENGTH}
+            submitLabel="Sign in"
             label={selected ? 'Enter your PIN' : 'Choose your name first'}
             onComplete={(pin) => void onPin(pin)}
             disabled={busy || !selected}

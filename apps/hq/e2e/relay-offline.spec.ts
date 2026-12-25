@@ -127,7 +127,9 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
   let marcoId = '';
   let owner: Record<string, string> = {};
   let locationId = '';
-  const created: { tableId?: string } = {};
+  const created: { tableId?: string; managerId?: string } = {};
+  // A second manager, with a PIN of six digits.
+  const zoe = { name: `Zoe ${Date.now().toString(36)}`, pin: '975310' };
   const tablet = (staff?: string) => ({
     'x-device-token': TERMINAL_TOKEN,
     ...(staff ? { authorization: `Bearer ${staff}` } : {}),
@@ -165,6 +167,12 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       })
     ).json();
     created.tableId = table.id;
+    const hired = await request.post(`${API}/staff`, {
+      headers: owner,
+      data: { displayName: zoe.name, roleKey: 'manager', locationId, pin: zoe.pin },
+    });
+    expect(hired.ok(), await hired.text()).toBe(true);
+    created.managerId = (await hired.json()).membershipId;
 
     // The tablet app and the console the Relay serves are the built ones.
     execSync('pnpm build', { cwd: terminalDir, stdio: 'ignore' });
@@ -203,8 +211,9 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     );
     await page.goto(`${RELAY}/terminal/`);
     await page.getByRole('button', { name: /Marco Rossi/ }).click();
-    await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+    await page.getByRole('group', { name: 'Enter your PIN' }).focus();
     await page.keyboard.type('1234');
+    await page.keyboard.press('Enter');
     // The clock screen once while the Relay answers: the tablet keeps its copy for working offline (phase 6 slice 3).
     await page.getByRole('button', { name: 'Clock in / out' }).click();
     await expect(
@@ -284,8 +293,10 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await page.getByRole('button', { name: 'Next' }).click();
     await page.getByRole('radio', { name: 'Repairs and maintenance' }).click();
     await page.getByRole('button', { name: 'Next' }).click();
-    await approve.getByRole('group', { name: 'Ana Costa (Manager) PIN' }).focus();
-    await page.keyboard.type('4321');
+    // Approved offline with a PIN of six digits.
+    await approve.getByRole('radio', { name: zoe.name }).click();
+    await approve.getByRole('group', { name: `${zoe.name} (Manager) PIN` }).focus();
+    await page.keyboard.type(zoe.pin);
     await approve.getByRole('button', { name: 'Record expense' }).click();
     const paidOut = 'Paid out (Expense: Repairs and maintenance)−$12.00';
     await expect(page.getByRole('region', { name: 'Drawer' })).toContainText(paidOut);
@@ -385,7 +396,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       await request.get(`${RELAY}/api/v1/locations/${locationId}/shift`, { headers: tablet(marco) })
     ).json();
     expect(shift.movements).toHaveLength(1);
-    expect(shift.movements[0]).toMatchObject({ amountMinor: 1_200, approvedByName: 'Ana Costa' });
+    expect(shift.movements[0]).toMatchObject({ amountMinor: 1_200, approvedByName: zoe.name });
     expect(Date.parse(shift.movements[0].createdAt)).toBeLessThan(backAt);
     // And the cloud posts the expense once.
     await expect
@@ -466,16 +477,17 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     );
     await desk.goto(`${RELAY}/terminal/`);
     await desk.getByRole('button', { name: /Marco Rossi/ }).click();
-    await desk.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+    await desk.getByRole('group', { name: 'Enter your PIN' }).focus();
     await desk.keyboard.type('1234');
+    await desk.keyboard.press('Enter');
     await expect(desk.getByRole('region', { name: 'Floor plan' })).toBeVisible();
     await expect(desk.getByText('Relay offline')).toHaveCount(0);
     await expect(desk.getByText('The internet is down')).toHaveCount(0);
 
     await desk.goto(`${RELAY}/console/sync`);
-    await desk.getByRole('button', { name: 'Ana Costa' }).click();
+    await desk.getByRole('button', { name: zoe.name }).click();
     await desk.getByRole('group', { name: /PIN/ }).focus();
-    await desk.keyboard.type('4321');
+    await desk.keyboard.type(zoe.pin); // six digits: nothing left to wait for
     await expect(desk.getByRole('heading', { name: 'Sync', exact: true })).toBeVisible();
     await desk.getByRole('tab', { name: /^Sent/ }).click();
     const changes = desk.getByRole('table', { name: 'Changes' });
@@ -491,7 +503,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await consoleShot('software');
     await desk.getByRole('link', { name: 'Logs' }).click();
     await expect(desk.getByRole('table', { name: 'Log' })).toBeVisible();
-    await expect(desk.getByRole('main')).not.toContainText('4321');
+    await expect(desk.getByRole('main')).not.toContainText(zoe.pin);
     await consoleShot('logs');
     await desk.close();
 
@@ -540,6 +552,10 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     if (created.tableId)
       await request
         .patch(`${API}/tables/${created.tableId}`, { headers: owner, data: { isActive: false } })
+        .catch(() => null);
+    if (created.managerId)
+      await request
+        .patch(`${API}/staff/${created.managerId}`, { headers: owner, data: { isActive: false } })
         .catch(() => null);
     if (marcoId) await purgeTime(marcoId, started);
     rmSync(data, { recursive: true, force: true });

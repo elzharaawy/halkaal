@@ -316,8 +316,9 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   const till = await page.context().newPage();
   await till.goto(TERMINAL);
   await till.getByRole('button', { name: /Marco Rossi/ }).click();
-  await till.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+  await till.getByRole('group', { name: 'Enter your PIN' }).focus();
   await till.keyboard.type('1234');
+  await till.keyboard.press('Enter');
   const alert = till.getByRole('alert').filter({ hasText: /online order/ });
   await expect(alert).toBeVisible();
   await alert.getByRole('button', { name: 'Review' }).click();

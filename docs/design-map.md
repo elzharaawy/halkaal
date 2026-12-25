@@ -68,7 +68,7 @@ Planned for later phases (back office); the chart of accounts and the journal en
 
 | Image (`screens/`)                  | Source HTML        | Screen                                                         | App and route                            | Status                                                                                                                                                                                                                                                                                                 |
 | ----------------------------------- | ------------------ | -------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `terminal-01-pin-login.png`         | `Main.dc.html`     | Staff sign-in: who is signing in, 4-digit PIN                  | Terminal `/terminal/` (signed out)       | Built (slice 1/3), restyled                                                                                                                                                                                                                                                                            |
+| `terminal-01-pin-login.png`         | `Main.dc.html`     | Staff sign-in: who is signing in, PIN (4 to 6 digits)          | Terminal `/terminal/` (signed out)       | Built (slice 1/3), restyled                                                                                                                                                                                                                                                                            |
 | `terminal-02-floor-plan.png`        | `Floor.dc.html`    | Floor plan with areas, table states, My tables, offline banner | Terminal, floor view                     | Built (slice 3), restyled                                                                                                                                                                                                                                                                              |
 | `terminal-03-order.png`             | `Order.dc.html`    | Order screen: lines, totals, category pills, item grid         | Terminal, order view                     | Built (slice 3), restyled                                                                                                                                                                                                                                                                              |
 | `terminal-04-modifier-picker.png`   | `Modifier.dc.html` | Modifier picker modal                                          | Terminal, order view (dialog)            | Built (slice 3), restyled                                                                                                                                                                                                                                                                              |
@@ -85,7 +85,7 @@ Planned for later phases (back office); the chart of accounts and the journal en
 
 Built screens with no image: HQ sign-in (`/login`), HQ locations (`/locations`, shown as a Settings tab as
 the image tabs suggest), HQ staff (`/staff`), menu modifiers (`/menu/modifiers`), menu categories and tax
-(`/menu/setup`) and terminal pairing. They use the same shell and components.
+(`/menu/setup`, with the account each category sells to) and terminal pairing. They use the same shell and components.
 
 ## Built screens compared with their images (December 2026)
 
@@ -210,9 +210,11 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 
 **Terminal sign-in** (`terminal-01-pin-login.png`)
 
-- Was a grid of name tiles and a PIN dialog. Fixed: "Who is signing in?" list and "Enter your 4-digit
+- Was a grid of name tiles and a PIN dialog. Fixed: "Who is signing in?" list and "Enter your
   PIN" pad side by side, 72px keys all bordered, top bar with business, location, device name,
   connection status and a "Locked" chip.
+- Differs: PINs are 4 to 6 digits (the image shows 4), so the pad has a "Sign in" button under the keys, usable from the
+  fourth digit (Enter too; the sixth digit signs in by itself), and a dot appears for the fifth and sixth.
 - "On shift" pills: whoever is clocked in at the location (on a break too), read again every 30 s. The footnote says what is true today (the PIN is checked by
   the cloud API until the Relay arrives in phase 2).
 
@@ -283,6 +285,7 @@ Relay with a receipt printer, the bill goes to that printer and the screen says 
 - Matches: lock badge, "Manager approval needed", "Void 1× Rigatoni alla vodka ($16.50) · already sent to kitchen",
   the six reasons with the chosen one in red, the manager's PIN pad ("Ana C. (Manager) PIN"), Cancel and a red
   "Approve void".
+- Differs: the PIN is 4 to 6 digits; it stays on the pad's dots until the red button sends it.
 - Differs: when several managers can sign in here, their names appear above the PIN pad to pick one. "Other" opens a
   text box. The design's note reads "Posted to the ledger as a reversal"; that is wrong for voids. Voids only happen
   on unpaid bills, and an order is not in the ledger until it is paid, so the void note says the void takes the item
@@ -340,7 +343,7 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
   and "Cloud connection" tiles, an "HQ data" tile (items, staff, tables, last update; not in the design, added with slice 3)
   and the POS / kitchen screen addresses.
 - Sign-in (no design; Relay console PIN, plan §12): once paired, "Sign in to the console" with the managers' names
-  (Avatar buttons) and a 4-digit `PinPad`; the sidebar footer shows who is signed in and a Sign out button.
+  (Avatar buttons) and the tablets' `PinPad` (4 to 6 digits, "Sign in"); the sidebar footer shows who is signed in and a Sign out button.
 - Terminals page (Relay slice 4; the design shows only the sidebar item): "Add a tablet" (name, POS / Kitchen screen),
   then the QR code, the address and the 6-digit code with its countdown; below, the tablets and kitchen screens the
   Relay knows ("In HQ" from the HQ copy, "On this Relay" when paired here, last seen).

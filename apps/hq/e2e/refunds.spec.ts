@@ -80,8 +80,9 @@ test('a manager approves a void, then part of the paid bill is refunded to cash'
 
   await page.goto(TERMINAL);
   await page.getByRole('button', { name: /Marco Rossi/ }).click();
-  await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+  await page.getByRole('group', { name: 'Enter your PIN' }).focus();
   await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
   await page.getByRole('tab', { name: 'E2E room' }).click();
   await page.getByRole('button', { name: new RegExp(`^Table ${name}, open order`) }).click();
 

@@ -92,6 +92,44 @@ describe('menu builder', () => {
     expect(patched.json().basePriceMinor).toBe(1300);
   });
 
+  it('offers the accounts a category can sell to, and refuses the others', async () => {
+    const { accounts } = (await api('GET', `/businesses/${biz}/accounts`, owner)).json() as {
+      accounts: { id: string; code: string; name: string }[];
+    };
+    const byCode = (code: string) => accounts.find((a) => a.code === code)!;
+    const wine = await create(`/businesses/${biz}/accounts`, {
+      code: '4020',
+      name: 'Wine sales',
+      type: 'revenue',
+    });
+    const old = await create(`/businesses/${biz}/accounts`, {
+      code: '4030',
+      name: 'Old sales',
+      type: 'revenue',
+    });
+    expect((await api('PATCH', `/accounts/${old.id}`, owner, { isActive: false })).statusCode).toBe(
+      200,
+    );
+    const menu = (await api('GET', `/businesses/${biz}/menu`, owner)).json();
+    // In use only, and never 4900: discounts are posted there by Tably.
+    expect(menu.revenueAccounts).toEqual([
+      { id: byCode('4000').id, code: '4000', name: 'Food sales' },
+      { id: byCode('4010').id, code: '4010', name: 'Beverage sales' },
+      { id: wine.id, code: '4020', name: 'Wine sales' },
+    ]);
+
+    const drinks = await create(`/businesses/${biz}/menu-categories`, {
+      name: 'Cocktails',
+      revenueAccountId: byCode('4010').id,
+    });
+    expect(drinks.revenueAccountId).toBe(byCode('4010').id);
+    const to = (revenueAccountId: string) =>
+      api('PATCH', `/menu-categories/${drinks.id}`, owner, { revenueAccountId });
+    expect((await to(wine.id)).json().revenueAccountId).toBe(wine.id);
+    for (const id of [byCode('4900').id, old.id, byCode('5000').id])
+      expect((await to(id)).statusCode).toBe(400);
+  });
+
   it('rejects negative, fractional and absurd prices', async () => {
     const { tax, category } = await fixtures();
     for (const basePriceMinor of [-1, 12.5, 1e12]) {

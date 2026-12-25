@@ -42,8 +42,9 @@ test('open the drawer, pay out with a manager, close with a blind count and a Z 
 
   await page.goto(TERMINAL);
   await page.getByRole('button', { name: /Marco Rossi/ }).click();
-  await page.getByRole('group', { name: 'Enter your 4-digit PIN' }).focus();
+  await page.getByRole('group', { name: 'Enter your PIN' }).focus();
   await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
 
   // Open Drawer 1 with a $150 float.
   await page.getByRole('button', { name: 'Cash drawer' }).click();

@@ -9,7 +9,15 @@ export const emailSchema = z
   .max(254)
   .transform((v) => v.toLowerCase());
 export const passwordSchema = z.string().min(10).max(200);
-export const pinSchema = z.string().regex(/^\d{4,6}$/, 'PIN must be 4 to 6 digits');
+/** A staff PIN is this many digits, wherever it is given or typed. */
+export const PIN_MIN_LENGTH = 4;
+export const PIN_MAX_LENGTH = 6;
+export const pinSchema = z
+  .string()
+  .regex(
+    new RegExp(`^\\d{${PIN_MIN_LENGTH},${PIN_MAX_LENGTH}}$`),
+    `PIN must be ${PIN_MIN_LENGTH} to ${PIN_MAX_LENGTH} digits`,
+  );
 export const minorUnitsSchema = z.number().int().refine(Number.isSafeInteger, 'Not a safe integer');
 export const accountTypeSchema = z.enum(ACCOUNT_TYPES);
 export const systemRoleSchema = z.enum(SYSTEM_ROLES);

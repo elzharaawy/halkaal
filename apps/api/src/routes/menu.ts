@@ -100,6 +100,18 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
     .from(menuCategories)
     .where(eq(menuCategories.businessId, businessId))
     .orderBy(asc(menuCategories.sortOrder), asc(menuCategories.name));
+  const revenueAccounts = await tx
+    .select({ id: accounts.id, code: accounts.code, name: accounts.name })
+    .from(accounts)
+    .where(
+      and(
+        eq(accounts.businessId, businessId),
+        eq(accounts.type, 'revenue'),
+        eq(accounts.isActive, true),
+        ne(accounts.code, DISCOUNT_ACCOUNT),
+      ),
+    )
+    .orderBy(asc(accounts.code));
   const items = await tx
     .select()
     .from(menuItems)
@@ -151,6 +163,7 @@ export async function loadBusinessMenu(tx: Tx, businessId: string): Promise<Busi
       isAlcohol: c.isAlcohol,
       isActive: c.isActive,
     })),
+    revenueAccounts,
     items: items.map((i) => ({
       id: i.id,
       categoryId: i.categoryId,
@@ -337,12 +350,24 @@ export const menuRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db })
     }
     if (refs.accountId) {
       const [r] = await tx
-        .select({ id: accounts.id, type: accounts.type })
+        .select({ type: accounts.type, code: accounts.code, isActive: accounts.isActive })
         .from(accounts)
         .where(and(eq(accounts.id, refs.accountId), eq(accounts.businessId, businessId)));
       if (!r) throw bad('account');
       if (r.type !== 'revenue')
         throw new AppError(400, 'INVALID_REFERENCE', 'Sales must post to a revenue account');
+      if (r.code === DISCOUNT_ACCOUNT)
+        throw new AppError(
+          400,
+          'INVALID_REFERENCE',
+          'Tably posts discounts to this account: choose another one for sales',
+        );
+      if (!r.isActive)
+        throw new AppError(
+          400,
+          'INVALID_REFERENCE',
+          'This account is archived: choose another one',
+        );
     }
   }
 

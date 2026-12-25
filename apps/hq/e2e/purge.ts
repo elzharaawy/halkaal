@@ -159,6 +159,19 @@ export async function purgeCatalogue(names: { items?: string[]; suppliers?: stri
   });
 }
 
+/** Delete menu categories the test added (by exact name): nothing was ever put in them. */
+export async function purgeMenuCategories(names: string[]) {
+  if (!names.every((n) => n.startsWith('E2E ')))
+    throw new Error('Only records named E2E ... can be purged');
+  await inOwnerTransaction(async (q) => {
+    await q(
+      `delete from menu_categories c where name = any($1)
+       and not exists (select 1 from menu_items i where i.category_id = c.id)`,
+      [names],
+    );
+  });
+}
+
 /** Remove the month locks made since a test started (a lock is otherwise only ever unlocked, never deleted). */
 export async function purgePeriodLocks(lockedByName: string, since: Date) {
   await inOwnerTransaction(async (q) => {
