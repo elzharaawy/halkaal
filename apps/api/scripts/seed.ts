@@ -2,12 +2,15 @@ import { existsSync } from 'node:fs';
 import { schema } from '@tably/db/pg';
 import { eq } from 'drizzle-orm';
 import { createDb } from '../src/db';
+import { demoSettings } from '../src/seed/demo-settings';
 import { seedDemoDiscounts } from '../src/seed/seed-discounts';
 import { seedDemoFloor } from '../src/seed/seed-floor';
 import { seedDemoLabour } from '../src/seed/seed-labour';
 import { seedDemoCustomers } from '../src/seed/seed-customers';
 import { seedDemoLeave } from '../src/seed/seed-leave';
 import { seedDemoMenu } from '../src/seed/seed-menu';
+import { seedDemoPhotos } from '../src/seed/seed-photos';
+import { assertOnlyDemo, seedStagingPlan } from '../src/seed/seed-staging';
 import { seedDemoStock } from '../src/seed/seed-stock';
 import {
   DEMO_KDS_ID,
@@ -25,37 +28,36 @@ for (const file of ['.env', '../../.env']) {
 
 const url = process.env.DATABASE_OWNER_URL;
 if (!url) throw new Error('DATABASE_OWNER_URL is not set (the seed runs as the schema owner)');
-if (process.env.NODE_ENV === 'production')
-  throw new Error('Refusing to seed demo data in production');
+const demo = demoSettings(process.env);
 
 const DEMO_LOCATION_LIMIT = 1_000;
-const ownerPassword = process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password';
-const deviceToken = process.env.SEED_DEVICE_TOKEN ?? 'dev-terminal-token';
-const kdsToken = process.env.SEED_KDS_TOKEN ?? 'dev-kds-token';
+const { ownerPassword, deviceToken, kdsToken, staffPin, managerPin } = demo;
 
 const { db, pool } = createDb(url);
+if (demo.staging) await assertOnlyDemo(db, DEMO_SEED_IDS.org);
 await seedOrganisation(db, {
   ids: DEMO_SEED_IDS,
   orgName: 'Harbour Hospitality Group',
   orgSlug: 'harbour-hospitality',
-  businessName: "Nonna's Kitchen",
+  businessName: demo.businessName,
   locationName: 'Camden High St',
   ownerEmail: 'owner@harbour.test',
   ownerName: 'Olivia Harbour',
   ownerPassword,
   staffName: 'Marco Rossi',
-  staffPin: '1234',
+  staffPin,
   deviceName: 'Camden Terminal 1',
   deviceToken,
-  manager: { ...DEMO_MANAGER, pin: '4321' },
+  manager: { ...DEMO_MANAGER, pin: managerPin },
   kitchenDisplay: { id: DEMO_KDS_ID, name: 'Camden Kitchen', token: kdsToken },
 });
 // The demo organisation is on a Pro trial like any other, but browser tests keep adding locations to it, so Tably's
 // own limit for it is set high (the per-organisation limit an operator may set). Development only.
-await db
-  .update(schema.subscriptions)
-  .set({ locationLimit: DEMO_LOCATION_LIMIT })
-  .where(eq(schema.subscriptions.orgId, DEMO_SEED_IDS.org));
+if (!demo.staging)
+  await db
+    .update(schema.subscriptions)
+    .set({ locationLimit: DEMO_LOCATION_LIMIT })
+    .where(eq(schema.subscriptions.orgId, DEMO_SEED_IDS.org));
 const menuResult = await seedDemoMenu(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
 await seedDemoDiscounts(db, DEMO_SEED_IDS.org, DEMO_SEED_IDS.business);
 const floorCreated = await seedDemoFloor(db, {
@@ -91,11 +93,25 @@ const customersCreated = await seedDemoCustomers(db, {
   orgId: DEMO_SEED_IDS.org,
   businessId: DEMO_SEED_IDS.business,
 });
+let pictures = 0;
+if (demo.staging) {
+  pictures = await seedDemoPhotos(db, {
+    orgId: DEMO_SEED_IDS.org,
+    businessId: DEMO_SEED_IDS.business,
+  });
+  await seedStagingPlan(db, DEMO_SEED_IDS.org);
+}
 await pool.end();
 
-console.info(`Seeded Harbour Hospitality Group > Nonna's Kitchen > Camden High St
+// A test copy's log never shows how to sign in: `./tably logins` on the server does.
+if (demo.staging)
+  console.info(
+    `Seeded the test copy: ${demo.businessName}, ${pictures} pictures, test plan prices`,
+  );
+else
+  console.info(`Seeded Harbour Hospitality Group > ${demo.businessName} > Camden High St
   HQ login:      owner@harbour.test / ${ownerPassword}
-  Staff PIN:     Marco Rossi / 1234 (staff), Ana Costa / 4321 (manager)
+  Staff PIN:     Marco Rossi / ${staffPin} (staff), Ana Costa / ${managerPin} (manager)
   Device token:  ${deviceToken} (terminal), ${kdsToken} (kitchen display)
   Menu:          ${menuResult === 'created' ? 'demo menu created' : menuResult === 'updated' ? 'demo menu moved to US dollars' : 'demo menu already up to date'}
   Staff pay:     ${labourCreated ? '5 job roles, rates for Marco and Ana, New York labour rules' : 'already has job roles (left as is)'}

@@ -1,5 +1,8 @@
 # Staging plan: a private test copy online
 
+**2026-12-25: option A was chosen and everything in §9 is built.** Your steps: `docs/staging-steps.md`. How it works:
+`docs/runbooks/staging.md`. Nothing has been bought or deployed.
+
 Written 2026-12-24 for the owner. This is a plan: nothing here has been created, bought or deployed.
 
 **In one paragraph.** Rent one small server from DigitalOcean, run the whole of Tably on it with Docker Compose, and put
@@ -106,17 +109,16 @@ with `plans:set-price`.
 5. **Tablets and phones**: each tester signs in once per device. Give the POS address a long session (for example a month):
    when it ends, the app's calls fail until the page is opened and signed in again.
 
-**A Relay cannot pass that sign-in page.** To test one, open **only** the path `pos-staging.<domain>/api/v1/relay/*` with an
-Access "bypass" rule. Those calls are signed with the Relay's own key and checked by the API; the exceptions are the first
-pairing calls, which give nothing until an admin types the code in HQ. Cloudflare neither checks nor logs a bypassed path,
-so add the rule for the test and remove it after. Start without it.
+**A Relay cannot type an e-mail code.** It sends a Cloudflare **service token** instead (from Relay 0.1.7): a key of its own that
+opens only `pos-staging.<domain>/api/v1/relay` and `/api/v1/health`. Nothing is opened to anybody without it, so the "bypass"
+rule this plan first suggested is not needed. Start without a Relay; `docs/staging-steps.md` part B adds one.
 
 ## 7. Demo data only
 
-- Filled with `pnpm db:seed` (Harbour Hospitality Group, Nonna's Kitchen, demo menu, stock and staff). The seed refuses
-  production mode, so it runs **once** as a separate step with `NODE_ENV=development`, before the apps start.
-- The seed's known logins are in the public repository. Set `SEED_OWNER_PASSWORD`, `SEED_DEVICE_TOKEN` and `SEED_KDS_TOKEN`
-  to new values, and **change the PINs 1234 and 4321 in HQ straight after**.
+- Filled with `pnpm db:seed` (Harbour Hospitality Group, Nonna's Kitchen, demo menu, stock and staff). On the test
+  copy it also adds pictures and made-up plan prices.
+- The seed's known logins are in the public repository. `./tably settings` makes new ones, PINs included, and the seed refuses
+  the known ones there.
 - **Never** copy in a real venue's data, real guests, staff, wages or card approval codes. Testers place online orders with
   made-up names and a `555-01xx` phone number.
 - Call the business "Nonna's Kitchen (TEST)", so a screenshot or receipt cannot be mistaken.
@@ -135,9 +137,9 @@ These need your name, card or decision:
 7. **Optional**: a Turnstile widget, if online checkout should be tested.
 8. **Say "deploy"** when you want it done.
 
-## 9. What has to be built first
+## 9. What had to be built first
 
-None of this exists yet:
+All built on 2026-12-25:
 
 1. Dockerfiles for the API, HQ and storefront, and one for the static apps with Caddy.
 2. `infra/staging/`: the Compose file, Caddy settings, an example settings file without secrets, and scripts to back up,
@@ -150,8 +152,9 @@ None of this exists yet:
 
 ## 10. Not confirmed
 
-- Whether the terminal app installs and updates cleanly behind Access (its service worker may meet the sign-in page). Test
-  this first.
+- The terminal behind Access: it installs, works, and works again after the sign-in ran out, with a **pretend** Access in
+  Chromium (2026-12-25). Still to try first: the real Cloudflare, a real Android tablet and an iPad.
+- Memory on the 4 GB server, and `prepare-server.sh` on a real DigitalOcean server.
 - Hetzner's stock and price on the day, and Postgres 18 on Render and on DigitalOcean's managed database.
 - The exact `.com` price on the day you buy.
 

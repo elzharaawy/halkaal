@@ -48,6 +48,9 @@ pg_dump --format=custom --no-password --dbname "$DATABASE_OWNER_URL" --file "tab
    cloud locations, online checkouts). Tell the restaurants affected. Guests whose orders are gone get "not found" on
    their status links.
 
+The private test copy has its own nightly backup, which restores and compares itself every time, pictures and logos included:
+`docs/runbooks/staging.md`. Its scripts (`infra/staging/backup/`) are a starting point for production.
+
 ## The drill (monthly, and after any change to migrations or triggers)
 
 ```bash

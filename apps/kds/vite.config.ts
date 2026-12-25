@@ -12,6 +12,8 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      // Behind a sign-in page (Cloudflare Access on a private copy) the manifest needs the page's cookies too.
+      useCredentials: true,
       includeAssets: ['icon.svg'],
       manifest: {
         name: 'Tably Kitchen Display',

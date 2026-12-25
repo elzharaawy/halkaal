@@ -56,6 +56,14 @@ jobs:
       - run: pnpm build
       - run: pnpm test
 
+  staging:
+    name: Test copy (Docker, backup and restore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash infra/staging/test.sh
+
   e2e:
     name: Playwright (HQ)
     runs-on: ubuntu-latest

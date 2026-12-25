@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CloudClient, loadKeys, loadPairing } from '../src/cloud';
-import { loadRelayConfig } from '../src/config';
+import { accessHeaders, loadRelayConfig } from '../src/config';
 import { buildRelay } from '../src/server';
 import { fakeCloud, identity } from './fake-cloud';
 
@@ -12,13 +12,14 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function config(dir: string) {
+function config(dir: string, extra: Record<string, string> = {}) {
   return loadRelayConfig({
     RELAY_DB_PATH: path.join(dir, 'relay.sqlite'),
     LOG_LEVEL: 'silent',
     RELAY_TERMINAL_DIST: path.join(dir, 'none'),
     RELAY_KDS_DIST: path.join(dir, 'none'),
     RELAY_CONSOLE_DIST: path.join(dir, 'none'),
+    ...extra,
   });
 }
 
@@ -168,5 +169,75 @@ describe('relay pairing', () => {
     const r = await buildRelay(config(dir), { fetch: down, startSync: false, startPairing: false });
     expect(await r.pairing.tick()).toEqual({ status: 'waiting', error: 'connect ECONNREFUSED' });
     await r.app.close();
+  });
+});
+
+describe('a private copy behind Cloudflare Access', () => {
+  const token = { RELAY_ACCESS_CLIENT_ID: 'id.access', RELAY_ACCESS_CLIENT_SECRET: 'top-secret' };
+  const online = { RELAY_API_URL: 'https://pos.example.test' };
+
+  it('sends the service token with every call, and keeps the pairing when the sign-in page answers', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-'));
+    dirs.push(dir);
+    const cloud = fakeCloud();
+    // Access in front of the cloud: with the right token the call goes through, else what `closed` says.
+    let secret = 'top-secret';
+    let closed = () => new Response(null, { status: 302, headers: { location: 'https://x.test' } });
+    const through: string[] = [];
+    const front = (async (url: string, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      expect(init?.redirect).toBe('manual');
+      if (h.get('cf-access-client-id') !== 'id.access') return closed();
+      if (h.get('cf-access-client-secret') !== secret) return closed();
+      through.push(new URL(url).pathname);
+      return cloud.fetch(url, init);
+    }) as typeof fetch;
+    const r = await buildRelay(config(dir, { ...online, ...token }), {
+      fetch: front,
+      startSync: false,
+      startPairing: false,
+    });
+    await r.pairing.tick();
+    cloud.claim();
+    await r.pairing.tick();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect((await r.sync.tick()).cloud).toBe('ok');
+    // All an Access rule for the Relay has to let through.
+    for (const p of through) expect(p).toMatch(/^\/api\/v1\/(relay\/|health$)/);
+
+    // The token was withdrawn: the sign-in page, a bare 403 or an HTML page is never taken for "revoked in HQ".
+    secret = 'another';
+    for (const answer of [
+      closed,
+      () => new Response('Forbidden', { status: 403, headers: { 'content-type': 'text/html' } }),
+      () => new Response('{}', { status: 403, headers: { 'content-type': 'application/json' } }),
+      () => new Response('<html></html>', { headers: { 'content-type': 'text/html' } }),
+    ]) {
+      closed = answer;
+      const status = await r.sync.tick();
+      expect(status.cloud).toBe('down');
+      expect(status.lastError).toContain('Something in front of the Tably cloud');
+      expect(status.lastError).not.toContain('top-secret');
+      expect(await loadPairing(r.db)).toEqual({ credential: 'relay-credential', identity });
+    }
+    secret = 'top-secret';
+    expect((await r.sync.tick()).cloud).toBe('ok');
+    await r.app.close();
+  });
+
+  it('sends nothing without a token, and refuses half of one or plain http', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-'));
+    dirs.push(dir);
+    expect(accessHeaders(config(dir))).toEqual({});
+    expect(accessHeaders(config(dir, { ...online, ...token }))).toEqual({
+      'cf-access-client-id': 'id.access',
+      'cf-access-client-secret': 'top-secret',
+    });
+    expect(() => config(dir, { ...online, RELAY_ACCESS_CLIENT_ID: 'id.access' })).toThrow(
+      'go together',
+    );
+    expect(() => config(dir, { ...token, RELAY_API_URL: 'http://pos.example.test' })).toThrow(
+      'must be https',
+    );
   });
 });

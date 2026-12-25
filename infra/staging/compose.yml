@@ -1,0 +1,220 @@
+# The private test copy on one server (docs/staging-steps.md, docs/runbooks/staging.md). Start it with ./tably, which
+# reads the settings from .env next to this file (never in git; `./tably settings` makes it).
+#
+# No port is opened on the server: Cloudflare's tunnel connects out and hands requests to `web`.
+name: tably-staging
+
+x-service: &service
+  restart: unless-stopped
+  init: true
+  security_opt: ['no-new-privileges:true']
+  logging:
+    driver: json-file
+    options: { max-size: '10m', max-file: '3' }
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:18-alpine
+    init: false
+    environment:
+      POSTGRES_USER: tably_owner
+      POSTGRES_PASSWORD: ${OWNER_DB_PASSWORD:?run ./tably settings}
+      POSTGRES_DB: tably
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?run ./tably settings}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/10-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    networks: [data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U tably_owner -d tably']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    <<: *service
+    image: redis:8-alpine
+    # Queue state only: rebuilt after a restart, so nothing is written to disk.
+    command: ['redis-server', '--save', '', '--appendonly', 'no']
+    networks: [data]
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  api:
+    <<: *service
+    image: ${TABLY_IMAGES:-tably-staging}:api-${TABLY_RELEASE:-local}
+    build: { context: ../.., dockerfile: infra/staging/Dockerfile, target: api }
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: info
+      API_PORT: '4000'
+      DATABASE_URL: postgres://tably_app:${APP_DB_PASSWORD}@postgres:5432/tably
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?run ./tably settings}
+      STATUS_LINK_KEYS: ${STATUS_LINK_KEYS:?run ./tably settings}
+      HQ_URL: https://${HQ_HOST:?run ./tably settings}
+      STOREFRONT_URL: https://${SHOP_HOST:?run ./tably settings}
+      API_PUBLIC_URL: https://${POS_HOST:?run ./tably settings}
+      CORS_ORIGINS: https://${POS_HOST}
+      # Only the containers on the private network below may say who a visitor is.
+      TRUST_PROXY: &proxy 172.31.250.0/24
+      PAYMENT_PROCESSOR: none
+      BILLING_CONTACT: This is a test copy, nobody pays
+      # Optional: passed on only when they are in .env.
+      TURNSTILE_SECRET_KEY:
+      RELAY_DOMAIN:
+      RELAY_CA_CERT:
+      RELAY_CA_KEY:
+    networks: [data, web]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/api/v1/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  hq:
+    <<: *service
+    image: ${TABLY_IMAGES:-tably-staging}:hq-${TABLY_RELEASE:-local}
+    build: { context: ../.., dockerfile: infra/staging/Dockerfile, target: hq }
+    environment:
+      API_URL: http://api:4000
+      SESSION_SECRET: ${SESSION_SECRET:?run ./tably settings}
+      TRUST_PROXY: *proxy
+      STOREFRONT_URL: https://${SHOP_HOST}
+    networks: [web]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck: &page
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/login').then((r) => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  storefront:
+    <<: *service
+    image: ${TABLY_IMAGES:-tably-staging}:storefront-${TABLY_RELEASE:-local}
+    build: { context: ../.., dockerfile: infra/staging/Dockerfile, target: storefront }
+    environment:
+      API_URL: http://api:4000
+      TRUST_PROXY: *proxy
+      TURNSTILE_SITE_KEY:
+    networks: [web]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck: *page
+
+  web:
+    <<: *service
+    image: ${TABLY_IMAGES:-tably-staging}:web-${TABLY_RELEASE:-local}
+    build: { context: ../.., dockerfile: infra/staging/Dockerfile, target: web }
+    environment:
+      HQ_HOST: ${HQ_HOST}
+      SHOP_HOST: ${SHOP_HOST}
+      POS_HOST: ${POS_HOST}
+    networks: [web]
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8081/up']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  backup:
+    <<: *service
+    image: ${TABLY_IMAGES:-tably-staging}:backup-${TABLY_RELEASE:-local}
+    build: { context: ../.., dockerfile: infra/staging/Dockerfile, target: backup }
+    environment: &backup
+      PGHOST: postgres
+      PGUSER: tably_owner
+      PGPASSWORD: ${OWNER_DB_PASSWORD}
+      # Encrypts only: the key that opens a backup is in your password manager, not on this server.
+      RCLONE_CONFIG: /dev/null
+      BACKUP_PUBLIC_KEY: ${BACKUP_PUBLIC_KEY:?run ./tably settings}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_AT: ${BACKUP_AT:-08:30}
+      # The copy away from this server (Cloudflare R2). Without a bucket, backups stay here only.
+      R2_BUCKET: ${R2_BUCKET:-}
+      RCLONE_CONFIG_R2_TYPE: s3
+      RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+      RCLONE_CONFIG_R2_NO_CHECK_BUCKET: 'true'
+      RCLONE_CONFIG_R2_ENDPOINT: ${R2_ENDPOINT:-}
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+    volumes:
+      - backups:/backups
+    # The readable dump is only ever in memory.
+    tmpfs: ['/work:size=512m,mode=1777']
+    networks: [data, web]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ['CMD', '/opt/backup/healthy.sh']
+      interval: 5m
+      timeout: 10s
+      retries: 1
+      start_period: 1m
+
+  # Run on demand by ./tably, as the schema owner; never left running.
+  tools:
+    image: ${TABLY_IMAGES:-tably-staging}:api-${TABLY_RELEASE:-local}
+    profiles: [tools]
+    environment:
+      NODE_ENV: production
+      TABLY_STAGING: 'true'
+      DATABASE_OWNER_URL: postgres://tably_owner:${OWNER_DB_PASSWORD}@postgres:5432/tably
+      SEED_BUSINESS_NAME:
+      SEED_OWNER_PASSWORD: ${SEED_OWNER_PASSWORD:?run ./tably settings}
+      SEED_DEVICE_TOKEN: ${SEED_DEVICE_TOKEN:?run ./tably settings}
+      SEED_KDS_TOKEN: ${SEED_KDS_TOKEN:?run ./tably settings}
+      SEED_STAFF_PIN: ${SEED_STAFF_PIN:?run ./tably settings}
+      SEED_MANAGER_PIN: ${SEED_MANAGER_PIN:?run ./tably settings}
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # The tunnel to Cloudflare: started once TUNNEL_TOKEN is in .env.
+  tunnel:
+    <<: *service
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    command: ['tunnel', '--no-autoupdate', 'run']
+    environment:
+      TUNNEL_TOKEN:
+      TUNNEL_METRICS: 127.0.0.1:2000
+    networks: [web]
+    healthcheck:
+      test: ['CMD', 'cloudflared', 'tunnel', '--metrics', '127.0.0.1:2000', 'ready']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    depends_on:
+      web: { condition: service_healthy }
+
+networks:
+  # The database and Redis: no way out to the internet, and no way in.
+  data:
+    internal: true
+  web:
+    ipam:
+      config: [{ subnet: 172.31.250.0/24 }]
+
+volumes:
+  postgres-data:
+  backups:

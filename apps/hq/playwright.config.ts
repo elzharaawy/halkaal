@@ -44,7 +44,7 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command: 'pnpm build && pnpm exec react-router-serve ./build/server/index.js',
+      command: 'pnpm build && node server/main.mjs ./build/server/index.js',
       url: `http://localhost:${HQ_PORT}/login`,
       env: {
         PORT: String(HQ_PORT),

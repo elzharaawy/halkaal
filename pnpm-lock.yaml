@@ -312,10 +312,10 @@ importers:
       '@expo-google-fonts/inter':
         specifier: ^0.4.3
         version: 0.4.3
+      '@react-router/express':
+        specifier: 7.18.8
+        version: 7.18.8(express@4.22.3)(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3)
       '@react-router/node':
-        specifier: ^7.18.8
-        version: 7.18.8(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3)
-      '@react-router/serve':
         specifier: ^7.18.8
         version: 7.18.8(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3)
       '@tably/domain':
@@ -327,6 +327,12 @@ importers:
       '@tably/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      compression:
+        specifier: ^1.8.2
+        version: 1.8.2
+      express:
+        specifier: ^4.22.3
+        version: 4.22.3
       fflate:
         specifier: ^0.8.4
         version: 0.8.4
@@ -336,6 +342,9 @@ importers:
       lucide-react:
         specifier: ^1.94.0
         version: 1.94.0(@types/react@19.3.4)(react@19.3.1)
+      morgan:
+        specifier: ^1.12.1
+        version: 1.12.1
       pdfkit:
         specifier: ^0.21.0
         version: 0.21.0
@@ -354,7 +363,7 @@ importers:
         version: 1.66.0
       '@react-router/dev':
         specifier: ^7.18.8
-        version: 7.18.8(@react-router/serve@7.18.8(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3))(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(terser@5.51.4)(tsx@4.23.16)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
+        version: 7.18.8(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(terser@5.51.4)(tsx@4.23.16)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
       '@tably/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -601,7 +610,7 @@ importers:
     devDependencies:
       '@react-router/dev':
         specifier: ^7.18.8
-        version: 7.18.8(@react-router/serve@7.18.8(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3))(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(terser@5.51.4)(tsx@4.23.16)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
+        version: 7.18.8(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(terser@5.51.4)(tsx@4.23.16)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)
       '@tably/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -3170,13 +3179,6 @@ packages:
       typescript:
         optional: true
 
-  '@react-router/serve@7.18.8':
-    resolution: {integrity: sha512-WlFo87EPNe4Kq+CoAewuWvKko1zLs9s/yAvUU98i0ypXKbCLCuIIUv2uVl9C/+qeDed1RwXQNyRcnR70Kp0P3g==}
-    engines: {node: '>=20.0.0'}
-    hasBin: true
-    peerDependencies:
-      react-router: 7.18.8
-
   '@rolldown/binding-android-arm-eabi@1.5.1':
     resolution: {integrity: sha512-ZGJ1GJMeVhFHiNbnHbct7YzanG2lBXfP1hiKVck278QOe2jQhPttXQ+euA1UbwrR9QgL057bMzJZVICpFnbXAQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -4571,10 +4573,6 @@ packages:
 
   get-own-enumerable-property-symbols@3.0.2:
     resolution: {integrity: sha512-I0UBV/XOz1XkIJHEUDMZAbzCThU/H8DxmSfmdGcKPnVhu2VfFqr34jr9777IyaTYvxjedWhqVIilEDsCdP5G6g==}
-
-  get-port@5.1.1:
-    resolution: {integrity: sha512-g/Q1aTSDOxFpchXC4i8ZWvxA1lnPqx/JHqcpIw0/LX9T8x/GBbi6YnlN5nhaKIFkT8oFsscUKgDJYxfwfS6QsQ==}
-    engines: {node: '>=8'}
 
   get-proto@1.0.1:
     resolution: {integrity: sha512-sTSfBjoXBp89JvIKIefqw7U2CCebsc74kiY6awiGogKtoSGbgjYE/G/+l9sF3MWFPNc9IcoOC4ODfKHfxFmp0g==}
@@ -8356,7 +8354,7 @@ snapshots:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@react-router/dev@7.18.8(@react-router/serve@7.18.8(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3))(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(terser@5.51.4)(tsx@4.23.16)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)':
+  '@react-router/dev@7.18.8(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(terser@5.51.4)(tsx@4.23.16)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))(yaml@2.9.1)':
     dependencies:
       '@babel/core': 7.29.20
       '@babel/generator': 7.29.20
@@ -8388,7 +8386,6 @@ snapshots:
       vite: 8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)
       vite-node: 3.2.4(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)
     optionalDependencies:
-      '@react-router/serve': 7.18.8(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3)
       typescript: 6.0.3
     transitivePeerDependencies:
       - '@types/node'
@@ -8418,20 +8415,6 @@ snapshots:
       react-router: 7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
     optionalDependencies:
       typescript: 6.0.3
-
-  '@react-router/serve@7.18.8(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3)':
-    dependencies:
-      '@react-router/express': 7.18.8(express@4.22.3)(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3)
-      '@react-router/node': 7.18.8(react-router@7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@6.0.3)
-      compression: 1.8.2
-      express: 4.22.3
-      get-port: 5.1.1
-      morgan: 1.12.1
-      react-router: 7.18.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      source-map-support: 0.5.21
-    transitivePeerDependencies:
-      - supports-color
-      - typescript
 
   '@rolldown/binding-android-arm-eabi@1.5.1':
     optional: true
@@ -9795,8 +9778,6 @@ snapshots:
   get-nonce@1.0.1: {}
 
   get-own-enumerable-property-symbols@3.0.2: {}
-
-  get-port@5.1.1: {}
 
   get-proto@1.0.1:
     dependencies:

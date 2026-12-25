@@ -88,6 +88,8 @@ before every push.**
   database (default `tably_e2e`, only read) and restores it into **`tably_restore_drill`**, checks row counts,
   migrations, forced row-level security, triggers and the books, then drops the copy (`--keep` keeps it). It refuses
   the dev database as a target.
+- `docs/staging-steps.md` and `docs/runbooks/staging.md`: the private test copy online (`infra/staging`).
+  `bash infra/staging/test.sh` rehearses it on this machine with production settings.
 - `docs/runbooks/key-rotation.md`: rotating `JWT_SECRET`, `SESSION_SECRET`, `STATUS_LINK_KEYS` and the others.
 - `docs/runbooks/online-ordering.md`: pausing ordering, the human check, guest mail and guest data.
 - `pnpm --filter @tably/api load:test [s] [conns]`: load test of the public routes on its own `tably_load`

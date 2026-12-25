@@ -73,6 +73,8 @@ person, and its data folder can be read only by that service, SYSTEM and adminis
   - Copy the setup Tably provides (`TablyRelaySetup-<version>.exe`) to the PC and run it. It asks for administrator
     rights and the Tably cloud API address. It brings its own Node.js; nothing else needs installing first.
     (Silent, for managed PCs: `TablyRelaySetup.exe /quiet /api-url <Tably cloud API address> /log setup.log`.)
+  - Only for the private test copy: add `RELAY_ACCESS_CLIENT_ID` and `RELAY_ACCESS_CLIENT_SECRET` to `.env`
+    (`docs/staging-steps.md` part B). A real venue needs neither.
   - It installs the **Tably Relay** service, which starts on boot and restarts within 5 to 60 seconds if it stops. It
     puts the programs in `C:\Program Files\Tably\Relay` and the data (SQLite file, settings in `.env`, logs) in
     `C:\ProgramData\Tably\Relay`, which only the service, SYSTEM and administrators can open.

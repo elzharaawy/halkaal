@@ -7,6 +7,7 @@ import compression from 'compression';
 import express from 'express';
 import morgan from 'morgan';
 import { redactStatusLinks } from './redact.mjs';
+import { trustedProxies } from './trust-proxy.mjs';
 
 const buildPath = path.resolve(process.argv[2] ?? 'build/server/index.js');
 const build = await import(pathToFileURL(buildPath).href);
@@ -17,6 +18,8 @@ morgan.token('safe-url', (req) => redactStatusLinks(req.originalUrl ?? req.url ?
 
 const app = express();
 app.disable('x-powered-by');
+// Behind a proxy that ends HTTPS the page's own address is https:// only when that proxy is believed (forms need it).
+app.set('trust proxy', trustedProxies(process.env.TRUST_PROXY));
 app.use(compression());
 // Files carry the basic headers too; pages get theirs (and their CSP) from `app/entry.server.tsx`.
 function fileHeaders(res) {

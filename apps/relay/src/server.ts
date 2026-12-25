@@ -8,7 +8,7 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
-import type { RelayConfig } from './config';
+import { accessHeaders, type RelayConfig } from './config';
 import { openRelayDb } from './db';
 import { clearPairing, CloudClient, CloudError, loadKeys, loadPairing } from './cloud';
 import { ApprovalKey, registerSealedApprovals } from './approval-key';
@@ -118,6 +118,7 @@ export async function buildRelay(
     intervalMs: config.RELAY_SYNC_INTERVAL_MS,
     log: app.log,
     fetch: opts.fetch,
+    headers: accessHeaders(config),
     alone: (fn) => store.alone(fn),
     // HQ shows each Relay's version and update state (declared below; read when a batch is built).
     software: () => updates.software(),
@@ -175,7 +176,7 @@ export async function buildRelay(
   const photos = new PhotoStore(store, app.log);
 
   // Pairing: an unpaired Relay shows a code until an admin enters it in HQ.
-  const cloud = new CloudClient(config.RELAY_API_URL, opts.fetch);
+  const cloud = new CloudClient(config.RELAY_API_URL, opts.fetch, accessHeaders(config));
   const keys = await loadKeys(db);
   const saved = await loadPairing(db);
   const pairing = new PairingWorker({

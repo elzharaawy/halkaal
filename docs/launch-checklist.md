@@ -58,7 +58,7 @@ Nothing is deployed and nothing is merged: `phase-1` is the branch.
 
 ## Needs the owner
 
-1. **Hosting and deployment** (a private test copy first: `docs/staging-plan.md`).
+1. **Hosting and deployment** (a private test copy first: `docs/staging-steps.md`, ready since 2026-12-25).
    - Choose where the API, HQ and storefront run, with Postgres 18 (managed, point-in-time recovery, backups kept 30+
      days in another region) and Redis.
    - Choose who deploys, and how a release is rolled back.
@@ -71,7 +71,8 @@ Nothing is deployed and nothing is merged: `phase-1` is the branch.
    - the Relay release signing key (`RELAY_RELEASE_KEY`).
 3. **Domains and URLs.**
    - The storefront's domain (`STOREFRONT_URL`; e-mails link to it), `HQ_URL`, `API_PUBLIC_URL` and `CORS_ORIGINS`.
-   - `TRUST_PROXY` set to the load balancer and the storefront servers, so the per-guest limits count guests.
+   - `TRUST_PROXY` set to the load balancer and the storefront servers, so the per-guest limits count guests. HQ and the
+     storefront need it too: without it they refuse every form behind an HTTPS proxy.
    - TLS certificates for all of them.
 4. **Cloudflare Turnstile**: an account and a widget for the storefront's domain. `TURNSTILE_SITE_KEY` goes to the
    storefront, `TURNSTILE_SECRET_KEY` to the API. **Without them, production keeps online checkout off.**

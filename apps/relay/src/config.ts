@@ -26,6 +26,12 @@ const envSchema = z.object({
   RELAY_HOST: z.string().default('0.0.0.0'),
   RELAY_PORT: z.coerce.number().int().positive().default(4100),
   RELAY_API_URL: z.url().default('http://127.0.0.1:4000'),
+  /**
+   * Only for a private copy of Tably behind Cloudflare Access (docs/staging-steps.md): the service token that lets this
+   * Relay's calls through its sign-in page. Both or neither; never logged.
+   */
+  RELAY_ACCESS_CLIENT_ID: z.string().trim().min(1).optional(),
+  RELAY_ACCESS_CLIENT_SECRET: z.string().trim().min(1).optional(),
   RELAY_DB_PATH: z.string().default('./data/relay.sqlite'),
   RELAY_SYNC_INTERVAL_MS: z.coerce.number().int().min(1000).default(15_000),
   RELAY_TERMINAL_DIST: z.string().default(appDist('terminal', 'terminal/dist')),
@@ -49,6 +55,14 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
+/** Cloudflare Access's service token headers, or none. */
+export function accessHeaders(
+  config: Pick<RelayConfig, 'RELAY_ACCESS_CLIENT_ID' | 'RELAY_ACCESS_CLIENT_SECRET'>,
+): Record<string, string> {
+  const { RELAY_ACCESS_CLIENT_ID: id, RELAY_ACCESS_CLIENT_SECRET: secret } = config;
+  return id && secret ? { 'cf-access-client-id': id, 'cf-access-client-secret': secret } : {};
+}
+
 export type RelayConfig = z.infer<typeof envSchema> & { https: boolean };
 
 export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
@@ -63,6 +77,15 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
   if (NODE_ENV === 'production' && !https)
     throw new Error(
       'Invalid relay environment:\n  RELAY_HTTPS: plain HTTP on the venue network is for development only',
+    );
+  const { RELAY_ACCESS_CLIENT_ID: id, RELAY_ACCESS_CLIENT_SECRET: secret } = parsed.data;
+  if (Boolean(id) !== Boolean(secret))
+    throw new Error(
+      'Invalid relay environment:\n  RELAY_ACCESS_CLIENT_ID and RELAY_ACCESS_CLIENT_SECRET go together',
+    );
+  if (id && new URL(parsed.data.RELAY_API_URL).protocol !== 'https:')
+    throw new Error(
+      'Invalid relay environment:\n  RELAY_API_URL: must be https when an Access service token is sent',
     );
   return { ...parsed.data, https };
 }

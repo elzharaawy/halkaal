@@ -45,6 +45,7 @@ storefront (guest site) ──────────────────�
 | `packages/ui`           | Design tokens + Tailwind theme + base components                                                                                                   |
 | `packages/config`       | Shared tsconfig bases and ESLint flat config                                                                                                       |
 | `infra/postgres`        | `init.sql`: creates the `tably_app` role and the `tably_test` database                                                                             |
+| `infra/staging`         | The private test copy on one server: Dockerfile, Compose, Caddy, nightly backup, `./tably` (docs/runbooks/staging.md)                              |
 
 ## Commands
 
@@ -976,6 +977,14 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 
 ## Operations
 
+- **Private test copy** (`infra/staging`, `docs/staging-steps.md` for the owner, `docs/runbooks/staging.md`): production mode behind
+  Cloudflare Access, no open port. `bash infra/staging/test.sh` rehearses all of it in Docker (CI too); run it after touching a server's
+  start, its settings, the seed or a migration that changes what a dump restores. The API image also holds `dist/tools/*`
+  (`tsup.config.ts`: migrate, seed, plans, relay-ca). The seed with `TABLY_STAGING=true` refuses every login written in git. A new setting
+  a server needs goes into `compose.yml` too.
+- **Behind a proxy**: HQ (`apps/hq/server/main.mjs`) and the storefront read `TRUST_PROXY` like the API; without it React Router sees
+  `http://` and refuses every form (400). A Relay sends `RELAY_ACCESS_CLIENT_ID` / `_SECRET` to a copy behind Access, never follows a
+  redirect, and takes a sign-in page for `NOT_TABLY` (offline), never for a revocation.
 - Before a real venue: `docs/launch-checklist.md` (done / needs the owner / postponed). Runbooks in `docs/runbooks/`
   (backup and restore, key rotation, online ordering). Keep them true when a change touches what they describe.
 

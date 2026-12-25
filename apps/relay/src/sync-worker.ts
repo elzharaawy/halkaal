@@ -11,6 +11,7 @@ import {
 } from '@tably/domain';
 import { and, asc, count, eq, isNotNull, lt, lte, min, sql, sum } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
+import { assertTably } from './cloud';
 import type { RelayDb } from './db';
 
 export interface SyncStatus {
@@ -42,6 +43,8 @@ export interface SyncStatus {
 export interface SyncWorkerOptions {
   db: RelayDb;
   apiUrl: string;
+  /** Sent with the health check (`accessHeaders`). */
+  headers?: Record<string, string>;
   intervalMs: number;
   log: Pick<FastifyBaseLogger, 'info' | 'warn' | 'debug'>;
   fetch?: typeof fetch;
@@ -164,8 +167,11 @@ export class SyncWorker {
       if (this.probe) await this.probe();
       else {
         const res = await (this.opts.fetch ?? fetch)(`${this.opts.apiUrl}/api/v1/health`, {
+          headers: this.opts.headers,
+          redirect: 'manual',
           signal: AbortSignal.timeout(5_000),
         });
+        assertTably(res);
         if (!res.ok) throw new Error(`API health returned ${res.status}`);
       }
       if (this.upload) await this.flush(this.upload);

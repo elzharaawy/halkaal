@@ -76,11 +76,32 @@ export class CloudError extends Error {
   }
 }
 
+/**
+ * Something in front of Tably answered instead of Tably: Cloudflare Access's sign-in page on a private copy, or a
+ * captive portal. Never a 4xx of Tably's: a refusal by it must not be taken for a decision about an order. The code is
+ * not `RELAY_UNAUTHORIZED` either, so the Relay keeps its pairing.
+ */
+const notTably = (status: number) =>
+  new CloudError(
+    502,
+    'NOT_TABLY',
+    `Something in front of the Tably cloud answered instead of it (${status}): a sign-in page or a firewall. On a private copy, check RELAY_ACCESS_CLIENT_ID and RELAY_ACCESS_CLIENT_SECRET`,
+  );
+
+/** Tably's API always answers JSON (or a file it was asked for) and never sends anybody elsewhere. */
+export function assertTably(res: Response): void {
+  const type = res.headers.get('content-type') ?? '';
+  if ((res.status >= 300 && res.status < 400) || type.startsWith('text/html'))
+    throw notTably(res.status);
+}
+
 /** Calls to the cloud API: plain for pairing, signed with the Relay key once paired. */
 export class CloudClient {
   constructor(
     private readonly apiUrl: string,
     private readonly fetchImpl: typeof fetch = fetch,
+    /** Sent with every call: the key to a private copy's front door (`accessHeaders`). */
+    private readonly extraHeaders: Record<string, string> = {},
   ) {}
 
   async request<T>(
@@ -130,7 +151,7 @@ export class CloudClient {
   ): Promise<Response> {
     const body = opts.body === undefined ? '' : JSON.stringify(opts.body);
     const url = `/api/v1${path}`;
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...this.extraHeaders };
     if (body) headers['content-type'] = 'application/json';
     if (opts.signedBy) {
       const timestamp = String(Date.now());
@@ -142,18 +163,24 @@ export class CloudClient {
         opts.signedBy.keys.privateKey,
       ).toString('base64');
     }
-    return this.fetchImpl(`${this.apiUrl}${url}`, {
+    const res = await this.fetchImpl(`${this.apiUrl}${url}`, {
       method,
       headers,
       body: body || undefined,
+      // Never followed: the headers hold this Relay's credential and must not go to another address.
+      redirect: 'manual',
       signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
     });
+    assertTably(res);
+    return res;
   }
 }
 
 function errorOf(res: Response, json: unknown): CloudError {
   const err = (json as { error?: { code?: string; message?: string; details?: unknown } } | null)
     ?.error;
+  // Every refusal of Tably's names its code.
+  if (!err?.code && (res.status === 401 || res.status === 403)) return notTably(res.status);
   return new CloudError(
     res.status,
     err?.code ?? 'CLOUD_ERROR',
