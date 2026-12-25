@@ -13,7 +13,7 @@ interface GuestCreditBase {
   readonly locationId: string | null;
   readonly entryDate: string;
   readonly currency: CurrencyCode;
-  /** The payment or write-off. */
+  /** The payment, write-off or payout. */
   readonly id: string;
   readonly amountMinor: number;
   /** 1050 Owed by guests. */
@@ -25,6 +25,7 @@ const entry = (
   sourceType: string,
   description: string,
   debitAccountId: string,
+  creditAccountId = b.owedAccountId,
 ): JournalEntryDraft => {
   if (!Number.isSafeInteger(b.amountMinor) || b.amountMinor <= 0)
     throw new LedgerError('INVALID_AMOUNT', 'The amount must be whole cents above zero');
@@ -39,7 +40,7 @@ const entry = (
     sourceId: b.id,
     lines: [
       { accountId: debitAccountId, debitMinor: b.amountMinor },
-      { accountId: b.owedAccountId, creditMinor: b.amountMinor },
+      { accountId: creditAccountId, creditMinor: b.amountMinor },
     ],
   };
 };
@@ -57,3 +58,9 @@ export const guestCreditWriteOffEntry = (
   b: GuestCreditBase & { readonly expenseAccountId: string },
 ): JournalEntryDraft =>
   entry(b, 'guest_credit_write_off', 'Guest credit written off', b.expenseAccountId);
+
+/** A guest in credit gets it back: debit what guests owe (it was below zero), credit the bank or the drawer. */
+export const guestCreditPayoutEntry = (
+  b: GuestCreditBase & { readonly paidFromAccountId: string },
+): JournalEntryDraft =>
+  entry(b, 'guest_credit_payout', 'Guest credit paid back', b.owedAccountId, b.paidFromAccountId);

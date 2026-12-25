@@ -29,6 +29,7 @@ export default [
       route('customers', 'routes/customers.tsx'),
       route('customers/export', 'routes/customers-export.ts'),
       route('customers/:customerId', 'routes/customer.tsx'),
+      route('customers/:customerId/merge', 'routes/customer-merge.tsx'),
       route('guest-credit', 'routes/guest-credit.tsx'),
       route('guest-credit/export', 'routes/guest-credit-export.ts'),
       route('tables', 'routes/tables.tsx'),

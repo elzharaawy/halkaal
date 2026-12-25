@@ -621,12 +621,30 @@ export const customers = pgTable(
     offersOkOn: date('offers_ok_on', { mode: 'string' }),
     addedByName: text('added_by_name').notNull(),
     erasedAt: timestamp('erased_at', { withTimezone: true }),
+    /**
+     * A second copy of this customer, merged into them (its details are erased, its name stays for the record). Bills and
+     * payments keep the id they were written with; whoever reads one follows this, so late ones from a Relay count too.
+     * Always the customer kept in the end: merging that one again moves its copies along.
+     */
+    mergedIntoId: uuid('merged_into_id'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique('customers_id_org_unique').on(t.id, t.orgId),
     businessFk('customers_business_fk', t),
+    foreignKey({
+      name: 'customers_merged_into_fk',
+      columns: [t.mergedIntoId, t.orgId],
+      foreignColumns: [t.id, t.orgId],
+    }),
+    check(
+      'customers_merged_check',
+      sql`${t.mergedIntoId} is null or (${t.mergedIntoId} <> ${t.id} and ${t.erasedAt} is not null)`,
+    ),
+    index('customers_merged_into_idx')
+      .on(t.mergedIntoId)
+      .where(sql`${t.mergedIntoId} is not null`),
     check(
       'customers_erased_check',
       sql`${t.erasedAt} is null or (${t.phone} is null and ${t.email} is null and ${t.note} is null and ${t.offersOkOn} is null)`,
@@ -641,6 +659,32 @@ const customerFk = (name: string, t: { customerId: AnyPgColumn; orgId: AnyPgColu
     columns: [t.customerId, t.orgId],
     foreignColumns: [customers.id, customers.orgId],
   });
+
+/** Who merged two copies of a customer, and what moved. Insert-only; no names of customers, which can be deleted. */
+export const customerMerges = pgTable(
+  'customer_merges',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    keptCustomerId: uuid('kept_customer_id').notNull(),
+    mergedCustomerId: uuid('merged_customer_id').notNull(),
+    byUserId: uuid('by_user_id')
+      .notNull()
+      .references(() => users.id),
+    byName: text('by_name').notNull(),
+    /** Paid bills of the copy, and what it owed (below zero: was in credit). */
+    bills: integer('bills').notNull(),
+    owedMinor: minor('owed_minor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('customer_merges_merged_unique').on(t.mergedCustomerId),
+    businessFk('customer_merges_business_fk', t),
+    customerFk('customer_merges_kept_fk', { customerId: t.keptCustomerId, orgId: t.orgId }),
+    customerFk('customer_merges_merged_fk', { customerId: t.mergedCustomerId, orgId: t.orgId }),
+  ],
+);
 
 /** A customer's guest credit account: one, good at every location of the business. What they owe is worked out. */
 export const guestAccounts = pgTable(
@@ -2712,17 +2756,18 @@ const undoableRecord = () => ({
 const bankRecord = () => ({ ...undoableRecord(), reference: text('reference') });
 
 /**
- * What lowers a guest's debt besides a refund: a payment (Dr 1100, 1010 or 1000, Cr 1050) or a write-off (Dr 6600, Cr
- * 1050). Which bills it pays is worked out, oldest first. Never changed, undone once.
+ * What moves a guest's balance besides bills and refunds: a payment (Dr 1100, 1010 or 1000, Cr 1050), a write-off (Dr
+ * 6600, Cr 1050) or credit paid back to them (Dr 1050, Cr 1100 or 1000). Which bills it pays is worked out, oldest first.
+ * Never changed, undone once.
  */
 export const guestCreditEntries = pgTable(
   'guest_credit_entries',
   {
     ...bankRecord(),
     customerId: uuid('customer_id').notNull(),
-    kind: text('kind', { enum: ['payment', 'write_off'] }).notNull(),
+    kind: text('kind', { enum: ['payment', 'write_off', 'payout'] }).notNull(),
     amountMinor: minor('amount_minor').notNull(),
-    /** Payments: how, and where it was taken. */
+    /** Payments and credit paid back: how, and where. */
     method: text('method', { enum: ['bank', 'card', 'cash'] }),
     locationId: uuid('location_id'),
     cashMovementId: uuid('cash_movement_id'),
@@ -2745,7 +2790,7 @@ export const guestCreditEntries = pgTable(
     check('guest_credit_entries_amount_check', sql`${t.amountMinor} > 0`),
     check(
       'guest_credit_entries_kind_check',
-      sql`(${t.kind} = 'payment' and ${t.method} in ('bank', 'card', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'write_off' and ${t.method} is null and ${t.reason} is not null)`,
+      sql`(${t.kind} = 'payment' and ${t.method} in ('bank', 'card', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'payout' and ${t.method} in ('bank', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'write_off' and ${t.method} is null and ${t.reason} is not null)`,
     ),
     check(
       'guest_credit_entries_cash_check',
@@ -3974,6 +4019,7 @@ export const onlineOrderMails = pgTable(
 
 export const TENANT_TABLES = [
   'customers',
+  'customer_merges',
   'guest_accounts',
   'guest_credit_entries',
   'discounts',

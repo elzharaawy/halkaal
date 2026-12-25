@@ -1,7 +1,9 @@
 import {
   CREDIT_PAYMENT_LABEL,
+  CREDIT_PAYOUT_LABEL,
   METHOD_LABEL,
   type CreditBillView,
+  type CreditEntryView,
   type CustomerDetail,
 } from '@tably/domain';
 import {
@@ -24,7 +26,7 @@ import {
   tabNavItemClass,
 } from '@tably/ui';
 import { useCallback, type ReactNode } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Link, redirect, useNavigate, useSearchParams } from 'react-router';
 import { PageHeader, usePermissions, useViewer } from '../components/bits';
 import {
   AccountDialog,
@@ -32,6 +34,7 @@ import {
   CustomerForm,
   DeleteCustomer,
   HoldButton,
+  PayBackDialog,
   PaymentDialog,
   WriteOffDialog,
 } from '../components/customers';
@@ -51,6 +54,8 @@ export const handle: PageHandle = { section: 'Customers', title: 'Customer' };
 
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   const page = await loadCustomer(request, context, params.customerId);
+  // The copy an old link names was merged: on to the customer that was kept.
+  if (page.customer.id !== params.customerId) throw redirect(`/customers/${page.customer.id}`);
   // What a new account starts with.
   const settings = page.customer.credit
     ? null
@@ -153,6 +158,16 @@ const dueText = (b: CreditBillView) =>
     day(b.dueOn)
   );
 
+const ENTRY_NOUN = { payment: 'payment', write_off: 'write-off', payout: 'payout' } as const;
+function entryLabel(e: CreditEntryView): string {
+  if (e.kind === 'write_off') return 'Written off';
+  if (e.kind === 'payout')
+    return `Paid back: ${e.method === 'cash' ? 'cash' : CREDIT_PAYOUT_LABEL.bank.toLowerCase()}`;
+  return e.method
+    ? CREDIT_PAYMENT_LABEL[e.method].replace(', into the open drawer', '')
+    : 'Payment';
+}
+
 function Credit({ customer: c }: { customer: CustomerDetail }) {
   const permissions = usePermissions();
   const wide = useViewer().locationId === null;
@@ -202,7 +217,9 @@ function Credit({ customer: c }: { customer: CustomerDetail }) {
           ))}
         </TableBody>
       </Table>
-      <h3 className="border-t px-2 pb-1 pt-2 text-body font-medium">Payments and write-offs</h3>
+      <h3 className="border-t px-2 pb-1 pt-2 text-body font-medium">
+        Payments, write-offs and credit paid back
+      </h3>
       <Table aria-label="Payments and write-offs">
         <TableHeader>
           <TableRow>
@@ -221,11 +238,7 @@ function Credit({ customer: c }: { customer: CustomerDetail }) {
             <TableRow key={e.id} className={cn('tabular-nums', undoneClass(e.undone))}>
               <TableCell className="whitespace-nowrap">{day(e.entryDate)}</TableCell>
               <TableCell>
-                {e.kind === 'write_off'
-                  ? 'Written off'
-                  : e.method
-                    ? CREDIT_PAYMENT_LABEL[e.method].replace(', into the open drawer', '')
-                    : 'Payment'}
+                {entryLabel(e)}
                 <span className="block text-body-sm text-muted-foreground">
                   {[e.reference, e.reason, e.locationName].filter(Boolean).join(' · ')}
                 </span>
@@ -236,7 +249,7 @@ function Credit({ customer: c }: { customer: CustomerDetail }) {
                 <UndoCell
                   undone={e.undone}
                   path={`/guest-credit-entries/${e.id}`}
-                  what={`the ${e.kind === 'write_off' ? 'write-off' : 'payment'} of ${formatMoney(e.amountMinor)}`}
+                  what={`the ${ENTRY_NOUN[e.kind]} of ${formatMoney(e.amountMinor)}`}
                   canManage={
                     e.kind === 'payment' || (wide && permissions.includes('customers:write_off'))
                   }
@@ -391,6 +404,11 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                 <Fact label="Added">
                   {day(c.since)} by {c.addedByName}
                 </Fact>
+                {c.mergedFrom.map((m) => (
+                  <Fact key={m.at} label="Merged in">
+                    {m.name}, {day(m.at.slice(0, 10))}, by {m.byName}
+                  </Fact>
+                ))}
               </dl>
               <div className="border-t pt-1">
                 <h3 className="text-body-sm text-muted-foreground">Note</h3>
@@ -423,7 +441,9 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                     />
                   </div>
                   <dl className="grid gap-1">
-                    <Fact label="Owes">{formatMoney(credit.owedMinor)}</Fact>
+                    <Fact label={owed < 0 ? 'In credit' : 'Owes'}>
+                      {formatMoney(Math.abs(owed))}
+                    </Fact>
                     <Fact label="Limit">{formatMoney(credit.limitMinor)}</Fact>
                     <Fact label="Pays within">{credit.dueDays} days</Fact>
                   </dl>
@@ -452,6 +472,9 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                       {owed > 0 && permissions.includes('customers:write_off') ? (
                         <WriteOffDialog id={c.id} name={c.name} owedMinor={owed} />
                       ) : null}
+                      {owed < 0 && permissions.includes('customers:write_off') ? (
+                        <PayBackDialog customer={c} locationId={locationId} />
+                      ) : null}
                     </div>
                   ) : null}
                 </>
@@ -475,6 +498,14 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
           </Card>
         </div>
       </div>
+      {wide ? (
+        <div className="flex flex-wrap items-center gap-1 text-body-sm text-muted-foreground">
+          Is this person listed twice? Merge the other copy into this one.
+          <Button asChild variant="ghost" size="sm">
+            <Link to={`/customers/${c.id}/merge`}>Merge a copy</Link>
+          </Button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-1 text-body-sm text-muted-foreground">
         If they ask you to delete them: the name and contact go, the bills and amounts stay in the
         books. Possible once nothing is owed.

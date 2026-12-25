@@ -445,9 +445,162 @@ describe('what is owed', () => {
     ]);
     expect((await detail()).credit).toMatchObject({ owedMinor: 0 });
     expect(await credit()).toMatchObject({ matchesBooks: true, tiles: { paidThisMonthMinor: 0 } });
+    const payout = { id: newId(), amountMinor: 1, paidOn: today, method: 'bank', locationId: loc };
+    await fails(
+      api('POST', `/customers/${dana}/credit/payouts`, max, payout),
+      403,
+      'MISSING_PERMISSION',
+    );
     const undo = `/guest-credit-entries/${id}/undo`;
     await fails(api('POST', undo, max, { reason: 'Paid' }), 403, 'MISSING_PERMISSION');
     await ok(api('POST', undo, owner, { reason: 'They paid after all' }));
     expect((await detail()).credit).toMatchObject({ owedMinor: DUE });
+  });
+});
+
+describe('merging two copies of a customer', () => {
+  const preview = (keep: string, otherId: string, token = owner) =>
+    api('GET', `/customers/${keep}/merge?otherId=${otherId}`, token);
+  const merge = (keep: string, otherId: string, version: string, token = owner) =>
+    api('POST', `/customers/${keep}/merge`, token, { otherId, version });
+  const chargeTo = async (customerId: string) => {
+    const o = await sentOrder();
+    await ok(
+      api('POST', `/orders/${o.id}/payments`, manager, {
+        method: 'account',
+        customerId,
+        amountMinor: DUE,
+      }),
+      201,
+    );
+    return o;
+  };
+
+  it('shows it first, moves bills, payments and the balance, and says who did it', async () => {
+    const copy = await customer('Dana W', { phone: '212 555 0199', note: 'Window table' });
+    await ok(api('PUT', `/customers/${copy}/credit`, owner, { limitMinor: 3_000, dueDays: 7 }));
+    await ok(api('POST', `/customers/${copy}/credit/hold`, owner, { reason: 'Disputed' }));
+    await chargeTo(dana);
+    const bill = await chargeTo(copy);
+    const paid = newId();
+    const pays = { id: paid, amountMinor: 1_000, paidOn: today, method: 'bank', locationId: loc };
+    await ok(api('POST', `/customers/${copy}/credit/payments`, owner, pays), 201);
+    const entries = async () =>
+      (await owners.db.select().from(schema.journalEntries)).map((e) => e.id).sort();
+    const books = await entries();
+
+    const max = await hqManager();
+    const seen = await ok(preview(dana, copy, max));
+    expect(seen).toMatchObject({
+      keep: { name: 'Dana Whitfield', visits: 1, credit: { owedMinor: DUE } },
+      other: { name: 'Dana W', visits: 1, credit: { owedMinor: DUE - 1_000, hold: 'by_hand' } },
+      after: {
+        name: 'Dana Whitfield',
+        phone: '(212) 555-0142',
+        note: 'Window table',
+        visits: 2,
+        spentMinor: 4_800,
+        // Her own limit; on hold as the copy was.
+        credit: { owedMinor: 2 * DUE - 1_000, limitMinor: 10_000, dueDays: 30, hold: 'by_hand' },
+      },
+      dropped: [
+        { label: 'Name', value: 'Dana W' },
+        { label: 'Phone', value: '212 555 0199' },
+      ],
+    });
+    // Nothing happened yet; and after another bill it must be looked at again.
+    expect((await detail(copy)).visits).toBe(1);
+    await ok(api('PUT', `/customers/${copy}/credit`, owner, { limitMinor: 4_000, dueDays: 7 }));
+    await fails(merge(dana, copy, seen.version, max), 409, 'CUSTOMERS_CHANGED');
+    const { version } = await ok(preview(dana, copy, max));
+    const twice = await Promise.all([1, 2].map(() => merge(dana, copy, version, max)));
+    expect(twice.map((r) => r.statusCode)).toEqual([200, 200]);
+
+    const kept = await detail();
+    expect(kept).toMatchObject({
+      ...seen.after,
+      mergedFrom: [{ name: 'Dana W', byName: 'Max Manager' }],
+      account: { held: { reason: 'Disputed' }, entries: [{ id: paid, amountMinor: 1_000 }] },
+    });
+    expect(kept.bills).toHaveLength(2);
+    expect(kept.account!.bills.map((b) => b.orderId)).toContain(bill.id);
+    expect(await entries()).toEqual(books);
+    expect(await credit()).toMatchObject({ matchesBooks: true, rows: [{ customerId: dana }] });
+    const all = await ok<Customers>(api('GET', `/businesses/${biz}/customers`, owner));
+    expect(all.rows).toMatchObject([{ id: dana, visits: 2, spentMinor: 4_800 }]);
+    // An old link leads to her; nothing can be changed under the old copy.
+    expect((await detail(copy)).id).toBe(dana);
+    await fails(
+      api('PUT', `/customers/${copy}/credit`, owner, { limitMinor: 1, dueDays: 1 }),
+      409,
+      'CUSTOMER_MERGED',
+    );
+    await fails(merge(await customer('Someone'), copy, version), 409, 'CUSTOMERS_CHANGED');
+    // A payment taken for the copy is still undone on her account.
+    await ok(api('POST', `/guest-credit-entries/${paid}/undo`, owner, { reason: 'Mistake' }));
+    expect((await detail()).credit).toMatchObject({ owedMinor: 2 * DUE });
+
+    // The record stays as it is.
+    const change = owners.db.execute(sql`update customer_merges set by_name = 'x'`);
+    await expect(change).rejects.toMatchObject({
+      cause: { message: expect.stringContaining('never changed') },
+    });
+  });
+
+  it('follows a second merge, opens an account when only the copy had one, and is deleted as one', async () => {
+    const second = await customer('Dana');
+    const last = await customer('Dana Whitfield-Cole');
+    await chargeTo(dana);
+    for (const [keep, other] of [
+      [second, dana],
+      [last, second],
+    ] as const) {
+      const { version } = await ok(preview(keep, other));
+      await ok(merge(keep, other, version));
+    }
+    const d = await detail(last);
+    expect(d).toMatchObject({
+      phone: '(212) 555-0142',
+      email: 'dana@example.com',
+      visits: 1,
+      credit: { owedMinor: DUE, limitMinor: 10_000 },
+    });
+    expect(d.mergedFrom.map((m) => m.name)).toEqual(['Dana', 'Dana Whitfield']);
+    await ok(
+      api('POST', `/customers/${last}/credit/payments`, owner, {
+        id: newId(),
+        amountMinor: DUE,
+        paidOn: today,
+        method: 'bank',
+        locationId: loc,
+      }),
+      201,
+    );
+    await ok(api('DELETE', `/customers/${last}`, owner));
+    const names = await owners.db.select({ name: schema.customers.name }).from(schema.customers);
+    expect(new Set(names.map((n) => n.name))).toEqual(new Set(['Deleted customer']));
+  });
+
+  it('is for owners and managers of the whole business, of two customers of it', async () => {
+    const copy = await customer('Dana W');
+    await fails(preview(dana, dana), 400, 'SAME_CUSTOMER');
+    await fails(preview(dana, newId()), 404, 'NOT_FOUND');
+    const { version } = await ok(preview(dana, copy));
+    // Not from a tablet, nor by a manager of one location only.
+    for (const token of [staff, manager])
+      await fails(merge(dana, copy, version, token), 403, 'FORBIDDEN');
+    const [email, password] = ['lou@example.com', 'a-long-password-2'];
+    await hq('/staff', {
+      displayName: 'Lou Local',
+      roleKey: 'manager',
+      email,
+      password,
+      locationId: loc,
+    });
+    const local = await loginAs(ctx.app, email, password);
+    await fails(preview(dana, copy, local), 403, 'OUT_OF_SCOPE');
+    await fails(merge(dana, copy, version, local), 403, 'OUT_OF_SCOPE');
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    await fails(preview(dana, copy, other), 404, 'NOT_FOUND');
   });
 });

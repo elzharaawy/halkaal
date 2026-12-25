@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { guestCreditPaymentEntry, guestCreditWriteOffEntry } from './guest-credit';
+import {
+  guestCreditPaymentEntry,
+  guestCreditPayoutEntry,
+  guestCreditWriteOffEntry,
+} from './guest-credit';
 import { post } from './post';
 import type { Account } from './types';
 
@@ -44,6 +48,18 @@ describe('guest credit entries', () => {
       { accountId: '6600', debitMinor: 2_613 },
       { accountId: '1050', creditMinor: 2_613 },
     ]);
+  });
+
+  it('credit paid back is a payment the other way round', () => {
+    const e = guestCreditPayoutEntry({ ...base, paidFromAccountId: '1100' });
+    expect(() => post(e, chart)).not.toThrow();
+    expect(e).toMatchObject({
+      sourceType: 'guest_credit_payout',
+      lines: [
+        { accountId: '1050', debitMinor: 2_613 },
+        { accountId: '1100', creditMinor: 2_613 },
+      ],
+    });
   });
 
   it('refuses nothing, less than nothing and parts of a cent', () => {

@@ -40,7 +40,7 @@ import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
 import { makeAuthorise } from '../approval';
-import { chargeAccount, customerIn, lockAccount } from '../customers/accounts';
+import { chargeAccount, customerIn, keptCustomers, lockAccount } from '../customers/accounts';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postRefund } from '../ledger/postings';
@@ -88,7 +88,6 @@ const {
   shifts,
   refundLines,
   businesses,
-  customers,
   locations,
   memberships,
   users,
@@ -120,7 +119,11 @@ type OrderRow = typeof orders.$inferSelect;
 type LineRow = typeof orderLines.$inferSelect;
 type PaymentRow = typeof payments.$inferSelect;
 
-function paymentDto(p: PaymentRow, nameOf: ReadonlyMap<string, string>): Payment {
+type Whose = Awaited<ReturnType<typeof keptCustomers>>;
+
+function paymentDto(p: PaymentRow, whose: Whose): Payment {
+  // A copy merged since reads as the customer that was kept.
+  const customer = p.customerId ? whose.get(p.customerId) : undefined;
   return {
     id: p.id,
     kind: p.kind as Payment['kind'],
@@ -134,8 +137,8 @@ function paymentDto(p: PaymentRow, nameOf: ReadonlyMap<string, string>): Payment
     takenByName: p.takenByName,
     reason: p.reason,
     approvedByName: p.approvedByName,
-    customerId: p.customerId,
-    customerName: p.customerId ? (nameOf.get(p.customerId) ?? null) : null,
+    customerId: customer?.id ?? p.customerId,
+    customerName: customer?.name ?? null,
     createdAt: p.createdAt.toISOString(),
   };
 }
@@ -196,19 +199,9 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
           ),
         )
     : [];
-  const customerIds = [...rows, ...paymentRows].flatMap((x) =>
-    x.customerId ? [x.customerId] : [],
-  );
-  const customerName = new Map(
-    customerIds.length
-      ? (
-          await tx
-            .select({ id: customers.id, name: customers.name })
-            .from(customers)
-            .where(inArray(customers.id, customerIds))
-        ).map((c) => [c.id, c.name])
-      : [],
-  );
+  const whose = await keptCustomers(tx, [
+    ...new Set([...rows, ...paymentRows].flatMap((x) => (x.customerId ? [x.customerId] : []))),
+  ]);
   const refundedQty = new Map<string, number>();
   for (const r of refunds) refundedQty.set(r.lineId, (refundedQty.get(r.lineId) ?? 0) + r.quantity);
 
@@ -231,15 +224,13 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
         billRequestedAt: iso(o.billRequestedAt),
         closedAt: iso(o.closedAt),
         discount: o.discount,
-        customerId: o.customerId,
+        customerId: o.customerId ? (whose.get(o.customerId)?.id ?? null) : null,
       },
       lines: lineRows.filter((l) => l.orderId === o.id).map(lineRecord),
-      payments: paymentRows
-        .filter((p) => p.orderId === o.id)
-        .map((p) => paymentDto(p, customerName)),
+      payments: paymentRows.filter((p) => p.orderId === o.id).map((p) => paymentDto(p, whose)),
       refundedQuantity: refundedQty,
       tableName: o.tableId ? tableName.get(o.tableId) : null,
-      customerName: o.customerId ? customerName.get(o.customerId) : null,
+      customerName: o.customerId ? whose.get(o.customerId)?.name : null,
     }),
   );
 }

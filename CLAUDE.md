@@ -306,7 +306,15 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   Customers added there go up as `customer.added`, **the one event with a name and phone**: emptied from the outbox once the cloud's
   copy counts it (`forgetNames`), and from the quarantine after a replay. A debt paid in cash is `cash.moved` with `credit`; one paid
   elsewhere too leaves the guest in credit. A deleted customer whose late bill moved the balance shows as "Deleted customer" until settled.
-- Not built: monthly statements, invoices, paying a balance in credit back, merging two customers (a Relay offline can add somebody HQ already has).
+- **Two copies of one customer** (`customers/merge.ts`, HQ `/customers/:id/merge`, `GET|POST /customers/:id/merge`, `customers:manage` business-wide): a preview
+  first, whose `version` goes back with the merge (409 `CUSTOMERS_CHANGED`). **No bill, payment or entry is rewritten**: the copy gets `customers.merged_into_id`
+  (always the customer kept in the end; `erased_at` too), and **whoever reads a `customer_id` from a record resolves it** (`keptId`, `keptCustomers`, `idsOf`, or a
+  join on `merged_into_id`), so bills a Relay sends later for the copy count too. The kept one's details and limit win, what they lack is filled in, a hold on
+  either stays. Who did it: `customer_merges` (insert-only). It cannot be undone. Deleting the kept customer empties the copies' names too.
+- **Paying credit back** (`POST /customers/:id/credit/payouts`, `customers:write_off`, owners only): a `guest_credit_entries` row of kind `payout`, Dr 1050, Cr 1100 or
+  1000 (`guestCreditPayoutEntry`), by bank or from the open cloud drawer (`payFromDrawer`: 409 `RELAY_OWNED` at a Relay location); 409 `MORE_THAN_CREDIT`.
+  `notInSync` names locations whose Relay may still send bills; HQ warns with it.
+- Not built: monthly statements, invoices, undoing a merge.
 
 ## Shifts and cash-up
 

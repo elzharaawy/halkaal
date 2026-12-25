@@ -1,8 +1,10 @@
 import {
   CREDIT_FILTERS,
   CREDIT_PAYMENT_METHODS,
+  CREDIT_PAYOUT_METHODS,
   CUSTOMER_FILTERS,
   type CustomerDetail,
+  type CustomerMergePreview,
   type Customers,
   type GuestCredit,
   type Location,
@@ -56,6 +58,30 @@ export async function loadCustomer(request: Request, context: Ctx, id: string) {
   return { customer, locationId };
 }
 
+/** Two copies of one customer: the list to choose the other from, then what merging them does. */
+export async function loadMerge(request: Request, context: Ctx, id: string) {
+  const query = new URL(request.url).searchParams;
+  const { customer } = await loadCustomer(request, context, id);
+  const other = query.get('with') ?? '';
+  if (ID.test(other))
+    return {
+      customer,
+      q: '',
+      choices: [],
+      preview: await apiOrThrow<CustomerMergePreview>(
+        context,
+        `/customers/${customer.id}/merge?otherId=${other}`,
+      ),
+    };
+  // The same first name, to begin with.
+  const q = query.get('q')?.trim() ?? customer.name.split(/\s+/)[0] ?? '';
+  const list = await apiOrThrow<Customers>(
+    context,
+    `/businesses/${customer.businessId}/customers?${new URLSearchParams({ q })}`,
+  );
+  return { customer, q, choices: list.rows.filter((r) => r.id !== customer.id), preview: null };
+}
+
 /** Every change the customer pages make: their dialogs post here from whichever page they are on. */
 export async function customerAction(
   request: Request,
@@ -88,6 +114,13 @@ export async function customerAction(
       const r = await api(context, `/customers/${id}`, { method: 'DELETE' });
       return r.ok ? redirect('/customers') : fail(r.error?.message ?? 'Something went wrong');
     }
+    case 'merge': {
+      const r = await api(context, `/customers/${id}/merge`, {
+        method: 'POST',
+        body: { otherId: text(form, 'otherId'), version: text(form, 'version') },
+      });
+      return r.ok ? redirect(`/customers/${id}`) : fail(r.error?.message ?? 'Something went wrong');
+    }
     case 'account': {
       const limitMinor = parseMajor(text(form, 'limit'));
       if (limitMinor === null || limitMinor < 0) return fail('Type a limit, like 200.00');
@@ -102,14 +135,17 @@ export async function customerAction(
     }
     case 'release':
       return send(context, `/customers/${id}/credit/hold`, { reason: null });
-    case 'pay': {
+    case 'pay':
+    case 'pay-back': {
       const amountMinor = amount();
       if (amountMinor === null || amountMinor <= 0) return fail('Type an amount, like 42.50');
-      return send(context, `/customers/${id}/credit/payments`, {
+      const methods = intent === 'pay' ? CREDIT_PAYMENT_METHODS : CREDIT_PAYOUT_METHODS;
+      const where = intent === 'pay' ? 'payments' : 'payouts';
+      return send(context, `/customers/${id}/credit/${where}`, {
         id: text(form, 'recordId'),
         amountMinor,
         paidOn: text(form, 'paidOn'),
-        method: CREDIT_PAYMENT_METHODS.find((m) => m === text(form, 'method')) ?? 'bank',
+        method: methods.find((m) => m === text(form, 'method')) ?? 'bank',
         locationId: text(form, 'locationId'),
         reference: text(form, 'reference') || null,
       });

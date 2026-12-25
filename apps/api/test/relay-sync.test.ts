@@ -2650,6 +2650,99 @@ describe('expenses and free items on the Relay, taken offline', () => {
     });
   });
 
+  it('gives bills of a merged copy that a Relay sends later to the customer that was kept', async () => {
+    const add = async (name: string) => {
+      const { id } = await ok<{ id: string }>(
+        cloud('POST', `/businesses/${biz}/customers`, { name, consent: true }),
+        201,
+      );
+      await ok(cloud('PUT', `/customers/${id}/credit`, { limitMinor: 100_000, dueDays: 30 }));
+      return id;
+    };
+    const [kept, copy] = [await add('Dana Whitfield'), await add('Dana W')];
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    const synced = async () => {
+      expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+      await r.sync.tick();
+    };
+    const due = 2_612;
+    const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    const charge = async () => {
+      const bill = await trade(pos);
+      const body = { method: 'account', customerId: copy, amountMinor: due };
+      await ok(pos('POST', `/orders/${bill}/payments`, body), 201);
+      return bill;
+    };
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const first = await charge();
+    const open = await trade(pos);
+    await ok(pos('PATCH', `/orders/${open}`, { customerId: copy }));
+    await synced();
+
+    net.down = true;
+    const later = [await charge()];
+    const { version } = await ok<{ version: string }>(
+      cloud('GET', `/customers/${kept}/merge?otherId=${copy}`),
+    );
+    await ok(cloud('POST', `/customers/${kept}/merge`, { otherId: copy, version }));
+    // The Relay has not heard of it: another bill, a debt in cash and a refund, all for the old copy.
+    later.push(await charge());
+    const debt = { kind: 'in', id: randomUUID(), customerId: copy, amountMinor: 1_000 };
+    await ok(pos('POST', `/shifts/${shift.id}/cash`, debt));
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    await synced();
+    // It has now; the first bill, still written for the copy, is given back.
+    const refund = { method: 'account', reason: 'Cold', approval };
+    await ok(pos('POST', `/orders/${first}/refunds`, refund), 201);
+    await ok(pos('POST', `/orders/${open}/payments`, { method: 'card', amountMinor: due }), 201);
+    await synced();
+
+    expect(await ok(cloud('GET', `/customers/${kept}`))).toMatchObject({
+      visits: 4,
+      credit: { owedMinor: 2 * due - 1_000 },
+      account: { entries: [{ id: debt.id, method: 'cash' }] },
+      mergedFrom: [{ name: 'Dana W' }],
+    });
+    expect(await ok(cloud('GET', `/businesses/${biz}/guest-credit?filter=all`))).toMatchObject({
+      matchesBooks: true,
+      tiles: { owedMinor: 2 * due - 1_000 },
+      rows: [{ customerId: kept }],
+    });
+    await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
+      expect(await reconcileGuestCredit(tx, biz)).toEqual([]),
+    );
+    // The till finds one customer, with everything they owe.
+    expect(await ok(pos('GET', `/locations/${loc}/customers?q=dana`))).toMatchObject({
+      customers: [{ id: kept, credit: { owedMinor: 2 * due - 1_000 } }],
+    });
+
+    // Both given back: the $10.00 is hers again. Not from the drawer the Relay runs, but by bank.
+    for (const id of later) await ok(pos('POST', `/orders/${id}/refunds`, refund), 201);
+    await synced();
+    const { today } = await ok<{ today: string }>(cloud('GET', `/customers/${kept}`));
+    const payout = { id: randomUUID(), amountMinor: 1_000, paidOn: today, locationId: loc };
+    const back = (method: string) =>
+      cloud('POST', `/customers/${kept}/credit/payouts`, { ...payout, method });
+    expect((await back('cash')).json()).toMatchObject({ error: { code: 'RELAY_OWNED' } });
+    await ok(back('bank'), 201);
+    await ok(back('bank'), 201);
+    expect(await posted('guest_credit_payout')).toEqual([
+      [payout.id, '1050', 1_000],
+      [payout.id, '1100', -1_000],
+    ]);
+    await synced();
+    expect(await ok(pos('GET', `/locations/${loc}/customers?q=dana`))).toMatchObject({
+      customers: [{ id: kept, credit: { owedMinor: 0 } }],
+    });
+  });
+
   it('shows HQ a refused offline PIN once, posts nothing, and the bill is paid as usual', async () => {
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
     const r = await pairedRelay(net, 2);

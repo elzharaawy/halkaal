@@ -19,11 +19,11 @@ import { notFound } from '../errors';
 
 /*
  * What guests owe. Nothing is stored but the bills put on an account (`payments` of method `account`), the refunds given
- * back to it and `guest_credit_entries` (payments and write-offs): the balance, what is left of each bill and whether the
+ * back to it and `guest_credit_entries` (payments, write-offs and credit paid back): the balance, what is left of each bill and whether the
  * account is on hold are worked out here, for HQ, the tills and the Relays alike.
  */
 
-const { businesses, customers, guestAccounts, guestCreditEntries, locations } = schema;
+const { businesses, customers, guestAccounts, locations } = schema;
 
 export interface AccountBill extends CreditBill {
   orderNumber: number;
@@ -43,6 +43,8 @@ export interface Account extends CreditSummary {
   bills: AccountBill[];
   aging: CreditAging;
   lastPaymentOn: string | null;
+  /** Payments and write-offs, less credit paid back. */
+  paidMinor: number;
   /** Of what is owed: on bills not closed yet. */
   onOpenBillsMinor: number;
 }
@@ -76,26 +78,60 @@ const uuids = (ids: readonly string[]) =>
     sql`, `,
   );
 
-/** Accounts of a business (or of these customers), each with what is left of its bills. */
+/**
+ * Whose a record is, by the id it was written with: that customer, or the one kept after a merge. Payments never change,
+ * and a Relay may still send bills for the old copy, so every reader asks here (or joins `merged_into_id`).
+ */
+export async function keptCustomers(tx: Tx, ids: readonly string[]) {
+  if (ids.length === 0) return new Map<string, { id: string; name: string }>();
+  const { rows } = await tx.execute<{ was: string; id: string; name: string }>(sql`
+    select c.id as was, coalesce(k.id, c.id) as id, coalesce(k.name, c.name) as name
+    from customers c left join customers k on k.id = c.merged_into_id
+    where c.id in (${uuids(ids)})`);
+  return new Map(rows.map((r) => [r.was, { id: r.id, name: r.name }]));
+}
+
+/** The one id a record names, followed through a merge. */
+export const keptId = async (tx: Tx, id: string): Promise<string> =>
+  (await keptCustomers(tx, [id])).get(id)?.id ?? id;
+
+/** A customer's own id and those of the copies merged into them. */
+export async function idsOf(tx: Tx, id: string): Promise<string[]> {
+  const copies = await tx
+    .select({ id: customers.id })
+    .from(customers)
+    .where(eq(customers.mergedIntoId, id));
+  return [id, ...copies.map((c) => c.id)];
+}
+
+/** Adding, merging and deleting customers of a business wait their turn. */
+export const lockCustomers = (tx: Tx, businessId: string) =>
+  tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`customers:${businessId}`}, 0))`);
+
+/** Accounts of a business (or of these customers; a merged copy has none any more), each with what is left of its bills. */
 export async function loadAccounts(
   tx: Tx,
   businessId: string,
   customerIds?: readonly string[],
 ): Promise<Map<string, Account>> {
   if (customerIds?.length === 0) return new Map();
-  const rows = await tx
-    .select()
+  const found = await tx
+    .select({ account: guestAccounts })
     .from(guestAccounts)
+    .innerJoin(customers, eq(customers.id, guestAccounts.customerId))
     .where(
       and(
         eq(guestAccounts.businessId, businessId),
+        isNull(customers.mergedIntoId),
         customerIds ? inArray(guestAccounts.customerId, [...customerIds]) : undefined,
       ),
     );
+  const rows = found.map((f) => f.account);
   if (rows.length === 0) return new Map();
   const { holdDays } = await creditSettings(tx, businessId);
   const today = await businessDay(tx, businessId);
-  const only = customerIds ? sql`and p.customer_id in (${uuids(customerIds)})` : sql``;
+  const whose = sql`coalesce(c.merged_into_id, c.id)`;
+  const only = customerIds ? sql`and ${whose} in (${uuids(customerIds)})` : sql``;
   const charged = await tx.execute<{
     customer_id: string;
     order_id: string;
@@ -109,35 +145,31 @@ export async function loadAccounts(
     refunded: string;
     approved_by_name: string | null;
   }>(sql`
-    select p.customer_id, p.order_id, o.order_number, o.trading_day::text as day, o.status, l.name as location_name,
+    select ${whose} as customer_id, p.order_id, o.order_number, o.trading_day::text as day, o.status, l.name as location_name,
       to_char(min(p.created_at) at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at,
       min(p.due_on)::text as due_on,
       coalesce(sum(p.amount_minor + p.tip_minor) filter (where p.kind = 'payment'), 0) as charged,
       coalesce(sum(p.amount_minor + p.tip_minor) filter (where p.kind = 'refund'), 0) as refunded,
       max(p.approved_by_name) filter (where p.kind = 'payment') as approved_by_name
     from payments p
+    join customers c on c.id = p.customer_id
     join orders o on o.id = p.order_id
     join locations l on l.id = p.location_id
-    where p.business_id = ${businessId} and p.method = 'account' and p.customer_id is not null ${only}
-    group by p.customer_id, p.order_id, o.order_number, o.trading_day, o.status, l.name`);
-  const paid = await tx
-    .select({
-      customerId: guestCreditEntries.customerId,
-      amount: sql<string>`sum(${guestCreditEntries.amountMinor})`,
-      lastPaymentOn: sql<
-        string | null
-      >`max(${guestCreditEntries.entryDate}) filter (where ${guestCreditEntries.kind} = 'payment')::text`,
-    })
-    .from(guestCreditEntries)
-    .where(
-      and(
-        eq(guestCreditEntries.businessId, businessId),
-        isNull(guestCreditEntries.undoneAt),
-        customerIds ? inArray(guestCreditEntries.customerId, [...customerIds]) : undefined,
-      ),
-    )
-    .groupBy(guestCreditEntries.customerId);
-  const paidBy = new Map(paid.map((p) => [p.customerId, p]));
+    where p.business_id = ${businessId} and p.method = 'account' ${only}
+    group by 1, p.order_id, o.order_number, o.trading_day, o.status, l.name`);
+  const paid = await tx.execute<{
+    customer_id: string;
+    amount: string;
+    last_payment_on: string | null;
+  }>(sql`
+    select ${whose} as customer_id,
+      sum(case when e.kind = 'payout' then -e.amount_minor else e.amount_minor end) as amount,
+      (max(e.entry_date) filter (where e.kind = 'payment'))::text as last_payment_on
+    from guest_credit_entries e
+    join customers c on c.id = e.customer_id
+    where e.business_id = ${businessId} and e.undone_at is null ${only}
+    group by 1`);
+  const paidBy = new Map(paid.rows.map((p) => [p.customer_id, p]));
   const billsOf = new Map<string, Omit<AccountBill, 'leftMinor'>[]>();
   for (const c of charged.rows) {
     const list = billsOf.get(c.customer_id) ?? [];
@@ -158,10 +190,8 @@ export async function loadAccounts(
   return new Map(
     rows.map((a) => {
       const given = paidBy.get(a.customerId);
-      const { owedMinor, bills } = settleCredit(
-        billsOf.get(a.customerId) ?? [],
-        Number(given?.amount ?? 0),
-      );
+      const paidMinor = Number(given?.amount ?? 0);
+      const { owedMinor, bills } = settleCredit(billsOf.get(a.customerId) ?? [], paidMinor);
       const oldestDueOn = bills.find((b) => b.leftMinor > 0)?.dueOn ?? null;
       const account: Account = {
         customerId: a.customerId,
@@ -178,7 +208,8 @@ export async function loadAccounts(
         hold: creditHold({ heldByHand: a.heldAt !== null, oldestDueOn, holdDays, today }),
         bills,
         aging: creditAging(bills, today),
-        lastPaymentOn: given?.lastPaymentOn ?? null,
+        lastPaymentOn: given?.last_payment_on ?? null,
+        paidMinor,
         onOpenBillsMinor: bills
           .filter((b) => b.billOpen)
           .reduce((n, b) => n + b.chargedMinor - b.refundedMinor, 0),
@@ -237,6 +268,7 @@ export async function customerIn(tx: Tx, businessId: string, customerId: string)
         isNull(customers.erasedAt),
       ),
     );
+  // A tablet that still shows a merged copy gets this too, and finds the kept one when it searches again.
   if (!c) throw notFound('Customer not found');
   return c;
 }

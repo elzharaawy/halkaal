@@ -347,3 +347,119 @@ test('add a customer at the till, refund a bill paid two ways and take a debt in
       await request.post(`${API}/kds/tickets/${t.id}/bump`, { headers: KDS });
   }
 });
+
+test('merge two copies of a customer and pay their credit back', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const login = await (await request.post(`${API}/auth/login`, { data: OWNER })).json();
+  const owner = { authorization: `Bearer ${login.accessToken}` };
+  const { locationId } = await (
+    await request.get(`${API}/terminal/device`, { headers: { 'x-device-token': TERMINAL_TOKEN } })
+  ).json();
+  const items = await e2eMenu(request, API, owner, locationId);
+  const send = async (method: 'post' | 'put', url: string, data: object) => {
+    const res = await request[method](`${API}${url}`, { headers: owner, data });
+    expect(res.ok(), await res.text()).toBe(true);
+    return res.json();
+  };
+  const { locations } = await (await request.get(`${API}/locations`, { headers: owner })).json();
+  const { businessId } = locations.find((l: { id: string }) => l.id === locationId);
+  const tag = Date.now().toString(36);
+  const [name, copyName] = [`Robin Vale ${tag}`, `Robin V ${tag}`];
+  const add = async (who: object) => {
+    const { id } = await send('post', `/businesses/${businessId}/customers`, {
+      ...who,
+      consent: true,
+    });
+    await send('put', `/customers/${id}/credit`, { limitMinor: 10_000, dueDays: 30 });
+    return id as string;
+  };
+  const digits = String(Date.now()).slice(-4);
+  const kept = await add({ name, phone: `(646) 555-${digits}` });
+  const copy = await add({ name: copyName, email: `robin-${tag}@example.com` });
+  // Two tiramisu ($21.78) on the copy's account, paid by bank, then one given back: $10.89 in credit.
+  const order = await send('post', '/orders', { locationId, type: 'takeaway', covers: 1 });
+  await send('post', `/orders/${order.id}/lines`, {
+    menuItemId: items.tiramisu.id,
+    quantity: 2,
+    course: 1,
+  });
+  const sent = await send('post', `/orders/${order.id}/send`, {});
+  try {
+    await send('post', `/orders/${order.id}/payments`, {
+      method: 'account',
+      customerId: copy,
+      amountMinor: 2_178,
+    });
+    const { today } = await (
+      await request.get(`${API}/customers/${copy}`, { headers: owner })
+    ).json();
+    const money = { method: 'bank', paidOn: today, locationId };
+    await send('post', `/customers/${copy}/credit/payments`, {
+      ...money,
+      id: crypto.randomUUID(),
+      amountMinor: 2_178,
+    });
+    await send('post', `/orders/${order.id}/refunds`, {
+      method: 'account',
+      reason: 'E2E',
+      lines: [{ lineId: sent.order.lines[0].id, quantity: 1 }],
+    });
+
+    await page.goto('/login');
+    await page.getByLabel('Email').fill(OWNER.email);
+    await page.getByLabel('Password').fill(OWNER.password);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+    const main = page.getByRole('main');
+    await page.goto(`/customers/${kept}`);
+    await main.getByRole('link', { name: 'Merge a copy' }).click();
+    await main.getByLabel('Search customers').fill(tag);
+    await main.getByRole('button', { name: 'Search' }).click();
+    await shot(page, 'hq-merge-choose');
+    await main.getByRole('link', { name: `Choose ${copyName}` }).click();
+    const table = main.getByRole('table', { name: 'What the merge does' });
+    const owes = table.getByRole('row', { name: /^Owes/ });
+    await expect(owes.getByRole('cell')).toHaveText([
+      'Owes',
+      '$0.00',
+      '$10.89 in credit',
+      '$10.89 in credit',
+    ]);
+    await expect(
+      table
+        .getByRole('row', { name: /^E-mail/ })
+        .getByRole('cell')
+        .last(),
+    ).toHaveText(`robin-${tag}@example.com`);
+    await expect(main).toContainText(`Not kept from the other copy: Name ${copyName}`);
+    await shot(page, 'hq-merge-preview');
+    await main.getByRole('button', { name: `Merge into ${name}` }).click();
+    await expect(page).toHaveURL(new RegExp(`/customers/${kept}$`));
+    await expect(main).toContainText(`${copyName}, `);
+    await expect(main.getByRole('row').filter({ hasText: `#${order.orderNumber}` })).toBeVisible();
+    // The old address leads here.
+    await page.goto(`/customers/${copy}`);
+    await expect(page).toHaveURL(new RegExp(`/customers/${kept}$`));
+
+    await main.getByRole('button', { name: 'Pay back credit' }).click();
+    const dialog = page.getByRole('dialog', { name: `Pay ${name} back` });
+    await expect(dialog.getByLabel('Amount')).toHaveValue('10.89');
+    await dialog.getByLabel('Amount').fill('10.90');
+    await dialog.getByRole('button', { name: 'Record pay back' }).click();
+    await expect(dialog).toContainText(`${name} has $10.89 in credit, not more`);
+    await dialog.getByLabel('Amount').fill('10.89');
+    await shot(page, 'hq-pay-back');
+    await dialog.getByRole('button', { name: 'Record pay back' }).click();
+    await expect(dialog).toBeHidden();
+    await main.getByRole('link', { name: 'Guest credit', exact: true }).click();
+    await expect(
+      main.getByRole('row').filter({ hasText: 'Paid back: bank transfer' }),
+    ).toContainText('$10.89');
+    await shot(page, 'hq-paid-back');
+    await expect(main.getByRole('button', { name: 'Pay back credit' })).toBeHidden();
+  } finally {
+    const board = await (await request.get(`${API}/kds/board`, { headers: KDS })).json();
+    for (const t of board.tickets.filter((t: { orderId: string }) => t.orderId === order.id))
+      await request.post(`${API}/kds/tickets/${t.id}/bump`, { headers: KDS });
+  }
+});

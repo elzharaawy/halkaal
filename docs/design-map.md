@@ -487,7 +487,8 @@ Deliberate differences: the sidebar module is **Customers**, not CRM; an account
 manager's PIN lets it through; a profile adds Write off (owners), Delete customer and, on the terminal, a Customer row on the order. Two later
 terminal steps have no mockup and follow the ones beside them: **New customer** (name, phone, their consent) behind "Whose bill is
 it?", and **Guest pays what they owe** on the cash drawer; the refund screen says how much goes back in money and how much off an
-account. What
+account. In HQ, without a mockup either: **Merge a copy** (`/customers/:id/merge`: choose, then before and after side by side) and **Pay back credit**
+(owners), a dialog like Record payment. What
 they assume, and the questions they leave, are in that folder's README; the discount rules are in `docs/promotions-plan.md`.
 
 ## Subscriptions and the storefront (phase 7, `docs/design/07 storefront/`)

@@ -1,18 +1,17 @@
 import { schema } from '@tably/db/pg';
 import { phoneKey, type CurrencyCode } from '@tably/domain';
 import { guestCreditPaymentEntry } from '@tably/ledger';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
 import type { DrawerRef } from '../ledger/postings';
+import { lockCustomers } from './accounts';
 
 const { customers, guestCreditEntries } = schema;
 
 /** Who has this phone number already; adding customers to a business waits its turn from here on. */
 export async function customerWithPhone(tx: Tx, businessId: string, phone: string) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`customers:${businessId}`}, 0))`,
-  );
+  await lockCustomers(tx, businessId);
   const rows = await tx
     .select()
     .from(customers)

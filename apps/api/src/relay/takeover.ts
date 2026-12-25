@@ -11,6 +11,7 @@ import {
   type TimeEntryState,
 } from '@tably/pos-core';
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
+import { keptCustomers } from '../customers/accounts';
 import type { Tx } from '../db';
 import { lineRecord } from '../routes/orders';
 
@@ -175,6 +176,10 @@ export async function statesOf(
           ),
         )
     : [];
+  // A merged copy goes down as the customer that was kept: the Relay knows no other.
+  const whose = await keptCustomers(tx, [
+    ...new Set([...rows, ...money].flatMap((x) => (x.customerId ? [x.customerId] : []))),
+  ]);
   return rows.map((o) => {
     const order: OrderState = {
       id: o.id,
@@ -197,7 +202,7 @@ export async function statesOf(
       billRequestedAt: iso(o.billRequestedAt),
       closedAt: iso(o.closedAt),
       discount: o.discount,
-      customerId: o.customerId,
+      customerId: o.customerId ? (whose.get(o.customerId)?.id ?? null) : null,
       lines: lines
         .filter((l) => l.orderId === o.id)
         .map((l): RelayLine => ({
@@ -233,7 +238,7 @@ export async function statesOf(
             changeMinor: p.changeMinor,
             reference: p.reference,
             label: p.label,
-            customerId: p.customerId,
+            customerId: p.customerId ? (whose.get(p.customerId)?.id ?? null) : null,
             shiftId: p.shiftId,
             takenByMembershipId: p.takenByMembershipId,
             takenByName: p.takenByName,

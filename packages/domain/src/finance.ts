@@ -85,6 +85,7 @@ export const JOURNAL_SOURCE_LABEL: Record<string, string> = {
   expense: 'Expense',
   guest_credit_payment: 'Guest credit payment',
   guest_credit_write_off: 'Guest credit written off',
+  guest_credit_payout: 'Guest credit paid back',
 };
 
 export const journalSourceLabel = (type: string | null): string =>

@@ -1,10 +1,13 @@
 import {
   CREDIT_PAYMENT_LABEL,
   CREDIT_PAYMENT_METHODS,
+  CREDIT_PAYOUT_LABEL,
+  CREDIT_PAYOUT_METHODS,
   daysLate,
   newId,
   planCreditPayment,
   type CreditPaymentMethod,
+  type CreditPayoutMethod,
   type CreditSummary,
   type CustomerDetail,
 } from '@tably/domain';
@@ -577,6 +580,145 @@ export function WriteOffDialog({
         ) : null}
       </ModalContent>
     </Modal>
+  );
+}
+
+/** Owners only: give a guest in credit their money back. */
+export function PayBackDialog({
+  customer: c,
+  locationId,
+}: {
+  customer: CustomerDetail;
+  /** The selected location, to start with. */
+  locationId: string | null;
+}) {
+  const fetcher = useFetcher<ActionResult>();
+  const [open, setOpen] = useDialogState(fetcher.data);
+  const inCredit = -(c.credit?.owedMinor ?? 0);
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button variant="outline">Pay back credit</Button>
+      </ModalTrigger>
+      <ModalContent
+        title={`Pay ${c.name} back`}
+        description={`${formatMoney(inCredit)} in credit: they paid more than they owe.`}
+      >
+        {open ? (
+          <fetcher.Form method="post" className="grid gap-2">
+            <input type="hidden" name="intent" value="pay-back" />
+            <input type="hidden" name="id" value={c.id} />
+            <RecordId />
+            {c.notInSync.length > 0 ? (
+              <p className="rounded-md bg-warning-soft px-1.5 py-1 text-body-sm text-warning">
+                Not in sync now: {c.notInSync.join(', ')}. A bill from there may still use this
+                credit.
+              </p>
+            ) : null}
+            <PayBackFields customer={c} locationId={locationId} inCredit={inCredit} />
+            <p className="text-body-sm text-muted-foreground">
+              Tably only records it: send the transfer at your bank, or hand over the cash. No sale
+              and no tax change.
+            </p>
+            <FormError message={errorOf(fetcher.data)} />
+            <DialogButtons busy={fetcher.state !== 'idle'}>Record pay back</DialogButtons>
+          </fetcher.Form>
+        ) : null}
+      </ModalContent>
+    </Modal>
+  );
+}
+
+function PayBackFields({
+  customer: c,
+  locationId,
+  inCredit,
+}: {
+  customer: CustomerDetail;
+  locationId: string | null;
+  inCredit: number;
+}) {
+  const [method, setMethod] = useState<CreditPayoutMethod>('bank');
+  const [placeId, setPlaceId] = useState(
+    c.locations.find((l) => l.id === locationId)?.id ?? c.locations[0]?.id ?? '',
+  );
+  const place = c.locations.find((l) => l.id === placeId);
+  const [paidOn, setPaidOn] = useState(place?.today ?? c.today);
+  const cash = method === 'cash';
+  return (
+    <>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <TextField
+          id="pay-back-amount"
+          name="amount"
+          label="Amount"
+          inputMode="decimal"
+          hint={`At most ${formatMoney(inCredit)}`}
+          defaultValue={toMajor(inCredit)}
+          required
+        />
+        <TextField
+          id="pay-back-date"
+          name="paidOn"
+          type="date"
+          label="Date"
+          value={cash ? (place?.today ?? '') : paidOn}
+          readOnly={cash}
+          max={place?.today}
+          onChange={(e) => setPaidOn(e.target.value)}
+          required
+        />
+        <Field
+          label="Paid by"
+          htmlFor="pay-back-method"
+          hint={place?.drawerOpen ? undefined : 'No drawer is open in HQ there.'}
+        >
+          <select
+            id="pay-back-method"
+            name="method"
+            className={selectClass}
+            value={method}
+            onChange={(e) => setMethod(e.target.value as CreditPayoutMethod)}
+          >
+            {CREDIT_PAYOUT_METHODS.map((m) => (
+              <option key={m} value={m} disabled={m === 'cash' && !place?.drawerOpen}>
+                {CREDIT_PAYOUT_LABEL[m]}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <TextField
+          id="pay-back-reference"
+          name="reference"
+          label="Reference (optional)"
+          hint="Never a card number"
+          maxLength={40}
+          autoComplete="off"
+        />
+      </div>
+      {c.locations.length > 1 ? (
+        <Field label="Location" htmlFor="pay-back-location">
+          <select
+            id="pay-back-location"
+            name="locationId"
+            className={selectClass}
+            value={placeId}
+            onChange={(e) => {
+              setPlaceId(e.target.value);
+              setMethod('bank');
+            }}
+          >
+            {c.locations.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : (
+        <input type="hidden" name="locationId" value={placeId} />
+      )}
+    </>
   );
 }
 

@@ -11,6 +11,7 @@ import {
 } from '@tably/domain';
 import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { setAvailability } from '../availability';
+import { keptId } from '../customers/accounts';
 import { addTillCustomer, postDrawerCredit } from '../customers/till';
 import type { Tx } from '../db';
 import type { LedgerService } from '../ledger/ledger-service';
@@ -133,15 +134,16 @@ function sameLocation(relay: RelayScope, state: { locationId: string }) {
     );
 }
 
-/** The customer an order names, or nobody when their details were deleted in HQ since. */
+/** The customer an order names (the kept one, when that copy was merged in HQ since), or nobody when their details were deleted in HQ since. */
 async function keptCustomer(tx: Tx, relay: RelayScope, id: string): Promise<string | null> {
+  const kept = await keptId(tx, id);
   const [c] = await tx
     .select({ erasedAt: customers.erasedAt, businessId: customers.businessId })
     .from(customers)
-    .where(eq(customers.id, id));
+    .where(eq(customers.id, kept));
   if (c?.businessId !== relay.businessId)
     throw new ApplyError('UNKNOWN_CUSTOMER', 'The customer of the order is not in the cloud');
-  return c.erasedAt ? null : id;
+  return c.erasedAt ? null : kept;
 }
 
 /**
@@ -345,7 +347,7 @@ async function loadOrder(tx: Tx, id: string) {
   return { row, order: (await loadOrders(tx, [row]))[0]! };
 }
 
-/** The guest credit account an event names, locked. */
+/** The guest credit account an event names, locked: of the kept customer, when that copy was merged in HQ since. */
 async function accountIn(tx: Tx, ctx: ApplyContext, customerId: string | null) {
   const [account] = customerId
     ? await tx
@@ -353,7 +355,7 @@ async function accountIn(tx: Tx, ctx: ApplyContext, customerId: string | null) {
         .from(guestAccounts)
         .where(
           and(
-            eq(guestAccounts.customerId, customerId),
+            eq(guestAccounts.customerId, await keptId(tx, customerId)),
             eq(guestAccounts.businessId, ctx.businessId),
           ),
         )
@@ -376,8 +378,10 @@ async function insertPayment(tx: Tx, ctx: ApplyContext, orderId: string, p: Paym
     throw new ApplyError('NO_OPEN_SHIFT', 'A cash payment must belong to a drawer shift');
   // The bill closed at the venue whatever the account stood at: it counts, and HQ shows an account over its limit.
   let dueOn: string | null = null;
+  let customerId: string | null = null;
   if (p.method === 'account') {
     const account = await accountIn(tx, ctx, p.customerId ?? null);
+    customerId = account.customerId;
     if (p.kind === 'payment') dueOn = addDays(dayOf(ctx, p.createdAt), account.dueDays);
   }
   await tx.insert(payments).values({
@@ -399,7 +403,7 @@ async function insertPayment(tx: Tx, ctx: ApplyContext, orderId: string, p: Paym
     takenByName: p.takenByName,
     reason: p.reason,
     approvedByName: p.approvedByName,
-    customerId: p.method === 'account' ? p.customerId : null,
+    customerId,
     dueOn,
     createdAt: new Date(p.createdAt),
   });

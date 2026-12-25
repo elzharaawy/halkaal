@@ -78,6 +78,17 @@ export function checkDebtPayment(amountMinor: number, owedMinor: number, name: s
     );
 }
 
+/** Credit paid back: never more than the guest has. */
+export function checkCreditPayout(amountMinor: number, owedMinor: number, name: string): void {
+  if (amountMinor > -owedMinor)
+    throw conflict(
+      'MORE_THAN_CREDIT',
+      owedMinor < 0
+        ? `${name} has ${formatMinor(-owedMinor)} in credit, not more`
+        : `${name} has nothing in credit`,
+    );
+}
+
 /** What a bill still holds of each kind of money, refunds taken off; tips apart, and accounts by customer. */
 export function heldOn(order: Pick<Order, 'payments'>): {
   /** Cash and card, towards the bill. */

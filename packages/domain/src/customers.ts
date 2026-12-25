@@ -344,6 +344,15 @@ export type CreditBillView = z.infer<typeof creditBillViewSchema>;
 
 export const CREDIT_PAYMENT_METHODS = ['bank', 'card', 'cash'] as const;
 export type CreditPaymentMethod = (typeof CREDIT_PAYMENT_METHODS)[number];
+/** How a guest in credit gets their money back. */
+export const CREDIT_PAYOUT_METHODS = ['bank', 'cash'] as const;
+export type CreditPayoutMethod = (typeof CREDIT_PAYOUT_METHODS)[number];
+export const CREDIT_PAYOUT_LABEL: Record<CreditPayoutMethod, string> = {
+  bank: 'Bank transfer',
+  cash: 'Cash, from the open drawer',
+};
+/** What the drawer calls that cash. */
+export const CREDIT_PAID_BACK_REASON = 'Guest credit paid back';
 export const CREDIT_PAYMENT_LABEL: Record<CreditPaymentMethod, string> = {
   bank: 'Bank transfer',
   card: 'Card machine',
@@ -352,7 +361,7 @@ export const CREDIT_PAYMENT_LABEL: Record<CreditPaymentMethod, string> = {
 
 const creditEntryViewSchema = z.object({
   id: uuidSchema,
-  kind: z.enum(['payment', 'write_off']),
+  kind: z.enum(['payment', 'write_off', 'payout']),
   entryDate: day,
   method: z.enum(CREDIT_PAYMENT_METHODS).nullable(),
   amountMinor: minor,
@@ -397,12 +406,77 @@ export const customerDetailSchema = customerRowSchema.extend({
       entries: z.array(creditEntryViewSchema),
     })
     .nullable(),
+  /** Copies of them that were merged into this one, latest first. */
+  mergedFrom: z.array(z.object({ name: z.string(), byName: z.string(), at: z.string() })),
+  /** Locations whose Relay has bills or payments the cloud may not have yet: the balance may still change. */
+  notInSync: z.array(z.string()),
   /** Where a payment can be taken: the reader's locations. */
   locations: z.array(
     z.object({ id: uuidSchema, name: z.string(), today: day, drawerOpen: z.boolean() }),
   ),
 });
 export type CustomerDetail = z.infer<typeof customerDetailSchema>;
+
+// ─── HQ: two copies of one customer ─────────────────────────────────────────
+
+const mergeSideSchema = z.object({
+  name: z.string(),
+  isCompany: z.boolean(),
+  phone: z.string().nullable(),
+  email: z.string().nullable(),
+  note: z.string().nullable(),
+  since: day,
+  offersOkOn: day.nullable(),
+  visits: z.number().int(),
+  spentMinor: minor,
+  lastVisitOn: day.nullable(),
+  credit: creditSummarySchema.nullable(),
+});
+export type MergeSide = z.infer<typeof mergeSideSchema>;
+export const customerMergePreviewSchema = z.object({
+  keepId: uuidSchema,
+  otherId: uuidSchema,
+  keep: mergeSideSchema,
+  other: mergeSideSchema,
+  /** The kept customer afterwards. */
+  after: mergeSideSchema,
+  /** Of the other copy, what is dropped because the kept one has its own. */
+  dropped: z.array(z.object({ label: z.string(), value: z.string() })),
+  /** Sent back with the merge, so what is merged is what was shown. */
+  version: z.string(),
+});
+export type CustomerMergePreview = z.infer<typeof customerMergePreviewSchema>;
+export const customerMergeQuerySchema = z.object({ otherId: uuidSchema });
+export const customerMergeInputSchema = z.object({ otherId: uuidSchema, version: z.string() });
+
+/** The kept customer's details win; what they lack comes from the other copy, and both notes stay when they fit. */
+export function mergeDetails(keep: MergeSide, other: MergeSide) {
+  const dropped: CustomerMergePreview['dropped'] = [];
+  const drop = (label: string, value: string) => void dropped.push({ label, value });
+  if (keep.name.trim().toLowerCase() !== other.name.trim().toLowerCase()) drop('Name', other.name);
+  if (keep.phone && other.phone && phoneKey(keep.phone) !== phoneKey(other.phone))
+    drop('Phone', other.phone);
+  if (keep.email && other.email && keep.email !== other.email) drop('E-mail', other.email);
+  let note = keep.note ?? other.note;
+  if (keep.note && other.note && keep.note !== other.note) {
+    const both = `${keep.note}\n${other.note}`;
+    if (both.length <= 500) note = both;
+    else drop('Note', other.note);
+  }
+  return {
+    details: {
+      name: keep.name,
+      isCompany: keep.isCompany,
+      phone: keep.phone ?? other.phone,
+      email: keep.email ?? other.email,
+      note,
+      since: keep.since < other.since ? keep.since : other.since,
+      // Their yes to offers was for one address: it goes where the address goes.
+      offersOkOn: keep.email ? keep.offersOkOn : other.offersOkOn,
+    },
+    dropped,
+  };
+}
 
 // ─── HQ: guest credit ────────────────────────────────────────────────────────
 
@@ -429,6 +503,9 @@ export const creditPaymentInputSchema = z.object({
     .max(40)
     .refine((s) => digitsOf(s).length < 12, 'Never type a card number here')
     .nullish(),
+});
+export const creditPayoutInputSchema = creditPaymentInputSchema.extend({
+  method: z.enum(CREDIT_PAYOUT_METHODS),
 });
 export const writeOffInputSchema = z.object({
   id: uuidSchema,

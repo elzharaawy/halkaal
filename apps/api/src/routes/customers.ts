@@ -1,14 +1,19 @@
 import { schema } from '@tably/db/pg';
 import {
   addDays,
+  CREDIT_PAID_BACK_REASON,
   CREDIT_PAID_REASON,
   creditAccountInputSchema,
   creditHoldInputSchema,
   creditPaymentInputSchema,
+  creditPayoutInputSchema,
   creditQuerySchema,
   creditSettingsSchema,
   customerDetailSchema,
   customerInputSchema,
+  customerMergeInputSchema,
+  customerMergePreviewSchema,
+  customerMergeQuerySchema,
   customersQuerySchema,
   customersSchema,
   CUSTOMERS_SHOWN,
@@ -25,6 +30,7 @@ import {
   POS_CUSTOMERS_SHOWN,
   posCustomerQuerySchema,
   posCustomersSchema,
+  relaySyncState,
   tillCustomerInputSchema,
   tillCustomerSchema,
   tradingDay,
@@ -42,10 +48,11 @@ import {
 import {
   countedDrawerReversal,
   guestCreditPaymentEntry,
+  guestCreditPayoutEntry,
   guestCreditWriteOffEntry,
   LedgerError,
 } from '@tably/ledger';
-import { checkDebtPayment } from '@tably/pos-core';
+import { checkCreditPayout, checkDebtPayment } from '@tably/pos-core';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -57,15 +64,26 @@ import {
   creditAgainstBooks,
   creditSettings,
   customerIn,
+  idsOf,
+  keptCustomers,
+  keptId,
   loadAccounts,
   lockAccount,
+  lockCustomers,
   posCreditOf,
   summaryOf,
   type Account,
 } from '../customers/accounts';
+import { mergeCustomers, previewMerge, type CustomerDb } from '../customers/merge';
 import { addTillCustomer, customerWithPhone } from '../customers/till';
 import { withTenant, type Db, type Tx } from '../db';
-import { drawerStillCounting, payIntoDrawer, takeBackFromDrawer } from '../drawer';
+import {
+  drawerStillCounting,
+  payFromDrawer,
+  payIntoDrawer,
+  returnToDrawer,
+  takeBackFromDrawer,
+} from '../drawer';
 import { AppError, forbidden, notFound } from '../errors';
 import { balanceOf, lockBank, nameOf } from '../finance/bank';
 import { assertVenue } from '../head-office';
@@ -73,8 +91,19 @@ import type { LedgerService } from '../ledger/ledger-service';
 import { loadOrders } from './orders';
 import { placesOf } from './reports';
 
-const { businesses, customers, guestAccounts, guestCreditEntries, locations, orders, shifts } =
-  schema;
+const {
+  businesses,
+  customerMerges,
+  customers,
+  devices,
+  guestAccounts,
+  guestCreditEntries,
+  locations,
+  orders,
+  relayStreams,
+  shifts,
+  syncQuarantine,
+} = schema;
 
 const errors = {
   400: errorResponseSchema,
@@ -90,7 +119,6 @@ const idParam = z.object({ id: uuidSchema });
 const created = z.object({ id: uuidSchema });
 const all = z.object({ all: z.literal('1').optional() });
 
-type CustomerDb = typeof customers.$inferSelect;
 type Places = Awaited<ReturnType<typeof placesOf>>;
 
 const blank = (s: string | null | undefined) => s?.trim() || null;
@@ -104,10 +132,11 @@ const uuids = (ids: readonly string[]) =>
 async function visitsOf(tx: Tx, businessId: string, places: Places, customerId?: string) {
   const rows = await tx.execute<{ id: string; visits: string; spent: string; last: string }>(sql`
     with bills as (
-      select o.id, o.customer_id, o.trading_day from orders o
-      where o.business_id = ${businessId} and o.status = 'paid' and o.customer_id is not null
+      select o.id, coalesce(c.merged_into_id, c.id) as customer_id, o.trading_day from orders o
+      join customers c on c.id = o.customer_id
+      where o.business_id = ${businessId} and o.status = 'paid'
         and o.location_id in (${uuids(places.map((p) => p.id))})
-        ${customerId ? sql`and o.customer_id = ${customerId}` : sql``}
+        ${customerId ? sql`and ${customerId}::uuid in (c.id, c.merged_into_id)` : sql``}
     ), entries as (
       select b.customer_id, e.id from bills b
       join journal_entries e on e.business_id = ${businessId} and e.source_type = 'order' and e.source_id = b.id::text
@@ -131,6 +160,40 @@ async function visitsOf(tx: Tx, businessId: string, places: Places, customerId?:
   );
 }
 
+/** Locations whose Relay is away, or has events queued or set aside. */
+async function notInSync(tx: Tx, businessId: string): Promise<string[]> {
+  const rows = await tx
+    .select({ device: devices, name: locations.name, queue: relayStreams.queuePending })
+    .from(devices)
+    .innerJoin(locations, eq(locations.id, devices.locationId))
+    .leftJoin(relayStreams, eq(relayStreams.deviceId, devices.id))
+    .where(
+      and(
+        eq(locations.businessId, businessId),
+        eq(devices.kind, 'relay'),
+        isNull(devices.revokedAt),
+      ),
+    )
+    .orderBy(asc(locations.name));
+  const held = await tx
+    .select({ deviceId: syncQuarantine.deviceId })
+    .from(syncQuarantine)
+    .where(eq(syncQuarantine.status, 'open'));
+  return rows
+    .filter(
+      ({ device, queue }) =>
+        relaySyncState(
+          {
+            lastSeenAt: device.lastSeenAt?.toISOString() ?? null,
+            queuePending: queue ?? 0,
+            held: held.filter((h) => h.deviceId === device.id).length,
+          },
+          Date.now(),
+        ) !== 'synced',
+    )
+    .map((r) => r.name);
+}
+
 const rowDto = (
   c: CustomerDb,
   seen: { visits: number; spentMinor: number; lastVisitOn: string } | undefined,
@@ -147,6 +210,12 @@ const rowDto = (
   lastVisitOn: seen?.lastVisitOn ?? null,
   credit: account ? summaryOf(account) : null,
 });
+
+const CREDIT_RECORDS = {
+  payment: { noun: 'payment', sourceType: 'guest_credit_payment' },
+  write_off: { noun: 'write-off', sourceType: 'guest_credit_write_off' },
+  payout: { noun: 'payout', sourceType: 'guest_credit_payout' },
+} as const;
 
 /** Changes that touch every location (limits, holds, a debt given up) need someone who looks after all of them. */
 const wide = (c: AccessClaims, businessId: string) => assertBusinessWide(c, businessId);
@@ -170,6 +239,13 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
   async function reach(tx: Tx, c: AccessClaims, id: string, settling = false) {
     const [row] = await tx.select().from(customers).where(eq(customers.id, id));
     if (!row) throw notFound('Customer not found');
+    if (row.mergedIntoId) {
+      const kept = (await keptCustomers(tx, [row.id])).get(row.id)!;
+      throw conflict(
+        `${row.name} was merged into ${kept.name}: change it there`,
+        'CUSTOMER_MERGED',
+      );
+    }
     // Deleted, and a Relay's late bill or a refund moved their account since: it can still be seen and settled.
     if (row.erasedAt && !(settling && (await owedBy(tx, row)) !== 0))
       throw notFound('Customer not found');
@@ -422,7 +498,8 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
       preHandler: manage,
       schema: {
         tags: ['customers'],
-        summary: 'One customer: bills, favorites, contact and guest credit',
+        summary:
+          'One customer: bills, favorites, contact and guest credit (a merged copy answers with the customer it was merged into)',
         security: bearer,
         params: idParam,
         response: { 200: customerDetailSchema, ...errors },
@@ -430,13 +507,15 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     },
     async (req): Promise<CustomerDetail> =>
       withTenant(db, req.user.org, async (tx) => {
-        const { customer: c, places } = await reach(tx, req.user, req.params.id, true);
+        const id = await keptId(tx, req.params.id);
+        const { customer: c, places } = await reach(tx, req.user, id, true);
+        const ids = await idsOf(tx, c.id);
         const today = await businessDay(tx, c.businessId);
         const account = (await loadAccounts(tx, c.businessId, [c.id])).get(c.id);
         const seen = (await visitsOf(tx, c.businessId, places, c.id)).get(c.id);
         const placeName = new Map(places.map((p) => [p.id, p.name]));
         const mine = and(
-          eq(orders.customerId, c.id),
+          inArray(orders.customerId, ids),
           eq(orders.status, 'paid'),
           inArray(orders.locationId, [...placeName.keys()]),
         );
@@ -450,18 +529,28 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         const favorites = await tx.execute<{ name: string; quantity: string; bills: string }>(sql`
           select l.name, sum(l.quantity) as quantity, count(distinct l.order_id) as bills
           from order_lines l join orders o on o.id = l.order_id
-          where o.customer_id = ${c.id} and o.status = 'paid' and l.status <> 'void'
+          where o.customer_id in (${uuids(ids)}) and o.status = 'paid' and l.status <> 'void'
             and o.location_id in (${uuids([...placeName.keys()])})
           group by l.name order by 2 desc, 1 limit 10`);
         const entries = await tx
           .select()
           .from(guestCreditEntries)
-          .where(eq(guestCreditEntries.customerId, c.id))
+          .where(inArray(guestCreditEntries.customerId, ids))
           .orderBy(desc(guestCreditEntries.entryDate), desc(guestCreditEntries.createdAt));
         const names = await tx
           .select({ id: locations.id, name: locations.name })
           .from(locations)
           .where(eq(locations.businessId, c.businessId));
+        const merges = await tx
+          .select({
+            name: customers.name,
+            byName: customerMerges.byName,
+            at: customerMerges.createdAt,
+          })
+          .from(customerMerges)
+          .innerJoin(customers, eq(customers.id, customerMerges.mergedCustomerId))
+          .where(eq(customers.mergedIntoId, c.id))
+          .orderBy(desc(customerMerges.createdAt), desc(customerMerges.id));
         const drawers = await tx
           .select({ locationId: shifts.locationId })
           .from(shifts)
@@ -535,6 +624,8 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
                 })),
               }
             : null,
+          mergedFrom: merges.map((m) => ({ ...m, at: m.at.toISOString() })),
+          notInSync: account ? await notInSync(tx, c.businessId) : [],
           locations: places
             .filter((p) => p.kind === 'venue')
             .map((p) => ({
@@ -604,7 +695,10 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
       withTenant(db, req.user.org, async (tx) => {
         const { customer: c } = await reach(tx, req.user, req.params.id);
         wide(req.user, c.businessId);
+        await lockCustomers(tx, c.businessId);
         await lockAccount(tx, c.id);
+        // Copies merged into them go with them, also the name kept for the record.
+        const ids = await idsOf(tx, c.id);
         const account = (await loadAccounts(tx, c.businessId, [c.id])).get(c.id);
         if (account && account.owedMinor !== 0)
           throw conflict(
@@ -616,7 +710,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         await tx
           .update(orders)
           .set({ customerId: null })
-          .where(and(eq(orders.customerId, c.id), eq(orders.status, 'open')));
+          .where(and(inArray(orders.customerId, ids), eq(orders.status, 'open')));
         // Nothing more goes on the account.
         await tx
           .update(guestAccounts)
@@ -633,7 +727,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
             offersOkOn: null,
             erasedAt: new Date(),
           })
-          .where(eq(customers.id, c.id));
+          .where(inArray(customers.id, ids));
         return { id: c.id };
       }),
   );
@@ -784,8 +878,11 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     },
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = (await reach(tx, req.user, req.params.id)).customer;
+        wide(req.user, businessId);
+        // Not while they are being merged into somebody else.
+        await lockCustomers(tx, businessId);
         const { customer: c } = await reach(tx, req.user, req.params.id);
-        wide(req.user, c.businessId);
         await tx
           .insert(guestAccounts)
           .values({
@@ -848,14 +945,16 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     tx: Tx,
     id: string,
     customerId: string,
-    kind: 'payment' | 'write_off',
+    kind: 'payment' | 'write_off' | 'payout',
     amountMinor: number,
   ) {
     const [row] = await tx.select().from(guestCreditEntries).where(eq(guestCreditEntries.id, id));
     if (row?.undoneAt) throw conflict('That record was undone: start again', 'ALREADY_UNDONE');
     if (
       row &&
-      (row.customerId !== customerId || row.kind !== kind || row.amountMinor !== amountMinor)
+      ((await keptId(tx, row.customerId)) !== customerId ||
+        row.kind !== kind ||
+        row.amountMinor !== amountMinor)
     )
       throw conflict('That id belongs to another record', 'ID_TAKEN');
     return row ?? null;
@@ -866,6 +965,25 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
       .from(businesses)
       .where(eq(businesses.id, businessId));
     return b!.currency as CurrencyCode;
+  }
+
+  /** Where money of a credit payment or payout moves, and that its day can be. */
+  async function placeAndDay(
+    tx: Tx,
+    c: AccessClaims,
+    businessId: string,
+    b: { locationId: string; paidOn: string; method: string },
+  ) {
+    const [loc] = await tx.select().from(locations).where(eq(locations.id, b.locationId));
+    if (!loc || loc.businessId !== businessId) throw notFound('Location not found');
+    assertLocationAccess(c, loc);
+    await assertVenue(tx, loc.id);
+    const today = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
+    if (b.paidOn > today)
+      throw new AppError(400, 'BAD_DATE', 'A payment cannot be dated in the future');
+    if (b.method === 'cash' && b.paidOn !== today)
+      throw new AppError(400, 'BAD_DATE', 'Cash moves through the drawer that is open today');
+    return { loc };
   }
 
   app.post(
@@ -891,15 +1009,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         const { account } = await accountOf(tx, req.user, c.id, true);
         const before = await sentBefore(tx, b.id, c.id, 'payment', b.amountMinor);
         if (before) return { id: before.id };
-        const [loc] = await tx.select().from(locations).where(eq(locations.id, b.locationId));
-        if (!loc || loc.businessId !== c.businessId) throw notFound('Location not found');
-        assertLocationAccess(req.user, loc);
-        await assertVenue(tx, loc.id);
-        const today = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
-        if (b.paidOn > today)
-          throw new AppError(400, 'BAD_DATE', 'A payment cannot be dated in the future');
-        if (b.method === 'cash' && b.paidOn !== today)
-          throw new AppError(400, 'BAD_DATE', 'Cash goes into the drawer that is open today');
+        const { loc } = await placeAndDay(tx, req.user, c.businessId, b);
         checkDebtPayment(b.amountMinor, account.owedMinor, c.name);
         const byName = await nameOf(tx, req.user.sub);
         const cashMovementId =
@@ -1004,13 +1114,154 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
   );
 
   app.post(
+    '/customers/:id/credit/payouts',
+    {
+      preHandler: writeOff,
+      schema: {
+        tags: ['customers'],
+        summary:
+          'Pay a guest in credit their money back (owners only), by bank or from the open cloud drawer; never more than the credit',
+        security: bearer,
+        params: idParam,
+        body: creditPayoutInputSchema,
+        response: { 201: created, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const out = await withTenant(db, req.user.org, async (tx) => {
+        const b = req.body;
+        const { customer: c } = await reach(tx, req.user, req.params.id, true);
+        wide(req.user, c.businessId);
+        // Bank, account, then drawer: the same order as a payment.
+        await lockBank(tx, c.businessId);
+        const { account } = await accountOf(tx, req.user, c.id, true);
+        const before = await sentBefore(tx, b.id, c.id, 'payout', b.amountMinor);
+        if (before) return { id: before.id };
+        const { loc } = await placeAndDay(tx, req.user, c.businessId, b);
+        checkCreditPayout(b.amountMinor, account.owedMinor, c.name);
+        const byName = await nameOf(tx, req.user.sub);
+        const cashMovementId =
+          b.method === 'cash'
+            ? await payFromDrawer(tx, {
+                orgId: req.user.org,
+                locationId: loc.id,
+                amountMinor: b.amountMinor,
+                reason: CREDIT_PAID_BACK_REASON,
+                byName,
+              })
+            : null;
+        await tx.insert(guestCreditEntries).values({
+          id: b.id,
+          orgId: req.user.org,
+          businessId: c.businessId,
+          customerId: c.id,
+          kind: 'payout',
+          entryDate: b.paidOn,
+          method: b.method,
+          locationId: loc.id,
+          amountMinor: b.amountMinor,
+          reference: blank(b.reference),
+          cashMovementId,
+          byName,
+        });
+        const code = await ledger.accountsByCode(tx, c.businessId);
+        await ledger.postInTx(
+          tx,
+          guestCreditPayoutEntry({
+            orgId: req.user.org,
+            businessId: c.businessId,
+            locationId: loc.id,
+            entryDate: b.paidOn,
+            currency: await currencyOf(tx, c.businessId),
+            id: b.id,
+            amountMinor: b.amountMinor,
+            owedAccountId: code('1050'),
+            paidFromAccountId: code({ cash: '1000', bank: '1100' }[b.method]),
+          }),
+        );
+        return { id: b.id };
+      });
+      return reply.code(201).send(out);
+    },
+  );
+
+  // ─── two copies of one customer ────────────────────────────────────────────
+
+  /** Both of a merge, for somebody who looks after every location: bills of all of them move. */
+  async function pair(tx: Tx, c: AccessClaims, keepId: string, otherId: string) {
+    if (keepId === otherId)
+      throw new AppError(400, 'SAME_CUSTOMER', 'Choose the other copy, not the same one');
+    const { customer: keep, places } = await reach(tx, c, keepId);
+    wide(c, keep.businessId);
+    const [other] = await tx.select().from(customers).where(eq(customers.id, otherId));
+    if (other?.businessId !== keep.businessId) throw notFound('Customer not found');
+    const seen = async (id: string) => (await visitsOf(tx, keep.businessId, places, id)).get(id);
+    return { keep, other, seen };
+  }
+
+  app.get(
+    '/customers/:id/merge',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['customers'],
+        summary: 'What merging another copy (`otherId`) into this customer would do',
+        security: bearer,
+        params: idParam,
+        querystring: customerMergeQuerySchema,
+        response: { 200: customerMergePreviewSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { keep, other, seen } = await pair(tx, req.user, req.params.id, req.query.otherId);
+        await reach(tx, req.user, other.id);
+        return previewMerge(tx, keep, other, seen);
+      }),
+  );
+
+  app.post(
+    '/customers/:id/merge',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['customers'],
+        summary:
+          'Merge another copy into this customer: its bills, payments and balance become theirs, also those a Relay sends later. `version` is the preview’s; it cannot be undone',
+        security: bearer,
+        params: idParam,
+        body: customerMergeInputSchema,
+        response: { 200: created, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { otherId, version } = req.body;
+        const { keep, seen } = await pair(tx, req.user, req.params.id, otherId);
+        await mergeCustomers(
+          tx,
+          {
+            keepId: keep.id,
+            otherId,
+            version,
+            userId: req.user.sub,
+            byName: await nameOf(tx, req.user.sub),
+          },
+          keep.businessId,
+          seen,
+        );
+        return { id: keep.id };
+      }),
+  );
+
+  app.post(
     '/guest-credit-entries/:id/undo',
     {
       preHandler: manage,
       schema: {
         tags: ['customers'],
         summary:
-          'Undo a payment or (owners only) a write-off recorded by mistake: the debt is back, its entry is reversed today',
+          'Undo a payment or (owners only) a write-off or credit paid back, recorded by mistake: the balance is as before, its entry is reversed today',
         security: bearer,
         params: idParam,
         body: undoInputSchema,
@@ -1027,9 +1278,10 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           if (!row) throw notFound('Record not found');
           return row;
         };
-        const { customerId, businessId } = await read();
+        const { customerId: writtenFor, businessId } = await read();
         await placesOf(tx, req.user, businessId, undefined);
         await lockBank(tx, businessId);
+        const customerId = await keptId(tx, writtenFor);
         await lockAccount(tx, customerId);
         const row = await read();
         if (row.undoneAt) throw conflict('This is already undone', 'ALREADY_UNDONE');
@@ -1038,30 +1290,33 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         const byName = await nameOf(tx, req.user.sub);
         let today = await businessDay(tx, businessId);
         let counted = false;
-        if (row.kind === 'write_off') {
+        const { noun, sourceType } = CREDIT_RECORDS[row.kind];
+        if (row.kind !== 'payment') {
           wide(req.user, businessId);
           if (!req.user.perms.includes('customers:write_off'))
-            throw forbidden('Only an owner can undo a write-off', 'MISSING_PERMISSION');
-        } else {
+            throw forbidden(`Only an owner can undo a ${noun}`, 'MISSING_PERMISSION');
+        }
+        if (row.kind !== 'write_off') {
           const [loc] = await tx.select().from(locations).where(eq(locations.id, row.locationId!));
           assertLocationAccess(req.user, loc!);
           today = tradingDay(new Date(), loc!.timezone, loc!.dayRolloverHour);
           if (row.cashMovementId) counted = !(await drawerStillCounting(tx, row.cashMovementId));
           if (row.cashMovementId && !counted)
-            await takeBackFromDrawer(tx, row.cashMovementId, {
-              orgId: row.orgId,
-              locationId: row.locationId!,
-              amountMinor: row.amountMinor,
-              reason: 'Guest credit payment undone',
-              byName,
-            });
+            await (row.kind === 'payout' ? returnToDrawer : takeBackFromDrawer)(
+              tx,
+              row.cashMovementId,
+              {
+                orgId: row.orgId,
+                locationId: row.locationId!,
+                amountMinor: row.amountMinor,
+                reason: `Guest credit ${noun} undone`,
+                byName,
+              },
+            );
         }
-        const source = {
-          type: row.kind === 'payment' ? 'guest_credit_payment' : 'guest_credit_write_off',
-          id: row.id,
-        };
+        const source = { type: sourceType, id: row.id };
         const entryDate = today > row.entryDate ? today : row.entryDate;
-        const description = `Undone ${row.kind === 'payment' ? 'guest credit payment' : 'guest credit write-off'}: ${req.body.reason}`;
+        const description = `Undone guest credit ${noun}: ${req.body.reason}`;
         if (counted) {
           // The drawer's count took the cash as received: what was missing showed as short then, and is taken back there.
           const code = await ledger.accountsByCode(tx, businessId);

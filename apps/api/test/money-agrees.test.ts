@@ -49,6 +49,22 @@ async function ok<T = any>(res: ReturnType<typeof api>): Promise<T> {
 const post = <T>(url: string, body: unknown, token = manager) =>
   ok<T>(api('POST', url, token, body));
 
+/** Somebody with an account. */
+async function newGuest(name: string): Promise<string> {
+  const { id } = await post<{ id: string }>(
+    `/businesses/${biz}/customers`,
+    { name, consent: true },
+    owner,
+  );
+  await ok(api('PUT', `/customers/${id}/credit`, owner, { limitMinor: 1_000_000, dueDays: 30 }));
+  return id;
+}
+async function merge(keep: string, otherId: string): Promise<string> {
+  const { version } = await ok(api('GET', `/customers/${keep}/merge?otherId=${otherId}`, owner));
+  await post(`/customers/${keep}/merge`, { otherId, version }, owner);
+  return keep;
+}
+
 beforeEach(async () => {
   await resetDatabase();
   owner = await loginAs(ctx.app, ORG_A.ownerEmail);
@@ -72,13 +88,7 @@ beforeEach(async () => {
       }),
     );
   guests = [];
-  for (const name of ['Dana Whitfield', 'Lena Ortiz']) {
-    const guest = await id(`/businesses/${biz}/customers`, { name, consent: true });
-    await ok(
-      api('PUT', `/customers/${guest}/credit`, owner, { limitMinor: 1_000_000, dueDays: 30 }),
-    );
-    guests.push(guest);
-  }
+  for (const name of ['Dana Whitfield', 'Lena Ortiz']) guests.push(await newGuest(name));
   const res = await ctx.app.inject({
     method: 'POST',
     url: '/api/v1/auth/pin-login',
@@ -291,6 +301,113 @@ describe('a debt', () => {
   });
 });
 
+describe('credit paid back', () => {
+  const back = (body: object = {}, token = owner, guest = guests[0]) =>
+    api('POST', `/customers/${guest}/credit/payouts`, token, {
+      id: newId(),
+      amountMinor: 1_000,
+      paidOn: today,
+      method: 'cash',
+      locationId: loc,
+      ...body,
+    });
+  /** A bill on the account, paid, then given back to the account: that much in credit. */
+  async function inCredit() {
+    const o = await order([1, 0, 0]);
+    await pay(o, 'account', o.totalMinor);
+    await ok(
+      api('POST', `/customers/${guests[0]}/credit/payments`, owner, {
+        id: newId(),
+        amountMinor: o.totalMinor,
+        paidOn: today,
+        method: 'cash',
+        locationId: loc,
+      }),
+    );
+    await ok(refund(o, { method: 'account' }));
+    expect(await owes(0)).toBe(-o.totalMinor);
+    return o.totalMinor;
+  }
+
+  it('leaves the drawer once, by an owner only, and never more than the credit', async () => {
+    const had = await inCredit();
+    const refused = async (res: ReturnType<typeof api>, code: string) =>
+      expect((await res).json().error.code).toBe(code);
+    await refused(back({}, manager), 'FORBIDDEN');
+    await refused(back({ amountMinor: had + 1 }), 'MORE_THAN_CREDIT');
+    await refused(back({}, owner, guests[1]), 'MORE_THAN_CREDIT');
+    await refused(back({ method: 'card' }), 'VALIDATION_ERROR');
+    const id = newId();
+    const twice = await Promise.all([back({ id }), back({ id })]);
+    expect(twice.map((r) => r.statusCode)).toEqual([201, 201]);
+    await refused(back({ id, amountMinor: 999 }), 'ID_TAKEN');
+    expect(await owes(0)).toBe(1_000 - had);
+    const { books } = await everythingAgrees('paid back in cash');
+    expect(books('1000')).toBe(had - 1_000);
+    // The rest twice at the same moment, by bank: one of them is refused.
+    const rest = { amountMinor: had - 1_000, method: 'bank' };
+    const race = await Promise.all([back(rest), back(rest)]);
+    expect(race.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+    expect(await owes(0)).toBe(0);
+    expect((await everythingAgrees('all paid back')).books('1100')).toBe(1_000 - had);
+    const [n] = (
+      await owners.db.execute<{ n: number }>(
+        sql`select count(*)::int as n from journal_entries where source_type = 'guest_credit_payout'`,
+      )
+    ).rows;
+    expect(n!.n).toBe(2);
+    // Recorded by mistake: the cash goes back into the drawer.
+    const undo = `/guest-credit-entries/${id}/undo`;
+    const reason = { reason: 'Not collected' };
+    expect((await api('POST', undo, manager, reason)).json().error.code).toBe('FORBIDDEN');
+    await ok(api('POST', undo, owner, reason));
+    expect(await owes(0)).toBe(-1_000);
+    expect((await everythingAgrees('payout undone')).books('1000')).toBe(had);
+  });
+
+  it('needs an open, uncounted drawer with that much cash in it, and can be undone after the count', async () => {
+    const had = await inCredit();
+    await post(`/shifts/${shift.id}/cash`, {
+      kind: 'out',
+      amountMinor: 10_000 + had - 500,
+      reason: 'Safe',
+    });
+    expect((await back()).json().error.code).toBe('NOT_ENOUGH_CASH');
+    const id = newId();
+    await ok(back({ id, amountMinor: 400 }));
+    // The $4.00 never left: the drawer is over by it.
+    await post(`/shifts/${shift.id}/count`, { count: { '100': 5 } });
+    expect((await back({ amountMinor: 1 })).json().error.code).toBe('DRAWER_COUNTED');
+    await post(`/shifts/${shift.id}/close`, {});
+    expect((await back({ amountMinor: 1 })).json().error.code).toBe('NO_OPEN_SHIFT');
+    expect((await balances())('6100')).toBe(-400);
+    await post(`/guest-credit-entries/${id}/undo`, { reason: 'Kept' }, owner);
+    expect(await owes(0)).toBe(-had);
+    expect((await credit()).matchesBooks).toBe(true);
+    expect((await balances())('6100')).toBe(0);
+  });
+});
+
+describe('two copies of one guest', () => {
+  it('that shared a bill: a refund goes back to the one that was kept', async () => {
+    let o = await order([2, 0, 0]);
+    o = await pay(o, 'account', 1_000, 0);
+    o = await pay(o, 'account', o.balanceMinor, 1);
+    const [keep, copy] = [guests[0]!, guests[1]!];
+    await merge(keep, copy);
+    expect(await owes(0)).toBe(o.totalMinor);
+    const seen = await ok<Order>(api('GET', `/orders/${o.id}`, manager));
+    expect(seen.payments.map((p) => [p.customerId, p.customerName])).toEqual([
+      [keep, 'Dana Whitfield'],
+      [keep, 'Dana Whitfield'],
+    ]);
+    const { refunds } = await ok(refund(o, { method: 'account' }));
+    expect(refunds).toMatchObject([{ customerId: keep, amountMinor: o.totalMinor }]);
+    expect(await owes(0)).toBe(0);
+    await everythingAgrees('refund after a merge');
+  });
+});
+
 describe('any order of things', () => {
   /** The same numbers for the same seed, so a failure can be run again. */
   function dice(seed: number) {
@@ -309,6 +426,7 @@ describe('any order of things', () => {
     'ALREADY_REFUNDED',
     'BELOW_PAID',
     'HAS_PAYMENTS',
+    'MORE_THAN_CREDIT',
     'MORE_THAN_OWED',
     'NOTHING_LEFT',
     'NOTHING_TO_REFUND',
@@ -437,6 +555,34 @@ describe('any order of things', () => {
           )
             entries.push(id);
         },
+        payout: async () => {
+          const id = newId();
+          const guest = upTo(2);
+          const inCredit = Math.max(0, -(await owes(guest)));
+          if (
+            await attempt(
+              api('POST', `/customers/${guests[guest]}/credit/payouts`, owner, {
+                id,
+                amountMinor: 1 + upTo(inCredit + 20),
+                paidOn: today,
+                method: one(['bank', 'cash']),
+                locationId: loc,
+              }),
+            )
+          )
+            entries.push(id);
+        },
+        // The guest was listed twice: either copy is kept, and the bills stay as they were written.
+        merge: async () => {
+          const guest = upTo(2);
+          const was = guests[guest]!;
+          const copy = await newGuest('Copy');
+          const before = await owes(guest);
+          guests[guest] = await merge(
+            ...(upTo(2) ? ([was, copy] as const) : ([copy, was] as const)),
+          );
+          expect(await owes(guest)).toBe(before);
+        },
         undo: async () => {
           const id = entries.pop();
           if (id)
@@ -446,7 +592,18 @@ describe('any order of things', () => {
         },
       };
       for (let i = 0; i < 24; i++) {
-        const name = one(['sell', 'sell', 'refund', 'refund', 'debt', 'writeOff', 'undo']);
+        const name = one([
+          'sell',
+          'sell',
+          'refund',
+          'refund',
+          'debt',
+          'debt',
+          'writeOff',
+          'payout',
+          'merge',
+          'undo',
+        ]);
         done.push(name);
         await steps[name]!();
         await everythingAgrees(`seed ${seed}, after ${done.join(' ')}`);
@@ -461,9 +618,10 @@ describe('any order of things', () => {
       const { books } = await everythingAgrees(`seed ${seed}, all refunded`);
       expect([books('4000'), books('4900'), books('2100')]).toEqual([0, 0, 0]);
       const given = await owners.db.execute<{ customer_id: string; method: string; n: string }>(sql`
-      select order_id, method, customer_id,
+      select p.order_id, p.method, coalesce(c.merged_into_id, c.id) as customer_id,
         sum(case when kind = 'refund' then -amount_minor else amount_minor end) as n
-      from payments where method = 'account' group by 1, 2, 3 having
+      from payments p join customers c on c.id = p.customer_id
+      where p.method = 'account' group by 1, 2, 3 having
         sum(case when kind = 'refund' then -amount_minor else amount_minor end) <> 0`);
       expect(given.rows, 'an account given back more or less than was put on it').toEqual([]);
     },
