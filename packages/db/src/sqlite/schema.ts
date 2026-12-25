@@ -1,6 +1,13 @@
 import { OUTBOX_STATUSES } from '@tably/domain';
 import { sql } from 'drizzle-orm';
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 
 /*
  * Relay-local SQLite schema. The relay keeps the venue running offline and pushes changes to the
@@ -28,8 +35,18 @@ export const outbox = sqliteTable(
     lastError: text('last_error'),
     createdAt: createdAt(),
     sentAt: integer('sent_at', { mode: 'timestamp_ms' }),
+    /** Relay events (plan §6): numbered 1, 2, 3, ... with no gaps, sent to the cloud in this order. */
+    seq: integer('seq'),
+    /** The order, ticket, item, device or membership the event is about. */
+    aggregateId: text('aggregate_id'),
+    occurredAt: integer('occurred_at', { mode: 'timestamp_ms' }),
+    /** The tablet or kitchen screen the change came from. */
+    deviceId: text('device_id'),
   },
-  (t) => [index('outbox_status_next_idx').on(t.status, t.nextAttemptAt)],
+  (t) => [
+    index('outbox_status_next_idx').on(t.status, t.nextAttemptAt),
+    uniqueIndex('outbox_seq_idx').on(t.seq),
+  ],
 );
 
 /** Small key/value store for relay state (device registration, last sync time, ...). */
@@ -37,4 +54,331 @@ export const relayMeta = sqliteTable('relay_meta', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
   updatedAt: createdAt(),
+});
+
+/**
+ * The HQ data the Relay runs its location on (menu, tables, staff with PIN hashes, tablets), downloaded from
+ * the cloud as one snapshot and replaced whole when its version changes. One row (id 1).
+ */
+export const hqSnapshot = sqliteTable('hq_snapshot', {
+  id: integer('id').primaryKey(),
+  version: text('version').notNull(),
+  data: text('data', { mode: 'json' }).notNull(),
+  receivedAt: integer('received_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
+/**
+ * Customers and what they owe, as the cloud last said (one row; `relayCustomersSchema`): `checkedAt` tells how old the
+ * balances may be, `lastSeq` which of this Relay's own events they count.
+ */
+export const hqCustomers = sqliteTable('hq_customers', {
+  id: integer('id').primaryKey(),
+  version: text('version').notNull(),
+  lastSeq: integer('last_seq').notNull(),
+  data: text('data', { mode: 'json' }).notNull(),
+  checkedAt: integer('checked_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
+// ─── live data (the Relay is the only writer for its location, plan §2) ─────────────────────────
+
+/**
+ * Orders of this location. The order with its lines is stored as one record (`data`, the pos-core
+ * `OrderState`); the columns are what the Relay looks orders up by.
+ */
+export const liveOrders = sqliteTable(
+  'live_orders',
+  {
+    id: text('id').primaryKey(),
+    locationId: text('location_id').notNull(),
+    status: text('status').notNull(),
+    tableId: text('table_id'),
+    tradingDay: text('trading_day').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    version: integer('version').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    openedAt: integer('opened_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    // One open order per table, as in Postgres.
+    uniqueIndex('live_orders_open_table_idx')
+      .on(t.tableId)
+      .where(sql`status = 'open' and table_id is not null`),
+    uniqueIndex('live_orders_number_idx').on(t.locationId, t.tradingDay, t.orderNumber),
+    index('live_orders_status_idx').on(t.status),
+  ],
+);
+
+/** One ticket per station per send; its lines are the order lines with its id. */
+export const liveTickets = sqliteTable(
+  'live_tickets',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull(),
+    locationId: text('location_id').notNull(),
+    stationId: text('station_id'),
+    status: text('status', { enum: ['new', 'done'] }).notNull(),
+    sentAt: integer('sent_at', { mode: 'timestamp_ms' }).notNull(),
+    doneAt: integer('done_at', { mode: 'timestamp_ms' }),
+  },
+  (t) => [index('live_tickets_status_idx').on(t.status, t.sentAt)],
+);
+
+/** Order numbers restart each trading day; the Relay owns the location's counter. */
+export const orderCounters = sqliteTable(
+  'order_counters',
+  {
+    locationId: text('location_id').notNull(),
+    tradingDay: text('trading_day').notNull(),
+    lastNumber: integer('last_number').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.locationId, t.tradingDay] })],
+);
+
+/** Wrong PINs counted on the Relay (5 locks the person out for 15 minutes, as in the cloud). */
+export const pinAttempts = sqliteTable('pin_attempts', {
+  membershipId: text('membership_id').primaryKey(),
+  failed: integer('failed').notNull().default(0),
+  lockedUntil: integer('locked_until', { mode: 'timestamp_ms' }),
+});
+
+/** Items 86'd (or brought back) on this Relay's kitchen screens; they win over the HQ copy. */
+export const itemAvailability = sqliteTable('item_availability', {
+  itemId: text('item_id').primaryKey(),
+  isAvailable: integer('is_available', { mode: 'boolean' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
+/** Tablets and kitchen screens paired on this Relay (by QR code); HQ learns of them from events. */
+export const tablets = sqliteTable('tablets', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  kind: text('kind', { enum: ['terminal', 'kds'] }).notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  pairedAt: integer('paired_at', { mode: 'timestamp_ms' }).notNull(),
+  lastSeenAt: integer('last_seen_at', { mode: 'timestamp_ms' }),
+});
+
+/** One-time codes the Relay console shows (as a QR code) to pair a tablet; 10 minutes. */
+export const tabletCodes = sqliteTable('tablet_codes', {
+  codeHash: text('code_hash').primaryKey(),
+  name: text('name').notNull(),
+  kind: text('kind', { enum: ['terminal', 'kds'] }).notNull(),
+  expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+  usedAt: integer('used_at', { mode: 'timestamp_ms' }),
+});
+
+// ─── money (plan §7, slice 6) ───────────────────────────────────────────────────────────────
+
+/**
+ * Drawer shifts. A shift is one record (`data`, the pos-core `ShiftState`) as in the events it produces;
+ * one drawer is open at a time, as in Postgres.
+ */
+export const liveShifts = sqliteTable(
+  'live_shifts',
+  {
+    id: text('id').primaryKey(),
+    status: text('status', { enum: ['open', 'closed'] }).notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    openedAt: integer('opened_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('live_shifts_open_idx')
+      .on(t.status)
+      .where(sql`status = 'open'`),
+  ],
+);
+
+/** Cash put into or taken out of a drawer (insert-only; `data` is the pos-core `CashMovementRecord`). */
+export const liveCashMovements = sqliteTable(
+  'live_cash_movements',
+  {
+    id: text('id').primaryKey(),
+    shiftId: text('shift_id').notNull(),
+    kind: text('kind', { enum: ['in', 'out'] }).notNull(),
+    amountMinor: integer('amount_minor').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [index('live_cash_movements_shift_idx').on(t.shiftId)],
+);
+
+/**
+ * Payments and refunds (insert-only, like the cloud's `payments`). `data` is the pos-core
+ * `PaymentRecord`; a refund's lines (`RefundLineRecord[]`) are in `lines`.
+ */
+export const livePayments = sqliteTable(
+  'live_payments',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull(),
+    shiftId: text('shift_id'),
+    kind: text('kind', { enum: ['payment', 'refund'] }).notNull(),
+    method: text('method', { enum: ['cash', 'card', 'account'] }).notNull(),
+    amountMinor: integer('amount_minor').notNull(),
+    tipMinor: integer('tip_minor').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    lines: text('lines', { mode: 'json' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    index('live_payments_order_idx').on(t.orderId),
+    index('live_payments_shift_idx').on(t.shiftId),
+    index('live_payments_created_idx').on(t.createdAt),
+  ],
+);
+
+/**
+ * Time entries clocked on this location's tablets (phase 6 slice 3). `data` is the pos-core `TimeEntryState`
+ * with its breaks; one open entry per person. A closed entry never changes again.
+ */
+export const liveTimeEntries = sqliteTable(
+  'live_time_entries',
+  {
+    id: text('id').primaryKey(),
+    membershipId: text('membership_id').notNull(),
+    status: text('status', { enum: ['open', 'closed'] }).notNull(),
+    tradingDay: text('trading_day').notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    clockedInAt: integer('clocked_in_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('live_time_entries_one_open')
+      .on(t.membershipId)
+      .where(sql`status = 'open'`),
+    index('live_time_entries_day_idx').on(t.membershipId, t.tradingDay),
+  ],
+);
+
+/**
+ * Terminal commands already applied (`x-command-id`): a tablet that lost the answer sends the same command
+ * again and gets the first result back instead of the change applying twice. `status` / `response` are
+ * filled in once the answer is sent; a row without them was applied but its answer never left.
+ */
+export const commands = sqliteTable('commands', {
+  commandId: text('command_id').primaryKey(),
+  /** The tablet that sent it: only that tablet gets its answer again. */
+  deviceId: text('device_id'),
+  method: text('method').notNull(),
+  path: text('path').notNull(),
+  status: integer('status'),
+  response: text('response', { mode: 'json' }),
+  createdAt: createdAt(),
+});
+
+/**
+ * Network receipt and kitchen printers on the venue LAN (ESC/POS over TCP, usually port 9100), set up on the Relay
+ * console. `receipts`: prints bills; `stationIds`: the kitchen stations whose tickets it prints.
+ */
+export const printers = sqliteTable('printers', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  host: text('host').notNull(),
+  port: integer('port').notNull().default(9100),
+  /** Characters per line: 48 on 80 mm paper, 32 on 58 mm. */
+  columns: integer('columns').notNull().default(48),
+  receipts: integer('receipts', { mode: 'boolean' }).notNull().default(false),
+  stationIds: text('station_ids', { mode: 'json' }).$type<string[]>().notNull(),
+  createdAt: createdAt(),
+});
+
+/**
+ * What to print, written in the same transaction as the change that needs it (a kitchen send), so a ticket is
+ * never lost: `data` is the finished ESC/POS bytes (base64). The print worker sends pending jobs oldest first and
+ * keeps retrying while the printer is off; a job still unprinted after 15 minutes is `failed` (the console can
+ * send it again).
+ */
+export const printJobs = sqliteTable(
+  'print_jobs',
+  {
+    id: text('id').primaryKey(),
+    printerId: text('printer_id').notNull(),
+    kind: text('kind', { enum: ['kitchen', 'receipt', 'test'] }).notNull(),
+    /** The kitchen ticket or order it prints, if any. */
+    ref: text('ref'),
+    title: text('title').notNull(),
+    data: text('data').notNull(),
+    status: text('status', { enum: ['pending', 'printed', 'failed'] }).notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    nextAttemptAt: integer('next_attempt_at', { mode: 'timestamp_ms' }).notNull(),
+    printedAt: integer('printed_at', { mode: 'timestamp_ms' }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('print_jobs_status_idx').on(t.status, t.nextAttemptAt),
+    index('print_jobs_printer_idx').on(t.printerId),
+  ],
+);
+
+/**
+ * Online orders this Relay accepted (phase 7 slice 7, pay at pickup). Accepting first writes the row as `claiming` with
+ * the id the POS order will have, then claims the order in the cloud with that id, then makes the order: a lost answer
+ * or a restart resends the same claim (`order_id`), so one online order is only ever one POS order here. `data` is the
+ * cloud's answer (the online order and its lines as priced at checkout). A claim the cloud refuses (expired, decided)
+ * is deleted: nothing was made.
+ */
+export const liveOnlineOrders = sqliteTable(
+  'live_online_orders',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull(),
+    status: text('status', { enum: ['claiming', 'accepted', 'not_collected'] }).notNull(),
+    claimedByMembershipId: text('claimed_by_membership_id').notNull(),
+    claimedByName: text('claimed_by_name').notNull(),
+    claimedByDeviceId: text('claimed_by_device_id').notNull(),
+    guestName: text('guest_name'),
+    pickupAt: integer('pickup_at', { mode: 'timestamp_ms' }),
+    data: text('data', { mode: 'json' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('live_online_orders_order_idx').on(t.orderId),
+    index('live_online_orders_status_idx').on(t.status),
+  ],
+);
+
+/**
+ * Manager PINs given on a tablet while it was cut off that this Relay refused, by the change's command id: a repeat gets
+ * the same answer without its PIN being checked again, and every terminal shows it until a manager has seen it. `data` is
+ * the alert (`@tably/domain` `ApprovalAlert`); the PIN itself is kept nowhere.
+ */
+export const refusedApprovals = sqliteTable('refused_approvals', {
+  id: text('id').primaryKey(),
+  statusCode: integer('status_code').notNull(),
+  code: text('code').notNull(),
+  message: text('message').notNull(),
+  data: text('data', { mode: 'json' }).notNull(),
+  refusedAt: integer('refused_at', { mode: 'timestamp_ms' }).notNull(),
+  seenAt: integer('seen_at', { mode: 'timestamp_ms' }),
+  seenByName: text('seen_by_name'),
+});
+
+/**
+ * Menu photos (small) and the receipt logo, downloaded once each from the cloud and handed to the tablets, so they show
+ * without the internet. An id's picture never changes; ones the HQ copy no longer names are deleted.
+ */
+export const photos = sqliteTable('photos', {
+  id: text('id').primaryKey(),
+  contentType: text('content_type').notNull(),
+  /** Base64. */
+  data: text('data').notNull(),
+  createdAt: createdAt(),
+});
+
+/**
+ * Printer changes and test prints HQ asked for (`printer-commands.ts`), by their id: a repeat does nothing. The result
+ * goes up with the next batches until the cloud has answered one that carried it.
+ */
+export const printerCommands = sqliteTable('printer_commands', {
+  id: text('id').primaryKey(),
+  status: text('status', { enum: ['printing', 'done', 'failed'] }).notNull(),
+  detail: text('detail'),
+  /** A test print's job: its result is the printer's. */
+  jobId: text('job_id'),
+  reportedAt: integer('reported_at', { mode: 'timestamp_ms' }),
+  createdAt: createdAt(),
 });

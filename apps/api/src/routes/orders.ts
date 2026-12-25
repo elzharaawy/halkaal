@@ -1,0 +1,1309 @@
+import { schema } from '@tably/db/pg';
+import {
+  addLineSchema,
+  closeFreeSchema,
+  compOrderSchema,
+  createOrderSchema,
+  errorResponseSchema,
+  floorSchema,
+  giveDiscountSchema,
+  moveOrderSchema,
+  newId,
+  orderSchema,
+  pairedDeviceSchema,
+  paymentSchema,
+  receiptSchema,
+  refundSchema,
+  removeDiscountSchema,
+  takePaymentSchema,
+  voidLineSchema,
+  removeLineQuerySchema,
+  sendOrderSchema,
+  sendResultSchema,
+  tradingDay,
+  uncompLineSchema,
+  updateLineSchema,
+  updateOrderSchema,
+  uuidSchema,
+  type Floor,
+  type Order,
+  type OrderLine,
+  OTHER_DISCOUNT,
+  type Payment,
+  type Receipt,
+} from '@tably/domain';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import type { FastifyRequest } from 'fastify';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
+import { withTenant, type Db, type Tx } from '../db';
+import { assertVenue } from '../head-office';
+import { makeAuthorise } from '../approval';
+import { chargeAccount, customerIn, keptCustomers, lockAccount } from '../customers/accounts';
+import type { AuthService } from '../auth/service';
+import type { LedgerService } from '../ledger/ledger-service';
+import { postRefund } from '../ledger/postings';
+import { settleBill } from '../ledger/settle';
+import { assertNotRelayOwned } from '../relay/owned';
+import { AppError, forbidden, notFound } from '../errors';
+import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
+import {
+  buildOrder,
+  checkCancel,
+  checkChange,
+  checkCloseFree,
+  checkEditable,
+  checkNewOrder,
+  checkNotBelowPaid,
+  checkPayment,
+  checkRemoveDiscount,
+  checkUncomp,
+  checkVoidable,
+  removalOf,
+  requireReason,
+  ticketsToSend,
+  findDiscount,
+  findMenuItem,
+  isAlcohol,
+  planComp,
+  planDiscount,
+  planRefund,
+  refundTenders,
+  priceLine,
+  receiptOf,
+  type LineRecord,
+  type RefundedSoFar,
+} from '@tably/pos-core';
+import { posDiscounts } from './discounts';
+import { loadPosMenu } from './menu';
+import { tableDto } from './tables';
+
+/** Cash refused after the blind count: the drawer's cash is fixed until the shift closes. */
+export const drawerCounted = () =>
+  conflict('The drawer has been counted: close the shift before moving cash', 'DRAWER_COUNTED');
+
+const {
+  payments,
+  shifts,
+  refundLines,
+  businesses,
+  locations,
+  memberships,
+  users,
+  diningTables,
+  orderCounters,
+  orders,
+  orderLines,
+  kitchenTickets,
+  menuItems,
+  menuCategories,
+  taxCategories,
+} = schema;
+
+const errors = {
+  400: errorResponseSchema,
+  401: errorResponseSchema,
+  403: errorResponseSchema,
+  404: errorResponseSchema,
+  409: errorResponseSchema,
+};
+const bearer = [{ bearerAuth: [] }];
+const idParam = z.object({ id: uuidSchema });
+const locationParam = z.object({ locationId: uuidSchema });
+const lineParam = z.object({ id: uuidSchema, lineId: uuidSchema });
+
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+
+type OrderRow = typeof orders.$inferSelect;
+type LineRow = typeof orderLines.$inferSelect;
+type PaymentRow = typeof payments.$inferSelect;
+
+type Whose = Awaited<ReturnType<typeof keptCustomers>>;
+
+function paymentDto(p: PaymentRow, whose: Whose): Payment {
+  // A copy merged since reads as the customer that was kept.
+  const customer = p.customerId ? whose.get(p.customerId) : undefined;
+  return {
+    id: p.id,
+    kind: p.kind as Payment['kind'],
+    method: p.method as Payment['method'],
+    amountMinor: p.amountMinor,
+    tipMinor: p.tipMinor,
+    tenderedMinor: p.tenderedMinor,
+    changeMinor: p.changeMinor,
+    reference: p.reference,
+    label: p.label,
+    takenByName: p.takenByName,
+    reason: p.reason,
+    approvedByName: p.approvedByName,
+    customerId: customer?.id ?? p.customerId,
+    customerName: customer?.name ?? null,
+    createdAt: p.createdAt.toISOString(),
+  };
+}
+
+/** The stored line as pos-core reads it (tax and refunds are worked out there). */
+export function lineRecord(l: LineRow): LineRecord {
+  return {
+    id: l.id,
+    menuItemId: l.menuItemId,
+    name: l.name,
+    quantity: l.quantity,
+    unitPriceMinor: l.unitPriceMinor,
+    taxRatePpm: l.taxRatePpm,
+    seat: l.seat,
+    course: l.course,
+    note: l.note,
+    modifiers: l.modifiers,
+    status: l.status as OrderLine['status'],
+    stationId: l.stationId,
+    ticketId: l.ticketId,
+    sentAt: iso(l.sentAt),
+    voidReason: l.voidReason,
+    voidedByName: l.voidedByName,
+    voidApprovedByName: l.voidApprovedByName,
+    comps: l.comps,
+    alcohol: l.alcohol,
+    discount: l.discount,
+  };
+}
+
+/** Build the API shape of orders (with their lines) in two queries, whatever the count. */
+export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
+  if (rows.length === 0) return [];
+  const ids = rows.map((r) => r.id);
+  const lineRows = await tx
+    .select()
+    .from(orderLines)
+    .where(inArray(orderLines.orderId, ids))
+    .orderBy(asc(orderLines.course), asc(orderLines.createdAt), asc(orderLines.id));
+  const tableIds = rows.flatMap((r) => (r.tableId ? [r.tableId] : []));
+  const tables = tableIds.length
+    ? await tx.select().from(diningTables).where(inArray(diningTables.id, tableIds))
+    : [];
+  const tableName = new Map(tables.map((t) => [t.id, t.name]));
+  const paymentRows = await tx
+    .select()
+    .from(payments)
+    .where(inArray(payments.orderId, ids))
+    .orderBy(asc(payments.createdAt), asc(payments.id));
+  const refunds = paymentRows.some((p) => p.kind === 'refund')
+    ? await tx
+        .select({ lineId: refundLines.orderLineId, quantity: refundLines.quantity })
+        .from(refundLines)
+        .where(
+          inArray(
+            refundLines.orderLineId,
+            lineRows.map((l) => l.id),
+          ),
+        )
+    : [];
+  const whose = await keptCustomers(tx, [
+    ...new Set([...rows, ...paymentRows].flatMap((x) => (x.customerId ? [x.customerId] : []))),
+  ]);
+  const refundedQty = new Map<string, number>();
+  for (const r of refunds) refundedQty.set(r.lineId, (refundedQty.get(r.lineId) ?? 0) + r.quantity);
+
+  return rows.map((o) =>
+    buildOrder({
+      order: {
+        id: o.id,
+        locationId: o.locationId,
+        orderNumber: o.orderNumber,
+        tradingDay: o.tradingDay,
+        type: o.type as Order['type'],
+        status: o.status as Order['status'],
+        tableId: o.tableId,
+        covers: o.covers,
+        note: o.note,
+        version: o.version,
+        currency: o.currency,
+        openedAt: o.openedAt.toISOString(),
+        openedByName: o.openedByName,
+        billRequestedAt: iso(o.billRequestedAt),
+        closedAt: iso(o.closedAt),
+        discount: o.discount,
+        customerId: o.customerId ? (whose.get(o.customerId)?.id ?? null) : null,
+      },
+      lines: lineRows.filter((l) => l.orderId === o.id).map(lineRecord),
+      payments: paymentRows.filter((p) => p.orderId === o.id).map((p) => paymentDto(p, whose)),
+      refundedQuantity: refundedQty,
+      tableName: o.tableId ? tableName.get(o.tableId) : null,
+      customerName: o.customerId ? whose.get(o.customerId)?.name : null,
+    }),
+  );
+}
+
+export const orderRoutes: FastifyPluginAsyncZod<{
+  db: Db;
+  ledger: LedgerService;
+  auth: AuthService;
+}> = async (app, { db, ledger, auth }) => {
+  const usePos = async (req: FastifyRequest) => {
+    await app.requireAuth(req);
+    if (!req.user.perms.includes('pos:use'))
+      throw forbidden('Missing permission pos:use', 'MISSING_PERMISSION');
+  };
+
+  async function requireLocation(tx: Tx, req: FastifyRequest, locationId: string) {
+    const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
+    if (!loc) throw notFound('Location not found');
+    if (!canAccessLocation(req.user, loc))
+      throw forbidden('That location is outside your access', 'OUT_OF_SCOPE');
+    return loc;
+  }
+
+  async function lockOrder(tx: Tx, req: FastifyRequest, orderId: string): Promise<OrderRow> {
+    const [row] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
+    if (!row) throw notFound('Order not found');
+    if (!canAccessLocation(req.user, { id: row.locationId, businessId: row.businessId }))
+      throw forbidden('That order is outside your access', 'OUT_OF_SCOPE');
+    return row;
+  }
+
+  /** Lock an open order, check the caller's version, run the change, bump the version. */
+  async function mutate(
+    req: FastifyRequest,
+    orderId: string,
+    version: number | undefined,
+    change: (tx: Tx, order: OrderRow) => Promise<void>,
+  ): Promise<Order> {
+    return withTenant(db, req.user.org, async (tx) => {
+      const order = await lockOrder(tx, req, orderId);
+      await assertNotRelayOwned(tx, order.locationId);
+      checkChange(order, version);
+      await change(tx, order);
+      const [updated] = await tx
+        .update(orders)
+        .set({ version: order.version + 1 })
+        .where(eq(orders.id, order.id))
+        .returning();
+      const result = (await loadOrders(tx, [updated!]))[0]!;
+      checkNotBelowPaid(result);
+      return result;
+    });
+  }
+
+  async function whoAmI(tx: Tx, membershipId: string): Promise<string> {
+    const [row] = await tx
+      .select({ name: users.displayName })
+      .from(memberships)
+      .innerJoin(users, eq(users.id, memberships.userId))
+      .where(eq(memberships.id, membershipId));
+    return row?.name ?? 'Staff';
+  }
+
+  app.get(
+    '/terminal/device',
+    {
+      preValidation: app.requireDevice,
+      schema: {
+        tags: ['terminal'],
+        summary: 'Which location this device belongs to',
+        headers: z.object({ [DEVICE_TOKEN_HEADER]: z.string() }),
+        response: { 200: pairedDeviceSchema.shape.device, ...errors },
+      },
+    },
+    async (req) => {
+      const d = req.device!;
+      return withTenant(db, d.orgId, async (tx) => {
+        const [row] = await tx
+          .select({
+            name: locations.name,
+            businessName: businesses.name,
+          })
+          .from(locations)
+          .innerJoin(businesses, eq(businesses.id, locations.businessId))
+          .where(eq(locations.id, d.locationId));
+        if (!row) throw notFound('Location not found');
+        return {
+          id: d.deviceId,
+          name: d.deviceName,
+          kind: 'terminal' as const,
+          orgId: d.orgId,
+          businessId: d.businessId,
+          businessName: row.businessName,
+          locationId: d.locationId,
+          locationName: row.name,
+        };
+      });
+    },
+  );
+
+  // ─── floor plan ────────────────────────────────────────────────────────────
+
+  app.get(
+    '/locations/:locationId/floor',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['floor'],
+        summary: 'Tables with their open orders, plus open takeaway orders',
+        security: bearer,
+        params: locationParam,
+        response: { 200: floorSchema, ...errors },
+      },
+    },
+    async (req): Promise<Floor> =>
+      withTenant(db, req.user.org, async (tx) => {
+        await requireLocation(tx, req, req.params.locationId);
+        const tables = await tx
+          .select()
+          .from(diningTables)
+          .where(eq(diningTables.locationId, req.params.locationId))
+          .orderBy(asc(diningTables.area), asc(diningTables.name));
+        const openRows = await tx
+          .select()
+          .from(orders)
+          .where(and(eq(orders.locationId, req.params.locationId), eq(orders.status, 'open')))
+          .orderBy(asc(orders.openedAt));
+        const open = await loadOrders(tx, openRows);
+        const byTable = new Map(open.filter((o) => o.tableId).map((o) => [o.tableId!, o]));
+        return {
+          // A removed table stays until its bill is closed (one taken on a Relay HQ had not heard from).
+          tables: tables
+            .filter((t) => t.isActive || byTable.has(t.id))
+            .map((t) => {
+              const o = byTable.get(t.id);
+              return {
+                ...tableDto(t),
+                order: o
+                  ? {
+                      id: o.id,
+                      orderNumber: o.orderNumber,
+                      covers: o.covers,
+                      totalMinor: o.totalMinor,
+                      openedAt: o.openedAt,
+                      openedByName: o.openedByName,
+                      allSent: o.lines.length > 0 && o.pendingCount === 0,
+                      billRequestedAt: o.billRequestedAt,
+                    }
+                  : null,
+              };
+            }),
+          takeaways: open.filter((o) => !o.tableId),
+        };
+      }),
+  );
+
+  // ─── orders ────────────────────────────────────────────────────────────────
+
+  app.post(
+    '/orders',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Open an order for a table or a takeaway',
+        security: bearer,
+        body: createOrderSchema,
+        response: { 201: orderSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body;
+      checkNewOrder(b);
+      try {
+        const order = await withTenant(db, req.user.org, async (tx) => {
+          const loc = await requireLocation(tx, req, b.locationId);
+          await assertNotRelayOwned(tx, loc.id);
+          await assertVenue(tx, loc.id);
+          let tableArea: string | null = null;
+          if (b.tableId) {
+            const [table] = await tx
+              .select()
+              .from(diningTables)
+              .where(and(eq(diningTables.id, b.tableId), eq(diningTables.locationId, loc.id)))
+              // Against its removal in HQ at the same moment (`tables.ts`).
+              .for('share');
+            if (!table || !table.isActive) throw notFound('Table not found');
+            tableArea = table.area;
+            const [existing] = await tx
+              .select({ id: orders.id })
+              .from(orders)
+              .where(and(eq(orders.tableId, table.id), eq(orders.status, 'open')));
+            if (existing)
+              throw new AppError(409, 'TABLE_OCCUPIED', 'That table already has an open order', {
+                orderId: existing.id,
+              });
+          }
+          const [biz] = await tx
+            .select({ currency: businesses.currency })
+            .from(businesses)
+            .where(eq(businesses.id, loc.businessId));
+          const day = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
+          const [counter] = await tx
+            .insert(orderCounters)
+            .values({ orgId: req.user.org, locationId: loc.id, tradingDay: day, lastNumber: 1 })
+            .onConflictDoUpdate({
+              target: [orderCounters.locationId, orderCounters.tradingDay],
+              set: { lastNumber: sql`${orderCounters.lastNumber} + 1` },
+            })
+            .returning({ n: orderCounters.lastNumber });
+          const [row] = await tx
+            .insert(orders)
+            .values({
+              orgId: req.user.org,
+              businessId: loc.businessId,
+              locationId: loc.id,
+              orderNumber: counter!.n,
+              tradingDay: day,
+              type: b.type,
+              tableId: b.tableId ?? null,
+              tableArea,
+              covers: b.covers,
+              note: b.note ?? null,
+              currency: biz!.currency,
+              openedByMembershipId: req.user.mid,
+              openedByName: await whoAmI(tx, req.user.mid),
+            })
+            .returning();
+          return (await loadOrders(tx, [row!]))[0]!;
+        });
+        return reply.code(201).send(order);
+      } catch (err) {
+        if (isUniqueViolation(err))
+          throw new AppError(409, 'TABLE_OCCUPIED', 'That table already has an open order');
+        throw err;
+      }
+    },
+  );
+
+  app.get(
+    '/orders/:id',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'An order with its lines and totals',
+        security: bearer,
+        params: idParam,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const [row] = await tx.select().from(orders).where(eq(orders.id, req.params.id));
+        if (!row) throw notFound('Order not found');
+        if (!canAccessLocation(req.user, { id: row.locationId, businessId: row.businessId }))
+          throw forbidden('That order is outside your access', 'OUT_OF_SCOPE');
+        return (await loadOrders(tx, [row]))[0]!;
+      }),
+  );
+
+  app.patch(
+    '/orders/:id',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'Change covers, the order note or the customer, or say that the guests asked for the bill',
+        security: bearer,
+        params: idParam,
+        body: updateOrderSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      mutate(req, req.params.id, req.body.version, async (tx, order) => {
+        const set: Partial<typeof orders.$inferInsert> = {};
+        if (req.body.covers !== undefined) set.covers = req.body.covers;
+        if (req.body.note !== undefined) set.note = req.body.note;
+        if (req.body.billRequested !== undefined)
+          set.billRequestedAt = req.body.billRequested
+            ? (order.billRequestedAt ?? new Date())
+            : null;
+        if (req.body.customerId !== undefined) {
+          if (req.body.customerId) await customerIn(tx, order.businessId, req.body.customerId);
+          set.customerId = req.body.customerId;
+        }
+        if (Object.keys(set).length > 0)
+          await tx.update(orders).set(set).where(eq(orders.id, order.id));
+      }),
+  );
+
+  app.post(
+    '/orders/:id/move',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Move an open order to a free table at the same location',
+        security: bearer,
+        params: idParam,
+        body: moveOrderSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const occupied = (orderId?: string) =>
+        new AppError(
+          409,
+          'TABLE_OCCUPIED',
+          'That table already has an open order',
+          orderId ? { orderId } : undefined,
+        );
+      try {
+        return await mutate(req, req.params.id, req.body.version, async (tx, order) => {
+          if (!order.tableId) throw conflict('That order is not at a table', 'NOT_AT_A_TABLE');
+          const [table] = await tx
+            .select()
+            .from(diningTables)
+            .where(
+              and(
+                eq(diningTables.id, req.body.tableId),
+                eq(diningTables.locationId, order.locationId),
+              ),
+            )
+            // Against its removal in HQ at the same moment, like opening an order.
+            .for('share');
+          if (!table || !table.isActive) throw notFound('Table not found');
+          const [there] = await tx
+            .select({ id: orders.id })
+            .from(orders)
+            .where(and(eq(orders.tableId, table.id), eq(orders.status, 'open')));
+          if (there) throw occupied(there.id);
+          // The guests sit there now, so the sale counts for that area.
+          await tx
+            .update(orders)
+            .set({ tableId: table.id, tableArea: table.area })
+            .where(eq(orders.id, order.id));
+        });
+      } catch (err) {
+        // Someone opened that table at the same moment.
+        if (isUniqueViolation(err)) throw occupied();
+        throw err;
+      }
+    },
+  );
+
+  app.post(
+    '/orders/:id/lines',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Add an item (with chosen modifiers) to an order',
+        security: bearer,
+        params: idParam,
+        body: addLineSchema,
+        response: { 201: orderSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body;
+      const order = await mutate(req, req.params.id, b.version, async (tx, order) => {
+        // Price and availability come from the menu as this location sells it, never from the client.
+        const menu = await loadPosMenu(tx, order.locationId);
+        const item = findMenuItem(menu, b.menuItemId);
+        const { unitPriceMinor: unit, modifiers: picked } = priceLine(item, b.modifierOptionIds);
+
+        const [tax] = await tx
+          .select()
+          .from(taxCategories)
+          .where(eq(taxCategories.id, item.taxCategoryId));
+        const [cat] = await tx
+          .select({ revenueAccountId: menuCategories.revenueAccountId })
+          .from(menuItems)
+          .innerJoin(menuCategories, eq(menuCategories.id, menuItems.categoryId))
+          .where(eq(menuItems.id, item.id));
+        await tx.insert(orderLines).values({
+          orgId: req.user.org,
+          orderId: order.id,
+          menuItemId: item.id,
+          name: item.name,
+          quantity: b.quantity,
+          unitPriceMinor: unit,
+          taxRatePpm: tax!.ratePpm,
+          revenueAccountId: cat?.revenueAccountId ?? null,
+          alcohol: isAlcohol(menu, item.id),
+          seat: b.seat ?? null,
+          course: b.course,
+          note: b.note ?? null,
+          modifiers: picked,
+          stationId: item.stationId,
+        });
+        if (order.billRequestedAt)
+          await tx.update(orders).set({ billRequestedAt: null }).where(eq(orders.id, order.id));
+      });
+      return reply.code(201).send(order);
+    },
+  );
+
+  async function lockLine(tx: Tx, order: OrderRow, lineId: string): Promise<LineRow> {
+    const [line] = await tx
+      .select()
+      .from(orderLines)
+      .where(and(eq(orderLines.id, lineId), eq(orderLines.orderId, order.id)));
+    if (!line) throw notFound('Line not found');
+    return line;
+  }
+
+  app.patch(
+    '/orders/:id/lines/:lineId',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Change quantity, seat, course or note of a line not yet sent',
+        security: bearer,
+        params: lineParam,
+        body: updateLineSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      mutate(req, req.params.id, req.body.version, async (tx, order) => {
+        const line = await lockLine(tx, order, req.params.lineId);
+        checkEditable(line);
+        const { version: _v, ...fields } = req.body;
+        const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+        if (Object.keys(set).length > 0)
+          await tx.update(orderLines).set(set).where(eq(orderLines.id, line.id));
+      }),
+  );
+
+  app.delete(
+    '/orders/:id/lines/:lineId',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Remove a line; voiding one already sent needs orders:void and a reason',
+        security: bearer,
+        params: lineParam,
+        querystring: removeLineQuerySchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      mutate(req, req.params.id, req.query.version, async (tx, order) => {
+        const line = await lockLine(tx, order, req.params.lineId);
+        if (removalOf(line) === 'delete') {
+          await tx.delete(orderLines).where(eq(orderLines.id, line.id));
+          return;
+        }
+        if (!req.user.perms.includes('orders:void'))
+          throw forbidden(
+            'A manager must void items already sent to the kitchen',
+            'MISSING_PERMISSION',
+          );
+        const reason = requireReason(req.query.reason);
+        await tx
+          .update(orderLines)
+          .set({
+            status: 'void',
+            voidReason: reason,
+            voidedAt: new Date(),
+            voidedByName: await whoAmI(tx, req.user.mid),
+          })
+          .where(eq(orderLines.id, line.id));
+      }),
+  );
+
+  app.post(
+    '/orders/:id/send',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Send every pending line to the kitchen, one ticket per station',
+        security: bearer,
+        params: idParam,
+        body: sendOrderSchema,
+        response: { 200: sendResultSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const ticketIds: string[] = [];
+      const order = await mutate(req, req.params.id, req.body.version, async (tx, order) => {
+        const pending = await tx
+          .select()
+          .from(orderLines)
+          .where(and(eq(orderLines.orderId, order.id), eq(orderLines.status, 'pending')));
+        const now = new Date();
+        for (const { stationId } of ticketsToSend(pending)) {
+          const [ticket] = await tx
+            .insert(kitchenTickets)
+            .values({
+              orgId: req.user.org,
+              locationId: order.locationId,
+              orderId: order.id,
+              stationId,
+              sentAt: now,
+            })
+            .returning({ id: kitchenTickets.id });
+          ticketIds.push(ticket!.id);
+          await tx
+            .update(orderLines)
+            .set({ status: 'sent', sentAt: now, ticketId: ticket!.id })
+            .where(
+              and(
+                eq(orderLines.orderId, order.id),
+                eq(orderLines.status, 'pending'),
+                stationId === null
+                  ? sql`${orderLines.stationId} is null`
+                  : eq(orderLines.stationId, stationId),
+              ),
+            );
+        }
+      });
+      return { order, ticketIds };
+    },
+  );
+
+  app.post(
+    '/orders/:id/cancel',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Cancel an order nothing was sent for (opened by mistake)',
+        security: bearer,
+        params: idParam,
+        body: sendOrderSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      mutate(req, req.params.id, req.body.version, async (tx, order) => {
+        const [sent] = await tx
+          .select({ id: orderLines.id })
+          .from(orderLines)
+          .where(and(eq(orderLines.orderId, order.id), eq(orderLines.status, 'sent')))
+          .limit(1);
+        const [paid] = await tx
+          .select({ id: payments.id })
+          .from(payments)
+          .where(eq(payments.orderId, order.id))
+          .limit(1);
+        const { needsVoidPermission } = checkCancel({ hasPayments: !!paid, hasSent: !!sent });
+        if (needsVoidPermission && !req.user.perms.includes('orders:void'))
+          throw forbidden(
+            'A manager must cancel an order already sent to the kitchen',
+            'MISSING_PERMISSION',
+          );
+        await tx
+          .delete(orderLines)
+          .where(and(eq(orderLines.orderId, order.id), eq(orderLines.status, 'pending')));
+        await tx
+          .update(orders)
+          .set({ status: 'void', closedAt: new Date() })
+          .where(eq(orders.id, order.id));
+      }),
+  );
+
+  // ─── payments ──────────────────────────────────────────────────────────────
+
+  const authorise = makeAuthorise(auth);
+
+  /**
+   * The location's open drawer shift, locked for share so it cannot close while a payment joins it.
+   * Cash needs one (the drawer is counted against it); card payments join it when there is one.
+   */
+  async function openShift(tx: Tx, locationId: string, method: string) {
+    const [shift] = await tx
+      .select({ id: shifts.id, countedAt: shifts.countedAt })
+      .from(shifts)
+      .where(and(eq(shifts.locationId, locationId), eq(shifts.status, 'open')))
+      .for('share');
+    if (!shift && method === 'cash')
+      throw conflict('Open the cash drawer (start a shift) before taking cash', 'NO_OPEN_SHIFT');
+    // The drawer was counted for closing: its cash is fixed until the shift closes.
+    if (shift?.countedAt && method === 'cash') throw drawerCounted();
+    return shift?.id ?? null;
+  }
+
+  app.post(
+    '/orders/:id/payments',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          "Take a payment: cash (with change), card (taken on the card machine) or guest credit (put on a customer's account; over its limit or on hold a manager must approve with their PIN). The order closes when paid in full.",
+        security: bearer,
+        params: idParam,
+        body: takePaymentSchema,
+        response: { 201: z.object({ order: orderSchema, payment: paymentSchema }), ...errors },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body;
+      if (!req.user.perms.includes('payments:take'))
+        throw forbidden('Your role does not take payments', 'MISSING_PERMISSION');
+      let paymentId = '';
+      // A PIN is asked for only when the account needs one, so without it `chargeAccount` decides.
+      const approvedByName =
+        b.method === 'account' && b.approval
+          ? await authorise(req, 'customers:manage', b.approval)
+          : null;
+      const order = await mutate(req, req.params.id, b.version, async (tx, row) => {
+        const plan = checkPayment((await loadOrders(tx, [row]))[0]!, b);
+        const label = b.label ?? null;
+        const now = new Date();
+        const loc = await locationOf(tx, row.locationId);
+        const account =
+          b.method === 'account'
+            ? await chargeAccount(tx, {
+                businessId: row.businessId,
+                customerId: b.customerId,
+                amountMinor: b.amountMinor,
+                day: tradingDay(now, loc.timezone, loc.dayRolloverHour),
+                manager: approvedByName !== null || req.user.perms.includes('customers:manage'),
+              })
+            : null;
+
+        const [payment] = await tx
+          .insert(payments)
+          .values({
+            orgId: row.orgId,
+            businessId: row.businessId,
+            locationId: row.locationId,
+            orderId: row.id,
+            shiftId: await openShift(tx, row.locationId, b.method),
+            method: b.method,
+            amountMinor: b.amountMinor,
+            tipMinor: b.tipMinor,
+            tenderedMinor: b.method === 'cash' ? b.tenderedMinor : null,
+            changeMinor: plan.changeMinor,
+            reference: b.method === 'card' ? b.reference || null : null,
+            label,
+            customerId: b.method === 'account' ? b.customerId : null,
+            dueOn: account?.dueOn ?? null,
+            approvedByName,
+            takenByMembershipId: req.user.mid,
+            takenByName: await whoAmI(tx, req.user.mid),
+          })
+          .returning({ id: payments.id });
+        // Whose bill it is, unless staff already said so.
+        if (b.method === 'account' && !row.customerId)
+          await tx.update(orders).set({ customerId: b.customerId }).where(eq(orders.id, row.id));
+        paymentId = payment!.id;
+
+        if (plan.closesOrder) {
+          await tx
+            .update(orders)
+            .set({ status: 'paid', closedAt: new Date() })
+            .where(eq(orders.id, row.id));
+          const paid = (await loadOrders(tx, [row]))[0]!;
+          await settleBill(tx, ledger, row, paid, new Date(), row.tradingDay);
+        }
+      });
+      const payment = order.payments.find((p) => p.id === paymentId)!;
+      return reply.code(201).send({ order, payment });
+    },
+  );
+
+  app.get(
+    '/orders/:id/receipt',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'The receipt: lines before tax, tax per rate, total and payments, in dollars',
+        security: bearer,
+        params: idParam,
+        response: { 200: receiptSchema, ...errors },
+      },
+    },
+    async (req): Promise<Receipt> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const [row] = await tx.select().from(orders).where(eq(orders.id, req.params.id));
+        if (!row) throw notFound('Order not found');
+        if (!canAccessLocation(req.user, { id: row.locationId, businessId: row.businessId }))
+          throw forbidden('That order is outside your access', 'OUT_OF_SCOPE');
+        const order = (await loadOrders(tx, [row]))[0]!;
+        const [place] = await tx
+          .select({ business: businesses, location: locations })
+          .from(locations)
+          .innerJoin(businesses, eq(businesses.id, locations.businessId))
+          .where(eq(locations.id, row.locationId));
+        if (!place) throw notFound('Location not found');
+        const { business: biz, location: loc } = place;
+        return receiptOf(order, {
+          businessName: biz.name,
+          legalName: biz.legalName,
+          taxNumber: biz.taxNumber,
+          locationName: loc.name,
+          address: [loc.addressLine1, [loc.city, loc.postcode].filter(Boolean).join(' ')].filter(
+            (x): x is string => !!x,
+          ),
+          timezone: loc.timezone,
+          settings: {
+            footer: biz.receiptFooter,
+            showAddress: biz.receiptShowAddress,
+            showTaxNumber: biz.receiptShowTaxNumber,
+            logoPhotoId: biz.receiptLogoId,
+          },
+        });
+      }),
+  );
+
+  // ─── voids and refunds ──────────────────────────────────────────────────────
+
+  app.post(
+    '/orders/:id/lines/:lineId/void',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'Void a line already sent to the kitchen, with a reason; staff need a manager to approve with their PIN',
+        security: bearer,
+        params: lineParam,
+        body: voidLineSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const approvedBy = await authorise(req, 'orders:void', req.body.approval);
+      return mutate(req, req.params.id, req.body.version, async (tx, order) => {
+        const line = await lockLine(tx, order, req.params.lineId);
+        checkVoidable(line);
+        await tx
+          .update(orderLines)
+          .set({
+            status: 'void',
+            voidReason: req.body.reason,
+            voidedAt: new Date(),
+            voidedByName: await whoAmI(tx, req.user.mid),
+            voidApprovedByName: approvedBy,
+          })
+          .where(eq(orderLines.id, line.id));
+      });
+    },
+  );
+
+  // ─── complimentary ─────────────────────────────────────────────────────────
+
+  /** Close a bill nothing is left to pay on (given free, as a whole or what was left of it). */
+  async function closeFree(tx: Tx, row: OrderRow) {
+    const at = new Date();
+    checkCloseFree((await loadOrders(tx, [row]))[0]!);
+    const [closed] = await tx
+      .update(orders)
+      .set({ status: 'paid', closedAt: at })
+      .where(eq(orders.id, row.id))
+      .returning();
+    const order = (await loadOrders(tx, [closed!]))[0]!;
+    await settleBill(tx, ledger, row, order, at, row.tradingDay);
+  }
+
+  app.post(
+    '/orders/:id/comps',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'Give items, or the whole bill (no `lines`: it closes at once), free with a reason; staff need a manager to approve with their PIN',
+        security: bearer,
+        params: idParam,
+        body: compOrderSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const b = req.body;
+      const approvedByName = await authorise(req, 'orders:void', b.approval);
+      return mutate(req, req.params.id, b.version, async (tx, row) => {
+        const order = (await loadOrders(tx, [row]))[0]!;
+        const plan = planComp(
+          { lines: order.lines, hasPayments: order.payments.length > 0 },
+          b.lines,
+          {
+            reason: b.reason,
+            at: new Date().toISOString(),
+            byName: await whoAmI(tx, req.user.mid),
+            approvedByName,
+          },
+        );
+        for (const l of plan.lines)
+          await tx.update(orderLines).set({ comps: l.comps }).where(eq(orderLines.id, l.lineId));
+        if (plan.closes) await closeFree(tx, row);
+      });
+    },
+  );
+
+  app.post(
+    '/orders/:id/lines/:lineId/uncomp',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Charge for a line given free again, while the bill is open',
+        security: bearer,
+        params: lineParam,
+        body: uncompLineSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      mutate(req, req.params.id, req.body.version, async (tx, order) => {
+        const line = await lockLine(tx, order, req.params.lineId);
+        checkUncomp(lineRecord(line));
+        await tx.update(orderLines).set({ comps: [] }).where(eq(orderLines.id, line.id));
+      }),
+  );
+
+  // ─── discounts ─────────────────────────────────────────────────────────────
+
+  app.post(
+    '/orders/:id/discount',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'Give a discount on an item, or on the whole bill (no `lineId`), before tax; above the staff limit, or typed by hand, a manager must approve with their PIN',
+        security: bearer,
+        params: idParam,
+        body: giveDiscountSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const b = req.body;
+      // A PIN is asked for only above the limit, so without one the rule below decides.
+      const approvedByName = b.approval
+        ? await authorise(req, 'orders:discount', b.approval)
+        : null;
+      const manager = approvedByName !== null || req.user.perms.includes('orders:discount');
+      return mutate(req, req.params.id, b.version, async (tx, row) => {
+        const order = (await loadOrders(tx, [row]))[0]!;
+        const pos = await posDiscounts(tx, row.businessId);
+        const plan = planDiscount(
+          {
+            lines: order.lines,
+            discount: order.discount,
+            hasPayments: order.payments.length > 0,
+            billRequested: row.billRequestedAt !== null,
+          },
+          b.lineId ?? null,
+          {
+            ...findDiscount({ discounts: pos }, b, OTHER_DISCOUNT),
+            id: newId(),
+            reason: b.reason ?? null,
+            at: new Date().toISOString(),
+            byName: await whoAmI(tx, req.user.mid),
+            approvedByName,
+          },
+          { manager, limit: pos.limit },
+        );
+        if (plan.lineId)
+          await tx
+            .update(orderLines)
+            .set({ discount: plan.given })
+            .where(eq(orderLines.id, plan.lineId));
+        else await tx.update(orders).set({ discount: plan.given }).where(eq(orders.id, row.id));
+      });
+    },
+  );
+
+  app.post(
+    '/orders/:id/discount/remove',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Take a discount off an item or the bill again, before anyone has paid',
+        security: bearer,
+        params: idParam,
+        body: removeDiscountSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) =>
+      mutate(req, req.params.id, req.body.version, async (tx, row) => {
+        const order = (await loadOrders(tx, [row]))[0]!;
+        const lineId = req.body.lineId ?? null;
+        checkRemoveDiscount({ ...order, hasPayments: order.payments.length > 0 }, lineId);
+        if (lineId)
+          await tx.update(orderLines).set({ discount: null }).where(eq(orderLines.id, lineId));
+        else await tx.update(orders).set({ discount: null }).where(eq(orders.id, row.id));
+      }),
+  );
+
+  app.post(
+    '/orders/:id/close',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Close a bill with nothing left to pay, without a payment',
+        security: bearer,
+        params: idParam,
+        body: closeFreeSchema,
+        response: { 200: orderSchema, ...errors },
+      },
+    },
+    async (req) => mutate(req, req.params.id, req.body.version, closeFree),
+  );
+
+  app.post(
+    '/orders/:id/refunds',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'Refund a paid bill, fully or by item, to cash, card or the guest credit account it was put on: a new reversing payment and ledger entry',
+        security: bearer,
+        params: idParam,
+        body: refundSchema,
+        response: {
+          // `refunds`: one for each way it went back (a bill paid in several ways goes back in several); `refund` the first.
+          201: z.object({
+            order: orderSchema,
+            refund: paymentSchema,
+            refunds: z.array(paymentSchema),
+          }),
+          ...errors,
+        },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body;
+      const approvedBy = await authorise(req, 'payments:refund', b.approval);
+      const refundIds: string[] = [];
+      const order = await withTenant(db, req.user.org, async (tx) => {
+        const row = await lockOrder(tx, req, req.params.id);
+        await assertNotRelayOwned(tx, row.locationId);
+        const current = (await loadOrders(tx, [row]))[0]!;
+        const prior = new Map<string, Required<RefundedSoFar>>();
+        if (current.refundedMinor > 0) {
+          const rows = await tx
+            .select()
+            .from(refundLines)
+            .where(
+              inArray(
+                refundLines.orderLineId,
+                current.lines.map((l) => l.id),
+              ),
+            );
+          for (const r of rows) {
+            const p = prior.get(r.orderLineId) ?? {
+              netMinor: 0,
+              taxMinor: 0,
+              discountMinor: 0,
+            };
+            prior.set(r.orderLineId, {
+              netMinor: p.netMinor + r.netMinor,
+              taxMinor: p.taxMinor + r.taxMinor,
+              discountMinor: p.discountMinor + r.discountMinor,
+            });
+          }
+        }
+        const plan = planRefund(current, b, prior);
+        const tenders = refundTenders(current, plan, b);
+        // Always in the same order, so two refunds of shared bills never wait for each other.
+        for (const id of tenders.flatMap((t) => t.customerId ?? []).sort())
+          await lockAccount(tx, id);
+        const loc = await locationOf(tx, row.locationId);
+        const takenByName = await whoAmI(tx, req.user.mid);
+        for (const t of tenders) {
+          const refundId = newId();
+          refundIds.push(refundId);
+          await tx.insert(payments).values({
+            id: refundId,
+            orgId: row.orgId,
+            businessId: row.businessId,
+            locationId: row.locationId,
+            orderId: row.id,
+            shiftId: await openShift(tx, row.locationId, t.method),
+            kind: 'refund',
+            method: t.method,
+            amountMinor: t.amountMinor,
+            tipMinor: t.tipMinor,
+            tenderedMinor: null,
+            changeMinor: 0,
+            reference: t.method === 'card' ? b.reference || null : null,
+            label: plan.label,
+            reason: b.reason,
+            approvedByName: approvedBy,
+            customerId: t.customerId,
+            takenByMembershipId: req.user.mid,
+            takenByName,
+          });
+          if (t.parts.length > 0)
+            await tx.insert(refundLines).values(
+              t.parts.map((p) => ({
+                orgId: row.orgId,
+                paymentId: refundId,
+                orderLineId: p.line.id,
+                quantity: p.quantity,
+                netMinor: p.netMinor,
+                taxMinor: p.taxMinor,
+                discountMinor: p.discountMinor,
+              })),
+            );
+          await postRefund(tx, ledger, {
+            row,
+            refundId,
+            method: t.method,
+            amountMinor: t.amountMinor,
+            tipMinor: t.tipMinor,
+            parts: t.parts.map((p) => ({
+              lineId: p.line.id,
+              netMinor: p.netMinor,
+              taxMinor: p.taxMinor,
+              discountMinor: p.discountMinor,
+            })),
+            // A refund belongs to the trading day it happens on, not the day of the sale.
+            entryDate: tradingDay(new Date(), loc.timezone, loc.dayRolloverHour),
+          });
+        }
+        const [updated] = await tx
+          .update(orders)
+          .set({ version: row.version + 1 })
+          .where(eq(orders.id, row.id))
+          .returning();
+        return (await loadOrders(tx, [updated!]))[0]!;
+      });
+      const refunds = refundIds.map((id) => order.payments.find((p) => p.id === id)!);
+      return reply.code(201).send({ order, refund: refunds[0]!, refunds });
+    },
+  );
+
+  async function locationOf(tx: Tx, locationId: string) {
+    const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
+    if (!loc) throw notFound('Location not found');
+    return loc;
+  }
+
+  app.get(
+    '/locations/:locationId/orders',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary: 'Closed (paid) bills of a trading day, newest first: for reprints and refunds',
+        security: bearer,
+        params: locationParam,
+        querystring: z.object({ day: z.iso.date().optional() }),
+        response: { 200: z.object({ day: z.string(), orders: z.array(orderSchema) }), ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const loc = await requireLocation(tx, req, req.params.locationId);
+        const day = req.query.day ?? tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
+        const rows = await tx
+          .select()
+          .from(orders)
+          .where(
+            and(
+              eq(orders.locationId, loc.id),
+              eq(orders.tradingDay, day),
+              eq(orders.status, 'paid'),
+            ),
+          )
+          .orderBy(sql`${orders.closedAt} desc nulls last`)
+          .limit(100);
+        return { day, orders: await loadOrders(tx, rows) };
+      }),
+  );
+};

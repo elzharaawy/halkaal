@@ -6,6 +6,7 @@ import { seedOrganisation, type OrganisationSeed } from '../src/seed/seed-organi
 
 export const OWNER_PASSWORD = 'correct-horse-battery';
 export const STAFF_PIN = '2468';
+export const MANAGER_PIN = '1357';
 
 function seedFor(n: 1 | 2): OrganisationSeed {
   const id = (suffix: string) => `019b2a00-000${n}-7000-8000-0000000000${suffix}`;
@@ -14,7 +15,13 @@ function seedFor(n: 1 | 2): OrganisationSeed {
       org: id('01'),
       business: id('02'),
       location: id('03'),
-      roles: { owner: id('11'), manager: id('12'), staff: id('13') },
+      roles: {
+        owner: id('11'),
+        manager: id('12'),
+        staff: id('13'),
+        bookkeeper: id('14'),
+        payroll_admin: id('15'),
+      },
       ownerUser: id('21'),
       ownerMembership: id('31'),
       staffUser: id('22'),
@@ -32,8 +39,20 @@ function seedFor(n: 1 | 2): OrganisationSeed {
     staffPin: STAFF_PIN,
     deviceName: `Terminal ${n}`,
     deviceToken: `device-token-for-org-${n}`,
+    manager: {
+      userId: id('23'),
+      membershipId: id('33'),
+      name: n === 1 ? 'Mia Manager' : 'Max Manager',
+      pin: MANAGER_PIN,
+    },
   };
 }
+
+/** Secrets for a production-mode config in tests: production refuses the ones written in git (vitest's own). */
+export const PRODUCTION_SECRETS = {
+  JWT_SECRET: 'production-like-jwt-secret-for-tests-only-0001',
+  STATUS_LINK_KEYS: 'production-like-status-link-key-for-tests-0001',
+};
 
 export const ORG_A = seedFor(1);
 export const ORG_B = seedFor(2);
@@ -43,14 +62,14 @@ export async function resetDatabase(): Promise<void> {
   const { db, pool } = createDb(process.env.DATABASE_OWNER_URL!);
   await db.execute(sql`
     truncate table journal_lines, journal_entries, accounts, sessions, devices, memberships, roles,
-      locations, businesses, users, organisations restart identity cascade`);
+      locations, businesses, users, organisations, relay_pairing_requests restart identity cascade`);
   await seedOrganisation(db, ORG_A);
   await seedOrganisation(db, ORG_B);
   await pool.end();
 }
 
-export async function createTestApp() {
-  return buildApp(loadConfig());
+export async function createTestApp(env: Record<string, string> = {}) {
+  return buildApp(loadConfig({ ...process.env, ...env }));
 }
 
 /** Message of a Postgres error, looking through Drizzle's "Failed query" wrapper. */
@@ -80,3 +99,21 @@ export async function expectPgError(promise: Promise<unknown>, pattern: RegExp):
   if (!pattern.test(message))
     throw new Error(`Expected database error matching ${pattern}, got: ${message}`);
 }
+
+type TestApp = Awaited<ReturnType<typeof createTestApp>>['app'];
+
+export async function loginAs(
+  app: TestApp,
+  email: string,
+  password: string = OWNER_PASSWORD,
+): Promise<string> {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/login',
+    payload: { email, password },
+  });
+  if (res.statusCode !== 200) throw new Error(`login failed for ${email}: ${res.body}`);
+  return res.json().accessToken as string;
+}
+
+export const bearer = (token: string) => ({ authorization: `Bearer ${token}` });

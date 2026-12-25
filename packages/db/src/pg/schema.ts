@@ -1,15 +1,36 @@
-import { ACCOUNT_TYPES } from '@tably/domain';
+import {
+  ACCOUNT_TYPES,
+  PO_STATUSES,
+  PRINTER_COMMAND_KINDS,
+  PRINTER_COMMAND_STATUSES,
+  STOCK_BASE_UNITS,
+  STOCK_CATEGORIES,
+  STOCK_COUNT_KINDS,
+  STOCK_COUNT_STATUSES,
+  STOCK_MOVEMENT_KINDS,
+  WASTE_REASONS,
+  type DayRollup,
+  type GivenDiscount,
+  type RelayPrinter,
+  type RelayPrinterSettings,
+  type RelaySoftware,
+  type SegmentRules,
+} from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
+  customType,
   date,
   foreignKey,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -63,14 +84,50 @@ export const businesses = pgTable(
     orgId: orgId(),
     name: text('name').notNull(),
     legalName: text('legal_name'),
-    vatNumber: text('vat_number'),
-    countryCode: text('country_code').notNull().default('GB'),
-    currency: text('currency').notNull().default('GBP'),
+    /** Sales tax registration number, shown on receipts. */
+    taxNumber: text('tax_number'),
+    countryCode: text('country_code').notNull().default('US'),
+    /** ISO 4217 code (USD only for now); money everywhere is integer minor units of this currency. */
+    currency: text('currency').notNull().default('USD'),
+    /** Names of courses 1, 2, 3 ... on order lines, tickets and the KDS. */
+    courseNames: text('course_names')
+      .array()
+      .notNull()
+      .default(sql`'{Starters,Mains,Desserts}'::text[]`),
+    /** Month (1-12) the fiscal year starts in: the balance sheet's current-year result counts from it. */
+    fiscalYearStartMonth: integer('fiscal_year_start_month').notNull().default(1),
+    /** Settings > Receipts. The footer replaces the usual closing line; null = that line. */
+    receiptFooter: text('receipt_footer'),
+    receiptShowAddress: boolean('receipt_show_address').notNull().default(true),
+    receiptShowTaxNumber: boolean('receipt_show_tax_number').notNull().default(true),
+    /** A `photos` row of kind logo (foreign key in SQL: the two tables point at each other). */
+    receiptLogoId: uuid('receipt_logo_id'),
+    /**
+     * The tax rate a new menu item starts with, chosen in Settings (foreign key in SQL, as above). The first rate added
+     * becomes it; adding another never changes it, and it cannot be archived.
+     */
+    defaultTaxCategoryId: uuid('default_tax_category_id'),
+    /** What staff may give off a bill without a manager: a share (parts per million) and at most this much. */
+    discountStaffPpm: integer('discount_staff_ppm').notNull().default(100_000),
+    discountStaffMaxMinor: minor('discount_staff_max_minor').notNull().default(1_000),
+    /** Guest credit: what a new account starts with, and how late a bill puts its account on hold (null = never). */
+    creditLimitMinor: minor('credit_limit_minor').notNull().default(20_000),
+    creditDueDays: integer('credit_due_days').notNull().default(30),
+    creditHoldDays: integer('credit_hold_days').default(30),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique('businesses_id_org_unique').on(t.id, t.orgId),
+    check(
+      'businesses_discount_limit',
+      sql`${t.discountStaffPpm} BETWEEN 0 AND 999999 AND ${t.discountStaffMaxMinor} >= 0`,
+    ),
+    check(
+      'businesses_guest_credit',
+      sql`${t.creditLimitMinor} >= 0 AND ${t.creditDueDays} BETWEEN 0 AND 365 AND ${t.creditHoldDays} BETWEEN 1 AND 365`,
+    ),
+    check('businesses_fiscal_year_start_month', sql`${t.fiscalYearStartMonth} BETWEEN 1 AND 12`),
     index('businesses_org_idx').on(t.orgId),
   ],
 );
@@ -86,6 +143,15 @@ export const locations = pgTable(
     city: text('city'),
     postcode: text('postcode'),
     timezone: text('timezone').notNull().default('Europe/London'),
+    /** Trading day rolls over at this local hour (0-12): 04 means 03:59 still belongs to yesterday. */
+    dayRolloverHour: integer('day_rollover_hour').notNull().default(4),
+    /** A pilot location gets new Relay releases first (plan §10, `relay_rollouts`). */
+    relayPilot: boolean('relay_pilot').notNull().default(false),
+    /**
+     * `venue` (sells) or `head_office` (overheads only: no tables, orders, drawer, devices, Relay or stock; one per
+     * business). Fixed when the location is made.
+     */
+    kind: text('kind').$type<'venue' | 'head_office'>().notNull().default('venue'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -98,6 +164,10 @@ export const locations = pgTable(
     }),
     index('locations_org_idx').on(t.orgId),
     index('locations_business_idx').on(t.businessId),
+    check('locations_kind', sql`${t.kind} IN ('venue', 'head_office')`),
+    uniqueIndex('locations_one_head_office')
+      .on(t.businessId)
+      .where(sql`${t.kind} = 'head_office'`),
   ],
 );
 
@@ -111,6 +181,8 @@ export const users = pgTable(
     email: text('email'),
     displayName: text('display_name').notNull(),
     passwordHash: text('password_hash'),
+    /** Raised by a password change: access tokens carrying an older number stop working at once. */
+    sessionEpoch: integer('session_epoch').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -129,12 +201,17 @@ export const roles = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
+    /** One of the five (`SYSTEM_ROLES`): written by the seed and migrations only, a trigger refuses the app. */
     isSystem: boolean('is_system').notNull().default(false),
+    /** A role the owner made: the key of the one it was copied from. */
+    copiedFrom: text('copied_from'),
+    updatedByName: text('updated_by_name'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique('roles_org_key_unique').on(t.orgId, t.key),
+    uniqueIndex('roles_org_name_unique').on(t.orgId, sql`lower(${t.name})`),
     unique('roles_id_org_unique').on(t.id, t.orgId),
   ],
 );
@@ -158,10 +235,15 @@ export const memberships = pgTable(
     failedPinAttempts: integer('failed_pin_attempts').notNull().default(0),
     pinLockedUntil: timestamp('pin_locked_until', { withTimezone: true }),
     isActive: boolean('is_active').notNull().default(true),
+    /** When HQ last deactivated it (null while active): a Relay may not know yet (plan §8.4). */
+    deactivatedAt: timestamp('deactivated_at', { withTimezone: true }),
+    /** When HQ last set a new PIN: a Relay with an older copy still takes the old one (plan §8.4). */
+    pinChangedAt: timestamp('pin_changed_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
+    unique('memberships_id_org_unique').on(t.id, t.orgId),
     unique('memberships_scope_unique')
       .on(t.orgId, t.userId, t.businessId, t.locationId)
       .nullsNotDistinct(),
@@ -196,6 +278,8 @@ export const devices = pgTable(
     name: text('name').notNull(),
     kind: text('kind').notNull().default('terminal'),
     tokenHash: text('token_hash').notNull().unique(),
+    /** Relays only: ed25519 public key (SPKI DER, base64) that checks their request signatures. */
+    publicKey: text('public_key'),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
     createdAt: createdAt(),
@@ -210,6 +294,52 @@ export const devices = pgTable(
     index('devices_location_idx').on(t.locationId),
   ],
 );
+
+/** One-time codes an admin generates in HQ so a terminal or KDS can pair itself as a device. */
+export const devicePairingCodes = pgTable(
+  'device_pairing_codes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind').notNull().default('terminal'),
+    codeHash: text('code_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'pairing_codes_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+  ],
+);
+
+/**
+ * A Relay asking to be paired (design hq-relay-pairing). Global (no RLS): the Relay has no tenant until an
+ * admin claims its code in HQ. The credential is made when the Relay collects it and only its hash is kept
+ * (on the device row), so nothing secret is stored here.
+ */
+export const relayPairingRequests = pgTable('relay_pairing_requests', {
+  id: id(),
+  codeHash: text('code_hash').notNull().unique(),
+  pollSecretHash: text('poll_secret_hash').notNull(),
+  publicKey: text('public_key').notNull(),
+  relayVersion: text('relay_version').notNull(),
+  network: jsonb('network').$type<{ lanAddresses: string[]; latencyMs: number | null }>().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  /** Set when an admin enters the code: the device row it became, and its organisation. */
+  claimedAt: timestamp('claimed_at', { withTimezone: true }),
+  claimedDeviceId: uuid('claimed_device_id'),
+  claimedOrgId: uuid('claimed_org_id'),
+  /** Set when the Relay has collected its credential: the request cannot be used again. */
+  collectedAt: timestamp('collected_at', { withTimezone: true }),
+  createdAt: createdAt(),
+});
 
 /** Refresh-token sessions for HQ users. Identity table (no RLS); org_id records the active org. */
 export const sessions = pgTable(
@@ -244,7 +374,11 @@ export const accounts = pgTable(
     code: text('code').notNull(),
     name: text('name').notNull(),
     type: accountType('type').notNull(),
-    currency: text('currency').notNull().default('GBP'),
+    currency: text('currency').notNull().default('USD'),
+    /** A heading for the statements ("Occupancy"); null = the type's default layout. */
+    reportGroup: text('report_group'),
+    /** Fed only by Tably's own flows (phase 5 decision 5): no manual lines, no rename or archive. */
+    isSystem: boolean('is_system').notNull().default(false),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -272,12 +406,19 @@ export const journalEntries = pgTable(
     businessId: uuid('business_id').notNull(),
     locationId: uuid('location_id'),
     entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    /** The day it happened, when that month was already locked and it posted on the first open day instead. */
+    lateOf: date('late_of', { mode: 'string' }),
     description: text('description').notNull(),
-    currency: text('currency').notNull().default('GBP'),
+    currency: text('currency').notNull().default('USD'),
     sourceType: text('source_type'),
     sourceId: text('source_id'),
     reversesEntryId: uuid('reverses_entry_id'),
     postedAt: timestamp('posted_at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * Sequential per business (JE-000123), gapless. Set at commit by a deferred trigger from journal_counters (null
+     * until then, whatever the insert says), so the counter is locked only for the last instant of the posting.
+     */
+    entryNo: integer('entry_no'),
   },
   (t) => [
     unique('journal_entries_id_org_unique').on(t.id, t.orgId),
@@ -303,6 +444,28 @@ export const journalEntries = pgTable(
         sql`${t.sourceType} IS NOT NULL AND ${t.sourceId} IS NOT NULL AND ${t.reversesEntryId} IS NULL`,
       ),
     index('journal_entries_business_date_idx').on(t.businessId, t.entryDate),
+    index('journal_entries_late_idx')
+      .on(t.businessId, t.lateOf)
+      .where(sql`${t.lateOf} is not null`),
+    check('journal_entries_late_before', sql`${t.lateOf} < ${t.entryDate}`),
+    unique('journal_entries_business_no_unique').on(t.businessId, t.entryNo),
+  ],
+);
+
+/** The last journal entry number of each business (see journal_entries.entry_no). Written only by the trigger. */
+export const journalCounters = pgTable(
+  'journal_counters',
+  {
+    businessId: uuid('business_id').primaryKey(),
+    orgId: orgId(),
+    lastNo: integer('last_no').notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'journal_counters_business_fk',
+      columns: [t.businessId, t.orgId],
+      foreignColumns: [businesses.id, businesses.orgId],
+    }),
   ],
 );
 
@@ -320,6 +483,7 @@ export const journalLines = pgTable(
   },
   (t) => [
     unique('journal_lines_entry_line_unique').on(t.entryId, t.lineNo),
+    unique('journal_lines_id_org_unique').on(t.id, t.orgId),
     foreignKey({
       name: 'journal_lines_entry_fk',
       columns: [t.entryId, t.orgId],
@@ -338,14 +502,3660 @@ export const journalLines = pgTable(
   ],
 );
 
+// ─── Menu ───────────────────────────────────────────────────────────────────
+// The menu belongs to a business (all its locations share it); locations can override price and
+// availability per item. Order lines snapshot names, prices and tax rates, so editing the menu
+// never rewrites past orders.
+
+const businessFk = (name: string, t: { businessId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.businessId, t.orgId],
+    foreignColumns: [businesses.id, businesses.orgId],
+  });
+
+/** Tax rates a business sells under, in parts per million (1_000_000 = 100%, 88_750 = 8.875%). */
+export const taxCategories = pgTable(
+  'tax_categories',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    ratePpm: integer('rate_ppm').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('tax_categories_business_name_unique').on(t.businessId, t.name),
+    unique('tax_categories_id_org_unique').on(t.id, t.orgId),
+    businessFk('tax_categories_business_fk', t),
+    check('tax_categories_rate_range', sql`${t.ratePpm} between 0 and 1000000`),
+  ],
+);
+
+/** Where tickets are prepared (Kitchen, Grill, Bar...). KDS screens show one station. */
+export const kitchenStations = pgTable(
+  'kitchen_stations',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('kitchen_stations_business_name_unique').on(t.businessId, t.name),
+    unique('kitchen_stations_id_org_unique').on(t.id, t.orgId),
+    businessFk('kitchen_stations_business_fk', t),
+  ],
+);
+
+export const menuCategories = pgTable(
+  'menu_categories',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    /** Ledger revenue account that sales in this category post to. */
+    revenueAccountId: uuid('revenue_account_id'),
+    /** Discounts leave alcohol out unless they say otherwise. */
+    isAlcohol: boolean('is_alcohol').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('menu_categories_business_name_unique').on(t.businessId, t.name),
+    unique('menu_categories_id_org_unique').on(t.id, t.orgId),
+    businessFk('menu_categories_business_fk', t),
+    foreignKey({
+      name: 'menu_categories_revenue_account_fk',
+      columns: [t.revenueAccountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+  ],
+);
+
+/** The discounts staff can give at the till (HQ > Menus > Discounts). Never deleted: ended with `is_active`. */
+export const discounts = pgTable(
+  'discounts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind', { enum: ['percent', 'amount'] }).notNull(),
+    /** Parts per million (100_000 = 10%), or cents. */
+    value: integer('value').notNull(),
+    includesAlcohol: boolean('includes_alcohol').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('discounts_business_name_unique').on(t.businessId, t.name),
+    unique('discounts_id_org_unique').on(t.id, t.orgId),
+    businessFk('discounts_business_fk', t),
+    check(
+      'discounts_value_check',
+      sql`${t.value} > 0 and (${t.kind} = 'amount' or (${t.kind} = 'percent' and ${t.value} < 1000000))`,
+    ),
+  ],
+);
+
+// ─── customers and guest credit ──────────────────────────────────────────────
+
+/**
+ * People and companies staff added with their consent (guests of online orders are never copied in). Rows are not
+ * deleted: on request the name and contact details are (`erased_at`), while their bills and amounts stay.
+ */
+export const customers = pgTable(
+  'customers',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    isCompany: boolean('is_company').notNull().default(false),
+    phone: text('phone'),
+    email: text('email'),
+    note: text('note'),
+    /** The day they agreed that their details are kept, and (when they did) to offers by e-mail. */
+    consentOn: date('consent_on', { mode: 'string' }).notNull(),
+    offersOkOn: date('offers_ok_on', { mode: 'string' }),
+    addedByName: text('added_by_name').notNull(),
+    erasedAt: timestamp('erased_at', { withTimezone: true }),
+    /**
+     * A second copy of this customer, merged into them (its details are erased, its name stays for the record). Bills and
+     * payments keep the id they were written with; whoever reads one follows this, so late ones from a Relay count too.
+     * Always the customer kept in the end: merging that one again moves its copies along.
+     */
+    mergedIntoId: uuid('merged_into_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('customers_id_org_unique').on(t.id, t.orgId),
+    businessFk('customers_business_fk', t),
+    foreignKey({
+      name: 'customers_merged_into_fk',
+      columns: [t.mergedIntoId, t.orgId],
+      foreignColumns: [t.id, t.orgId],
+    }),
+    check(
+      'customers_merged_check',
+      sql`${t.mergedIntoId} is null or (${t.mergedIntoId} <> ${t.id} and ${t.erasedAt} is not null)`,
+    ),
+    index('customers_merged_into_idx')
+      .on(t.mergedIntoId)
+      .where(sql`${t.mergedIntoId} is not null`),
+    check(
+      'customers_erased_check',
+      sql`${t.erasedAt} is null or (${t.phone} is null and ${t.email} is null and ${t.note} is null and ${t.offersOkOn} is null)`,
+    ),
+    index('customers_business_idx').on(t.businessId, t.name),
+  ],
+);
+
+const customerFk = (name: string, t: { customerId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.customerId, t.orgId],
+    foreignColumns: [customers.id, customers.orgId],
+  });
+
+/** A saved group of customers (HQ > Customers > Segments): the rules only, who is in it is worked out when it is read. */
+export const customerSegments = pgTable(
+  'customer_segments',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    rules: jsonb('rules').$type<SegmentRules>().notNull(),
+    updatedByName: text('updated_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('customer_segments_business_fk', t),
+    uniqueIndex('customer_segments_name_unique').on(t.businessId, sql`lower(${t.name})`),
+  ],
+);
+
+/** Who merged two copies of a customer, and what moved. Insert-only; no names of customers, which can be deleted. */
+export const customerMerges = pgTable(
+  'customer_merges',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    keptCustomerId: uuid('kept_customer_id').notNull(),
+    mergedCustomerId: uuid('merged_customer_id').notNull(),
+    byUserId: uuid('by_user_id')
+      .notNull()
+      .references(() => users.id),
+    byName: text('by_name').notNull(),
+    /** Paid bills of the copy, and what it owed (below zero: was in credit). */
+    bills: integer('bills').notNull(),
+    owedMinor: minor('owed_minor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('customer_merges_merged_unique').on(t.mergedCustomerId),
+    businessFk('customer_merges_business_fk', t),
+    customerFk('customer_merges_kept_fk', { customerId: t.keptCustomerId, orgId: t.orgId }),
+    customerFk('customer_merges_merged_fk', { customerId: t.mergedCustomerId, orgId: t.orgId }),
+  ],
+);
+
+/** A customer's guest credit account: one, good at every location of the business. What they owe is worked out. */
+export const guestAccounts = pgTable(
+  'guest_accounts',
+  {
+    customerId: uuid('customer_id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    limitMinor: minor('limit_minor').notNull(),
+    /** For the bills put on it from now on; each keeps the day it was due. */
+    dueDays: integer('due_days').notNull(),
+    /** Put on hold by somebody. A late bill holds it too, without a row here. */
+    heldAt: timestamp('held_at', { withTimezone: true }),
+    heldByName: text('held_by_name'),
+    holdReason: text('hold_reason'),
+    openedByName: text('opened_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('guest_accounts_business_fk', t),
+    customerFk('guest_accounts_customer_fk', t),
+    check(
+      'guest_accounts_terms_check',
+      sql`${t.limitMinor} >= 0 and ${t.dueDays} between 0 and 365`,
+    ),
+    check(
+      'guest_accounts_hold_check',
+      sql`(${t.heldAt} is null) = (${t.heldByName} is null) and (${t.heldAt} is null) = (${t.holdReason} is null)`,
+    ),
+    index('guest_accounts_business_idx').on(t.businessId),
+  ],
+);
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
+
+/**
+ * Menu photos and the receipt logo. Always made by the API from what was uploaded (`photos.ts`): decoded, turned upright,
+ * resized and written again, so the file itself (and where a phone took it) is never kept. A row never changes: another
+ * photo is another id, so an id can be cached for good.
+ */
+export const photos = pgTable(
+  'photos',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    kind: text('kind', { enum: ['menu', 'logo'] }).notNull(),
+    contentType: text('content_type').notNull(),
+    width: integer('width').notNull(),
+    height: integer('height').notNull(),
+    full: bytea('full').notNull(),
+    /** Small, for item cards and tablets. A logo has none: `full` is small already. */
+    thumb: bytea('thumb'),
+    /** A logo as a receipt printer takes it: one bit a dot, rows padded to whole bytes. */
+    raster: bytea('raster'),
+    rasterWidth: integer('raster_width'),
+    rasterHeight: integer('raster_height'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('photos_id_org_unique').on(t.id, t.orgId),
+    businessFk('photos_business_fk', t),
+    check('photos_kind', sql`${t.kind} IN ('menu', 'logo')`),
+  ],
+);
+
+export const menuItems = pgTable(
+  'menu_items',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    categoryId: uuid('category_id').notNull(),
+    taxCategoryId: uuid('tax_category_id').notNull(),
+    stationId: uuid('station_id'),
+    name: text('name').notNull(),
+    description: text('description'),
+    /** Price in minor units (cents), before tax. */
+    basePriceMinor: minor('base_price_minor').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    /** Shown on the online storefront (phase 7 slice 3). */
+    online: boolean('online').notNull().default(true),
+    photoId: uuid('photo_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('menu_items_category_name_unique').on(t.categoryId, t.name),
+    unique('menu_items_id_org_unique').on(t.id, t.orgId),
+    businessFk('menu_items_business_fk', t),
+    foreignKey({
+      name: 'menu_items_category_fk',
+      columns: [t.categoryId, t.orgId],
+      foreignColumns: [menuCategories.id, menuCategories.orgId],
+    }),
+    foreignKey({
+      name: 'menu_items_tax_category_fk',
+      columns: [t.taxCategoryId, t.orgId],
+      foreignColumns: [taxCategories.id, taxCategories.orgId],
+    }),
+    foreignKey({
+      name: 'menu_items_station_fk',
+      columns: [t.stationId, t.orgId],
+      foreignColumns: [kitchenStations.id, kitchenStations.orgId],
+    }),
+    foreignKey({
+      name: 'menu_items_photo_fk',
+      columns: [t.photoId, t.orgId],
+      foreignColumns: [photos.id, photos.orgId],
+    }),
+    check('menu_items_price_non_negative', sql`${t.basePriceMinor} >= 0`),
+    index('menu_items_business_idx').on(t.businessId),
+  ],
+);
+
+/** A location can sell an item at a different price, or not at all. */
+export const itemLocationOverrides = pgTable(
+  'item_location_overrides',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    itemId: uuid('item_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    priceMinor: minor('price_minor'),
+    isAvailable: boolean('is_available').notNull().default(true),
+    /** When it last sold out or came back: a Relay's older change that syncs late never undoes a newer one. */
+    availabilityAt: timestamp('availability_at', { withTimezone: true }),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('item_overrides_item_location_unique').on(t.itemId, t.locationId),
+    businessFk('item_overrides_business_fk', t),
+    foreignKey({
+      name: 'item_overrides_item_fk',
+      columns: [t.itemId, t.orgId],
+      foreignColumns: [menuItems.id, menuItems.orgId],
+    }),
+    foreignKey({
+      name: 'item_overrides_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check(
+      'item_overrides_price_non_negative',
+      sql`${t.priceMinor} is null or ${t.priceMinor} >= 0`,
+    ),
+  ],
+);
+
+/** e.g. "Cooking" (choose 1), "Extras" (choose up to 3). min_select > 0 makes it required. */
+export const modifierGroups = pgTable(
+  'modifier_groups',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    minSelect: integer('min_select').notNull().default(0),
+    maxSelect: integer('max_select').notNull().default(1),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('modifier_groups_business_name_unique').on(t.businessId, t.name),
+    unique('modifier_groups_id_org_unique').on(t.id, t.orgId),
+    businessFk('modifier_groups_business_fk', t),
+    check(
+      'modifier_groups_select_range',
+      sql`${t.minSelect} >= 0 and ${t.maxSelect} >= 1 and ${t.minSelect} <= ${t.maxSelect}`,
+    ),
+  ],
+);
+
+export const modifierOptions = pgTable(
+  'modifier_options',
+  {
+    id: id(),
+    orgId: orgId(),
+    groupId: uuid('group_id').notNull(),
+    name: text('name').notNull(),
+    /** Added to the item price (may be negative, e.g. "no cheese"), priced like the item. */
+    priceDeltaMinor: minor('price_delta_minor').notNull().default(0),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+  },
+  (t) => [
+    unique('modifier_options_group_name_unique').on(t.groupId, t.name),
+    unique('modifier_options_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'modifier_options_group_fk',
+      columns: [t.groupId, t.orgId],
+      foreignColumns: [modifierGroups.id, modifierGroups.orgId],
+    }),
+  ],
+);
+
+export const itemModifierGroups = pgTable(
+  'item_modifier_groups',
+  {
+    orgId: orgId(),
+    itemId: uuid('item_id').notNull(),
+    groupId: uuid('group_id').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ name: 'item_modifier_groups_pk', columns: [t.itemId, t.groupId] }),
+    foreignKey({
+      name: 'item_modifier_groups_item_fk',
+      columns: [t.itemId, t.orgId],
+      foreignColumns: [menuItems.id, menuItems.orgId],
+    }),
+    foreignKey({
+      name: 'item_modifier_groups_group_fk',
+      columns: [t.groupId, t.orgId],
+      foreignColumns: [modifierGroups.id, modifierGroups.orgId],
+    }),
+  ],
+);
+
+// ─── Floor plan & orders ────────────────────────────────────────────────────
+
+/** A table on a location's floor plan. posX/posY are percentages (0-100) of the floor area. */
+export const diningTables = pgTable(
+  'dining_tables',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    name: text('name').notNull(),
+    area: text('area').notNull().default('Main'),
+    seats: integer('seats').notNull().default(2),
+    posX: integer('pos_x').notNull().default(0),
+    posY: integer('pos_y').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // Only tables in use: a removed one stays for its old orders and frees its name.
+    uniqueIndex('dining_tables_active_name_unique')
+      .on(t.locationId, t.name)
+      .where(sql`${t.isActive}`),
+    unique('dining_tables_id_org_unique').on(t.id, t.orgId),
+    businessFk('dining_tables_business_fk', t),
+    foreignKey({
+      name: 'dining_tables_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check('dining_tables_seats_check', sql`${t.seats} between 1 and 50`),
+  ],
+);
+
+/** Last order number handed out for a location's trading day (numbers restart each day). */
+export const orderCounters = pgTable(
+  'order_counters',
+  {
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    lastNumber: integer('last_number').notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ name: 'order_counters_pk', columns: [t.locationId, t.tradingDay] }),
+    foreignKey({
+      name: 'order_counters_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+  ],
+);
+
+export const orders = pgTable(
+  'orders',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    type: text('type').notNull().default('dine_in'),
+    status: text('status').notNull().default('open'),
+    tableId: uuid('table_id'),
+    /** The table's floor area when the order was made (or moved to it): moving a table later changes no past sale. */
+    tableArea: text('table_area'),
+    covers: integer('covers').notNull().default(1),
+    note: text('note'),
+    /** Snapshot of the business currency when the order opened. */
+    currency: text('currency').notNull().default('USD'),
+    /** Bumped on every change; clients send it back so concurrent edits are detected. */
+    version: integer('version').notNull().default(1),
+    openedByMembershipId: uuid('opened_by_membership_id').notNull(),
+    openedByName: text('opened_by_name').notNull(),
+    openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
+    /** The guests asked for the bill; taken back when something is added. */
+    billRequestedAt: timestamp('bill_requested_at', { withTimezone: true }),
+    /** The discount on the whole bill as it was given (a snapshot); its amount is worked out from the bill. */
+    discount: jsonb('discount').$type<GivenDiscount>(),
+    /** The customer whose bill it is, when staff said so or it went on their account. */
+    customerId: uuid('customer_id'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('orders_number_unique').on(t.locationId, t.tradingDay, t.orderNumber),
+    unique('orders_id_org_unique').on(t.id, t.orgId),
+    // one open order per table
+    uniqueIndex('orders_open_table_unique')
+      .on(t.tableId)
+      .where(sql`${t.status} = 'open' and ${t.tableId} is not null`),
+    businessFk('orders_business_fk', t),
+    customerFk('orders_customer_fk', t),
+    index('orders_customer_idx')
+      .on(t.customerId)
+      .where(sql`${t.customerId} is not null`),
+    foreignKey({
+      name: 'orders_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'orders_table_fk',
+      columns: [t.tableId, t.orgId],
+      foreignColumns: [diningTables.id, diningTables.orgId],
+    }),
+    foreignKey({
+      name: 'orders_opened_by_fk',
+      columns: [t.openedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('orders_type_check', sql`${t.type} in ('dine_in', 'takeaway')`),
+    check('orders_status_check', sql`${t.status} in ('open', 'paid', 'void')`),
+    index('orders_location_status_idx').on(t.locationId, t.status),
+    index('orders_location_day_idx').on(t.locationId, t.tradingDay),
+  ],
+);
+
+/** A batch of lines sent to one kitchen station at once: what a KDS screen shows. */
+export const kitchenTickets = pgTable(
+  'kitchen_tickets',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    stationId: uuid('station_id'),
+    status: text('status').notNull().default('new'),
+    sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('kitchen_tickets_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'kitchen_tickets_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'kitchen_tickets_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'kitchen_tickets_station_fk',
+      columns: [t.stationId, t.orgId],
+      foreignColumns: [kitchenStations.id, kitchenStations.orgId],
+    }),
+    check('kitchen_tickets_status_check', sql`${t.status} in ('new', 'done')`),
+    index('kitchen_tickets_open_idx').on(t.locationId, t.stationId, t.status),
+  ],
+);
+
+/** What was ordered. Name, price, tax rate and modifiers are snapshots: menu edits never rewrite history. */
+export const orderLines = pgTable(
+  'order_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    orderId: uuid('order_id').notNull(),
+    menuItemId: uuid('menu_item_id'),
+    name: text('name').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    /** Per unit, modifiers included, priced as the order says (tax in or on top). */
+    unitPriceMinor: minor('unit_price_minor').notNull(),
+    taxRatePpm: integer('tax_rate_ppm').notNull(),
+    /** Revenue account for the ledger, copied from the category when the line was added. */
+    revenueAccountId: uuid('revenue_account_id'),
+    seat: integer('seat'),
+    course: integer('course').notNull().default(1),
+    note: text('note'),
+    modifiers: jsonb('modifiers')
+      .$type<{ optionId: string; groupName: string; name: string; priceDeltaMinor: number }[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    status: text('status').notNull().default('pending'),
+    stationId: uuid('station_id'),
+    ticketId: uuid('ticket_id'),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    voidReason: text('void_reason'),
+    voidedAt: timestamp('voided_at', { withTimezone: true }),
+    voidedByName: text('voided_by_name'),
+    /** The manager whose PIN approved the void, when the person voiding could not. */
+    voidApprovedByName: text('void_approved_by_name'),
+    /** What was given free of it (complimentary): how many, why, who and who approved. Empty = all charged for. */
+    comps: jsonb('comps')
+      .$type<
+        {
+          quantity: number;
+          reason: string;
+          at: string;
+          byName: string;
+          approvedByName: string | null;
+        }[]
+      >()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /** From a category marked as alcohol when it was added. */
+    alcohol: boolean('alcohol').notNull().default(false),
+    /** The discount on this item as it was given. */
+    discount: jsonb('discount').$type<GivenDiscount>(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('order_lines_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'order_lines_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'order_lines_item_fk',
+      columns: [t.menuItemId, t.orgId],
+      foreignColumns: [menuItems.id, menuItems.orgId],
+    }),
+    foreignKey({
+      name: 'order_lines_station_fk',
+      columns: [t.stationId, t.orgId],
+      foreignColumns: [kitchenStations.id, kitchenStations.orgId],
+    }),
+    foreignKey({
+      name: 'order_lines_ticket_fk',
+      columns: [t.ticketId, t.orgId],
+      foreignColumns: [kitchenTickets.id, kitchenTickets.orgId],
+    }),
+    check('order_lines_quantity_check', sql`${t.quantity} > 0`),
+    check('order_lines_price_check', sql`${t.unitPriceMinor} >= 0`),
+    check('order_lines_comps_check', sql`jsonb_typeof(${t.comps}) = 'array'`),
+    check('order_lines_status_check', sql`${t.status} in ('pending', 'sent', 'void')`),
+    index('order_lines_order_idx').on(t.orderId),
+    index('order_lines_ticket_idx').on(t.ticketId),
+    index('order_lines_voided_idx')
+      .on(t.voidedAt)
+      .where(sql`${t.status} = 'void'`),
+  ],
+);
+
 /** Tables protected by org_id row-level security (organisations itself is matched on id). */
+/**
+ * A cash drawer session: opened with a float, closed with a counted amount. Cash payments and cash
+ * refunds need an open shift and belong to it, so the expected cash in the drawer is known.
+ */
+export const shifts = pgTable(
+  'shifts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    drawerName: text('drawer_name').notNull().default('Drawer 1'),
+    status: text('status').notNull().default('open'),
+    openingFloatMinor: minor('opening_float_minor').notNull(),
+    openedByMembershipId: uuid('opened_by_membership_id').notNull(),
+    openedByName: text('opened_by_name').notNull(),
+    openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * Blind count, saved when it is submitted (the API hides the expected cash until then); no cash moves
+     * after it and close uses it. What the drawer should hold, what was counted (and how), the difference.
+     */
+    countedAt: timestamp('counted_at', { withTimezone: true }),
+    countedByName: text('counted_by_name'),
+    expectedMinor: minor('expected_minor'),
+    countedMinor: minor('counted_minor'),
+    differenceMinor: minor('difference_minor'),
+    countDetail: jsonb('count_detail').$type<Record<string, number>>(),
+    closedByName: text('closed_by_name'),
+    closeApprovedByName: text('close_approved_by_name'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('shifts_id_org_unique').on(t.id, t.orgId),
+    businessFk('shifts_business_fk', t),
+    foreignKey({
+      name: 'shifts_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'shifts_opened_by_fk',
+      columns: [t.openedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('shifts_status_check', sql`${t.status} in ('open', 'closed')`),
+    check('shifts_float_non_negative', sql`${t.openingFloatMinor} >= 0`),
+    check(
+      'shifts_closed_complete',
+      sql`${t.status} = 'open' or (${t.closedAt} is not null and ${t.countedMinor} is not null and ${t.expectedMinor} is not null)`,
+    ),
+    // One open drawer per location.
+    uniqueIndex('shifts_open_location_unique')
+      .on(t.locationId)
+      .where(sql`${t.status} = 'open'`),
+  ],
+);
+
+/** Cash put into or taken out of a drawer during a shift (paid in / paid out), with a reason. */
+export const cashMovements = pgTable(
+  'cash_movements',
+  {
+    id: id(),
+    orgId: orgId(),
+    shiftId: uuid('shift_id').notNull(),
+    kind: text('kind').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    reason: text('reason').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    approvedByName: text('approved_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'cash_movements_shift_fk',
+      columns: [t.shiftId, t.orgId],
+      foreignColumns: [shifts.id, shifts.orgId],
+    }),
+    unique('cash_movements_id_org_unique').on(t.id, t.orgId),
+    check('cash_movements_kind_check', sql`${t.kind} in ('in', 'out')`),
+    check('cash_movements_amount_positive', sql`${t.amountMinor} > 0`),
+    index('cash_movements_shift_idx').on(t.shiftId),
+  ],
+);
+
+/**
+ * Money taken for an order. Cash keeps what was handed over and the change; card payments are taken
+ * on a separate card machine and recorded here with at most its approval code (never card numbers).
+ * Rows are never changed or deleted (refunds will be their own records).
+ */
+export const payments = pgTable(
+  'payments',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    /** The drawer shift open when it was taken (required for cash). */
+    shiftId: uuid('shift_id'),
+    /** A refund is a new reversing record, never an edit of the payment it gives back. */
+    kind: text('kind').notNull().default('payment'),
+    method: text('method').notNull(),
+    /** What this payment puts towards the bill. */
+    amountMinor: minor('amount_minor').notNull(),
+    /** Tip given with this payment: on top of the amount, held for staff (tips payable), not sales. */
+    tipMinor: minor('tip_minor').notNull().default(0),
+    /** Cash handed over (cash only): amount + tip + change. */
+    tenderedMinor: minor('tendered_minor'),
+    changeMinor: minor('change_minor').notNull().default(0),
+    /** Approval code from the card machine, if staff typed it. */
+    reference: text('reference'),
+    /** Which part of a split bill this paid ("Seat 2", "Guest 1", "1 of 3"). */
+    label: text('label'),
+    takenByMembershipId: uuid('taken_by_membership_id').notNull(),
+    takenByName: text('taken_by_name').notNull(),
+    /** Refunds: why, and the manager who approved it. */
+    reason: text('reason'),
+    approvedByName: text('approved_by_name'),
+    /** Guest credit (`account`): whose account it went on (or a refund went back to), and when it is due. */
+    customerId: uuid('customer_id'),
+    dueOn: date('due_on', { mode: 'string' }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('payments_id_org_unique').on(t.id, t.orgId),
+    customerFk('payments_customer_fk', t),
+    check(
+      'payments_account_check',
+      sql`(${t.method} = 'account') = (${t.customerId} is not null) and (${t.method} = 'account' and ${t.kind} = 'payment') = (${t.dueOn} is not null) and (${t.method} <> 'account' or ${t.kind} = 'refund' or ${t.tipMinor} = 0)`,
+    ),
+    index('payments_customer_idx')
+      .on(t.customerId)
+      .where(sql`${t.customerId} is not null`),
+    businessFk('payments_business_fk', t),
+    foreignKey({
+      name: 'payments_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'payments_shift_fk',
+      columns: [t.shiftId, t.orgId],
+      foreignColumns: [shifts.id, shifts.orgId],
+    }),
+    check('payments_cash_needs_shift', sql`${t.method} <> 'cash' or ${t.shiftId} is not null`),
+    foreignKey({
+      name: 'payments_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'payments_taken_by_fk',
+      columns: [t.takenByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('payments_method_check', sql`${t.method} in ('cash', 'card', 'account')`),
+    check('payments_kind_check', sql`${t.kind} in ('payment', 'refund')`),
+    check('payments_refund_reason', sql`${t.kind} = 'payment' or ${t.reason} is not null`),
+    // Only a tip can go back in money when the bill itself was on an account.
+    check(
+      'payments_amount_positive',
+      sql`${t.amountMinor} > 0 or (${t.kind} = 'refund' and ${t.amountMinor} = 0 and ${t.tipMinor} > 0)`,
+    ),
+    check('payments_tip_non_negative', sql`${t.tipMinor} >= 0`),
+    check(
+      'payments_cash_change',
+      sql`(${t.kind} = 'refund' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0) or (${t.kind} = 'payment' and ${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.tipMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.kind} = 'payment' and ${t.method} in ('card', 'account') and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
+    ),
+    index('payments_order_idx').on(t.orderId),
+  ],
+);
+
+/** What a refund gave back, line by line: quantity, and the net and tax returned for it. */
+export const refundLines = pgTable(
+  'refund_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    paymentId: uuid('payment_id').notNull(),
+    orderLineId: uuid('order_line_id').notNull(),
+    quantity: integer('quantity').notNull(),
+    netMinor: minor('net_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    /** The discount on what was given back: it is no longer given. */
+    discountMinor: minor('discount_minor').notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'refund_lines_payment_fk',
+      columns: [t.paymentId, t.orgId],
+      foreignColumns: [payments.id, payments.orgId],
+    }),
+    foreignKey({
+      name: 'refund_lines_order_line_fk',
+      columns: [t.orderLineId, t.orgId],
+      foreignColumns: [orderLines.id, orderLines.orgId],
+    }),
+    // 0: part of an item given back in several ways, counted on one of them.
+    check('refund_lines_quantity_positive', sql`${t.quantity} >= 0`),
+    check(
+      'refund_lines_amounts',
+      sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.discountMinor} >= 0`,
+    ),
+    index('refund_lines_order_line_idx').on(t.orderLineId),
+  ],
+);
+
+/**
+ * Up-sync (Relay plan §6): how far each Relay's event stream has been applied in the cloud. A batch is applied
+ * in seq order in one transaction that also moves `last_seq`, so a seq at or below it is a retry and is skipped.
+ */
+export const relayStreams = pgTable(
+  'relay_streams',
+  {
+    /** The Relay (a `devices` row of kind relay). */
+    deviceId: uuid('device_id')
+      .primaryKey()
+      .references(() => devices.id),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    lastSeq: bigint('last_seq', { mode: 'number' }).notNull().default(0),
+    /** When the last batch (or empty heartbeat batch) arrived. */
+    lastBatchAt: timestamp('last_batch_at', { withTimezone: true }),
+    /** When the last event was applied. */
+    lastAppliedAt: timestamp('last_applied_at', { withTimezone: true }),
+    /** Cloud clock minus the Relay clock, measured on the last batch (positive: the Relay is behind). */
+    clockOffsetMs: integer('clock_offset_ms'),
+    /** What the Relay said was still queued after its last batch (for HQ's Relay card). */
+    queuePending: integer('queue_pending').notNull().default(0),
+    queueOldestAt: timestamp('queue_oldest_at', { withTimezone: true }),
+    /** The Relay's version and automatic-update state, from its last batch (`RelaySoftware`). */
+    softwareVersion: text('software_version'),
+    software: jsonb('software').$type<RelaySoftware>(),
+    /** Its printers as of its last batch (null: a Relay too old to report them). The Relay keeps the list. */
+    printers: jsonb('printers').$type<RelayPrinter[]>(),
+    printersAt: timestamp('printers_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'relay_streams_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check('relay_streams_last_seq_check', sql`${t.lastSeq} >= 0`),
+  ],
+);
+
+/**
+ * Relay events the cloud could not apply (plan §8.6): kept with the reason, acknowledged so the queue keeps
+ * moving, and later events of the same aggregate (order, shift) are held here behind them. They are fixed and
+ * replayed from HQ, never deleted.
+ */
+export const syncQuarantine = pgTable(
+  'sync_quarantine',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    /** The Relay that sent it, and its number in that Relay's stream. */
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => devices.id),
+    seq: bigint('seq', { mode: 'number' }).notNull(),
+    type: text('type').notNull(),
+    aggregateId: text('aggregate_id').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    /** Why: an error code (or HELD_BEHIND when an earlier event of the aggregate is here) and a message. */
+    reasonCode: text('reason_code').notNull(),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('open'),
+    quarantinedAt: timestamp('quarantined_at', { withTimezone: true }).notNull().defaultNow(),
+    lastTriedAt: timestamp('last_tried_at', { withTimezone: true }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    resolvedByName: text('resolved_by_name'),
+  },
+  (t) => [
+    unique('sync_quarantine_device_seq_unique').on(t.deviceId, t.seq),
+    foreignKey({
+      name: 'sync_quarantine_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check('sync_quarantine_status_check', sql`${t.status} in ('open', 'replayed')`),
+    index('sync_quarantine_open_idx')
+      .on(t.locationId, t.aggregateId)
+      .where(sql`${t.status} = 'open'`),
+  ],
+);
+
+/**
+ * Things HQ should know happened, insert-only (plan §8.4): `relay.removed_staff`, a change made or approved on a
+ * Relay by someone HQ had already removed, and `relay.old_pin`, one signed in or approved with a PIN HQ had already
+ * changed (the Relay had not heard yet). The cloud still applies the change, because the sale happened.
+ */
+export const auditLog = pgTable(
+  'audit_log',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind').notNull(),
+    /** The person it is about. */
+    membershipId: uuid('membership_id'),
+    actorName: text('actor_name'),
+    /** One line for HQ. */
+    summary: text('summary').notNull(),
+    details: jsonb('details').$type<Record<string, unknown>>().notNull().default({}),
+    /** The Relay event it came from. */
+    deviceId: uuid('device_id').references(() => devices.id),
+    seq: bigint('seq', { mode: 'number' }),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'audit_log_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    // One entry per kind, person and Relay event, even if it is applied again after a quarantine.
+    unique('audit_log_event_person_unique').on(t.deviceId, t.seq, t.kind, t.membershipId),
+    index('audit_log_location_idx').on(t.locationId, t.occurredAt),
+  ],
+);
+
+/**
+ * A manager's PIN given on a tablet while it was cut off, and refused when the Relay checked it (`approval.refused`):
+ * nothing of the change was kept. HQ shows it until a manager there has seen it (once; the rest never changes). `id` is
+ * the change's command id.
+ */
+/**
+ * What HQ asked a location's Relay to do with its printers (Devices > Printers). The Relay keeps the printers, so they
+ * work without the internet: it collects the waiting rows with its next batch, does each once (by id) and reports back.
+ */
+export const printerCommands = pgTable(
+  'printer_commands',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind', { enum: PRINTER_COMMAND_KINDS }).notNull(),
+    printerId: uuid('printer_id').notNull(),
+    printerName: text('printer_name').notNull(),
+    /** `save`: the whole printer as it should be. */
+    printer: jsonb('printer').$type<RelayPrinterSettings>(),
+    status: text('status', { enum: PRINTER_COMMAND_STATUSES }).notNull().default('waiting'),
+    /** Why it failed. */
+    detail: text('detail'),
+    requestedByName: text('requested_by_name').notNull(),
+    createdAt: createdAt(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      name: 'printer_commands_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    index('printer_commands_location_idx').on(t.locationId, t.createdAt),
+  ],
+);
+
+export const approvalAlerts = pgTable(
+  'approval_alerts',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind', { enum: ['comp', 'cash_out', 'discount'] }).notNull(),
+    /** No foreign key: the order may be in quarantine. */
+    orderId: uuid('order_id'),
+    orderNumber: integer('order_number'),
+    tableName: text('table_name'),
+    amountMinor: bigint('amount_minor', { mode: 'number' }),
+    what: text('what').notNull(),
+    reason: text('reason').notNull(),
+    staffName: text('staff_name').notNull(),
+    managerName: text('manager_name').notNull(),
+    refusal: text('refusal').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    refusedAt: timestamp('refused_at', { withTimezone: true }).notNull(),
+    seenAt: timestamp('seen_at', { withTimezone: true }),
+    seenByName: text('seen_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'approval_alerts_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    index('approval_alerts_open_idx')
+      .on(t.orgId, t.locationId)
+      .where(sql`${t.seenAt} is null`),
+  ],
+);
+
+/**
+ * A manager has seen a void, a refund, a Relay event the cloud once could not apply, or a flagged change, and it is in
+ * order (HQ > Order audit). Insert-only, once each; it changes nothing about what it signs off.
+ */
+export const orderAuditSignoffs = pgTable(
+  'order_audit_signoffs',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind', { enum: ['void', 'refund', 'discount', 'sync', 'flag'] }).notNull(),
+    /** The order line, the refund, the quarantined event or the audit log entry. */
+    sourceId: uuid('source_id').notNull(),
+    signedByMembershipId: uuid('signed_by_membership_id').notNull(),
+    signedByName: text('signed_by_name').notNull(),
+    note: text('note'),
+    /** An owner signed off what they did themselves. */
+    own: boolean('own').notNull().default(false),
+    signedAt: timestamp('signed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('order_audit_signoffs_once').on(t.kind, t.sourceId),
+    foreignKey({
+      name: 'order_audit_signoffs_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'order_audit_signoffs_by_fk',
+      columns: [t.signedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'order_audit_signoffs_kind_check',
+      sql`${t.kind} in ('void', 'refund', 'discount', 'sync', 'flag')`,
+    ),
+    index('order_audit_signoffs_location_idx').on(t.locationId, t.signedAt),
+  ],
+);
+
+/**
+ * How an organisation rolls out Relay releases (plan §10): pilot locations (`locations.relay_pilot`) get each new
+ * release at once; the others get releases up to `everyone_version`; `paused` stops every offer. One row per
+ * organisation, made on first change.
+ */
+export const relayRollouts = pgTable('relay_rollouts', {
+  orgId: uuid('org_id')
+    .primaryKey()
+    .references(() => organisations.id),
+  everyoneVersion: text('everyone_version'),
+  paused: boolean('paused').notNull().default(false),
+  updatedByName: text('updated_by_name'),
+  updatedAt: updatedAt(),
+});
+
+// ─── Plans and subscriptions (docs/phase-7-plan.md) ──────────────────────────────
+
+/**
+ * What Tably sells (global, no RLS; `tably_app` may only read it). Prices are settings Tably's operator edits with
+ * `pnpm --filter @tably/api plans:set-price`; they start as obvious placeholders and going live is blocked until set.
+ */
+export const plans = pgTable(
+  'plans',
+  {
+    key: text('key').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    /** Per venue location per month, cents. */
+    priceMinor: minor('price_minor').notNull(),
+    priceIsPlaceholder: boolean('price_is_placeholder').notNull().default(true),
+    features: text('features')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** Venue locations allowed; null = no limit. */
+    maxLocations: integer('max_locations'),
+    /** The processor's price id (slice 2); null until set. */
+    processorPriceId: text('processor_price_id'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    priceSetAt: timestamp('price_set_at', { withTimezone: true }),
+    priceSetBy: text('price_set_by'),
+  },
+  (t) => [check('plans_price_not_negative', sql`${t.priceMinor} >= 0`)],
+);
+
+/** One organisation's plan and its status. Written by the seed, migrations and (slice 2) the processor's webhooks. */
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    orgId: uuid('org_id')
+      .primaryKey()
+      .references(() => organisations.id, { onDelete: 'cascade' }),
+    planKey: text('plan_key')
+      .notNull()
+      .references(() => plans.key),
+    status: text('status').notNull(),
+    trialEndsAt: timestamp('trial_ends_at', { withTimezone: true }),
+    pastDueSince: timestamp('past_due_since', { withTimezone: true }),
+    currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
+    cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
+    /** Venue locations this organisation may have, set by Tably's operator; null = the plan's limit. */
+    locationLimit: integer('location_limit'),
+    processor: text('processor'),
+    processorCustomerId: text('processor_customer_id'),
+    processorSubscriptionId: text('processor_subscription_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check(
+      'subscriptions_status_valid',
+      sql`${t.status} in ('trialing', 'active', 'past_due', 'cancelled')`,
+    ),
+  ],
+);
+
+/** What a subscription looked like before or after a change made by hand. */
+export interface SubscriptionSnapshot {
+  planKey: string;
+  status: string;
+  trialEndsAt: string | null;
+  pastDueSince: string | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  processor: string | null;
+}
+
+/**
+ * Changes Tably's operator made to an organisation's plan by hand (plan §0: no payment processor for now), **insert-only**:
+ * what was done, the subscription before and after, who (as they gave their name), when and why. The app may read them.
+ */
+export const subscriptionChanges = pgTable(
+  'subscription_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    action: text('action').notNull(),
+    before: jsonb('before').$type<SubscriptionSnapshot>().notNull(),
+    after: jsonb('after').$type<SubscriptionSnapshot>().notNull(),
+    changedBy: text('changed_by').notNull(),
+    /** The operating-system account that ran the command, next to the name given. */
+    osUser: text('os_user').notNull(),
+    reason: text('reason').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('subscription_changes_org_idx').on(t.orgId, t.createdAt),
+    check(
+      'subscription_changes_action_check',
+      sql`${t.action} in ('activate', 'extend', 'cancel')`,
+    ),
+    check(
+      'subscription_changes_text_check',
+      sql`length(trim(${t.changedBy})) > 0 and length(trim(${t.reason})) > 0`,
+    ),
+  ],
+);
+
+/**
+ * Every webhook event the payment processor sent (global, **insert-only**): recorded once per event id, so a replay is
+ * answered `duplicate` and changes nothing; `outcome` says what it did.
+ */
+export const processorEvents = pgTable('processor_events', {
+  eventId: text('event_id').primaryKey(),
+  processor: text('processor').notNull(),
+  type: text('type').notNull(),
+  orgId: uuid('org_id'),
+  outcome: text('outcome').notNull(),
+  receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ─── Inventory and purchasing (docs/phase-4-plan.md) ───────────────────────────
+
+const sqlList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '));
+
+/** Something bought and counted. Per business; stock levels per location arrive with the stock ledger. */
+export const stockItems = pgTable(
+  'stock_items',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    sku: text('sku'),
+    /** Decides the inventory and cost-of-sales accounts: food 1200/5000, beverage 1210/5010, packaging 1220/5020. */
+    category: text('category').notNull(),
+    /** Stock is kept in this unit: g, ml or each. */
+    baseUnit: text('base_unit').notNull(),
+    /** Reorder level, milli base units. */
+    parMilli: bigint('par_milli', { mode: 'number' }),
+    /** More than this on hand is "Over maximum", milli base units; null = no maximum. */
+    maxMilli: bigint('max_milli', { mode: 'number' }),
+    /** The business's own grouping (Meats, Dry goods): free text like the area, posts nothing. */
+    ownCategory: text('own_category'),
+    /** Where it is kept (Walk-in fridge, Dry store, Bar ...): groups the count sheet. */
+    area: text('area'),
+    isActive: boolean('is_active').notNull().default(true),
+    /** The output of a sub-recipe (a sauce, a dough): made in house. */
+    isPrepared: boolean('is_prepared').notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('stock_items_business_name_unique').on(t.businessId, t.name),
+    unique('stock_items_id_org_unique').on(t.id, t.orgId),
+    businessFk('stock_items_business_fk', t),
+    check('stock_items_category_check', sql`${t.category} in (${sqlList(STOCK_CATEGORIES)})`),
+    check('stock_items_base_unit_check', sql`${t.baseUnit} in (${sqlList(STOCK_BASE_UNITS)})`),
+    check('stock_items_par_check', sql`${t.parMilli} is null or ${t.parMilli} >= 0`),
+    check(
+      'stock_items_max_check',
+      sql`${t.maxMilli} is null or (${t.maxMilli} > 0 and ${t.maxMilli} >= coalesce(${t.parMilli}, 0))`,
+    ),
+    index('stock_items_business_idx').on(t.businessId),
+  ],
+);
+
+/** What a supplier sells it in: "case of 12 x 750 ml". factor_milli = milli base units in one of them. */
+export const stockItemUnits = pgTable(
+  'stock_item_units',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    name: text('name').notNull(),
+    factorMilli: bigint('factor_milli', { mode: 'number' }).notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('stock_item_units_item_name_unique').on(t.stockItemId, t.name),
+    unique('stock_item_units_id_org_unique').on(t.id, t.orgId),
+    businessFk('stock_item_units_business_fk', t),
+    foreignKey({
+      name: 'stock_item_units_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_item_units_factor_check', sql`${t.factorMilli} > 0`),
+    // At most one default unit per item.
+    uniqueIndex('stock_item_units_default_unique')
+      .on(t.stockItemId)
+      .where(sql`${t.isDefault}`),
+  ],
+);
+
+export const suppliers = pgTable(
+  'suppliers',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    contactName: text('contact_name'),
+    email: text('email'),
+    phone: text('phone'),
+    paymentTermsDays: integer('payment_terms_days').notNull().default(14),
+    notes: text('notes'),
+    /** Sells things that are not stock (cleaning supplies): bills only. */
+    expenseOnly: boolean('expense_only').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('suppliers_business_name_unique').on(t.businessId, t.name),
+    unique('suppliers_id_org_unique').on(t.id, t.orgId),
+    businessFk('suppliers_business_fk', t),
+    check('suppliers_terms_check', sql`${t.paymentTermsDays} between 0 and 365`),
+  ],
+);
+
+/** Which supplier sells which stock item, in which purchase unit and at what last price (cents per unit). */
+export const supplierItems = pgTable(
+  'supplier_items',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    unitId: uuid('unit_id').notNull(),
+    supplierSku: text('supplier_sku'),
+    lastPriceMinor: minor('last_price_minor'),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('supplier_items_unique').on(t.supplierId, t.stockItemId, t.unitId),
+    unique('supplier_items_id_org_unique').on(t.id, t.orgId),
+    businessFk('supplier_items_business_fk', t),
+    foreignKey({
+      name: 'supplier_items_supplier_fk',
+      columns: [t.supplierId, t.orgId],
+      foreignColumns: [suppliers.id, suppliers.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_items_stock_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_items_unit_fk',
+      columns: [t.unitId, t.orgId],
+      foreignColumns: [stockItemUnits.id, stockItemUnits.orgId],
+    }),
+    check(
+      'supplier_items_price_check',
+      sql`${t.lastPriceMinor} is null or ${t.lastPriceMinor} >= 0`,
+    ),
+    index('supplier_items_item_idx').on(t.stockItemId),
+  ],
+);
+
+const locationFk = (name: string, t: { locationId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.locationId, t.orgId],
+    foreignColumns: [locations.id, locations.orgId],
+  });
+
+/**
+ * What one location holds of one stock item: quantity (milli base units) and value (cents). A cache of the
+ * movements, updated in the same transaction as each one (a test and the reconciliation recompute it).
+ */
+export const stockLevels = pgTable(
+  'stock_levels',
+  {
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull().default(0),
+    valueMinor: minor('value_minor').notNull().default(0),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ name: 'stock_levels_pk', columns: [t.locationId, t.stockItemId] }),
+    businessFk('stock_levels_business_fk', t),
+    locationFk('stock_levels_location_fk', t),
+    foreignKey({
+      name: 'stock_levels_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_levels_value_check', sql`${t.valueMinor} >= 0`),
+  ],
+);
+
+/**
+ * One signed change to a stock level. Insert-only, like payments: a mistake is a reversing movement. The unique
+ * index makes a source (a count, a receipt, a sale) act on an item once, so a retry or a replay does nothing.
+ */
+export const stockMovements = pgTable(
+  'stock_movements',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    kind: text('kind').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    /** When it happened (a sale: the tablet's time); recorded_at is when the cloud wrote it. */
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+    sourceType: text('source_type').notNull(),
+    sourceId: text('source_id').notNull(),
+    note: text('note'),
+    byName: text('by_name'),
+  },
+  (t) => [
+    businessFk('stock_movements_business_fk', t),
+    locationFk('stock_movements_location_fk', t),
+    foreignKey({
+      name: 'stock_movements_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_movements_kind_check', sql`${t.kind} in (${sqlList(STOCK_MOVEMENT_KINDS)})`),
+    uniqueIndex('stock_movements_source_unique').on(
+      t.locationId,
+      t.stockItemId,
+      t.sourceType,
+      t.sourceId,
+    ),
+    index('stock_movements_item_idx').on(t.locationId, t.stockItemId, t.occurredAt),
+  ],
+);
+
+/**
+ * A stock take. The first count (kind 'first') is how opening stock gets in: counted quantities with what they cost,
+ * posted once per location. Regular counts (slice 7) compare against what the system expects.
+ */
+export const stockCounts = pgTable(
+  'stock_counts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('open'),
+    startedByName: text('started_by_name'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    postedByName: text('posted_by_name'),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    /** The trading day the count's entry and movements are dated. */
+    entryDate: date('entry_date', { mode: 'string' }),
+    note: text('note'),
+    /** Regular count of one storage area or one category; null = every active item. */
+    scopeArea: text('scope_area'),
+    scopeCategory: text('scope_category'),
+    /** Regular count: when it was submitted (the expected quantities are fixed then). */
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    submittedByName: text('submitted_by_name'),
+    /** Who approved a loss over the tolerance (a manager's PIN, or the poster with inventory:manage). */
+    approvedByName: text('approved_by_name'),
+  },
+  (t) => [
+    unique('stock_counts_id_org_unique').on(t.id, t.orgId),
+    businessFk('stock_counts_business_fk', t),
+    locationFk('stock_counts_location_fk', t),
+    check('stock_counts_kind_check', sql`${t.kind} in (${sqlList(STOCK_COUNT_KINDS)})`),
+    check('stock_counts_status_check', sql`${t.status} in (${sqlList(STOCK_COUNT_STATUSES)})`),
+    check(
+      'stock_counts_posted_complete',
+      sql`${t.status} <> 'posted' or (${t.postedAt} is not null and ${t.entryDate} is not null)`,
+    ),
+    // One first count in progress, and one posted, per location.
+    uniqueIndex('stock_counts_first_open_unique')
+      .on(t.locationId)
+      .where(sql`${t.kind} = 'first' and ${t.status} <> 'posted'`),
+    uniqueIndex('stock_counts_first_posted_unique')
+      .on(t.locationId)
+      .where(sql`${t.kind} = 'first' and ${t.status} = 'posted'`),
+    // One regular count in progress per location.
+    uniqueIndex('stock_counts_regular_open_unique')
+      .on(t.locationId)
+      .where(sql`${t.kind} = 'regular' and ${t.status} <> 'posted'`),
+    check(
+      'stock_counts_scope_category_check',
+      sql`${t.scopeCategory} is null or ${t.scopeCategory} in (${sqlList(STOCK_CATEGORIES)})`,
+    ),
+    index('stock_counts_location_idx').on(t.locationId, t.startedAt),
+  ],
+);
+
+export const stockCountLines = pgTable(
+  'stock_count_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    countId: uuid('count_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    countedMilli: bigint('counted_milli', { mode: 'number' }).notNull(),
+    /** First count: what the counted quantity cost in total (cents). */
+    valueMinor: minor('value_minor'),
+    countedAt: timestamp('counted_at', { withTimezone: true }).notNull().defaultNow(),
+    countedByName: text('counted_by_name'),
+    /** Regular count: the quantity the system held when the count was submitted. */
+    expectedMilli: bigint('expected_milli', { mode: 'number' }),
+    /** Regular count, once posted: the value the difference moved (a loss is negative). */
+    adjustmentValueMinor: minor('adjustment_value_minor'),
+  },
+  (t) => [
+    unique('stock_count_lines_unique').on(t.countId, t.stockItemId),
+    foreignKey({
+      name: 'stock_count_lines_count_fk',
+      columns: [t.countId, t.orgId],
+      foreignColumns: [stockCounts.id, stockCounts.orgId],
+    }),
+    foreignKey({
+      name: 'stock_count_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_count_lines_counted_check', sql`${t.countedMilli} >= 0`),
+    check('stock_count_lines_value_check', sql`${t.valueMinor} is null or ${t.valueMinor} >= 0`),
+  ],
+);
+
+/** A purchase order to a supplier for one location. Numbers count up per location (PO-0042). */
+export const purchaseOrders = pgTable(
+  'purchase_orders',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    number: integer('number').notNull(),
+    status: text('status').notNull().default('draft'),
+    expectedDate: date('expected_date', { mode: 'string' }),
+    notes: text('notes'),
+    /** Estimated sales tax and delivery (the real figure is entered when receiving). */
+    extraMinor: minor('extra_minor').notNull().default(0),
+    createdByName: text('created_by_name'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    sentByName: text('sent_by_name'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (t) => [
+    unique('purchase_orders_id_org_unique').on(t.id, t.orgId),
+    unique('purchase_orders_number_unique').on(t.locationId, t.number),
+    businessFk('purchase_orders_business_fk', t),
+    locationFk('purchase_orders_location_fk', t),
+    foreignKey({
+      name: 'purchase_orders_supplier_fk',
+      columns: [t.supplierId, t.orgId],
+      foreignColumns: [suppliers.id, suppliers.orgId],
+    }),
+    check('purchase_orders_status_check', sql`${t.status} in (${sqlList(PO_STATUSES)})`),
+    check('purchase_orders_extra_check', sql`${t.extraMinor} >= 0`),
+    index('purchase_orders_location_idx').on(t.locationId, t.status),
+  ],
+);
+
+export const purchaseOrderLines = pgTable(
+  'purchase_order_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    orderId: uuid('order_id').notNull(),
+    position: integer('position').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    unitId: uuid('unit_id').notNull(),
+    /** Purchase units ordered, in milli (20 bags = 20_000). */
+    orderedMilli: bigint('ordered_milli', { mode: 'number' }).notNull(),
+    unitPriceMinor: minor('unit_price_minor').notNull(),
+  },
+  (t) => [
+    unique('purchase_order_lines_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'purchase_order_lines_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [purchaseOrders.id, purchaseOrders.orgId],
+    }),
+    foreignKey({
+      name: 'purchase_order_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    foreignKey({
+      name: 'purchase_order_lines_unit_fk',
+      columns: [t.unitId, t.orgId],
+      foreignColumns: [stockItemUnits.id, stockItemUnits.orgId],
+    }),
+    check('purchase_order_lines_qty_check', sql`${t.orderedMilli} > 0`),
+    check('purchase_order_lines_price_check', sql`${t.unitPriceMinor} >= 0`),
+    index('purchase_order_lines_order_idx').on(t.orderId, t.position),
+  ],
+);
+
+/** What actually arrived against an order (partial, over or under). Insert-only, like a payment. */
+export const goodsReceipts = pgTable(
+  'goods_receipts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+    /** The trading day the stock and the entry are dated. */
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    goodsMinor: minor('goods_minor').notNull(),
+    extraMinor: minor('extra_minor').notNull().default(0),
+    totalMinor: minor('total_minor').notNull(),
+    invoiceNumber: text('invoice_number'),
+    note: text('note'),
+    byName: text('by_name'),
+  },
+  (t) => [
+    unique('goods_receipts_id_org_unique').on(t.id, t.orgId),
+    businessFk('goods_receipts_business_fk', t),
+    locationFk('goods_receipts_location_fk', t),
+    foreignKey({
+      name: 'goods_receipts_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [purchaseOrders.id, purchaseOrders.orgId],
+    }),
+    foreignKey({
+      name: 'goods_receipts_supplier_fk',
+      columns: [t.supplierId, t.orgId],
+      foreignColumns: [suppliers.id, suppliers.orgId],
+    }),
+    check('goods_receipts_total_check', sql`${t.totalMinor} = ${t.goodsMinor} + ${t.extraMinor}`),
+    index('goods_receipts_order_idx').on(t.orderId),
+  ],
+);
+
+export const goodsReceiptLines = pgTable(
+  'goods_receipt_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    receiptId: uuid('receipt_id').notNull(),
+    orderLineId: uuid('order_line_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    unitId: uuid('unit_id').notNull(),
+    /** Purchase units that arrived, in milli. */
+    receivedMilli: bigint('received_milli', { mode: 'number' }).notNull(),
+    unitPriceMinor: minor('unit_price_minor').notNull(),
+    /** The same quantity in base units (milli), as stocked. */
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    goodsMinor: minor('goods_minor').notNull(),
+    /** The stock value of the line: goods plus its share of tax and delivery. */
+    valueMinor: minor('value_minor').notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'goods_receipt_lines_receipt_fk',
+      columns: [t.receiptId, t.orgId],
+      foreignColumns: [goodsReceipts.id, goodsReceipts.orgId],
+    }),
+    foreignKey({
+      name: 'goods_receipt_lines_order_line_fk',
+      columns: [t.orderLineId, t.orgId],
+      foreignColumns: [purchaseOrderLines.id, purchaseOrderLines.orgId],
+    }),
+    foreignKey({
+      name: 'goods_receipt_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    foreignKey({
+      name: 'goods_receipt_lines_unit_fk',
+      columns: [t.unitId, t.orgId],
+      foreignColumns: [stockItemUnits.id, stockItemUnits.orgId],
+    }),
+    check('goods_receipt_lines_value_check', sql`${t.valueMinor} >= ${t.goodsMinor}`),
+    index('goods_receipt_lines_receipt_idx').on(t.receiptId),
+    index('goods_receipt_lines_order_line_idx').on(t.orderLineId),
+  ],
+);
+
+/** What is owed to a supplier: one per goods receipt, or a bill for an expense. Insert-only; payments settle it. */
+export const supplierBills = pgTable(
+  'supplier_bills',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    supplierId: uuid('supplier_id').notNull(),
+    kind: text('kind').notNull(),
+    receiptId: uuid('receipt_id'),
+    invoiceNumber: text('invoice_number'),
+    description: text('description'),
+    billDate: date('bill_date', { mode: 'string' }).notNull(),
+    dueDate: date('due_date', { mode: 'string' }).notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    createdByName: text('created_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('supplier_bills_id_org_unique').on(t.id, t.orgId),
+    unique('supplier_bills_receipt_unique').on(t.receiptId),
+    businessFk('supplier_bills_business_fk', t),
+    locationFk('supplier_bills_location_fk', t),
+    foreignKey({
+      name: 'supplier_bills_supplier_fk',
+      columns: [t.supplierId, t.orgId],
+      foreignColumns: [suppliers.id, suppliers.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_bills_receipt_fk',
+      columns: [t.receiptId, t.orgId],
+      foreignColumns: [goodsReceipts.id, goodsReceipts.orgId],
+    }),
+    check('supplier_bills_kind_check', sql`${t.kind} in ('goods', 'expense')`),
+    check('supplier_bills_total_check', sql`${t.totalMinor} > 0`),
+    index('supplier_bills_location_idx').on(t.locationId, t.dueDate),
+    index('supplier_bills_supplier_idx').on(t.supplierId),
+  ],
+);
+
+/** Money paid against a bill, from the bank or the drawer. Insert-only. */
+export const supplierPayments = pgTable(
+  'supplier_payments',
+  {
+    id: id(),
+    orgId: orgId(),
+    billId: uuid('bill_id').notNull(),
+    method: text('method').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    reference: text('reference'),
+    paidAt: timestamp('paid_at', { withTimezone: true }).notNull().defaultNow(),
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    byName: text('by_name'),
+    /** A payment from the drawer is also a paid-out in the open shift (the drawer's cash count sees it). */
+    cashMovementId: uuid('cash_movement_id'),
+  },
+  (t) => [
+    foreignKey({
+      name: 'supplier_payments_bill_fk',
+      columns: [t.billId, t.orgId],
+      foreignColumns: [supplierBills.id, supplierBills.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_payments_cash_movement_fk',
+      columns: [t.cashMovementId, t.orgId],
+      foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    check('supplier_payments_method_check', sql`${t.method} in ('bank', 'cash')`),
+    check('supplier_payments_amount_check', sql`${t.amountMinor} > 0`),
+    index('supplier_payments_bill_idx').on(t.billId),
+  ],
+);
+
+/**
+ * What one portion of a menu item or modifier option uses, or what a batch of a prepared item is made of. Versioned:
+ * a change is a new row from `valid_from`, so a sale always uses the recipe of its time. Insert-only, with its lines.
+ */
+export const recipes = pgTable(
+  'recipes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    menuItemId: uuid('menu_item_id'),
+    modifierOptionId: uuid('modifier_option_id'),
+    /** A prepared stock item (a sub-recipe): the lines make `yield_milli` of its base unit. */
+    stockItemId: uuid('stock_item_id'),
+    validFrom: timestamp('valid_from', { withTimezone: true }).notNull().defaultNow(),
+    /** Portions (milli: 1 000 = one) for a menu item or option; base units (milli) for a prepared item. */
+    yieldMilli: bigint('yield_milli', { mode: 'number' }).notNull(),
+    note: text('note'),
+    createdByName: text('created_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('recipes_id_org_unique').on(t.id, t.orgId),
+    businessFk('recipes_business_fk', t),
+    foreignKey({
+      name: 'recipes_menu_item_fk',
+      columns: [t.menuItemId, t.orgId],
+      foreignColumns: [menuItems.id, menuItems.orgId],
+    }),
+    foreignKey({
+      name: 'recipes_modifier_option_fk',
+      columns: [t.modifierOptionId, t.orgId],
+      foreignColumns: [modifierOptions.id, modifierOptions.orgId],
+    }),
+    foreignKey({
+      name: 'recipes_stock_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check(
+      'recipes_one_target',
+      sql`num_nonnulls(${t.menuItemId}, ${t.modifierOptionId}, ${t.stockItemId}) = 1`,
+    ),
+    check('recipes_yield_check', sql`${t.yieldMilli} > 0`),
+    index('recipes_menu_item_idx').on(t.menuItemId, t.validFrom),
+    index('recipes_modifier_option_idx').on(t.modifierOptionId, t.validFrom),
+    index('recipes_stock_item_idx').on(t.stockItemId, t.validFrom),
+    index('recipes_business_idx').on(t.businessId),
+  ],
+);
+
+export const recipeLines = pgTable(
+  'recipe_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    recipeId: uuid('recipe_id').notNull(),
+    position: integer('position').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    /** Milli base units of the stock item, before waste. */
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    /** Lost in trimming or cooking, on top of the quantity: parts per million (50 000 = 5%). */
+    wastePpm: integer('waste_ppm').notNull().default(0),
+  },
+  (t) => [
+    unique('recipe_lines_item_unique').on(t.recipeId, t.stockItemId),
+    foreignKey({
+      name: 'recipe_lines_recipe_fk',
+      columns: [t.recipeId, t.orgId],
+      foreignColumns: [recipes.id, recipes.orgId],
+    }),
+    foreignKey({
+      name: 'recipe_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('recipe_lines_qty_check', sql`${t.qtyMilli} > 0`),
+    check('recipe_lines_waste_check', sql`${t.wastePpm} between 0 and 900000`),
+    index('recipe_lines_recipe_idx').on(t.recipeId, t.position),
+    index('recipe_lines_item_idx').on(t.stockItemId),
+  ],
+);
+
+/**
+ * A sale whose stock could not be taken out in full: a line without a recipe, an archived ingredient, or a deduction
+ * that failed (the sale itself still posted). Insert-only: HQ lists them under Needs attention.
+ */
+export const stockDeductionIssues = pgTable(
+  'stock_deduction_issues',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    /** no_recipe, item_archived or failed. */
+    kind: text('kind').notNull(),
+    menuItemId: uuid('menu_item_id'),
+    stockItemId: uuid('stock_item_id'),
+    /** What it is about, as it was named at the time: the menu item or the stock item. */
+    name: text('name').notNull(),
+    quantity: integer('quantity').notNull().default(0),
+    /** Sales before tax of the line (no_recipe), for the "sold without a recipe" list. */
+    netMinor: minor('net_minor').notNull().default(0),
+    message: text('message'),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_deduction_issues_business_fk', t),
+    locationFk('stock_deduction_issues_location_fk', t),
+    foreignKey({
+      name: 'stock_deduction_issues_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    check(
+      'stock_deduction_issues_kind_check',
+      sql`${t.kind} in ('no_recipe', 'item_archived', 'failed')`,
+    ),
+    index('stock_deduction_issues_location_idx').on(t.locationId, t.occurredAt),
+    index('stock_deduction_issues_order_idx').on(t.orderId),
+  ],
+);
+
+/**
+ * Waste logged at a location (slice 6): stock that went in the bin, at the average cost when it was logged. Posts a
+ * `waste` movement (source `stock_waste`, id = this row) and `wasteEntry` (Dr 5100, Cr inventory). Insert-only.
+ */
+export const stockWaste = pgTable(
+  'stock_waste',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    reason: text('reason').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    note: text('note'),
+    loggedByName: text('logged_by_name').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_waste_business_fk', t),
+    locationFk('stock_waste_location_fk', t),
+    foreignKey({
+      name: 'stock_waste_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_waste_reason_check', sql`${t.reason} in (${sqlList(WASTE_REASONS)})`),
+    check('stock_waste_qty_positive', sql`${t.qtyMilli} > 0`),
+    check('stock_waste_value_check', sql`${t.valueMinor} >= 0`),
+    index('stock_waste_location_idx').on(t.locationId, t.occurredAt),
+  ],
+);
+
+/**
+ * Stock moved between two locations of one business (slice 6): a `transfer_out` movement at the sender and a
+ * `transfer_in` at the receiver (source `stock_transfer`, id = this row), same value. Both locations share the
+ * business's chart, so no journal entry. Insert-only.
+ */
+export const stockTransfers = pgTable(
+  'stock_transfers',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    fromLocationId: uuid('from_location_id').notNull(),
+    toLocationId: uuid('to_location_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    note: text('note'),
+    byName: text('by_name').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_transfers_business_fk', t),
+    foreignKey({
+      name: 'stock_transfers_from_fk',
+      columns: [t.fromLocationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'stock_transfers_to_fk',
+      columns: [t.toLocationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'stock_transfers_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_transfers_two_places', sql`${t.fromLocationId} <> ${t.toLocationId}`),
+    check('stock_transfers_qty_positive', sql`${t.qtyMilli} > 0`),
+    check('stock_transfers_value_check', sql`${t.valueMinor} >= 0`),
+    index('stock_transfers_from_idx').on(t.fromLocationId, t.occurredAt),
+    index('stock_transfers_to_idx').on(t.toLocationId, t.occurredAt),
+  ],
+);
+
+/**
+ * Stock put back after a refund (slice 7): part of what a paid order took, returned at the value it left with. A
+ * `return` movement (source `stock_return`, id = this row) and `stockReturnEntry` (Dr inventory, Cr cost of sales).
+ */
+export const stockReturns = pgTable(
+  'stock_returns',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    note: text('note'),
+    byName: text('by_name').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_returns_business_fk', t),
+    locationFk('stock_returns_location_fk', t),
+    foreignKey({
+      name: 'stock_returns_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'stock_returns_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_returns_qty_positive', sql`${t.qtyMilli} > 0`),
+    check('stock_returns_value_check', sql`${t.valueMinor} >= 0`),
+    index('stock_returns_order_idx').on(t.orderId),
+  ],
+);
+
+/**
+ * A supplier's credit note against one bill (slice 7). It lowers what the bill owes like a payment; goods bills
+ * take the value off the stock item (goods sent back, or a price allowance), expense bills off the expense account.
+ * Insert-only.
+ */
+export const supplierCredits = pgTable(
+  'supplier_credits',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    billId: uuid('bill_id').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    reason: text('reason').notNull(),
+    creditNumber: text('credit_number'),
+    stockItemId: uuid('stock_item_id'),
+    /** Goods sent back to the supplier (milli base units); 0 for a price allowance. */
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull().default(0),
+    createdByName: text('created_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('supplier_credits_business_fk', t),
+    locationFk('supplier_credits_location_fk', t),
+    foreignKey({
+      name: 'supplier_credits_bill_fk',
+      columns: [t.billId, t.orgId],
+      foreignColumns: [supplierBills.id, supplierBills.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_credits_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('supplier_credits_amount_check', sql`${t.amountMinor} > 0`),
+    check('supplier_credits_qty_check', sql`${t.qtyMilli} >= 0`),
+    index('supplier_credits_bill_idx').on(t.billId),
+  ],
+);
+
+/**
+ * A re-run of deductions (slice 7): a location's paid sales between two trading days, deducted again with the
+ * recipes of the day it ran, as `correction` movements (source `sale_rerun`, id = order:run) and one
+ * `deductionRerunEntry` (source `stock_rerun`, id = this row). Insert-only.
+ */
+export const stockDeductionRuns = pgTable(
+  'stock_deduction_runs',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    fromDay: date('from_day', { mode: 'string' }).notNull(),
+    toDay: date('to_day', { mode: 'string' }).notNull(),
+    orders: integer('orders').notNull(),
+    changed: integer('changed').notNull(),
+    valueMinor: minor('value_minor').notNull(),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_deduction_runs_business_fk', t),
+    locationFk('stock_deduction_runs_location_fk', t),
+    check('stock_deduction_runs_days_check', sql`${t.fromDay} <= ${t.toDay}`),
+    index('stock_deduction_runs_location_idx').on(t.locationId, t.createdAt),
+  ],
+);
+
+/**
+ * A stock reconciliation (slice 8): levels = movements, and each inventory account's balance = the stock value.
+ * Written by the hourly job and by "Check now" in HQ; the latest one per business drives the HQ notice. Insert-only.
+ */
+export const stockReconciliations = pgTable(
+  'stock_reconciliations',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    ok: boolean('ok').notNull(),
+    problems: jsonb('problems')
+      .$type<{ what: string; detail: string }[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    byName: text('by_name'),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    businessFk('stock_reconciliations_business_fk', t),
+    index('stock_reconciliations_business_idx').on(t.businessId, t.checkedAt),
+  ],
+);
+
+/** A report someone starred on the reports hub (phase 5 slice 1). Per membership; starring again is a no-op. */
+export const reportFavourites = pgTable(
+  'report_favourites',
+  {
+    id: id(),
+    orgId: orgId(),
+    membershipId: uuid('membership_id').notNull(),
+    reportKey: text('report_key').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'report_favourites_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('report_favourites_unique').on(t.membershipId, t.reportKey),
+  ],
+);
+
+/** An HQ page someone starred in the sidebar. Per membership; starring again is a no-op. */
+export const pageFavourites = pgTable(
+  'page_favourites',
+  {
+    id: id(),
+    orgId: orgId(),
+    membershipId: uuid('membership_id').notNull(),
+    pageKey: text('page_key').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'page_favourites_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('page_favourites_unique').on(t.membershipId, t.pageKey),
+  ],
+);
+
+/**
+ * One location's sales on one trading day (phase 5 slice 2): the day's summary, items and staff, built from the
+ * sale and refund entries dated that day. A cache, like stock_levels: always rebuildable. `entries` is how many of
+ * those entries it was built from; a different count now means the day changed (they are insert-only), so it is
+ * rebuilt.
+ */
+export const dailySalesRollups = pgTable(
+  'daily_sales_rollups',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    entries: integer('entries').notNull(),
+    data: jsonb('data').$type<DayRollup>().notNull(),
+    builtAt: timestamp('built_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    businessFk('daily_sales_rollups_business_fk', t),
+    locationFk('daily_sales_rollups_location_fk', t),
+    uniqueIndex('daily_sales_rollups_unique').on(t.locationId, t.day),
+  ],
+);
+
+/**
+ * Manual journal entries and reversals typed in HQ (phase 5 slice 5). The lines are kept as typed (JSON) until the
+ * request posts; then `entry_id` is the journal entry (source `manual`, this id). Status moves forward only and the
+ * content changes only while a draft (trigger); rows are never deleted.
+ */
+export const manualEntryRequests = pgTable(
+  'manual_entry_requests',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id'),
+    /** `entry` or `reversal` (of `reverses_entry_id`). */
+    kind: text('kind').notNull().default('entry'),
+    /** draft, pending (waiting for a second approver), posted, rejected, withdrawn. */
+    status: text('status').notNull().default('draft'),
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    description: text('description').notNull(),
+    note: text('note'),
+    autoReverseOn: date('auto_reverse_on', { mode: 'string' }),
+    lines: jsonb('lines')
+      .$type<
+        { accountId: string; debitMinor: number; creditMinor: number; memo: string | null }[]
+      >()
+      .notNull(),
+    debitMinor: minor('debit_minor').notNull(),
+    creditMinor: minor('credit_minor').notNull(),
+    reversesEntryId: uuid('reverses_entry_id'),
+    requestedByUserId: uuid('requested_by_user_id').notNull(),
+    requestedByName: text('requested_by_name').notNull(),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    decidedByUserId: uuid('decided_by_user_id'),
+    decidedByName: text('decided_by_name'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: text('reject_reason'),
+    entryId: uuid('entry_id'),
+    autoReversalEntryId: uuid('auto_reversal_entry_id'),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('manual_entry_requests_business_fk', t),
+    locationFk('manual_entry_requests_location_fk', t),
+    foreignKey({
+      name: 'manual_entry_requests_entry_fk',
+      columns: [t.entryId, t.orgId],
+      foreignColumns: [journalEntries.id, journalEntries.orgId],
+    }),
+    foreignKey({
+      name: 'manual_entry_requests_auto_reversal_fk',
+      columns: [t.autoReversalEntryId, t.orgId],
+      foreignColumns: [journalEntries.id, journalEntries.orgId],
+    }),
+    foreignKey({
+      name: 'manual_entry_requests_reverses_fk',
+      columns: [t.reversesEntryId, t.orgId],
+      foreignColumns: [journalEntries.id, journalEntries.orgId],
+    }),
+    check(
+      'manual_entry_requests_status',
+      sql`${t.status} IN ('draft', 'pending', 'posted', 'rejected', 'withdrawn')`,
+    ),
+    check('manual_entry_requests_kind', sql`${t.kind} IN ('entry', 'reversal')`),
+    check(
+      'manual_entry_requests_reversal',
+      sql`(${t.kind} = 'reversal') = (${t.reversesEntryId} IS NOT NULL)`,
+    ),
+    // One live reversal per entry.
+    uniqueIndex('manual_entry_requests_one_reversal')
+      .on(t.reversesEntryId)
+      .where(sql`${t.kind} = 'reversal' AND ${t.status} IN ('draft', 'pending', 'posted')`),
+    index('manual_entry_requests_business_idx').on(t.businessId, t.status),
+  ],
+);
+
+// ─── Bank and clearing (phase 5 slice 7) ────────────────────────────────────
+
+/**
+ * Columns every bank record shares. What was recorded never changes; a mistake is undone once (its entry is reversed
+ * and the undone_* columns say who and why), and rows are never deleted (trigger).
+ */
+const undoableRecord = () => ({
+  id: id(),
+  orgId: orgId(),
+  businessId: uuid('business_id').notNull(),
+  entryDate: date('entry_date', { mode: 'string' }).notNull(),
+  byName: text('by_name').notNull(),
+  createdAt: createdAt(),
+  undoneAt: timestamp('undone_at', { withTimezone: true }),
+  undoneByName: text('undone_by_name'),
+  undoneReason: text('undone_reason'),
+});
+const bankRecord = () => ({ ...undoableRecord(), reference: text('reference') });
+
+/**
+ * What moves a guest's balance besides bills and refunds: a payment (Dr 1100, 1010 or 1000, Cr 1050), a write-off (Dr
+ * 6600, Cr 1050) or credit paid back to them (Dr 1050, Cr 1100 or 1000). Which bills it pays is worked out, oldest first.
+ * Never changed, undone once.
+ */
+export const guestCreditEntries = pgTable(
+  'guest_credit_entries',
+  {
+    ...bankRecord(),
+    customerId: uuid('customer_id').notNull(),
+    kind: text('kind', { enum: ['payment', 'write_off', 'payout'] }).notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    /** Payments and credit paid back: how, and where. */
+    method: text('method', { enum: ['bank', 'card', 'cash'] }),
+    locationId: uuid('location_id'),
+    cashMovementId: uuid('cash_movement_id'),
+    /** Write-offs: why. */
+    reason: text('reason'),
+  },
+  (t) => [
+    businessFk('guest_credit_entries_business_fk', t),
+    customerFk('guest_credit_entries_customer_fk', t),
+    foreignKey({
+      name: 'guest_credit_entries_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'guest_credit_entries_cash_fk',
+      columns: [t.cashMovementId, t.orgId],
+      foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    check('guest_credit_entries_amount_check', sql`${t.amountMinor} > 0`),
+    check(
+      'guest_credit_entries_kind_check',
+      sql`(${t.kind} = 'payment' and ${t.method} in ('bank', 'card', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'payout' and ${t.method} in ('bank', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'write_off' and ${t.method} is null and ${t.reason} is not null)`,
+    ),
+    check(
+      'guest_credit_entries_cash_check',
+      sql`(${t.method} = 'cash') is not distinct from (${t.cashMovementId} is not null) or (${t.method} is null and ${t.cashMovementId} is null)`,
+    ),
+    index('guest_credit_entries_customer_idx').on(t.customerId),
+    index('guest_credit_entries_business_idx').on(t.businessId, t.entryDate),
+  ],
+);
+
+/** Cash taken to the bank (Dr 1100, Cr 1020), and the closed drawers it came from. */
+export const bankDeposits = pgTable(
+  'bank_deposits',
+  {
+    ...bankRecord(),
+    locationId: uuid('location_id').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    shiftIds: uuid('shift_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+  },
+  (t) => [
+    businessFk('bank_deposits_business_fk', t),
+    locationFk('bank_deposits_location_fk', t),
+    check('bank_deposits_amount_check', sql`${t.amountMinor} > 0`),
+    index('bank_deposits_business_idx').on(t.businessId, t.entryDate),
+  ],
+);
+
+/** A processor's payout of card sales (Dr 1100 and 6400, Cr 1010). `source`: typed by hand for now. */
+export const cardSettlements = pgTable(
+  'card_settlements',
+  {
+    ...bankRecord(),
+    locationId: uuid('location_id').notNull(),
+    source: text('source').notNull().default('manual'),
+    coversFrom: date('covers_from', { mode: 'string' }).notNull(),
+    coversTo: date('covers_to', { mode: 'string' }).notNull(),
+    grossMinor: minor('gross_minor').notNull(),
+    feesMinor: minor('fees_minor').notNull(),
+  },
+  (t) => [
+    businessFk('card_settlements_business_fk', t),
+    locationFk('card_settlements_location_fk', t),
+    check(
+      'card_settlements_amounts_check',
+      sql`${t.grossMinor} > 0 AND ${t.feesMinor} >= 0 AND ${t.feesMinor} <= ${t.grossMinor}`,
+    ),
+    check('card_settlements_span_check', sql`${t.coversFrom} <= ${t.coversTo}`),
+    index('card_settlements_business_idx').on(t.businessId, t.entryDate),
+  ],
+);
+
+/** Sales tax paid for a month (Dr 2100, Cr 1100). */
+export const taxPayments = pgTable(
+  'tax_payments',
+  {
+    ...bankRecord(),
+    /** "2026-11" */
+    month: text('month').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+  },
+  (t) => [
+    businessFk('tax_payments_business_fk', t),
+    check('tax_payments_amount_check', sql`${t.amountMinor} > 0`),
+    check('tax_payments_month_check', sql`${t.month} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+    index('tax_payments_business_idx').on(t.businessId, t.month),
+  ],
+);
+
+/** Tips handed to the person who earned them (Dr 2200, Cr 1000 from the drawer or 1100). */
+export const tipPayouts = pgTable(
+  'tip_payouts',
+  {
+    ...bankRecord(),
+    locationId: uuid('location_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    staffName: text('staff_name').notNull(),
+    method: text('method').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    /** From the drawer: the paid-out its cash count sees. */
+    cashMovementId: uuid('cash_movement_id'),
+    /** Through payroll (slice 7): the pay run whose entry paid it (its 2200 debit), so it has no entry of its own. */
+    payRunId: uuid('pay_run_id'),
+  },
+  (t) => [
+    businessFk('tip_payouts_business_fk', t),
+    locationFk('tip_payouts_location_fk', t),
+    foreignKey({
+      name: 'tip_payouts_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'tip_payouts_cash_movement_fk',
+      columns: [t.cashMovementId, t.orgId],
+      foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    check('tip_payouts_amount_check', sql`${t.amountMinor} > 0`),
+    check(
+      'tip_payouts_method_check',
+      sql`(${t.method} = 'cash' AND ${t.cashMovementId} IS NOT NULL AND ${t.payRunId} IS NULL) OR (${t.method} = 'bank' AND ${t.cashMovementId} IS NULL AND ${t.payRunId} IS NULL) OR (${t.method} = 'payroll' AND ${t.cashMovementId} IS NULL AND ${t.payRunId} IS NOT NULL)`,
+    ),
+    index('tip_payouts_location_idx').on(t.locationId, t.entryDate),
+  ],
+);
+
+/**
+ * An expense someone recorded in HQ (Dr an expense account, Cr the bank or the drawer), posted once with it. The id
+ * comes from the form, so sending it twice records it once.
+ */
+export const expenses = pgTable(
+  'expenses',
+  {
+    ...undoableRecord(),
+    locationId: uuid('location_id').notNull(),
+    accountId: uuid('account_id').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    /** `bank` (1100) or `drawer` (1000, a paid-out its count sees). */
+    paidFrom: text('paid_from').notNull(),
+    note: text('note'),
+    cashMovementId: uuid('cash_movement_id'),
+  },
+  (t) => [
+    unique('expenses_id_org_unique').on(t.id, t.orgId),
+    businessFk('expenses_business_fk', t),
+    locationFk('expenses_location_fk', t),
+    foreignKey({
+      name: 'expenses_account_fk',
+      columns: [t.accountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+    foreignKey({
+      name: 'expenses_cash_movement_fk',
+      columns: [t.cashMovementId, t.orgId],
+      foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    check('expenses_amount_check', sql`${t.amountMinor} > 0`),
+    check(
+      'expenses_paid_from_check',
+      sql`(${t.paidFrom} = 'bank' AND ${t.cashMovementId} IS NULL) OR (${t.paidFrom} = 'drawer' AND ${t.cashMovementId} IS NOT NULL)`,
+    ),
+    index('expenses_business_idx').on(t.businessId, t.entryDate),
+  ],
+);
+
+/** The photo of an expense's receipt, at most one each, never changed. Kept here so backups and RLS cover it. */
+export const expenseReceipts = pgTable(
+  'expense_receipts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    expenseId: uuid('expense_id').notNull(),
+    /** Read from the picture's own bytes, never from what the browser said. */
+    contentType: text('content_type').notNull(),
+    image: bytea('image').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('expense_receipts_business_fk', t),
+    foreignKey({
+      name: 'expense_receipts_expense_fk',
+      columns: [t.expenseId, t.orgId],
+      foreignColumns: [expenses.id, expenses.orgId],
+    }),
+    uniqueIndex('expense_receipts_expense_unique').on(t.expenseId),
+  ],
+);
+
+/** A bank statement whose lines were ticked off against 1100 until they added up to its closing balance. */
+export const bankStatements = pgTable(
+  'bank_statements',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    statementDate: date('statement_date', { mode: 'string' }).notNull(),
+    balanceMinor: minor('balance_minor').notNull(),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('bank_statements_id_org_unique').on(t.id, t.orgId),
+    businessFk('bank_statements_business_fk', t),
+    uniqueIndex('bank_statements_day_unique').on(t.businessId, t.statementDate),
+  ],
+);
+
+/** The journal lines on a matched statement; each line is on one statement at most. */
+export const bankStatementLines = pgTable(
+  'bank_statement_lines',
+  {
+    lineId: uuid('line_id').primaryKey(),
+    orgId: orgId(),
+    statementId: uuid('statement_id').notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'bank_statement_lines_line_fk',
+      columns: [t.lineId, t.orgId],
+      foreignColumns: [journalLines.id, journalLines.orgId],
+    }),
+    foreignKey({
+      name: 'bank_statement_lines_statement_fk',
+      columns: [t.statementId, t.orgId],
+      foreignColumns: [bankStatements.id, bankStatements.orgId],
+    }).onDelete('cascade'),
+    index('bank_statement_lines_statement_idx').on(t.statementId),
+  ],
+);
+
+// ─── Month end and scheduled reports (phase 5 slice 8) ─────────────────────
+
+/**
+ * A locked month: nothing posts on or before its last day (trigger on journal_entries). One row per lock; unlocking
+ * fills unlocked_* once, so the rows are the record of who locked and unlocked what. Never deleted.
+ */
+export const accountingPeriods = pgTable(
+  'accounting_periods',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** "2026-11" */
+    month: text('month').notNull(),
+    lockedAt: timestamp('locked_at', { withTimezone: true }).notNull().defaultNow(),
+    lockedByName: text('locked_by_name').notNull(),
+    /** What the checklist still warned about when it was locked. */
+    warnings: jsonb('warnings')
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    unlockedAt: timestamp('unlocked_at', { withTimezone: true }),
+    unlockedByName: text('unlocked_by_name'),
+    unlockReason: text('unlock_reason'),
+  },
+  (t) => [
+    businessFk('accounting_periods_business_fk', t),
+    check('accounting_periods_month_check', sql`${t.month} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+    uniqueIndex('accounting_periods_locked_unique')
+      .on(t.businessId, t.month)
+      .where(sql`${t.unlockedAt} is null`),
+  ],
+);
+
+/** A report e-mailed to members on a clock. Each gets it only if their own role may see it. */
+export const reportSchedules = pgTable(
+  'report_schedules',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** One location's report; null = every location the recipient may see. */
+    locationId: uuid('location_id'),
+    reportKey: text('report_key').notNull(),
+    cadence: text('cadence').notNull(),
+    weekday: integer('weekday'),
+    /** Minutes after midnight on the location's clock. */
+    minuteOfDay: integer('minute_of_day').notNull(),
+    covers: text('covers').notNull(),
+    /** The file attached: csv, xlsx or pdf. */
+    format: text('format').notNull().default('csv'),
+    membershipIds: uuid('membership_ids').array().notNull(),
+    createdByMembershipId: uuid('created_by_membership_id').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull(),
+    lastSentAt: timestamp('last_sent_at', { withTimezone: true }),
+    lastProblem: text('last_problem'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('report_schedules_business_fk', t),
+    locationFk('report_schedules_location_fk', t),
+    foreignKey({
+      name: 'report_schedules_created_by_fk',
+      columns: [t.createdByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'report_schedules_cadence_check',
+      sql`(${t.cadence} = 'weekly' and ${t.weekday} between 0 and 6) or (${t.cadence} in ('daily', 'monthly') and ${t.weekday} is null)`,
+    ),
+    check('report_schedules_format_check', sql`${t.format} in ('csv', 'xlsx', 'pdf')`),
+    check('report_schedules_minute_check', sql`${t.minuteOfDay} between 0 and 1439`),
+    index('report_schedules_due_idx').on(t.nextRunAt),
+    index('report_schedules_business_idx').on(t.businessId),
+  ],
+);
+
+// ─── Staff and payroll (phase 6) ────────────────────────────────────────────
+
+/** What someone does on a shift (server, line cook), with a default rate. Archived, never deleted. */
+export const jobRoles = pgTable(
+  'job_roles',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    defaultRateMinor: minor('default_rate_minor').notNull(),
+    tipped: boolean('tipped').notNull().default(false),
+    /** A design token's name, the role's colour on the rota. */
+    tone: text('tone').notNull().default('info'),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('job_roles_id_org_unique').on(t.id, t.orgId),
+    businessFk('job_roles_business_fk', t),
+    uniqueIndex('job_roles_business_name_unique').on(t.businessId, sql`lower(${t.name})`),
+    check('job_roles_rate_check', sql`${t.defaultRateMinor} >= 0`),
+    check(
+      'job_roles_tone_check',
+      sql`${t.tone} in ('info', 'success', 'warning', 'danger', 'primary')`,
+    ),
+  ],
+);
+
+/**
+ * Employment facts of someone who works shifts, one per membership. Never an SSN, bank account or tax form: those stay
+ * with the payroll provider (plan §2).
+ */
+export const staffProfiles = pgTable(
+  'staff_profiles',
+  {
+    membershipId: uuid('membership_id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    employmentType: text('employment_type').notNull().default('hourly'),
+    exempt: boolean('exempt').notNull().default(false),
+    salaryMinor: minor('salary_minor'),
+    homeLocationId: uuid('home_location_id'),
+    defaultJobRoleId: uuid('default_job_role_id'),
+    startedOn: date('started_on', { mode: 'string' }),
+    endedOn: date('ended_on', { mode: 'string' }),
+    payrollId: text('payroll_id'),
+    updatedByName: text('updated_by_name'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'staff_profiles_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    businessFk('staff_profiles_business_fk', t),
+    foreignKey({
+      name: 'staff_profiles_home_location_fk',
+      columns: [t.homeLocationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'staff_profiles_default_job_role_fk',
+      columns: [t.defaultJobRoleId, t.orgId],
+      foreignColumns: [jobRoles.id, jobRoles.orgId],
+    }),
+    check('staff_profiles_type_check', sql`${t.employmentType} in ('hourly', 'salaried')`),
+    check(
+      'staff_profiles_salary_check',
+      sql`(${t.employmentType} = 'salaried' and (${t.salaryMinor} is null or ${t.salaryMinor} >= 0)) or (${t.employmentType} = 'hourly' and ${t.salaryMinor} is null)`,
+    ),
+    check(
+      'staff_profiles_dates_check',
+      sql`${t.endedOn} is null or ${t.startedOn} is null or ${t.endedOn} >= ${t.startedOn}`,
+    ),
+  ],
+);
+
+/**
+ * A person's rate for a job role from a day on. Insert-only versions (like recipes): a change is a new row, and a row with
+ * `active = false` takes the role away from that day. A shift is paid at the rate in force on its day.
+ */
+export const staffRates = pgTable(
+  'staff_rates',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    jobRoleId: uuid('job_role_id').notNull(),
+    rateMinor: minor('rate_minor').notNull(),
+    validFrom: date('valid_from', { mode: 'string' }).notNull(),
+    active: boolean('active').notNull().default(true),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('staff_rates_business_fk', t),
+    foreignKey({
+      name: 'staff_rates_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'staff_rates_job_role_fk',
+      columns: [t.jobRoleId, t.orgId],
+      foreignColumns: [jobRoles.id, jobRoles.orgId],
+    }),
+    check('staff_rates_rate_check', sql`${t.rateMinor} >= 0`),
+    index('staff_rates_membership_idx').on(t.membershipId, t.validFrom),
+  ],
+);
+
+/** A location's labour rules (plan §4): its state, work week, overtime rule, rounding and automatic break. */
+export const labourSettings = pgTable(
+  'labour_settings',
+  {
+    locationId: uuid('location_id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** US postal code; decides which overtime rules apply and whether HQ warns. */
+    state: text('state'),
+    workweekStart: integer('workweek_start').notNull().default(1),
+    overtimeRule: text('overtime_rule').notNull().default('weekly40'),
+    roundingMinutes: integer('rounding_minutes').notNull().default(0),
+    autoBreakMinutes: integer('auto_break_minutes'),
+    autoBreakAfterMinutes: integer('auto_break_after_minutes'),
+    /** Labour cost target as a share of sales, in parts per million (300 000 = 30%), shown on the rota. */
+    labourTargetPpm: integer('labour_target_ppm').notNull().default(300_000),
+    updatedByName: text('updated_by_name').notNull(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    locationFk('labour_settings_location_fk', t),
+    businessFk('labour_settings_business_fk', t),
+    check('labour_settings_state_check', sql`${t.state} is null or ${t.state} ~ '^[A-Z]{2}$'`),
+    check('labour_settings_week_check', sql`${t.workweekStart} between 0 and 6`),
+    check('labour_settings_rule_check', sql`${t.overtimeRule} in ('weekly40')`),
+    check('labour_settings_rounding_check', sql`${t.roundingMinutes} in (0, 5, 6, 15)`),
+    check('labour_settings_target_check', sql`${t.labourTargetPpm} between 10000 and 1000000`),
+    check(
+      'labour_settings_break_check',
+      sql`(${t.autoBreakMinutes} is null) = (${t.autoBreakAfterMinutes} is null)`,
+    ),
+  ],
+);
+
+/** The minimum wage a location's owner typed, from a day on (insert-only). Tably warns with it; it decides nothing. */
+export const minimumWages = pgTable(
+  'minimum_wages',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    validFrom: date('valid_from', { mode: 'string' }).notNull(),
+    minimumMinor: minor('minimum_minor').notNull(),
+    tippedMinimumMinor: minor('tipped_minimum_minor').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    locationFk('minimum_wages_location_fk', t),
+    check(
+      'minimum_wages_amounts_check',
+      sql`${t.minimumMinor} >= 0 and ${t.tippedMinimumMinor} >= 0 and ${t.tippedMinimumMinor} <= ${t.minimumMinor}`,
+    ),
+    index('minimum_wages_location_idx').on(t.locationId, t.validFrom),
+  ],
+);
+
+/**
+ * One clock in to clock out (phase 6 slice 2). A fact: the only change allowed is the clock out, once (trigger); a
+ * correction is a change with a reason (slice 4). One open entry per person.
+ */
+export const timeEntries = pgTable(
+  'time_entries',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    /** Null for someone with no job role yet (flagged on the timesheet). */
+    jobRoleId: uuid('job_role_id'),
+    /** The trading day the shift started in. */
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    clockedInAt: timestamp('clocked_in_at', { withTimezone: true }).notNull(),
+    clockedOutAt: timestamp('clocked_out_at', { withTimezone: true }),
+    /** terminal (cloud), relay, or hq (slice 4). */
+    source: text('source').notNull().default('terminal'),
+    deviceId: uuid('device_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('time_entries_id_org_unique').on(t.id, t.orgId),
+    businessFk('time_entries_business_fk', t),
+    locationFk('time_entries_location_fk', t),
+    foreignKey({
+      name: 'time_entries_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'time_entries_job_role_fk',
+      columns: [t.jobRoleId, t.orgId],
+      foreignColumns: [jobRoles.id, jobRoles.orgId],
+    }),
+    check(
+      'time_entries_order_check',
+      sql`${t.clockedOutAt} is null or ${t.clockedOutAt} >= ${t.clockedInAt}`,
+    ),
+    check('time_entries_source_check', sql`${t.source} in ('terminal', 'relay', 'hq')`),
+    uniqueIndex('time_entries_one_open')
+      .on(t.membershipId)
+      .where(sql`${t.clockedOutAt} is null`),
+    index('time_entries_location_day_idx').on(t.locationId, t.tradingDay),
+  ],
+);
+
+/** A break inside a time entry; ended once, never otherwise changed. One open break per entry. */
+export const timeBreaks = pgTable(
+  'time_breaks',
+  {
+    id: id(),
+    orgId: orgId(),
+    entryId: uuid('entry_id').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    paid: boolean('paid').notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'time_breaks_entry_fk',
+      columns: [t.entryId, t.orgId],
+      foreignColumns: [timeEntries.id, timeEntries.orgId],
+    }),
+    check('time_breaks_order_check', sql`${t.endedAt} is null or ${t.endedAt} >= ${t.startedAt}`),
+    uniqueIndex('time_breaks_one_open')
+      .on(t.entryId)
+      .where(sql`${t.endedAt} is null`),
+    index('time_breaks_entry_idx').on(t.entryId),
+  ],
+);
+
+/**
+ * A business's pay period (phase 6 slice 4): start, end and pay date. Approving it (`payroll:run`) locks the time of
+ * every location in it (trigger): a time entry, break or change on a trading day inside an approved period is refused.
+ */
+export const payPeriods = pgTable(
+  'pay_periods',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    startsOn: date('starts_on', { mode: 'string' }).notNull(),
+    endsOn: date('ends_on', { mode: 'string' }).notNull(),
+    payDate: date('pay_date', { mode: 'string' }).notNull(),
+    /** open, approved (locked), exported and posted (slice 7). */
+    status: text('status').notNull().default('open'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    approvedByName: text('approved_by_name'),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('pay_periods_id_org_unique').on(t.id, t.orgId),
+    unique('pay_periods_start_unique').on(t.businessId, t.startsOn),
+    businessFk('pay_periods_business_fk', t),
+    check(
+      'pay_periods_dates_check',
+      sql`${t.endsOn} >= ${t.startsOn} and ${t.payDate} >= ${t.startsOn}`,
+    ),
+    check(
+      'pay_periods_status_check',
+      sql`${t.status} in ('open', 'approved', 'exported', 'posted')`,
+    ),
+  ],
+);
+
+/**
+ * Every edit of a time entry (phase 6 slice 4): what it was, what it becomes, the reason, who asked and who decided.
+ * Applied at once when the person editing may approve time (`time:approve`), otherwise pending until a manager
+ * approves or rejects it. Only the decision is ever written after the insert, once (trigger); never deleted.
+ */
+export const timeEntryChanges = pgTable(
+  'time_entry_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    entryId: uuid('entry_id').notNull(),
+    /** close: a forgotten clock-out; correct: other times, job role or breaks. */
+    kind: text('kind').notNull(),
+    before: jsonb('before').notNull(),
+    after: jsonb('after').notNull(),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('pending'),
+    requestedByMembershipId: uuid('requested_by_membership_id').notNull(),
+    requestedByName: text('requested_by_name').notNull(),
+    decidedByName: text('decided_by_name'),
+    /** Who applied or rejected it (null on edits decided before this was recorded). */
+    decidedByMembershipId: uuid('decided_by_membership_id'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: text('reject_reason'),
+    /** An owner applied an edit of their own hours (nobody else may; a trigger checks it). */
+    selfApproved: boolean('self_approved').notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('time_entry_changes_business_fk', t),
+    locationFk('time_entry_changes_location_fk', t),
+    foreignKey({
+      name: 'time_entry_changes_entry_fk',
+      columns: [t.entryId, t.orgId],
+      foreignColumns: [timeEntries.id, timeEntries.orgId],
+    }),
+    check('time_entry_changes_kind_check', sql`${t.kind} in ('close', 'correct')`),
+    check(
+      'time_entry_changes_status_check',
+      sql`${t.status} in ('pending', 'applied', 'rejected')`,
+    ),
+    check('time_entry_changes_reason_check', sql`length(trim(${t.reason})) > 0`),
+    uniqueIndex('time_entry_changes_one_pending')
+      .on(t.entryId)
+      .where(sql`${t.status} = 'pending'`),
+    index('time_entry_changes_location_idx').on(t.locationId, t.status),
+  ],
+);
+
+/**
+ * A manager's approval of one person's timesheet at a location for a pay period (phase 6 slice 4), with the hours it
+ * approved. An edit to that time afterwards removes it (the edit is kept in `time_entry_changes`).
+ */
+export const timesheetApprovals = pgTable(
+  'timesheet_approvals',
+  {
+    id: id(),
+    orgId: orgId(),
+    payPeriodId: uuid('pay_period_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    workedSeconds: integer('worked_seconds').notNull(),
+    overtimeSeconds: integer('overtime_seconds').notNull(),
+    approvedByMembershipId: uuid('approved_by_membership_id').notNull(),
+    approvedByName: text('approved_by_name').notNull(),
+    /** An owner approved their own timesheet (nobody else may; a trigger checks it). */
+    selfApproved: boolean('self_approved').notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('timesheet_approvals_unique').on(t.payPeriodId, t.locationId, t.membershipId),
+    foreignKey({
+      name: 'timesheet_approvals_period_fk',
+      columns: [t.payPeriodId, t.orgId],
+      foreignColumns: [payPeriods.id, payPeriods.orgId],
+    }),
+    locationFk('timesheet_approvals_location_fk', t),
+    foreignKey({
+      name: 'timesheet_approvals_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+  ],
+);
+
+/**
+ * The rota (phase 6 slice 5): planned shifts per location. Not the cash drawer's `shifts`. A planning tool, so rows
+ * change and go; `published_at` says staff may see it (a change after it shows as changed until published again).
+ */
+export const rotaShifts = pgTable(
+  'rota_shifts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    /** Null: an open shift. */
+    membershipId: uuid('membership_id'),
+    jobRoleId: uuid('job_role_id'),
+    /** The trading day the shift starts in. */
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
+    breakMinutes: integer('break_minutes').notNull().default(0),
+    note: text('note'),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('rota_shifts_business_fk', t),
+    locationFk('rota_shifts_location_fk', t),
+    foreignKey({
+      name: 'rota_shifts_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'rota_shifts_job_role_fk',
+      columns: [t.jobRoleId, t.orgId],
+      foreignColumns: [jobRoles.id, jobRoles.orgId],
+    }),
+    index('rota_shifts_location_day_idx').on(t.locationId, t.tradingDay),
+    index('rota_shifts_person_day_idx').on(t.membershipId, t.tradingDay),
+    check('rota_shifts_times_check', sql`${t.endsAt} > ${t.startsAt}`),
+    check(
+      'rota_shifts_break_check',
+      sql`${t.breakMinutes} >= 0 and ${t.breakMinutes} * interval '1 minute' < ${t.endsAt} - ${t.startsAt}`,
+    ),
+    check(
+      'rota_shifts_who_check',
+      sql`${t.membershipId} is not null or ${t.jobRoleId} is not null`,
+    ),
+  ],
+);
+
+/**
+ * Leave policies (phase 6 slice 6), per business: paid time off Tably keeps (`tracked_by = 'tably'`: a yearly grant,
+ * accrual on hours worked, a cap, a carry-over limit), sick leave the payroll provider keeps (`'provider'`: balances as
+ * it last reported them), unpaid leave (`'none'`). Archived, never deleted.
+ */
+export const leavePolicies = pgTable(
+  'leave_policies',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    /** pto, sick or unpaid: how the pay run reports the hours. */
+    kind: text('kind').notNull(),
+    trackedBy: text('tracked_by').notNull(),
+    /** Seconds earned per second worked, in ppm (1 h per 30 h = 33 333). */
+    accrualPpm: integer('accrual_ppm').notNull().default(0),
+    yearlyGrantSeconds: integer('yearly_grant_seconds').notNull().default(0),
+    capSeconds: integer('cap_seconds'),
+    carryOverSeconds: integer('carry_over_seconds'),
+    isActive: boolean('is_active').notNull().default(true),
+    updatedByName: text('updated_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('leave_policies_id_org_unique').on(t.id, t.orgId),
+    businessFk('leave_policies_business_fk', t),
+    uniqueIndex('leave_policies_business_name_unique').on(t.businessId, sql`lower(${t.name})`),
+    check('leave_policies_kind_check', sql`${t.kind} in ('pto', 'sick', 'unpaid')`),
+    check(
+      'leave_policies_tracked_check',
+      sql`${t.trackedBy} in ('tably', 'provider', 'none') and ((${t.kind} = 'unpaid') = (${t.trackedBy} = 'none'))`,
+    ),
+    check(
+      'leave_policies_numbers_check',
+      sql`${t.accrualPpm} between 0 and 1000000 and ${t.yearlyGrantSeconds} >= 0 and coalesce(${t.capSeconds}, 0) >= 0 and coalesce(${t.carryOverSeconds}, 0) >= 0`,
+    ),
+  ],
+);
+
+/**
+ * Changes to a leave balance (insert-only): `adjust` adds or takes seconds from a Tably-kept balance (an opening
+ * balance, a correction); `reported` is the balance the payroll provider reported for a policy it keeps, on a day.
+ */
+export const leaveAdjustments = pgTable(
+  'leave_adjustments',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    policyId: uuid('policy_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    kind: text('kind').notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    seconds: integer('seconds').notNull(),
+    reason: text('reason').notNull(),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('leave_adjustments_business_fk', t),
+    foreignKey({
+      name: 'leave_adjustments_policy_fk',
+      columns: [t.policyId, t.orgId],
+      foreignColumns: [leavePolicies.id, leavePolicies.orgId],
+    }),
+    foreignKey({
+      name: 'leave_adjustments_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('leave_adjustments_kind_check', sql`${t.kind} in ('adjust', 'reported')`),
+    check('leave_adjustments_reported_check', sql`${t.kind} = 'adjust' or ${t.seconds} >= 0`),
+    check('leave_adjustments_reason_check', sql`length(trim(${t.reason})) > 0`),
+    index('leave_adjustments_person_idx').on(t.membershipId, t.policyId),
+  ],
+);
+
+/**
+ * Leave requests: a person, a policy, days and the hours they take; pending, then approved, rejected or cancelled
+ * (forward only, a trigger). Approving takes the person off their rota shifts in those days. Nobody approves their own
+ * (owners may, `self_approved`).
+ */
+export const leaveRequests = pgTable(
+  'leave_requests',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** Where it was asked for and is approved: an approver needs this location. */
+    locationId: uuid('location_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    policyId: uuid('policy_id').notNull(),
+    startsOn: date('starts_on', { mode: 'string' }).notNull(),
+    endsOn: date('ends_on', { mode: 'string' }).notNull(),
+    seconds: integer('seconds').notNull(),
+    note: text('note'),
+    status: text('status').notNull().default('pending'),
+    requestedByMembershipId: uuid('requested_by_membership_id').notNull(),
+    requestedByName: text('requested_by_name').notNull(),
+    decidedByMembershipId: uuid('decided_by_membership_id'),
+    decidedByName: text('decided_by_name'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: text('reject_reason'),
+    selfApproved: boolean('self_approved').notNull().default(false),
+    /** Rota shifts the approval opened up (they had the person on them). */
+    openedShifts: integer('opened_shifts').notNull().default(0),
+    cancelledByName: text('cancelled_by_name'),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('leave_requests_business_fk', t),
+    locationFk('leave_requests_location_fk', t),
+    foreignKey({
+      name: 'leave_requests_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'leave_requests_policy_fk',
+      columns: [t.policyId, t.orgId],
+      foreignColumns: [leavePolicies.id, leavePolicies.orgId],
+    }),
+    check('leave_requests_days_check', sql`${t.endsOn} >= ${t.startsOn}`),
+    check('leave_requests_seconds_check', sql`${t.seconds} > 0`),
+    check(
+      'leave_requests_status_check',
+      sql`${t.status} in ('pending', 'approved', 'rejected', 'cancelled')`,
+    ),
+    index('leave_requests_person_idx').on(t.membershipId, t.startsOn),
+    index('leave_requests_location_idx').on(t.locationId, t.status),
+  ],
+);
+
+/**
+ * A pay period's payroll (phase 6 slice 7): made when its file is sent to the payroll provider, one live run per period.
+ * Status moves forward only (exported, imported, posted, reversed); a trigger keeps it so and refuses DELETE. A
+ * reversed run (phase 6 slice 7b) stays on record with its reason; the period can then have a corrected run.
+ */
+export const payRuns = pgTable(
+  'pay_runs',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    payPeriodId: uuid('pay_period_id').notNull(),
+    status: text('status').notNull().default('exported'),
+    exportedByName: text('exported_by_name').notNull(),
+    exportedAt: timestamp('exported_at', { withTimezone: true }).notNull().defaultNow(),
+    postedByName: text('posted_by_name'),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    reversedByName: text('reversed_by_name'),
+    reversedAt: timestamp('reversed_at', { withTimezone: true }),
+    reversalReason: text('reversal_reason'),
+    /** The day the reversing entries are dated. */
+    reversalDate: date('reversal_date', { mode: 'string' }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('pay_runs_id_org_unique').on(t.id, t.orgId),
+    uniqueIndex('pay_runs_period_live_unique')
+      .on(t.payPeriodId)
+      .where(sql`${t.status} <> 'reversed'`),
+    businessFk('pay_runs_business_fk', t),
+    foreignKey({
+      name: 'pay_runs_period_fk',
+      columns: [t.payPeriodId, t.orgId],
+      foreignColumns: [payPeriods.id, payPeriods.orgId],
+    }),
+    check(
+      'pay_runs_status_check',
+      sql`${t.status} in ('exported', 'imported', 'posted', 'reversed')`,
+    ),
+    check(
+      'pay_runs_reversal_check',
+      sql`(${t.status} = 'reversed') = (${t.reversedAt} IS NOT NULL AND ${t.reversalReason} IS NOT NULL AND ${t.reversalDate} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/** What Tably sent for one person at one location (insert-only, written when the run is made). */
+export const payRunLines = pgTable(
+  'pay_run_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    payRunId: uuid('pay_run_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    name: text('name').notNull(),
+    locationId: uuid('location_id').notNull(),
+    locationName: text('location_name').notNull(),
+    regularSeconds: integer('regular_seconds').notNull(),
+    overtimeSeconds: integer('overtime_seconds').notNull(),
+    ptoSeconds: integer('pto_seconds').notNull(),
+    sickSeconds: integer('sick_seconds').notNull(),
+    unpaidSeconds: integer('unpaid_seconds').notNull(),
+    grossEstimateMinor: minor('gross_estimate_minor'),
+    cardTipsMinor: minor('card_tips_minor').notNull(),
+    cashTipsMinor: minor('cash_tips_minor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'pay_run_lines_run_fk',
+      columns: [t.payRunId, t.orgId],
+      foreignColumns: [payRuns.id, payRuns.orgId],
+    }),
+    foreignKey({
+      name: 'pay_run_lines_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    locationFk('pay_run_lines_location_fk', t),
+    unique('pay_run_lines_unique').on(t.payRunId, t.membershipId, t.locationId),
+  ],
+);
+
+/** One import of the provider's results (insert-only). The latest one before posting is the one posted. */
+export const payRunImports = pgTable(
+  'pay_run_imports',
+  {
+    id: id(),
+    orgId: orgId(),
+    payRunId: uuid('pay_run_id').notNull(),
+    fileName: text('file_name'),
+    taxesRemittedByProvider: boolean('taxes_remitted_by_provider').notNull(),
+    importedByName: text('imported_by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('pay_run_imports_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'pay_run_imports_run_fk',
+      columns: [t.payRunId, t.orgId],
+      foreignColumns: [payRuns.id, payRuns.orgId],
+    }),
+    index('pay_run_imports_run_idx').on(t.payRunId, t.createdAt),
+  ],
+);
+
+/** The provider's numbers for one person in one import (insert-only, cents). */
+export const payRunResults = pgTable(
+  'pay_run_results',
+  {
+    id: id(),
+    orgId: orgId(),
+    importId: uuid('import_id').notNull(),
+    membershipId: uuid('membership_id').notNull(),
+    grossMinor: minor('gross_minor').notNull(),
+    tipsMinor: minor('tips_minor').notNull(),
+    employeeTaxesMinor: minor('employee_taxes_minor').notNull(),
+    deductionsMinor: minor('deductions_minor').notNull(),
+    netMinor: minor('net_minor').notNull(),
+    employerTaxesMinor: minor('employer_taxes_minor').notNull(),
+    employerBenefitsMinor: minor('employer_benefits_minor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'pay_run_results_import_fk',
+      columns: [t.importId, t.orgId],
+      foreignColumns: [payRunImports.id, payRunImports.orgId],
+    }),
+    foreignKey({
+      name: 'pay_run_results_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    unique('pay_run_results_unique').on(t.importId, t.membershipId),
+    check(
+      'pay_run_results_adds_up_check',
+      sql`${t.netMinor} = ${t.grossMinor} + ${t.tipsMinor} - ${t.employeeTaxesMinor} - ${t.deductionsMinor}`,
+    ),
+  ],
+);
+
+// ─── The online storefront (docs/phase-7-plan.md §6, slice 3) ──────────────────────────────────
+
+/**
+ * A location's public ordering page. The slug is unique across Tably (one global index): the public API finds a
+ * storefront only through `public_storefront_by_slug()`, published ones only.
+ */
+export const storefronts = pgTable(
+  'storefronts',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    slug: text('slug').notNull(),
+    published: boolean('published').notNull().default(false),
+    displayName: text('display_name').notNull(),
+    description: text('description'),
+    pickupLeadMinutes: integer('pickup_lead_minutes').notNull().default(20),
+    slotCapacity: integer('slot_capacity').notNull().default(10),
+    tipsEnabled: boolean('tips_enabled').notNull().default(false),
+    contactPhone: text('contact_phone'),
+    /** Online orders paused until then (the pause switch; slice 6). */
+    pausedUntil: timestamp('paused_until', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('storefronts_slug_unique').on(t.slug),
+    uniqueIndex('storefronts_location_unique').on(t.locationId),
+    unique('storefronts_id_org_unique').on(t.id, t.orgId),
+    locationFk('storefronts_location_fk', t),
+    businessFk('storefronts_business_fk', t),
+    check(
+      'storefronts_slug_check',
+      sql`${t.slug} ~ '^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){1,38}[a-z0-9]$'`,
+    ),
+    check('storefronts_lead_check', sql`${t.pickupLeadMinutes} between 5 and 180`),
+    check('storefronts_capacity_check', sql`${t.slotCapacity} between 1 and 100`),
+  ],
+);
+
+/** Weekly pickup hours (weekday + minutes after local midnight) and dated closed days. Replaced as a whole by HQ. */
+export const storefrontHours = pgTable(
+  'storefront_hours',
+  {
+    id: id(),
+    orgId: orgId(),
+    storefrontId: uuid('storefront_id').notNull(),
+    weekday: integer('weekday'),
+    opensMinute: integer('opens_minute'),
+    closesMinute: integer('closes_minute'),
+    closedOn: date('closed_on'),
+  },
+  (t) => [
+    index('storefront_hours_storefront_idx').on(t.storefrontId),
+    foreignKey({
+      name: 'storefront_hours_storefront_fk',
+      columns: [t.storefrontId, t.orgId],
+      foreignColumns: [storefronts.id, storefronts.orgId],
+    }).onDelete('cascade'),
+    check(
+      'storefront_hours_shape',
+      sql`(${t.closedOn} is null and ${t.weekday} between 0 and 6 and ${t.opensMinute} between 0 and 1439
+        and ${t.closesMinute} between 1 and 2880 and ${t.closesMinute} > ${t.opensMinute}
+        and ${t.closesMinute} - ${t.opensMinute} <= 1440)
+        or (${t.closedOn} is not null and ${t.weekday} is null and ${t.opensMinute} is null and ${t.closesMinute} is null)`,
+    ),
+  ],
+);
+
+/** A line of an online order as priced at checkout (the server's prices; internal fields never reach a guest). */
+export interface OnlineOrderLineSnapshot {
+  menuItemId: string;
+  name: string;
+  quantity: number;
+  unitPriceMinor: number;
+  taxRatePpm: number;
+  revenueAccountId: string | null;
+  stationId: string | null;
+  note: string | null;
+  modifiers: { optionId: string; groupName: string; name: string; priceDeltaMinor: number }[];
+  netMinor: number;
+  taxMinor: number;
+  grossMinor: number;
+}
+
+/**
+ * Online orders, pay at pickup (phase 7 slice 6, plan §0): checked out on the storefront, waiting for staff to accept
+ * (a takeaway POS order is made, `order_id`) or reject them, or expiring. Lines and totals are the server's prices at
+ * checkout and never change; the status only moves forward from `pending` (trigger).
+ */
+export const onlineOrders = pgTable(
+  'online_orders',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    storefrontId: uuid('storefront_id').notNull(),
+    status: text('status').notNull().default('pending'),
+    /** The browser's key for one checkout: a retry or double click gives the same order. */
+    idempotencyKey: uuid('idempotency_key').notNull(),
+    /** SHA-256 of the checkout request, so the same key with another basket is refused. */
+    requestHash: text('request_hash').notNull(),
+    /** SHA-256 of the guest's status token (the token itself is never stored). */
+    statusTokenHash: text('status_token_hash').notNull(),
+    guestName: text('guest_name').notNull(),
+    /** Normalised (+15551234567). */
+    guestPhone: text('guest_phone').notNull(),
+    /**
+     * Optional (slice 9): the guest asked to be e-mailed when the order is accepted and when it is ready. Lower case.
+     * Cleared with the other guest details after 90 days.
+     */
+    guestEmail: text('guest_email'),
+    note: text('note'),
+    pickupAt: timestamp('pickup_at', { withTimezone: true }).notNull(),
+    lines: jsonb('lines').$type<OnlineOrderLineSnapshot[]>().notNull(),
+    subtotalMinor: minor('subtotal_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    orderId: uuid('order_id'),
+    /**
+     * At a Relay location (slice 7) the Relay makes the POS order: the id it will have, claimed when staff accept there.
+     * `order_id` is filled with it once the Relay's order reaches the cloud.
+     */
+    relayOrderId: uuid('relay_order_id'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decidedByMembershipId: uuid('decided_by_membership_id'),
+    decidedByName: text('decided_by_name'),
+    rejectReason: text('reject_reason'),
+    /** Accepted but never collected or paid: staff closed it with a reason (the POS order is voided, the food wasted). */
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    closedByName: text('closed_by_name'),
+    closedApprovedByName: text('closed_approved_by_name'),
+    closedReason: text('closed_reason'),
+    /**
+     * When the retention job replaced the guest's details (after 90 days): name 'Guest', phone '', no note, no line
+     * notes, request hash dropped. Nothing else changes (trigger).
+     */
+    anonymisedAt: timestamp('anonymised_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('online_orders_id_org_unique').on(t.id, t.orgId),
+    uniqueIndex('online_orders_idempotency_unique').on(t.storefrontId, t.idempotencyKey),
+    uniqueIndex('online_orders_token_unique').on(t.statusTokenHash),
+    uniqueIndex('online_orders_order_unique').on(t.orderId),
+    uniqueIndex('online_orders_relay_order_unique').on(t.relayOrderId),
+    index('online_orders_location_idx').on(t.locationId, t.createdAt),
+    index('online_orders_phone_idx').on(t.locationId, t.guestPhone),
+    index('online_orders_pending_idx')
+      .on(t.expiresAt)
+      .where(sql`${t.status} = 'pending'`),
+    locationFk('online_orders_location_fk', t),
+    businessFk('online_orders_business_fk', t),
+    foreignKey({
+      name: 'online_orders_storefront_fk',
+      columns: [t.storefrontId, t.orgId],
+      foreignColumns: [storefronts.id, storefronts.orgId],
+    }),
+    foreignKey({
+      name: 'online_orders_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'online_orders_decided_by_fk',
+      columns: [t.decidedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'online_orders_status_check',
+      sql`${t.status} in ('pending', 'accepted', 'rejected', 'expired', 'not_collected')`,
+    ),
+    check(
+      'online_orders_shape',
+      sql`(${t.status} in ('accepted', 'not_collected')) = (${t.orderId} is not null or ${t.relayOrderId} is not null)
+        and (${t.orderId} is null or ${t.relayOrderId} is null or ${t.orderId} = ${t.relayOrderId})
+        and (${t.status} = 'rejected') = (${t.rejectReason} is not null)
+        and (${t.status} = 'pending') = (${t.decidedAt} is null)
+        and (${t.status} = 'not_collected') = (${t.closedAt} is not null)
+        and (${t.closedAt} is null) = (${t.closedReason} is null)`,
+    ),
+    check(
+      'online_orders_totals_check',
+      sql`${t.subtotalMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} = ${t.subtotalMinor} + ${t.taxMinor}`,
+    ),
+    check(
+      'online_orders_anonymised_check',
+      sql`${t.anonymisedAt} is null or (${t.guestName} = 'Guest' and ${t.guestPhone} = '' and ${t.note} is null
+        and ${t.guestEmail} is null and ${t.status} <> 'pending')`,
+    ),
+    check('online_orders_email_check', sql`length(${t.guestEmail}) <= 254`),
+    index('online_orders_retention_idx')
+      .on(t.createdAt)
+      .where(sql`${t.anonymisedAt} is null`),
+  ],
+);
+
+/**
+ * The e-mails a guest asked for (slice 9): one row per online order and kind (`accepted`, `ready`), claimed before the
+ * send so a guest never gets one twice; `status` moves once from `sending` to `sent` or `failed` (trigger). Holds no
+ * address: that stays on the online order, which forgets it after 90 days.
+ */
+export const onlineOrderMails = pgTable(
+  'online_order_mails',
+  {
+    id: id(),
+    orgId: orgId(),
+    onlineOrderId: uuid('online_order_id').notNull(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('sending'),
+    /** Why a send failed (the provider's status only; never the address or the message). */
+    error: text('error'),
+    createdAt: createdAt(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('online_order_mails_unique').on(t.onlineOrderId, t.kind),
+    foreignKey({
+      name: 'online_order_mails_online_order_fk',
+      columns: [t.onlineOrderId, t.orgId],
+      foreignColumns: [onlineOrders.id, onlineOrders.orgId],
+    }),
+    check('online_order_mails_kind_check', sql`${t.kind} in ('accepted', 'ready')`),
+    check(
+      'online_order_mails_status_check',
+      sql`${t.status} in ('sending', 'sent', 'failed') and (${t.status} = 'sending') = (${t.finishedAt} is null)`,
+    ),
+  ],
+);
+
 export const TENANT_TABLES = [
+  'customers',
+  'customer_merges',
+  'customer_segments',
+  'guest_accounts',
+  'guest_credit_entries',
+  'discounts',
+  'photos',
+  'printer_commands',
+  'order_audit_signoffs',
   'businesses',
   'locations',
   'roles',
   'memberships',
   'devices',
+  'device_pairing_codes',
   'accounts',
+  'tax_categories',
+  'kitchen_stations',
+  'menu_categories',
+  'menu_items',
+  'item_location_overrides',
+  'modifier_groups',
+  'modifier_options',
+  'item_modifier_groups',
+  'dining_tables',
+  'order_counters',
+  'orders',
+  'kitchen_tickets',
+  'order_lines',
+  'shifts',
+  'cash_movements',
+  'payments',
+  'refund_lines',
   'journal_entries',
   'journal_lines',
+  'journal_counters',
+  'relay_streams',
+  'sync_quarantine',
+  'audit_log',
+  'relay_rollouts',
+  'stock_items',
+  'stock_item_units',
+  'suppliers',
+  'supplier_items',
+  'stock_levels',
+  'stock_movements',
+  'stock_counts',
+  'stock_count_lines',
+  'purchase_orders',
+  'purchase_order_lines',
+  'goods_receipts',
+  'goods_receipt_lines',
+  'supplier_bills',
+  'supplier_payments',
+  'recipes',
+  'recipe_lines',
+  'stock_deduction_issues',
+  'stock_waste',
+  'stock_transfers',
+  'stock_returns',
+  'supplier_credits',
+  'stock_deduction_runs',
+  'stock_reconciliations',
+  'report_favourites',
+  'page_favourites',
+  'daily_sales_rollups',
+  'manual_entry_requests',
+  'bank_deposits',
+  'card_settlements',
+  'tax_payments',
+  'tip_payouts',
+  'bank_statements',
+  'bank_statement_lines',
+  'accounting_periods',
+  'report_schedules',
+  'job_roles',
+  'staff_profiles',
+  'staff_rates',
+  'labour_settings',
+  'minimum_wages',
+  'time_entries',
+  'time_breaks',
+  'pay_periods',
+  'time_entry_changes',
+  'timesheet_approvals',
+  'rota_shifts',
+  'leave_policies',
+  'leave_adjustments',
+  'leave_requests',
+  'pay_runs',
+  'pay_run_lines',
+  'pay_run_imports',
+  'pay_run_results',
+  'subscriptions',
+  'storefronts',
+  'storefront_hours',
+  'online_orders',
+  'subscription_changes',
+  'online_order_mails',
+  'expenses',
+  'expense_receipts',
+  'approval_alerts',
 ] as const;

@@ -1,10 +1,12 @@
 import fastifyJwt from '@fastify/jwt';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 import '../auth/claims';
+import type { Permission } from '@tably/domain';
 import { sha256 } from '../auth/crypto';
-import type { Db } from '../db';
+import { schema } from '@tably/db/pg';
+import { withTenant, type Db } from '../db';
 import { forbidden, unauthorized } from '../errors';
 
 export interface DeviceContext {
@@ -26,13 +28,32 @@ declare module 'fastify' {
     requireUser: (req: FastifyRequest) => Promise<void>;
     /** preHandler: a registered device (x-device-token header). */
     requireDevice: (req: FastifyRequest) => Promise<void>;
+    /** preHandler factory: an HQ user whose role grants the permission. */
+    requirePermission: (permission: Permission) => (req: FastifyRequest) => Promise<void>;
   }
 }
 
 export const DEVICE_TOKEN_HEADER = 'x-device-token';
 
+/** HQ shows a device as online when it was seen this recently; touches are throttled to it. */
+const SEEN_EVERY_MS = 30_000;
+
 async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: string }) {
   await app.register(fastifyJwt, { secret: opts.jwtSecret });
+  const lastTouched = new Map<string, number>();
+
+  /** Record that a device called in (for "Online · 12s ago" in HQ), at most every 30 s. */
+  const touch = (device: DeviceContext) => {
+    const now = Date.now();
+    if (now - (lastTouched.get(device.deviceId) ?? 0) < SEEN_EVERY_MS) return;
+    lastTouched.set(device.deviceId, now);
+    withTenant(opts.db, device.orgId, (tx) =>
+      tx
+        .update(schema.devices)
+        .set({ lastSeenAt: new Date(now) })
+        .where(eq(schema.devices.id, device.deviceId)),
+    ).catch((err: unknown) => app.log.warn({ err }, 'could not record device last seen'));
+  };
 
   app.decorate('requireAuth', async (req: FastifyRequest) => {
     try {
@@ -40,11 +61,31 @@ async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: strin
     } catch {
       throw unauthorized();
     }
+    // What they may do is read again each time: a role changed or taken away counts at once, not when the token runs out.
+    const { rows } = await opts.db.execute<{
+      session_epoch: number;
+      role_key: string | null;
+      permissions: string[] | null;
+    }>(sql`select * from auth_access(${req.user.sub}, ${req.user.mid})`);
+    const now = rows[0];
+    // A password change signs out the person's other HQ sessions.
+    if (!now || (req.user.typ === 'user' && now.session_epoch !== (req.user.ep ?? 0)))
+      throw unauthorized('Your password was changed: sign in again', 'SESSION_ENDED');
+    if (!now.role_key || !now.permissions)
+      throw unauthorized('Your access was removed', 'SESSION_ENDED');
+    req.user.role = now.role_key;
+    req.user.perms = now.permissions;
   });
 
   app.decorate('requireUser', async (req: FastifyRequest) => {
     await app.requireAuth(req);
     if (req.user.typ !== 'user') throw forbidden('This endpoint needs an HQ user session');
+  });
+
+  app.decorate('requirePermission', (permission: Permission) => async (req: FastifyRequest) => {
+    await app.requireUser(req);
+    if (!req.user.perms.includes(permission))
+      throw forbidden(`Missing permission ${permission}`, 'MISSING_PERMISSION');
   });
 
   app.decorate('requireDevice', async (req: FastifyRequest) => {
@@ -70,6 +111,7 @@ async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: strin
       businessId: row.business_id,
       locationId: row.location_id,
     };
+    touch(req.device);
   });
 }
 

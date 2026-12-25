@@ -6,21 +6,74 @@ export interface ChartTemplateAccount {
   readonly type: AccountType;
 }
 
-/** Starter chart of accounts for a UK hospitality business (VAT registered, GBP). */
-export const UK_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
+/** Where opening stock comes from: a first count, or stock on hand when an item is added. */
+export const OPENING_EQUITY_CODE = '3900';
+
+/** Starter chart of accounts for a US restaurant (sales tax collected on top of prices, USD). */
+export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '1000', name: 'Cash on hand', type: 'asset' },
   { code: '1010', name: 'Card clearing', type: 'asset' },
-  { code: '1100', name: 'Bank current account', type: 'asset' },
+  { code: '1020', name: 'Cash in transit', type: 'asset' },
+  { code: '1050', name: 'Owed by guests', type: 'asset' },
+  { code: '1100', name: 'Bank checking account', type: 'asset' },
   { code: '1200', name: 'Inventory - food', type: 'asset' },
   { code: '1210', name: 'Inventory - beverage', type: 'asset' },
-  { code: '1300', name: 'VAT input (recoverable)', type: 'asset' },
-  { code: '2100', name: 'VAT output', type: 'liability' },
+  { code: '1220', name: 'Inventory - packaging', type: 'asset' },
+  { code: '2100', name: 'Sales tax payable', type: 'liability' },
   { code: '2200', name: 'Tips payable', type: 'liability' },
-  { code: '2300', name: 'Trade creditors', type: 'liability' },
+  { code: '2300', name: 'Accounts payable', type: 'liability' },
+  { code: '2410', name: 'Payroll taxes payable', type: 'liability' },
+  { code: '2420', name: 'Payroll deductions payable', type: 'liability' },
   { code: '3000', name: "Owner's equity", type: 'equity' },
+  { code: '3900', name: 'Opening Balance Equity', type: 'equity' },
   { code: '4000', name: 'Food sales', type: 'revenue' },
   { code: '4010', name: 'Beverage sales', type: 'revenue' },
+  { code: '4900', name: 'Discounts given', type: 'revenue' },
   { code: '5000', name: 'Cost of sales - food', type: 'expense' },
   { code: '5010', name: 'Cost of sales - beverage', type: 'expense' },
+  { code: '5020', name: 'Cost of sales - packaging', type: 'expense' },
   { code: '5100', name: 'Waste and spoilage', type: 'expense' },
+  { code: '5110', name: 'Complimentary items', type: 'expense' },
+  { code: '6100', name: 'Cash over/short', type: 'expense' },
+  { code: '6200', name: 'Paid outs', type: 'expense' },
+  { code: '6300', name: 'Cleaning and supplies', type: 'expense' },
+  { code: '6400', name: 'Card processing fees', type: 'expense' },
+  { code: '6500', name: 'Rent', type: 'expense' },
+  { code: '6510', name: 'Utilities', type: 'expense' },
+  { code: '6520', name: 'Repairs and maintenance', type: 'expense' },
+  { code: '6530', name: 'Marketing and advertising', type: 'expense' },
+  { code: '6540', name: 'Transport and delivery', type: 'expense' },
+  { code: '6550', name: 'Licenses and permits', type: 'expense' },
+  { code: '6600', name: 'Guest credit written off', type: 'expense' },
+  { code: '7000', name: 'Wages and salaries', type: 'expense' },
+  { code: '7010', name: 'Employer payroll taxes', type: 'expense' },
+  { code: '7020', name: 'Employee benefits', type: 'expense' },
+];
+
+/**
+ * Everyday expense categories a business starts with. Tably never posts to them by itself, so unlike the rest of the
+ * chart they can be archived.
+ */
+export const EXPENSE_CATEGORY_CODES: readonly string[] = [
+  '6500',
+  '6510',
+  '6520',
+  '6530',
+  '6540',
+  '6550',
+];
+
+/**
+ * Accounts only Tably's own flows may post to (phase 5 decision 5): card clearing and cash in transit (cleared by
+ * settlements and deposits), what guests owe (bills put on their accounts), inventory (stock movements) and tips payable (tip payouts). Manual entries cannot touch
+ * them, and HQ cannot rename or archive them, so their reconciliations stay meaningful.
+ */
+export const SYSTEM_ACCOUNT_CODES: readonly string[] = [
+  '1010',
+  '1020',
+  '1050',
+  '1200',
+  '1210',
+  '1220',
+  '2200',
 ];

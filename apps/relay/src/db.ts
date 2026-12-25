@@ -2,11 +2,23 @@ import { migrationsFolder } from '@tably/db/migrations';
 import { schema } from '@tably/db/sqlite';
 import { drizzle, type SqliteRemoteDatabase } from 'drizzle-orm/sqlite-proxy';
 import { migrate } from 'drizzle-orm/sqlite-proxy/migrator';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 export type RelayDb = SqliteRemoteDatabase<typeof schema>;
+
+/**
+ * The built Relay is self-contained (it runs as a Windows service from its own folder): its migrations sit next
+ * to it in dist/migrations. Run from source, they come from @tably/db.
+ */
+function sqliteMigrations(): string {
+  const bundled = path.join(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
+  return existsSync(path.join(bundled, 'meta', '_journal.json'))
+    ? bundled
+    : migrationsFolder('sqlite');
+}
 
 /**
  * Open the relay's SQLite database with Node's built-in driver (no native build step) and wrap it
@@ -48,7 +60,7 @@ export async function openRelayDb(
         throw err;
       }
     },
-    { migrationsFolder: migrationsFolder('sqlite') },
+    { migrationsFolder: sqliteMigrations() },
   );
 
   return { db, sqlite, close: () => sqlite.close() };

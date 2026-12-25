@@ -1,0 +1,319 @@
+import {
+  canOpenPage,
+  hqPage,
+  type Feature,
+  type HqPage,
+  type HqPageKey,
+  type NavCounts,
+  type PageViewer,
+} from '@tably/domain';
+import {
+  BookUser,
+  ChartColumn,
+  Landmark,
+  LayoutDashboard,
+  Package,
+  Settings2,
+  Tablet,
+  Truck,
+  Users,
+  Utensils,
+  type LucideIcon,
+} from 'lucide-react';
+import { matchPath } from 'react-router';
+
+/**
+ * The sidebar: module, page group, page (never deeper). Pages and who may open them are `HQ_PAGES` in `@tably/domain`;
+ * a page left out of here fails `nav.test.ts`.
+ */
+type Group = { label: string; pages: readonly HqPageKey[] };
+interface Module {
+  key: string;
+  label: string;
+  icon: LucideIcon;
+  items: readonly (HqPageKey | Group)[];
+}
+
+export const NAV: readonly Module[] = [
+  {
+    key: 'operations',
+    label: 'Operations',
+    icon: LayoutDashboard,
+    items: [
+      'overview',
+      'live-floor',
+      'live-shifts',
+      'orders',
+      'order-audit',
+      'online-orders',
+      'tables',
+      'qr-codes',
+    ],
+  },
+  {
+    key: 'menus',
+    label: 'Menus',
+    icon: Utensils,
+    items: [
+      'menu-items',
+      'menu-bulk',
+      'item-availability',
+      'menu-modifiers',
+      'recipe-changes',
+      'menu-setup',
+      'discounts',
+    ],
+  },
+  {
+    key: 'customers',
+    label: 'Customers',
+    icon: BookUser,
+    items: ['customers', 'customer-segments', 'guest-credit'],
+  },
+  {
+    key: 'inventory',
+    label: 'Inventory',
+    icon: Package,
+    items: ['stock-items', 'stock-counts', 'stock-waste', 'stock-transfers', 'stock-attention'],
+  },
+  {
+    key: 'purchasing',
+    label: 'Purchasing',
+    icon: Truck,
+    items: ['purchase-orders', 'suppliers', 'supplier-bills'],
+  },
+  {
+    key: 'reports',
+    label: 'Reports',
+    icon: ChartColumn,
+    items: [
+      'reports',
+      {
+        label: 'Sales',
+        pages: [
+          'report-sales',
+          'report-sales-items',
+          'report-sales-staff',
+          'report-sales-sections',
+          'report-sales-modifiers',
+          'report-payments',
+        ],
+      },
+      {
+        label: 'Operations',
+        pages: [
+          'report-covers',
+          'report-kitchen',
+          'report-voids',
+          'report-complimentary',
+          'report-discounts',
+        ],
+      },
+      { label: 'Inventory', pages: ['report-inventory', 'report-purchasing', 'report-no-cost'] },
+      'report-labour',
+    ],
+  },
+  {
+    key: 'finance',
+    label: 'Finance',
+    icon: Landmark,
+    items: [
+      'expenses',
+      { label: 'Books', pages: ['accounts', 'journal', 'general-ledger', 'trial-balance'] },
+      { label: 'Statements', pages: ['profit-loss', 'balance-sheet'] },
+      { label: 'Bank, tax & tips', pages: ['bank', 'bank-match', 'sales-tax', 'tips'] },
+      'month-end',
+    ],
+  },
+  {
+    key: 'staff',
+    label: 'Staff',
+    icon: Users,
+    items: ['staff', 'roles', 'job-roles', 'rota', 'timesheets', 'leave', 'payroll'],
+  },
+  {
+    key: 'devices',
+    label: 'Devices',
+    icon: Tablet,
+    items: ['devices', 'printers', 'relay-sync', 'relay-updates', 'relay-pair'],
+  },
+  {
+    key: 'settings',
+    label: 'Settings',
+    icon: Settings2,
+    items: ['settings', 'receipts', 'locations', 'storefront', 'labour-rules', 'plan', 'profile'],
+  },
+];
+
+/** Other words people type for a page. */
+const KEYWORDS: Partial<Record<HqPageKey, string>> = {
+  overview: 'overview home',
+  'live-floor': 'live monitor tables seated covers bill requested move table',
+  'live-shifts': 'cash drawer cash-up till float over short',
+  orders: 'bills checks history search',
+  'order-audit': 'inbox voids refunds sync problems sign off approve',
+  'online-orders': 'pickup',
+  tables: 'floor plan areas seats',
+  'qr-codes': 'print code scan online menu table',
+  'item-availability': 'sold out 86 out of stock',
+  'menu-items': 'dishes prices recipes',
+  'menu-bulk': 'prices many items price increase percent tax station',
+  'menu-setup': 'stations courses kitchen alcohol',
+  discounts: 'promotions staff limit percent off regular guest manager',
+  customers: 'crm guests regulars contacts loyalty visits',
+  'customer-segments': 'groups crm regulars vip lapsed marketing offers consent',
+  'guest-credit': 'house account tab debt owes receivable pay later limit',
+  'stock-items': 'ingredients low stock',
+  'stock-transfers': 'stock sent received between locations',
+  'recipe-changes': 'history versions ingredients',
+  'stock-counts': 'stocktake inventory count',
+  'supplier-bills': 'payables invoices expenses',
+  'report-inventory': 'stock value usage theoretical actual waste price changes',
+  'report-purchasing': 'suppliers bought deliveries spend',
+  'report-no-cost': 'missing cost health margin recipe',
+  'report-sales-sections': 'area patio bar takeaway',
+  'report-sales-modifiers': 'extras options add-ons',
+  'report-labour': 'labor hours cost',
+  'report-complimentary': 'comps free on the house gift discount',
+  'report-discounts': 'promotions money off 4900',
+  'report-payments': 'transactions refunds card cash tips',
+  expenses: 'costs spending receipts paid outs',
+  'profit-loss': 'p&l income statement',
+  bank: 'deposits card payouts cash',
+  'bank-match': 'reconcile reconciliation',
+  'month-end': 'close lock period export quickbooks accountant',
+  staff: 'employees people pin',
+  roles: 'permissions access rights manager owner bookkeeper',
+  rota: 'schedule roster shifts',
+  timesheets: 'attendance hours clock overtime',
+  leave: 'time off vacation pto sick holiday',
+  payroll: 'wages pay run',
+  devices: 'terminals tablets kitchen screens pairing',
+  printers: 'receipt printer kitchen tickets test print escpos epson paper',
+  receipts: 'receipt logo footer address tax number bill printing',
+  settings: 'business name tax id company',
+  locations: 'venues time zone',
+  storefront: 'website pickup hours',
+  'labour-rules': 'labor overtime minimum wage breaks',
+  plan: 'subscription invoices upgrade',
+  profile: 'my account name change password',
+};
+
+/** Which live count sits beside which page, and its unit. Low stock says so, as a bare number would not. */
+const COUNTS: Partial<Record<HqPageKey, { of: keyof NavCounts; unit: string; show: boolean }>> = {
+  'stock-items': { of: 'lowStock', unit: 'low', show: true },
+  'guest-credit': { of: 'creditOverLimit', unit: 'over the limit', show: false },
+  'online-orders': { of: 'ordersToReview', unit: 'to review', show: false },
+  devices: { of: 'offlineDevices', unit: 'offline', show: false },
+};
+
+export interface NavPage {
+  key: HqPageKey;
+  label: string;
+  to: string;
+  /** "Finance · Books": where it sits, for search results. */
+  place: string;
+  icon: LucideIcon;
+  /** Outside the plan: the page shows how to upgrade, or what was kept there from before to view and export. */
+  locked: boolean;
+  count: { n: number; unit: string; show: boolean } | null;
+}
+export type NavItem = NavPage | { label: string; pages: NavPage[] };
+export interface NavModule {
+  key: string;
+  label: string;
+  icon: LucideIcon;
+  items: NavItem[];
+}
+
+export interface NavInput {
+  viewer: PageViewer;
+  /** The plan's features; null when the plan could not be read (nothing is locked then). */
+  features: readonly Feature[] | null;
+  /** The venue pages about one location open; null = none yet, and those pages are left out. */
+  venueId: string | null;
+  counts: NavCounts | null;
+}
+
+/** The sidebar one person sees: pages their role cannot use are gone, and so are groups left empty. */
+export function navFor({ viewer, features, venueId, counts }: NavInput): NavModule[] {
+  const build = (key: HqPageKey, place: string, icon: LucideIcon): NavPage[] => {
+    const page: HqPage = hqPage(key);
+    const perVenue = page.path.includes(':locationId');
+    if (!canOpenPage(page, viewer) || (perVenue && !venueId)) return [];
+    const badge = COUNTS[key];
+    const n = badge ? (counts?.[badge.of] ?? 0) : 0;
+    const outside = !!page.feature && features !== null && !features.includes(page.feature);
+    // Guests already waiting are never put behind a lock (the storefront left the plan with orders open).
+    const locked = outside && !(key === 'online-orders' && n > 0);
+    return [
+      {
+        key,
+        label: page.label,
+        to: page.path.replace(':locationId', venueId ?? ''),
+        place,
+        icon,
+        locked,
+        count: badge && n > 0 && !locked ? { n, unit: badge.unit, show: badge.show } : null,
+      },
+    ];
+  };
+  return NAV.map(({ items, ...m }) => ({
+    ...m,
+    items: items.flatMap((item): NavItem[] => {
+      if (typeof item === 'string') return build(item, m.label, m.icon);
+      const pages = item.pages.flatMap((k) => build(k, `${m.label} · ${item.label}`, m.icon));
+      // One page left in a group: no point in opening the group for it.
+      return pages.length > 1 ? [{ label: item.label, pages }] : pages;
+    }),
+  })).filter((m) => m.items.length > 0);
+}
+
+export const pagesOf = (item: NavItem | NavModule): NavPage[] =>
+  'items' in item ? item.items.flatMap(pagesOf) : 'pages' in item ? item.pages : [item];
+
+/** Pages that open from another section's address. */
+const ALSO: readonly { path: string; key: HqPageKey }[] = [
+  { path: '/recipes', key: 'menu-items' },
+  { path: '/finance/manual', key: 'journal' },
+];
+
+/** The page an address belongs to: itself, or the page a detail screen (`/purchasing/:id`) was opened from. */
+export function currentPage(pathname: string): HqPageKey | null {
+  let best: { key: HqPageKey; length: number } | null = null;
+  const all = [
+    ...NAV.flatMap((m) => m.items)
+      .flatMap((i) => (typeof i === 'string' ? [i] : i.pages))
+      .map((key) => ({ key, path: hqPage(key).path })),
+    ...ALSO,
+  ];
+  for (const { key, path } of all)
+    if (matchPath({ path, end: path === '/' }, pathname) && path.length > (best?.length ?? 0))
+      best = { key, length: path.length };
+  return best?.key ?? null;
+}
+
+/** The plan feature an address belongs to (its page's; recipes are inventory opened from the menu). */
+export const featureOf = (pathname: string): Feature | null => {
+  if (pathname.startsWith('/recipes/')) return 'inventory';
+  const key = currentPage(pathname);
+  return (key && hqPage(key).feature) ?? null;
+};
+
+/** Pages whose name, place or other names hold every word typed; names that start with it come first. */
+export function searchPages(modules: readonly NavModule[], query: string): NavPage[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const words = q.split(/\s+/);
+  const rank = (p: NavPage) => {
+    const label = p.label.toLowerCase();
+    return label.startsWith(q) ? 0 : words.some((w) => label.includes(w)) ? 1 : 2;
+  };
+  return modules
+    .flatMap(pagesOf)
+    .filter((p) => {
+      const text = `${p.label} ${p.place} ${KEYWORDS[p.key] ?? ''}`.toLowerCase();
+      return words.every((w) => text.includes(w));
+    })
+    .toSorted((a, b) => rank(a) - rank(b));
+}

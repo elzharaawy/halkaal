@@ -1,0 +1,390 @@
+import {
+  minutesSince,
+  TABLE_STATE_LABELS,
+  TABLE_STATES,
+  tableState,
+  type Floor,
+  type FloorTable,
+  type Order,
+  type PairedDevice,
+  type TableState,
+} from '@tably/domain';
+import { Button, cn, Modal, ModalContent, SegmentedControl, tableStateLook } from '@tably/ui';
+import { Clock, Globe, Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { ApiError } from './api';
+import { pos, useQueue } from './offline';
+import { useOnlineOrders, waiting } from './online-feed';
+import { formatMoney } from './selection';
+import { orderRef, ShellContext, TopBar, type Staff } from './shell';
+
+const POLL_MS = 8_000;
+
+export const clock = (iso: string) =>
+  new Date(iso).toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+
+function TableButton({
+  table,
+  now,
+  selected,
+  onClick,
+}: {
+  table: FloorTable;
+  now: number;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  const o = table.order;
+  const state = tableState(o, now);
+  const round = table.seats <= 2;
+  const wide = table.seats >= 6;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={selected}
+      aria-label={
+        o
+          ? `Table ${table.name}, open order ${o.orderNumber > 0 ? o.orderNumber : 'not numbered yet'}${state === 'bill' ? ', bill requested' : ''}`
+          : `Table ${table.name}, free`
+      }
+      style={{ left: `${table.posX}%`, top: `${table.posY}%` }}
+      className={cn(
+        'absolute flex -translate-x-1/2 flex-col items-center justify-center gap-0.5 border-2 transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
+        round ? 'size-10 rounded-full' : wide ? 'h-12 w-24 rounded-lg' : 'size-12 rounded-lg',
+        tableStateLook[state].box,
+        selected && 'ring-4 ring-primary/40',
+      )}
+    >
+      <span className="text-title font-semibold">{table.name}</span>
+      <span className="text-body-lg tabular-nums text-muted-foreground">
+        {o ? `${o.covers} · ${minutesSince(o.openedAt, now)}m` : table.seats}
+      </span>
+    </button>
+  );
+}
+
+function Legend() {
+  return (
+    <ul className="flex flex-wrap items-center gap-2.5 text-body-lg text-muted-foreground">
+      {TABLE_STATES.map((s) => (
+        <li key={s} className="flex items-center gap-1">
+          <span
+            aria-hidden
+            className={cn('size-2.5 rounded-sm border-2', tableStateLook[s].swatch)}
+          />
+          {TABLE_STATE_LABELS[s]}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+interface OpenEntry {
+  id: string;
+  badge: string;
+  state: TableState;
+  title: string;
+  detail: string;
+  totalMinor: number;
+}
+
+function MyTables({ entries, onOpen }: { entries: OpenEntry[]; onOpen: (id: string) => void }) {
+  const total = entries.reduce((sum, e) => sum + e.totalMinor, 0);
+  return (
+    <>
+      <div className="flex items-baseline justify-between">
+        <h2 className="text-title font-semibold">My tables</h2>
+        <span className="text-body-lg tabular-nums text-muted-foreground">
+          {entries.length} open · {formatMoney(total)}
+        </span>
+      </div>
+      <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-1 gap-1.5 overflow-auto">
+        {entries.length === 0 ? (
+          <p className="text-body-lg text-muted-foreground">Nothing open yet.</p>
+        ) : null}
+        {entries.map((e) => (
+          <button
+            key={e.id}
+            type="button"
+            onClick={() => onOpen(e.id)}
+            aria-label={`${e.badge}, ${e.title}`}
+            className="flex items-center gap-1.5 rounded-lg border bg-background p-1.5 text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <span
+              className={cn(
+                'flex h-5 min-w-5 max-w-10 shrink-0 items-center justify-center truncate rounded-md border-2 px-0.5 text-body-lg font-semibold',
+                tableStateLook[e.state].box,
+              )}
+            >
+              {e.badge}
+            </span>
+            <span className="min-w-0 flex-1 leading-tight">
+              <span className="block truncate text-body-lg font-semibold">{e.title}</span>
+              <span className="block text-body text-muted-foreground">{e.detail}</span>
+            </span>
+            <span className="text-body-lg font-semibold tabular-nums">
+              {formatMoney(e.totalMinor)}
+            </span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+const takeawayEntry = (o: Order, now: number): OpenEntry => ({
+  id: o.id,
+  badge: 'TA',
+  state: o.billRequestedAt ? 'bill' : o.pendingCount > 0 ? 'seated' : 'ordered',
+  title: `Takeaway ${orderRef(o.orderNumber)}`,
+  detail: `${o.pendingCount > 0 ? `${o.pendingCount} unsent · ` : ''}${minutesSince(o.openedAt, now)} min`,
+  totalMinor: o.totalMinor,
+});
+
+export function FloorScreen({
+  device,
+  me,
+  onOpen,
+  onClosedBills,
+  onDrawer,
+  onClock,
+  onOnline,
+}: {
+  device: PairedDevice['device'];
+  me: Staff;
+  onOpen: (orderId: string) => void;
+  onClosedBills: () => void;
+  onDrawer: () => void;
+  onClock: () => void;
+  onOnline: () => void;
+}) {
+  const { online, relayDown } = useContext(ShellContext);
+  const { feed } = useOnlineOrders();
+  const onlineWaiting = waiting(feed.list?.orders ?? []).length;
+  const [floor, setFloor] = useState<Floor | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [area, setAreaState] = useState<string | null>(() =>
+    sessionStorage.getItem('tably.floorArea'),
+  );
+  const setArea = (a: string) => {
+    sessionStorage.setItem('tably.floorArea', a);
+    setAreaState(a);
+  };
+  const [now, setNow] = useState(() => Date.now());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [picking, setPicking] = useState<FloorTable | 'takeaway' | null>(null);
+  const [busy, setBusy] = useState(false);
+  const alive = useRef(true);
+  const { pending } = useQueue();
+
+  const load = useCallback(async () => {
+    try {
+      const f = await pos.floor(device.locationId);
+      if (!alive.current) return;
+      setFloor(f);
+      setError(null);
+      setNow(Date.now());
+    } catch (e) {
+      if (alive.current) setError(e instanceof ApiError ? e.message : 'Could not load the floor');
+    }
+  }, [device.locationId]);
+
+  useEffect(() => {
+    alive.current = true;
+    const first = setTimeout(() => void load(), 0);
+    const timer = setInterval(() => void load(), POLL_MS);
+    return () => {
+      alive.current = false;
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+    // Also at once when the Relay answers a change made offline: a bill it did not give free is owed again.
+  }, [load, pending]);
+
+  const areas = [...new Set(floor?.tables.map((t) => t.area) ?? [])];
+  const currentArea = area && areas.includes(area) ? area : (areas[0] ?? null);
+  const shown = floor?.tables.filter((t) => t.area === currentArea) ?? [];
+  const selected = shown.find((t) => t.id === selectedId && !t.order) ?? null;
+
+  const mine: OpenEntry[] = [
+    ...(floor?.tables ?? [])
+      .filter((t) => t.order && t.order.openedByName === me.displayName)
+      .map((t) => {
+        const o = t.order!;
+        const state = tableState(o, now);
+        return {
+          id: o.id,
+          badge: t.name,
+          state,
+          title: TABLE_STATE_LABELS[state],
+          detail: `${o.covers} cover${o.covers === 1 ? '' : 's'} · ${minutesSince(o.openedAt, now)} min`,
+          totalMinor: o.totalMinor,
+        };
+      }),
+    // Takeaways have no place on the plan, so every open one is listed here.
+    ...(floor?.takeaways ?? []).map((o) => takeawayEntry(o, now)),
+  ];
+
+  const start = async (covers: number) => {
+    if (!picking) return;
+    setBusy(true);
+    try {
+      const order =
+        picking === 'takeaway'
+          ? await pos.openOrder({ locationId: device.locationId, type: 'takeaway', covers: 1 })
+          : await pos.openOrder({
+              locationId: device.locationId,
+              type: 'dine_in',
+              tableId: picking.id,
+              covers,
+            });
+      setPicking(null);
+      onOpen(order.id);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'TABLE_OCCUPIED') {
+        const id = (e.details as { orderId?: string } | undefined)?.orderId;
+        setPicking(null);
+        if (id) onOpen(id);
+        else void load();
+      } else {
+        setError(e instanceof ApiError ? e.message : 'Could not open the order');
+        setPicking(null);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onTable = (t: FloorTable) => {
+    if (t.order) onOpen(t.order.id);
+    else setSelectedId(t.id === selectedId ? null : t.id);
+  };
+
+  return (
+    <>
+      <TopBar>
+        {areas.length > 0 && currentArea ? (
+          <SegmentedControl
+            label="Areas"
+            size="lg"
+            value={currentArea}
+            options={areas.map((a) => ({ value: a, label: a }))}
+            onChange={setArea}
+          />
+        ) : null}
+      </TopBar>
+      {!online ? (
+        <div
+          role="alert"
+          className="flex items-center gap-1.5 bg-warning-soft px-2 py-1.5 text-body-lg text-foreground"
+        >
+          <WifiOff className="size-2.5 shrink-0 text-warning" aria-hidden />
+          The internet is down. Orders can’t be saved until the connection returns.
+        </div>
+      ) : null}
+      <main className="grid min-h-0 flex-1 gap-2.5 p-2 lg:grid-cols-[minmax(0,1fr)_336px]">
+        <div className="flex min-h-0 flex-col gap-1.5">
+          <Legend />
+          {error ? (
+            <p role="alert" className="rounded-md bg-danger-soft px-1.5 py-1 text-danger">
+              {error}
+            </p>
+          ) : null}
+          <section
+            aria-label="Floor plan"
+            className="relative min-h-40 flex-1 rounded-lg border bg-surface bg-[radial-gradient(var(--tably-border)_1.5px,transparent_1.5px)] bg-size-[24px_24px]"
+          >
+            {floor === null ? (
+              <p className="absolute inset-0 flex items-center justify-center text-body-lg text-muted-foreground">
+                Loading…
+              </p>
+            ) : shown.length === 0 ? (
+              <p className="absolute inset-0 flex items-center justify-center text-body-lg text-muted-foreground">
+                No tables yet. Add them in HQ.
+              </p>
+            ) : (
+              shown.map((t) => (
+                <TableButton
+                  key={t.id}
+                  table={t}
+                  now={now}
+                  selected={t.id === selected?.id}
+                  onClick={() => onTable(t)}
+                />
+              ))
+            )}
+          </section>
+        </div>
+
+        <aside aria-label="My tables" className="flex min-h-0 flex-col gap-1.5">
+          <MyTables entries={mine} onOpen={onOpen} />
+          <div className="grid grid-cols-2 gap-1">
+            <Button variant="outline" size="lg" onClick={() => setPicking('takeaway')}>
+              <Plus aria-hidden /> Takeaway
+            </Button>
+            <Button variant="outline" size="lg" disabled={relayDown} onClick={onClosedBills}>
+              <ReceiptText aria-hidden /> Closed bills
+            </Button>
+          </div>
+          <Button variant="outline" size="lg" onClick={onDrawer}>
+            <Wallet aria-hidden /> Cash drawer
+          </Button>
+          <Button variant="outline" size="lg" onClick={onClock}>
+            <Clock aria-hidden /> Clock in / out
+          </Button>
+          {feed.list?.storefront || (feed.list?.orders.length ?? 0) > 0 ? (
+            <Button
+              variant={onlineWaiting > 0 ? 'primary' : 'outline'}
+              size="lg"
+              onClick={onOnline}
+            >
+              <Globe aria-hidden /> Online orders
+              {onlineWaiting > 0 ? ` (${onlineWaiting} waiting)` : ''}
+              {feed.list?.pausedUntil ? ' · paused' : ''}
+            </Button>
+          ) : null}
+          <Button size="lg" disabled={!selected} onClick={() => selected && setPicking(selected)}>
+            {selected ? `Open table ${selected.name}` : 'Choose a free table'}
+          </Button>
+        </aside>
+      </main>
+
+      <Modal open={picking !== null} onOpenChange={(o) => !o && setPicking(null)}>
+        <ModalContent
+          title={
+            picking === 'takeaway' ? 'New takeaway order' : `Open table ${picking?.name ?? ''}`
+          }
+          description={picking === 'takeaway' ? undefined : 'How many guests?'}
+        >
+          {picking === 'takeaway' ? (
+            <Button size="lg" disabled={busy} onClick={() => void start(1)}>
+              <Plus aria-hidden /> Start order
+            </Button>
+          ) : (
+            <div className="grid grid-cols-4 gap-1">
+              {Array.from({ length: Math.max(8, picking?.seats ?? 8) }, (_, i) => i + 1).map(
+                (n) => (
+                  <Button
+                    key={n}
+                    size="lg"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void start(n)}
+                  >
+                    {n}
+                  </Button>
+                ),
+              )}
+            </div>
+          )}
+        </ModalContent>
+      </Modal>
+    </>
+  );
+}

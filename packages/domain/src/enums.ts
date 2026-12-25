@@ -3,7 +3,7 @@
 export const ACCOUNT_TYPES = ['asset', 'liability', 'equity', 'revenue', 'expense'] as const;
 export type AccountType = (typeof ACCOUNT_TYPES)[number];
 
-export const SYSTEM_ROLES = ['owner', 'manager', 'staff'] as const;
+export const SYSTEM_ROLES = ['owner', 'manager', 'staff', 'bookkeeper', 'payroll_admin'] as const;
 export type SystemRole = (typeof SYSTEM_ROLES)[number];
 
 export const PERMISSIONS = [
@@ -11,10 +11,38 @@ export const PERMISSIONS = [
   'business:manage',
   'location:manage',
   'staff:manage',
+  'devices:manage',
+  'menu:manage',
   'ledger:read',
   'ledger:post',
+  'orders:void',
+  /** Give a discount above what staff may, or one typed by hand (docs/promotions-plan.md). */
+  'orders:discount',
+  /** Customers and guest credit: their details, limits, payments; approves a bill over a limit or on hold. */
+  'customers:manage',
+  /** Give up on what a guest owes (owners only). */
+  'customers:write_off',
+  'payments:take',
+  'payments:refund',
+  'shifts:manage',
+  'reports:read',
   'pos:use',
   'kds:use',
+  'inventory:view',
+  'inventory:manage',
+  'inventory:receive',
+  'inventory:count',
+  'finance:view',
+  'finance:manage',
+  'finance:approve',
+  'finance:close',
+  'payroll:run',
+  'time:approve',
+  'staff:schedule',
+  /** Change Tably's plan and the card it is paid with (owners only, phase 7 §8). */
+  'billing:manage',
+  /** Storefront settings, hours, publishing and the menu's online flag (owners, managers business-wide; §8). */
+  'storefront:manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -23,3 +51,8 @@ export type OutboxStatus = (typeof OUTBOX_STATUSES)[number];
 
 export const TOKEN_TYPES = ['user', 'staff'] as const;
 export type TokenType = (typeof TOKEN_TYPES)[number];
+
+export const DEVICE_KINDS = ['terminal', 'kds', 'relay'] as const;
+export type DeviceKind = (typeof DEVICE_KINDS)[number];
+/** Kinds paired with a code made in HQ. A Relay pairs the other way round (it shows the code). */
+export const PAIRABLE_DEVICE_KINDS = ['terminal', 'kds'] as const;

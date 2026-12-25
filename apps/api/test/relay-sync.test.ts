@@ -1,0 +1,4664 @@
+import { schema as sqlite } from '@tably/db/sqlite';
+import { schema } from '@tably/db/pg';
+import {
+  computeTax,
+  FAKE_HUMAN_TOKEN,
+  newId,
+  RELAY_CLOCK_WARN_MS,
+  type AuditEntry,
+  type HqPrinters,
+  type RelayLeftBehind,
+  type RelayRollout,
+  type RelayStatus,
+} from '@tably/domain';
+import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
+import relayPkg from '@tably/relay/package.json' with { type: 'json' };
+import { loadRelayConfig } from '@tably/relay/src/config';
+import { CloudClient, loadPairing } from '@tably/relay/src/cloud';
+import { loadState, orderOf } from '@tably/relay/src/pos-routes';
+import { publicPem, makeRelease } from '@tably/relay/src/release';
+import { buildRelay } from '@tably/relay/src/server';
+import { readUpdateState, writeUpdateState } from '@tably/relay/src/updates';
+import { and, asc, eq } from 'drizzle-orm';
+import {
+  constants,
+  createPublicKey,
+  generateKeyPairSync,
+  publicEncrypt,
+  randomUUID,
+  type KeyObject,
+} from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import https from 'node:https';
+import { createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import sharp from 'sharp';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDb, withTenant } from '../src/db';
+import { type LogMailer } from '../src/mail';
+import { expireEveryOrg } from '../src/online/online-orders';
+import { anonymiseEveryOrg } from '../src/online/retention';
+import { reconcileStock } from '../src/stock/levels';
+import { reconcileGuestCredit, reconcileSales } from '../src/stock/reconcile-job';
+import { createRelayCa } from '../src/relay/certificates';
+import {
+  bearer,
+  createTestApp,
+  loginAs,
+  MANAGER_PIN,
+  ORG_A,
+  ORG_B,
+  resetDatabase,
+  STAFF_PIN,
+} from './helpers';
+
+/*
+ * The real Relay (SQLite, its routes, its sync worker) against the real API (Postgres), connected through a
+ * fetch that calls the API in-process. The "internet" can be cut: before a request leaves, or after the cloud
+ * has handled it but before the answer gets back (the hard case: the Relay cannot know it was applied).
+ */
+
+let ctx: Awaited<ReturnType<typeof createTestApp>>;
+let owner: string;
+const owners = createDb(process.env.DATABASE_OWNER_URL!);
+// The Tably CA this cloud signs Relay certificates with (HTTPS on the venue network, plan §12).
+const CA = createRelayCa({ domain: 'venue.tably.test', name: 'Tably Relay Test CA' });
+/** What the Relay under test reports: the version in its package.json. */
+const RELAY_VERSION = relayPkg.version;
+// The cloud's RELAY_UPDATES_DIR: signed Relay releases (automatic updates).
+const UPDATES = mkdtempSync(path.join(tmpdir(), 'tably-relay-releases-'));
+beforeAll(async () => {
+  ctx = await createTestApp({
+    RELAY_CA_CERT: CA.cert,
+    RELAY_CA_KEY: CA.key,
+    RELAY_UPDATES_DIR: UPDATES,
+  });
+});
+afterAll(async () => {
+  await ctx.app.close();
+  await owners.pool.end();
+  rmSync(UPDATES, { recursive: true, force: true });
+});
+
+const dirs: string[] = [];
+const relays: { app: { close: () => Promise<unknown> } }[] = [];
+afterEach(async () => {
+  for (const r of relays.splice(0)) await r.app.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const biz = ORG_A.ids.business;
+const loc = ORG_A.ids.location;
+
+async function ok<T = Record<string, unknown>>(
+  res: Promise<{ statusCode: number; body: string; json: () => unknown }>,
+  status = 200,
+): Promise<T> {
+  const r = await res;
+  expect(r.statusCode, r.body).toBe(status);
+  return r.json() as T;
+}
+
+const cloud = (
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+  url: string,
+  payload?: unknown,
+) =>
+  onCloudClock(() =>
+    ctx.app.inject({
+      method,
+      url: `/api/v1${url}`,
+      headers: bearer(owner),
+      payload: payload as never,
+    }),
+  );
+
+let burger: string;
+beforeEach(async () => {
+  await resetDatabase();
+  owner = await loginAs(ctx.app, ORG_A.ownerEmail);
+  const tax = await ok<{ id: string }>(
+    cloud('POST', `/businesses/${biz}/tax-categories`, { name: 'Sales tax', ratePpm: 88_750 }),
+    201,
+  );
+  const cat = await ok<{ id: string }>(
+    cloud('POST', `/businesses/${biz}/menu-categories`, { name: 'Mains' }),
+    201,
+  );
+  burger = (
+    await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/menu-items`, {
+        categoryId: cat.id,
+        taxCategoryId: tax.id,
+        name: 'Burger',
+        basePriceMinor: 1200,
+      }),
+      201,
+    )
+  ).id;
+});
+
+/** The venue's internet. */
+interface Net {
+  down: boolean;
+  /** Lose the answer of the event batch with this number (the cloud did handle it). */
+  loseAnswerOf: number | null;
+  /** Cut the line before the next n event batches leave the Relay. */
+  failBeforeSend: number;
+  batches: number;
+  /** Lose the answer of any request to a path like this (the cloud did handle it). */
+  loseAnswerFor?: RegExp;
+}
+
+/**
+ * The Relay's clock, for the clock-skew drill: `Date.now()` and `new Date()` run `offsetMs` ahead while the Relay
+ * works, and on the cloud's time while a request is inside the API (both run in this process).
+ */
+const relayClock = { offsetMs: 0 };
+const RealDate = Date;
+class RelayDate extends RealDate {
+  constructor(...args: unknown[]) {
+    if (args.length === 0) super(RealDate.now() + relayClock.offsetMs);
+    else super(...(args as [number]));
+  }
+  static override now() {
+    return RealDate.now() + relayClock.offsetMs;
+  }
+  static override [Symbol.hasInstance](value: unknown) {
+    return Object.prototype.isPrototypeOf.call(RealDate.prototype, value as object);
+  }
+}
+async function onCloudClock<T>(fn: () => Promise<T>): Promise<T> {
+  const offset = relayClock.offsetMs;
+  relayClock.offsetMs = 0;
+  try {
+    return await fn();
+  } finally {
+    relayClock.offsetMs = offset;
+  }
+}
+
+function internet(net: Net): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const isBatch = url.pathname === '/api/v1/relay/events';
+    if (net.down) throw new TypeError('fetch failed: getaddrinfo ENOTFOUND');
+    if (isBatch && net.failBeforeSend > 0) {
+      net.failBeforeSend -= 1;
+      throw new TypeError('fetch failed: connect ETIMEDOUT');
+    }
+    const res = await onCloudClock(() =>
+      ctx.app.inject({
+        method: (init?.method ?? 'GET') as 'GET',
+        url: url.pathname + url.search,
+        headers: init?.headers as Record<string, string>,
+        payload: init?.body as string | undefined,
+      }),
+    );
+    if (isBatch) {
+      net.batches += 1;
+      if (net.batches === net.loseAnswerOf) throw new TypeError('fetch failed: socket hang up');
+    }
+    if (net.loseAnswerFor?.test(url.pathname)) throw new TypeError('fetch failed: socket hang up');
+    return new Response(res.rawPayload, {
+      status: res.statusCode,
+      headers: { 'content-type': String(res.headers['content-type'] ?? 'application/json') },
+    });
+  }) as typeof fetch;
+}
+
+/** A new Relay showing its pairing code. */
+async function unpairedRelay(
+  net: Net,
+  batchSize = 5,
+  maxBatchesPerTick?: number,
+  env: Record<string, string> = {},
+  extra: RelayExtra = {},
+) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tably-relay-sync-'));
+  dirs.push(dir);
+  const r = await startRelay(dir, net, batchSize, maxBatchesPerTick, env, extra);
+  const state = await r.pairing.tick();
+  expect(state.status).toBe('unpaired');
+  return { r, code: state.status === 'unpaired' ? state.code : '' };
+}
+
+/** More Relay options (automatic updates). */
+type RelayExtra = Pick<NonNullable<Parameters<typeof buildRelay>[1]>, 'updates'>;
+
+/** Start the Relay whose SQLite file is in `dir` (a new one, or the same box after a restart). */
+async function startRelay(
+  dir: string,
+  net: Net,
+  batchSize = 5,
+  maxBatchesPerTick?: number,
+  env: Record<string, string> = {},
+  extra: RelayExtra = {},
+) {
+  const config = loadRelayConfig({
+    ...env,
+    RELAY_DB_PATH: path.join(dir, 'relay.sqlite'),
+    LOG_LEVEL: 'silent',
+    RELAY_TERMINAL_DIST: path.join(dir, 'none'),
+    RELAY_KDS_DIST: path.join(dir, 'none'),
+    RELAY_CONSOLE_DIST: path.join(dir, 'none'),
+  });
+  const r = await buildRelay(config, {
+    fetch: internet(net),
+    startSync: false,
+    startPairing: false,
+    startUpdates: false,
+    sync: { batchSize, maxBatchesPerTick },
+    ...extra,
+  });
+  relays.push(r);
+  relayDirs.set(r, dir);
+  return r;
+}
+const relayDirs = new WeakMap<object, string>();
+
+/** A Relay paired with ORG_A's location through the real pairing flow, holding the HQ data. */
+async function pairedRelay(
+  net: Net,
+  batchSize = 5,
+  maxBatchesPerTick?: number,
+  env: Record<string, string> = {},
+  extra: RelayExtra = {},
+) {
+  const { r, code } = await unpairedRelay(net, batchSize, maxBatchesPerTick, env, extra);
+  await ok(cloud('POST', `/locations/${loc}/relays`, { code, name: 'Back office PC' }), 201);
+  expect((await r.pairing.tick()).status).toBe('paired');
+  await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
+  expect((await r.sync.tick()).cloud).toBe('ok');
+  expect(r.hq.summary()).not.toBeNull();
+  return r;
+}
+
+type Relay = Awaited<ReturnType<typeof pairedRelay>>;
+
+async function staffOn(r: Relay) {
+  const res = await ok<{ accessToken: string }>(
+    r.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    }),
+  );
+  const token = res.accessToken;
+  return (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
+    r.app.inject({
+      method,
+      url: `/api/v1${url}`,
+      headers: { ...bearer(token), 'x-device-token': ORG_A.deviceToken },
+      payload: payload as never,
+    });
+}
+
+/** The manager signed in on the Relay (for an X report before the count). */
+async function managerToken(r: Relay) {
+  const res = await ok<{ accessToken: string }>(
+    r.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+    }),
+  );
+  return res.accessToken;
+}
+
+/** A terminal signed in on the cloud (a location before it has a Relay). */
+async function cloudTerminal() {
+  const pin = await ok<{ accessToken: string }>(
+    ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    }),
+  );
+  return (method: 'GET' | 'POST', url: string, payload?: unknown) =>
+    ctx.app.inject({
+      method,
+      url: `/api/v1${url}`,
+      headers: bearer(pin.accessToken),
+      payload: payload as never,
+    });
+}
+
+/** The seqs still waiting in a Relay's outbox. */
+async function pendingSeqs(r: Relay) {
+  const rows = await r.db
+    .select({ seq: sqlite.outbox.seq })
+    .from(sqlite.outbox)
+    .where(eq(sqlite.outbox.status, 'pending'))
+    .orderBy(asc(sqlite.outbox.seq));
+  return rows.map((row) => row.seq);
+}
+
+/** A takeaway order: two burgers and one more, the first two sent, the last removed again. */
+async function trade(pos: Awaited<ReturnType<typeof staffOn>>) {
+  let order = await ok<{ id: string; version: number }>(
+    pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+    201,
+  );
+  for (let i = 0; i < 2; i++)
+    order = await ok(
+      pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, course: 2, quantity: 1 }),
+      201,
+    );
+  order = (
+    await ok<{ order: typeof order }>(
+      pos('POST', `/orders/${order.id}/send`, { version: order.version }),
+    )
+  ).order;
+  const extra = await ok<{ id: string; version: number; lines: { id: string; status: string }[] }>(
+    pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, course: 3 }),
+    201,
+  );
+  const pending = extra.lines.find((l) => l.status === 'pending')!;
+  await ok(pos('DELETE', `/orders/${order.id}/lines/${pending.id}?version=${extra.version}`));
+  return order.id;
+}
+
+const outbox = (r: Relay) =>
+  r.store.read((db) => db.select().from(sqlite.outbox).orderBy(asc(sqlite.outbox.seq)));
+
+async function cloudState() {
+  const orders = await owners.db
+    .select()
+    .from(schema.orders)
+    .where(eq(schema.orders.locationId, loc))
+    .orderBy(asc(schema.orders.orderNumber));
+  const lines = await owners.db.select().from(schema.orderLines);
+  const tickets = await owners.db.select().from(schema.kitchenTickets);
+  const [stream] = await owners.db.select().from(schema.relayStreams);
+  return { orders, lines, tickets, stream };
+}
+
+/**
+ * Money on the Relay arrives with slice 6; until then the test writes the events slice 6 will write, through
+ * the Relay's own store (the change and its event in one transaction), so they travel the real outbox.
+ */
+function money(r: Relay) {
+  const { identity } = r.auth.venue();
+  const by = {
+    membershipId: ORG_A.ids.staffMembership,
+    name: ORG_A.staffName,
+    deviceId: ORG_A.ids.device,
+  };
+  const states = new Map<string, OrderState>();
+
+  async function change(state: OrderState, event: RelayEvent) {
+    states.set(state.id, state);
+    await r.store.write(identity, async (w) => {
+      await w.db
+        .update(sqlite.liveOrders)
+        .set({ status: state.status, version: state.version, data: state })
+        .where(eq(sqlite.liveOrders.id, state.id));
+      w.emit(event);
+    });
+  }
+  const current = async (orderId: string) =>
+    states.get(orderId) ?? (await r.store.read((db) => loadState(db, orderId)))!;
+  const emit = (event: RelayEvent) => r.store.write(identity, async (w) => w.emit(event));
+
+  return {
+    async openShift(at: string, floatMinor = 10_000): Promise<ShiftState> {
+      const shift: ShiftState = {
+        id: newId(),
+        locationId: loc,
+        drawerName: 'Drawer 1',
+        status: 'open',
+        openingFloatMinor: floatMinor,
+        openedByMembershipId: ORG_A.ids.staffMembership,
+        openedByName: ORG_A.staffName,
+        openedAt: at,
+        countedAt: null,
+        countedByName: null,
+        expectedMinor: null,
+        countedMinor: null,
+        differenceMinor: null,
+        countDetail: null,
+        closedByName: null,
+        closeApprovedByName: null,
+        closedAt: null,
+      };
+      await emit({ type: 'shift.opened', occurredAt: at, by, shift });
+      return shift;
+    },
+    /** Pay the whole bill in cash; returns what was paid. */
+    async pay(orderId: string, at: string, shiftId: string, tipMinor = 0): Promise<number> {
+      const before = await current(orderId);
+      const total = orderOf(before, () => null).totalMinor;
+      const order: OrderState = {
+        ...before,
+        status: 'paid',
+        closedAt: at,
+        version: before.version + 1,
+      };
+      await change(order, {
+        type: 'payment.captured',
+        occurredAt: at,
+        by,
+        orderId,
+        version: order.version,
+        order,
+        payment: {
+          id: newId(),
+          kind: 'payment',
+          method: 'cash',
+          amountMinor: total,
+          tipMinor,
+          tenderedMinor: total + tipMinor,
+          changeMinor: 0,
+          reference: null,
+          label: null,
+          shiftId,
+          takenByMembershipId: ORG_A.ids.staffMembership,
+          takenByName: ORG_A.staffName,
+          reason: null,
+          approvedByName: null,
+          createdAt: at,
+        },
+      });
+      return total;
+    },
+    /** Give back one of the first line in cash; returns what was given back. */
+    async refundOne(orderId: string, at: string, shiftId: string): Promise<number> {
+      const before = await current(orderId);
+      const line = before.lines.find((l) => l.status === 'sent')!;
+      const t = computeTax(line.unitPriceMinor, line.taxRatePpm);
+      const order: OrderState = { ...before, version: before.version + 1 };
+      await change(order, {
+        type: 'refund.issued',
+        occurredAt: at,
+        by,
+        orderId,
+        version: order.version,
+        order,
+        refund: {
+          id: newId(),
+          kind: 'refund',
+          method: 'cash',
+          amountMinor: t.grossMinor,
+          tipMinor: 0,
+          tenderedMinor: null,
+          changeMinor: 0,
+          reference: null,
+          label: null,
+          shiftId,
+          takenByMembershipId: ORG_A.ids.staffMembership,
+          takenByName: ORG_A.staffName,
+          reason: 'Cold',
+          approvedByName: 'Mia Manager',
+          createdAt: at,
+        },
+        lines: [{ orderLineId: line.id, quantity: 1, netMinor: t.netMinor, taxMinor: t.taxMinor }],
+      });
+      return t.grossMinor;
+    },
+    async paidOut(
+      shift: ShiftState,
+      at: string,
+      amountMinor: number,
+      expense?: { accountId: string; note: string | null },
+    ) {
+      await emit({
+        type: 'cash.moved',
+        occurredAt: at,
+        by,
+        shift,
+        movement: {
+          id: newId(),
+          kind: 'out',
+          amountMinor,
+          reason: 'Milk',
+          createdByName: ORG_A.staffName,
+          approvedByName: 'Mia Manager',
+          createdAt: at,
+        },
+        ...(expense ? { expense } : {}),
+      });
+    },
+    async close(shift: ShiftState, at: string, expectedMinor: number, countedMinor: number) {
+      const counted: ShiftState = {
+        ...shift,
+        countedAt: at,
+        countedByName: ORG_A.staffName,
+        expectedMinor,
+        countedMinor,
+        differenceMinor: countedMinor - expectedMinor,
+        countDetail: { '10000': 1 },
+      };
+      await emit({ type: 'shift.counted', occurredAt: at, by, shift: counted });
+      const closed: ShiftState = {
+        ...counted,
+        status: 'closed',
+        closedAt: at,
+        closedByName: ORG_A.staffName,
+        closeApprovedByName: null,
+      };
+      await emit({ type: 'shift.closed', occurredAt: at, by, shift: closed });
+    },
+  };
+}
+
+async function journal() {
+  const entries = await owners.db
+    .select()
+    .from(schema.journalEntries)
+    .orderBy(asc(schema.journalEntries.entryDate), asc(schema.journalEntries.postedAt));
+  const lines = await owners.db.select().from(schema.journalLines);
+  const debits = lines.reduce((n, l) => n + l.debitMinor, 0);
+  const credits = lines.reduce((n, l) => n + l.creditMinor, 0);
+  const debitOf = (entryId: string) =>
+    lines.filter((l) => l.entryId === entryId).reduce((n, l) => n + l.debitMinor, 0);
+  return { entries, debits, credits, debitOf };
+}
+
+describe('relay up-sync', () => {
+  it('sends the outbox in seq order and the cloud holds the same orders', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const orderId = await trade(pos);
+
+    const status = await r.sync.tick();
+    expect(status).toMatchObject({ cloud: 'ok', pending: 0, lastError: null });
+    const events = await outbox(r);
+    expect(events.every((e) => e.status === 'sent')).toBe(true);
+    expect(status.lastSyncedSeq).toBe(events.at(-1)!.seq);
+
+    const relayOrder = await ok<{ version: number; totalMinor: number; lines: unknown[] }>(
+      pos('GET', `/orders/${orderId}`),
+    );
+    const { orders, lines, tickets, stream } = await cloudState();
+    expect(orders).toHaveLength(1);
+    expect(orders[0]).toMatchObject({
+      id: orderId,
+      orderNumber: 1,
+      version: relayOrder.version,
+      status: 'open',
+      openedByMembershipId: ORG_A.ids.staffMembership,
+    });
+    // The removed pending line is gone in the cloud too; the two sent ones point at their ticket.
+    expect(lines).toHaveLength(2);
+    expect(lines.every((l) => l.status === 'sent' && l.ticketId === tickets[0]!.id)).toBe(true);
+    expect(lines.every((l) => l.unitPriceMinor === 1200 && l.taxRatePpm === 88_750)).toBe(true);
+    expect(stream).toMatchObject({ lastSeq: events.at(-1)!.seq, queuePending: 0 });
+
+    // The cloud API reads the synced order like any other, with the same totals.
+    const there = await ok<{ totalMinor: number; lines: unknown[] }>(
+      cloud('GET', `/orders/${orderId}`),
+    );
+    expect(there).toMatchObject({ totalMinor: relayOrder.totalMinor, lines: relayOrder.lines });
+  });
+
+  it('loses nothing and applies nothing twice when the internet drops mid-sync', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 4);
+    const acks: { applied: number; skipped: number; lastSeq: number }[] = [];
+    const send = r.sync.upload!;
+    r.sync.upload = async (batch) => {
+      const ack = await send(batch);
+      acks.push(ack);
+      return ack;
+    };
+
+    // Offline: the venue keeps trading; everything waits in the outbox.
+    net.down = true;
+    const pos = await staffOn(r);
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push(await trade(pos));
+    // ... and takes the money (cash, so the drawer shift travels too).
+    const m = money(r);
+    const shift = await m.openShift(new Date().toISOString());
+    let takings = 0;
+    for (const id of ids) takings += await m.pay(id, new Date().toISOString(), shift.id);
+    expect((await r.sync.tick()).cloud).toBe('down');
+    const all = await outbox(r);
+    const lastSeq = all.at(-1)!.seq!;
+    expect(all.length).toBeGreaterThan(12);
+    expect(all.map((e) => e.seq)).toEqual(all.map((_, i) => i + 1));
+    expect(all.every((e) => e.status === 'pending')).toBe(true);
+    expect(r.sync.status.offlineSince).not.toBeNull();
+    expect((await cloudState()).orders).toHaveLength(0);
+
+    // Back online, then cut mid-sync: batch 1 is confirmed; batch 2 reaches the cloud and is applied, but
+    // the answer is lost, so the Relay still thinks events 5-8 are unsent.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    let rows = await outbox(r);
+    expect(rows.filter((e) => e.status === 'sent').map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+    expect((await cloudState()).stream!.lastSeq).toBe(8);
+
+    // The next attempt dies before it leaves the venue: nothing changes on either side.
+    net.failBeforeSend = 1;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect((await outbox(r)).filter((e) => e.status === 'sent')).toHaveLength(4);
+    expect((await cloudState()).stream!.lastSeq).toBe(8);
+
+    // The connection holds: 5-8 go again and are skipped, the rest are applied once.
+    const status = await r.sync.tick();
+    expect(status).toMatchObject({ cloud: 'ok', pending: 0, lastSyncedSeq: lastSeq });
+    expect(status.offlineSince).toBeNull();
+    rows = await outbox(r);
+    expect(rows.every((e) => e.status === 'sent')).toBe(true);
+    const lost = 4; // batch 2 was applied, but its answer never arrived
+    expect(acks.reduce((n, a) => n + a.applied, 0) + lost).toBe(all.length);
+    expect(acks.reduce((n, a) => n + a.skipped, 0)).toBe(lost);
+
+    // The cloud holds exactly what the Relay holds.
+    const { orders, lines, tickets, stream } = await cloudState();
+    expect(stream).toMatchObject({ lastSeq, queuePending: 0 });
+    expect(orders.map((o) => o.id).sort()).toEqual([...ids].sort());
+    expect(orders.map((o) => o.orderNumber)).toEqual([1, 2, 3]);
+    for (const id of ids) {
+      const there = await ok<{ version: number; lines: { id: string; status: string }[] }>(
+        pos('GET', `/orders/${id}`),
+      );
+      expect(orders.find((o) => o.id === id)!.version).toBe(there.version);
+      expect(
+        lines
+          .filter((l) => l.orderId === id)
+          .map((l) => l.id)
+          .sort(),
+      ).toEqual(there.lines.map((l) => l.id).sort());
+    }
+    expect(lines).toHaveLength(6);
+    expect(tickets).toHaveLength(3);
+    expect(orders.every((o) => o.status === 'paid')).toBe(true);
+
+    // Each sale was posted exactly once, and the books balance.
+    const books = await journal();
+    expect(books.entries.map((e) => e.sourceType)).toEqual(['order', 'order', 'order']);
+    expect(books.entries.map((e) => e.sourceId).sort()).toEqual([...ids].sort());
+    expect(books.debits).toBe(books.credits);
+    expect(books.debits).toBe(takings);
+
+    // Sending everything again (a Relay restored from a backup, say) changes nothing.
+    const again = await send({
+      events: rows.map((e) => ({
+        seq: e.seq!,
+        type: e.kind,
+        aggregateId: e.aggregateId!,
+        occurredAt: e.occurredAt!.toISOString(),
+        payload: e.payload as Record<string, unknown>,
+      })),
+      sentAt: new Date().toISOString(),
+      queue: { pending: 0, oldestAt: null },
+    });
+    expect(again).toMatchObject({ lastSeq, applied: 0, skipped: all.length });
+    expect((await journal()).entries).toHaveLength(3);
+  });
+
+  it('posts what arrives for a locked month on its first open day, linked to its own day', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const pos = await staffOn(r);
+    const orderId = await trade(pos);
+    const m = money(r);
+    const shift = await m.openShift('2026-11-30T17:00:00Z');
+    const paid = await m.pay(orderId, '2026-11-30T20:00:00Z', shift.id);
+    await m.close(shift, '2026-11-30T22:00:00Z', 10_000 + paid, 10_000 + paid);
+    // November is locked before the Relay gets through.
+    await ok(
+      cloud('POST', `/businesses/${ORG_A.ids.business}/period-locks`, { month: '2026-11' }),
+      201,
+    );
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const books = await journal();
+    expect(
+      books.entries.map((e) => [e.sourceType, e.entryDate, e.lateOf, books.debitOf(e.id)]),
+    ).toEqual([
+      ['order', '2026-12-01', '2026-11-30', paid],
+      ['shift_takings', '2026-12-01', '2026-11-30', paid],
+    ]);
+    // The sale itself keeps the time it happened.
+    const [payment] = await owners.db.select().from(schema.payments);
+    expect(payment!.createdAt).toEqual(new Date('2026-11-30T20:00:00Z'));
+  });
+
+  it('posts the ledger on the trading day each event happened, not the day it synced', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const pos = await staffOn(r);
+    const orderId = await trade(pos);
+    const m = money(r);
+    // Saturday 12 December in London (the location's time zone). 02:30 on Sunday is still Saturday's trading
+    // day (the day rolls over at 04:00).
+    const shift = await m.openShift('2026-12-12T17:00:00Z');
+    const paid = await m.pay(orderId, '2026-12-13T02:30:00Z', shift.id);
+    await m.paidOut(shift, '2026-12-13T03:00:00Z', 2_000);
+    // Monday 14 December: a refund and the drawer closed $1.00 short.
+    const given = await m.refundOne(orderId, '2026-12-14T12:00:00Z', shift.id);
+    const expected = 10_000 + paid - 2_000 - given;
+    await m.close(shift, '2026-12-14T22:00:00Z', expected, expected - 100);
+
+    // Synced on Sunday 20 December.
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0 });
+    const books = await journal();
+    expect(books.entries.map((e) => [e.sourceType, e.entryDate, books.debitOf(e.id)])).toEqual([
+      ['order', '2026-12-12', paid],
+      ['cash_movement', '2026-12-12', 2_000],
+      ['refund', '2026-12-14', given],
+      ['shift_close', '2026-12-14', 100],
+      // The drawer ends below its $100 float (the paid out and the refund) and nothing waits for the bank: no takings.
+    ]);
+    expect(books.debits).toBe(books.credits);
+    expect(books.entries.every((e) => e.locationId === loc)).toBe(true);
+
+    // The money records keep the Relay's times, so the cloud's reports put them where they happened.
+    const [cloudShift] = await owners.db.select().from(schema.shifts);
+    expect(cloudShift).toMatchObject({
+      id: shift.id,
+      status: 'closed',
+      differenceMinor: -100,
+      closedAt: new Date('2026-12-14T22:00:00Z'),
+    });
+    const moneyRows = await owners.db
+      .select()
+      .from(schema.payments)
+      .orderBy(asc(schema.payments.createdAt));
+    expect(moneyRows.map((p) => [p.kind, p.amountMinor, p.createdAt.toISOString()])).toEqual([
+      ['payment', paid, '2026-12-13T02:30:00.000Z'],
+      ['refund', given, '2026-12-14T12:00:00.000Z'],
+    ]);
+    const receipt = await ok<{ refundedMinor: number; paidMinor: number }>(
+      cloud('GET', `/orders/${orderId}/receipt`),
+    );
+    expect(receipt).toMatchObject({ paidMinor: paid, refundedMinor: given });
+  });
+
+  it('sets aside an event it cannot apply, holds the rest of that order, and replays them after the fix', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const pos = await staffOn(r);
+    const [a, b] = [await trade(pos), await trade(pos)];
+    const m = money(r);
+    const shift = await m.openShift('2026-12-19T17:00:00Z');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // Someone removed Tips payable from the chart: a tip cannot be posted.
+    const [tips] = await owners.db
+      .delete(schema.accounts)
+      .where(eq(schema.accounts.code, '2200'))
+      .returning();
+    expect(tips!.businessId).toBe(biz);
+    await m.pay(a, '2026-12-19T20:00:00Z', shift.id, 300);
+    await m.refundOne(a, '2026-12-19T20:30:00Z', shift.id);
+    const paidB = await m.pay(b, '2026-12-19T21:00:00Z', shift.id);
+
+    // The queue keeps moving: everything is acknowledged, B is in the books, A's two events wait.
+    const status = await r.sync.tick();
+    expect(status).toMatchObject({ cloud: 'ok', pending: 0, held: 2 });
+    const all = await outbox(r);
+    expect(all.every((e) => e.status === 'sent')).toBe(true);
+    expect((await cloudState()).stream!.lastSeq).toBe(all.at(-1)!.seq);
+    const held = await ok<{
+      events: {
+        id: string;
+        type: string;
+        reasonCode: string;
+        reason: string;
+        aggregateId: string;
+        relayName: string;
+      }[];
+    }>(cloud('GET', `/sync-quarantine?locationId=${loc}`));
+    expect(held.events.map((e) => [e.type, e.reasonCode, e.aggregateId])).toEqual([
+      ['payment.captured', 'LEDGER_NOT_READY', a],
+      ['refund.issued', 'HELD_BEHIND', a],
+    ]);
+    expect(held.events[0]!.reason).toMatch(/2200/);
+    expect(held.events[0]!.relayName).toBe('Back office PC');
+    expect(
+      (await ok<{ relays: { state: string; held: number }[] }>(cloud('GET', '/relays/status')))
+        .relays,
+    ).toMatchObject([{ state: 'attention', held: 2 }]);
+    const { orders } = await cloudState();
+    expect(orders.find((o) => o.id === a)!.status).toBe('open');
+    expect(orders.find((o) => o.id === b)!.status).toBe('paid');
+    let books = await journal();
+    expect(books.entries.map((e) => e.sourceId)).toEqual([b]);
+    expect((await owners.db.select().from(schema.payments)).map((p) => p.orderId)).toEqual([b]);
+
+    // Replaying before the fix fails again, the same way, and changes nothing.
+    const again = await ok<{ replayed: number; stillHeld: number; error: { code: string } }>(
+      cloud('POST', `/sync-quarantine/${held.events[1]!.id}/replay`),
+    );
+    expect(again).toMatchObject({ replayed: 0, stillHeld: 2, error: { code: 'LEDGER_NOT_READY' } });
+
+    // Fixed: the account is back. Replaying (from either event) applies both, in order, dated when they happened.
+    await owners.db.insert(schema.accounts).values(tips!);
+    const done = await ok(cloud('POST', `/sync-quarantine/${held.events[1]!.id}/replay`));
+    expect(done).toEqual({ replayed: 2, stillHeld: 0, error: null });
+    books = await journal();
+    expect(books.entries.map((e) => [e.sourceType, e.sourceId, e.entryDate])).toEqual([
+      ['order', b, '2026-12-19'],
+      ['order', a, '2026-12-19'],
+      ['refund', expect.any(String), '2026-12-19'],
+    ]);
+    expect(books.debits).toBe(books.credits);
+    expect((await cloudState()).orders.find((o) => o.id === a)!.status).toBe('paid');
+    expect(paidB).toBeGreaterThan(0);
+
+    // Kept, never deleted: open is empty, and the history says who replayed them.
+    expect((await ok<{ events: unknown[] }>(cloud('GET', '/sync-quarantine'))).events).toEqual([]);
+    const history = await ok<{ events: { status: string; resolvedByName: string }[] }>(
+      cloud('GET', '/sync-quarantine?status=all'),
+    );
+    expect(history.events.map((e) => [e.status, e.resolvedByName])).toEqual([
+      ['replayed', ORG_A.ownerName],
+      ['replayed', ORG_A.ownerName],
+    ]);
+    // The Relay hears it at its next sync.
+    expect((await r.sync.tick()).held).toBe(0);
+  });
+
+  it('sets aside a malformed event and keeps going', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const at = new Date().toISOString();
+    const ack = await r.sync.upload!({
+      events: [
+        {
+          seq: 1,
+          type: 'order.opened',
+          aggregateId: 'x',
+          occurredAt: at,
+          payload: { nonsense: true },
+        },
+        {
+          seq: 2,
+          type: 'pin.locked',
+          aggregateId: ORG_A.ids.staffMembership,
+          occurredAt: at,
+          payload: {
+            type: 'pin.locked',
+            occurredAt: at,
+            by: { membershipId: null, name: null, deviceId: ORG_A.ids.device },
+            membershipId: ORG_A.ids.staffMembership,
+            lockedUntil: new Date(Date.now() + 15 * 60_000).toISOString(),
+          },
+        },
+      ],
+      sentAt: at,
+      queue: { pending: 0, oldestAt: null },
+    });
+    expect(ack).toMatchObject({ lastSeq: 2, applied: 1, quarantined: 1, held: 1 });
+    const held = await ok<{ events: { reasonCode: string; seq: number }[] }>(
+      cloud('GET', '/sync-quarantine'),
+    );
+    expect(held.events).toMatchObject([{ seq: 1, reasonCode: 'INVALID_EVENT' }]);
+    const [staff] = await owners.db
+      .select()
+      .from(schema.memberships)
+      .where(eq(schema.memberships.id, ORG_A.ids.staffMembership));
+    expect(staff!.pinLockedUntil).not.toBeNull();
+  });
+
+  it('refuses live-data changes sent straight to the cloud while the location has a Relay', async () => {
+    // Before the Relay: a terminal on the cloud opens an order and the drawer.
+    const pin = await ok<{ accessToken: string }>(
+      ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      }),
+    );
+    const terminal = (method: 'GET' | 'POST', url: string, payload?: unknown) =>
+      ctx.app.inject({
+        method,
+        url: `/api/v1${url}`,
+        headers: bearer(pin.accessToken),
+        payload: payload as never,
+      });
+    const order = await ok<{ id: string; version: number }>(
+      terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    const shift = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+
+    // The cloud's drawer stays open: the Relay takes it over (see the takeover test).
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const waiting = await unpairedRelay(net);
+    await ok(
+      cloud('POST', `/locations/${loc}/relays`, { code: waiting.code, name: 'Back office PC' }),
+      201,
+    );
+    const refused = async (res: ReturnType<typeof terminal>) => {
+      const r = await res;
+      expect(r.statusCode, r.body).toBe(409);
+      expect(r.json().error).toMatchObject({
+        code: 'RELAY_OWNED',
+        message: expect.stringContaining('Back office PC'),
+      });
+    };
+    await refused(terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }));
+    await refused(terminal('POST', `/orders/${order.id}/lines`, { menuItemId: burger, course: 1 }));
+    await refused(terminal('POST', `/orders/${order.id}/cancel`, { version: order.version }));
+    await refused(
+      terminal('POST', `/orders/${order.id}/payments`, {
+        version: order.version,
+        method: 'card',
+        amountMinor: 100,
+        tipMinor: 0,
+      }),
+    );
+    await refused(cloud('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 5_000 }));
+    await refused(
+      cloud('POST', `/shifts/${shift.id}/cash`, { kind: 'in', amountMinor: 500, reason: 'Change' }),
+    );
+
+    // Reads keep working, and HQ data (tables, menu) is still edited in the cloud.
+    await ok(terminal('GET', `/orders/${order.id}`));
+    await ok(cloud('GET', `/locations/${loc}/shift`));
+    await ok(cloud('POST', `/locations/${loc}/tables`, { name: 'Patio 1', seats: 2 }), 201);
+
+    // Revoked in HQ: the location is the cloud's again.
+    const relays = await ok<{ devices: { id: string; kind: string; revokedAt: string | null }[] }>(
+      cloud('GET', '/devices'),
+    );
+    const relay = relays.devices.find((d) => d.kind === 'relay' && !d.revokedAt)!;
+    const revoke = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/devices/${relay.id}`,
+      headers: bearer(owner),
+    });
+    expect(revoke.statusCode, revoke.body).toBe(204);
+    await ok(terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }), 201);
+  });
+
+  it("takes a replaced Relay's queued events up to the replacement, and says what it left behind", async () => {
+    const netA: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    // One batch of two events per sync, so the cloud hears that more are queued.
+    const a = await pairedRelay(netA, 2, 1);
+    const pos = await staffOn(a);
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 15_000 }),
+      201,
+    );
+    const first = await ok<{ id: string; version: number }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(
+      pos('POST', `/orders/${first.id}/lines`, { version: 1, menuItemId: burger, quantity: 1 }),
+      201,
+    );
+    await a.sync.tick(); // seqs 1-2 (shift.opened, order.opened) arrive; 1 queued
+    const second = await ok<{ id: string; version: number }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+
+    // HQ sees what replacing it would leave behind, as of its last sync.
+    const before = await ok<{ relay: RelayLeftBehind }>(cloud('GET', `/locations/${loc}/relay`));
+    expect(before.relay).toMatchObject({
+      name: 'Back office PC',
+      queuedEvents: 1,
+      openShift: { id: shift.id, openingFloatMinor: 15_000 },
+    });
+
+    // The old box goes offline and a new Relay is paired in its place.
+    netA.down = true;
+    const netB: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const b = await unpairedRelay(netB);
+    const claimed = await ok<{ replaced: RelayLeftBehind }>(
+      cloud('POST', `/locations/${loc}/relays`, { code: b.code, name: 'New PC', replace: true }),
+      201,
+    );
+    expect(claimed.replaced).toEqual(before.relay);
+
+    // Still offline, the old box takes one more change, after it was replaced.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await ok(
+      pos('POST', `/orders/${second.id}/lines`, { version: 1, menuItemId: burger, quantity: 2 }),
+      201,
+    );
+    expect(await pendingSeqs(a)).toEqual([3, 4, 5]);
+
+    // Back online it learns it was replaced: it sends its queue first, then shows a new code.
+    netA.down = false;
+    const status = await a.sync.tick();
+    expect(status.lastError).toBe('This Relay was revoked in HQ: pair it again');
+    expect(a.pairing.state.status).toBe('waiting');
+    expect(await a.db.select().from(sqlite.outbox)).toEqual([]);
+
+    // Everything from before the replacement counts; the change after it is held for HQ to check.
+    const cloudFirst = await ok<{ lines: { quantity: number }[] }>(
+      cloud('GET', `/orders/${first.id}`),
+    );
+    expect(cloudFirst.lines).toHaveLength(1);
+    const cloudSecond = await ok<{ lines: unknown[] }>(cloud('GET', `/orders/${second.id}`));
+    expect(cloudSecond.lines).toEqual([]);
+    const held = await ok<{ events: { seq: number; type: string; reasonCode: string }[] }>(
+      cloud('GET', '/sync-quarantine'),
+    );
+    expect(held.events.map((e) => [e.seq, e.type, e.reasonCode])).toEqual([
+      [5, 'order.items_added', 'AFTER_REVOCATION'],
+    ]);
+    // The drawer is still open as far as the cloud knows: the new Relay takes it over as of the old one's
+    // last sync, and closes it.
+    expect(
+      (await ok<{ relay: RelayLeftBehind | null }>(cloud('GET', `/locations/${loc}/relay`))).relay,
+    ).toMatchObject({ name: 'New PC', queuedEvents: 0, openShift: { id: shift.id } });
+    expect((await b.r.pairing.tick()).status).toBe('paired');
+    await vi.waitFor(() => expect(b.r.sync.upload).not.toBeNull());
+    expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok' });
+    const posB = await staffOn(b.r);
+    expect(
+      (await ok<{ shift: { id: string } | null }>(posB('GET', `/locations/${loc}/shift`))).shift,
+    ).toMatchObject({ id: shift.id });
+    // The open orders come too, as the cloud had them (without the change held for HQ).
+    expect(
+      await ok<{ status: string; lines: unknown[] }>(posB('GET', `/orders/${second.id}`)),
+    ).toMatchObject({ status: 'open', lines: [] });
+    await ok(posB('POST', `/shifts/${shift.id}/count`, { count: { '1': 15_000 } }));
+    await ok(posB('POST', `/shifts/${shift.id}/close`, {}));
+    expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect(await ok(cloud('GET', `/shifts/${shift.id}`))).toMatchObject({ status: 'closed' });
+  });
+
+  it('runs the cash drawer on the Relay, and the cloud posts its cash and the short', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const mia = ORG_A.manager!;
+    const manager = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+
+    const shift = await ok<{ id: string; expectedMinor: number | null }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 20_000 }),
+      201,
+    );
+    expect(shift.expectedMinor).toBeNull(); // blind
+    const again = await pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 1 });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error.code).toBe('SHIFT_OPEN');
+
+    await ok(
+      pos('POST', `/shifts/${shift.id}/cash`, { kind: 'in', amountMinor: 1_000, reason: 'Change' }),
+    );
+    const unapproved = await pos('POST', `/shifts/${shift.id}/cash`, {
+      kind: 'out',
+      amountMinor: 500,
+      reason: 'Milk',
+    });
+    expect(unapproved.statusCode).toBe(403);
+    expect(unapproved.json().error.code).toBe('APPROVAL_REQUIRED');
+    const paidOut = await ok<{ movements: { approvedByName: string | null }[] }>(
+      pos('POST', `/shifts/${shift.id}/cash`, {
+        kind: 'out',
+        amountMinor: 500,
+        reason: 'Milk',
+        approval: manager,
+      }),
+    );
+    expect(paidOut.movements.at(-1)!.approvedByName).toBe(mia.name);
+    const early = await pos('GET', `/shifts/${shift.id}/report`);
+    expect(early.statusCode).toBe(403);
+
+    // Expected 200 + 10 - 5 = $205.00; $203.00 counted: $2.00 short, inside the tolerance.
+    const count = await ok<{
+      expectedMinor: number;
+      differenceMinor: number;
+      needsApproval: boolean;
+    }>(pos('POST', `/shifts/${shift.id}/count`, { count: { '10000': 2, '100': 3 } }));
+    expect(count).toMatchObject({
+      expectedMinor: 20_500,
+      differenceMinor: -200,
+      needsApproval: false,
+    });
+    const late = await pos('POST', `/shifts/${shift.id}/cash`, {
+      kind: 'in',
+      amountMinor: 1,
+      reason: 'x',
+    });
+    expect(late.json().error.code).toBe('DRAWER_COUNTED');
+    const closed = await ok<{ shift: { status: string }; report: { kind: string } }>(
+      pos('POST', `/shifts/${shift.id}/close`, {}),
+    );
+    expect(closed).toMatchObject({ shift: { status: 'closed' }, report: { kind: 'Z' } });
+
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const [cloudShift] = await owners.db.select().from(schema.shifts);
+    expect(cloudShift).toMatchObject({
+      id: shift.id,
+      status: 'closed',
+      expectedMinor: 20_500,
+      countedMinor: 20_300,
+      differenceMinor: -200,
+    });
+    expect(await owners.db.select().from(schema.cashMovements)).toHaveLength(2);
+    const { entries, debits, credits, debitOf } = await journal();
+    expect(entries.map((e) => [e.sourceType, debitOf(e.id)])).toEqual([
+      ['cash_movement', 1_000],
+      ['cash_movement', 500],
+      ['shift_close', 200],
+      // $3.00 above the float, but $10.00 of change came in while nothing waited for the bank: 1020 is back at nothing.
+      ['shift_takings', 1_000],
+    ]);
+    expect(debits).toBe(credits);
+  });
+
+  it('takes split payments with tips on the Relay, and the cloud posts the sale once', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const orderId = await trade(pos);
+    let order = await ok<{ version: number; totalMinor: number; status: string }>(
+      pos('GET', `/orders/${orderId}`),
+    );
+    const total = order.totalMinor;
+    const half = Math.floor(total / 2);
+
+    // Cash needs an open drawer.
+    const noDrawer = await pos('POST', `/orders/${orderId}/payments`, {
+      method: 'cash',
+      amountMinor: half,
+      tenderedMinor: half,
+    });
+    expect(noDrawer.json().error.code).toBe('NO_OPEN_SHIFT');
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+
+    // Guest 1 pays half by card with a $2 tip; that part cannot be paid twice, nor more than is due.
+    const card = await ok<{
+      order: typeof order & { balanceMinor: number };
+      payment: { id: string };
+    }>(
+      pos('POST', `/orders/${orderId}/payments`, {
+        method: 'card',
+        version: order.version,
+        amountMinor: half,
+        tipMinor: 200,
+        reference: 'A1B2C3',
+        label: 'Guest 1',
+      }),
+      201,
+    );
+    expect(card.order).toMatchObject({ status: 'open', balanceMinor: total - half });
+    order = card.order;
+    const twice = await pos('POST', `/orders/${orderId}/payments`, {
+      method: 'card',
+      amountMinor: 1,
+      label: 'Guest 1',
+    });
+    expect(twice.json().error.code).toBe('PART_PAID');
+    const tooMuch = await pos('POST', `/orders/${orderId}/payments`, {
+      method: 'card',
+      amountMinor: total,
+    });
+    expect(tooMuch.json().error.code).toBe('MORE_THAN_DUE');
+    // A part-paid bill cannot be cancelled.
+    const cancel = await pos('POST', `/orders/${orderId}/cancel`, { version: order.version });
+    expect(cancel.json().error.code).toBe('HAS_PAYMENTS');
+
+    // Guest 2 pays the rest in cash with a $1 tip: $50 handed over. The bill closes.
+    const rest = total - half;
+    const cash = await ok<{
+      order: { status: string; balanceMinor: number; tipsMinor: number };
+      payment: { changeMinor: number };
+    }>(
+      pos('POST', `/orders/${orderId}/payments`, {
+        method: 'cash',
+        amountMinor: rest,
+        tipMinor: 100,
+        tenderedMinor: 5_000,
+        label: 'Guest 2',
+      }),
+      201,
+    );
+    expect(cash.order).toMatchObject({ status: 'paid', balanceMinor: 0, tipsMinor: 300 });
+    expect(cash.payment.changeMinor).toBe(5_000 - rest - 100);
+    const receipt = await ok<{ payments: unknown[]; paidMinor: number; tipsMinor: number }>(
+      pos('GET', `/orders/${orderId}/receipt`),
+    );
+    expect(receipt).toMatchObject({ paidMinor: total, tipsMinor: 300 });
+    expect(receipt.payments).toHaveLength(2);
+    const closed = await ok<{ orders: { id: string }[] }>(pos('GET', `/locations/${loc}/orders`));
+    expect(closed.orders.map((o) => o.id)).toEqual([orderId]);
+
+    // The drawer expects the float plus the cash amount and its tip: counted exactly, it balances.
+    const count = await ok<{ expectedMinor: number; differenceMinor: number }>(
+      pos('POST', `/shifts/${shift.id}/count`, { count: { '1': 10_000 + rest + 100 } }),
+    );
+    expect(count).toMatchObject({ expectedMinor: 10_000 + rest + 100, differenceMinor: 0 });
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const there = await ok<{ status: string; paidMinor: number; tipsMinor: number }>(
+      cloud('GET', `/orders/${orderId}`),
+    );
+    expect(there).toMatchObject({ status: 'paid', paidMinor: total, tipsMinor: 300 });
+    const payments = await owners.db.select().from(schema.payments);
+    expect(payments.map((p) => [p.method, p.shiftId])).toEqual(
+      expect.arrayContaining([
+        ['card', shift.id],
+        ['cash', shift.id],
+      ]),
+    );
+    // One sale entry: the tenders with their tips, against sales, tax and tips payable. The drawer
+    // balances, so only its takings (the cash and its tip) move to cash in transit.
+    const { entries, debits, credits, debitOf } = await journal();
+    expect(entries.map((e) => [e.sourceType, e.sourceId, debitOf(e.id)])).toEqual([
+      ['order', orderId, total + 300],
+      ['shift_takings', shift.id, rest + 100],
+    ]);
+    expect(debits).toBe(credits);
+  });
+
+  it('refunds on the Relay with a manager, and the cloud posts a reversing entry for each', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const mia = ORG_A.manager!;
+    const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const orderId = await trade(pos);
+    const order = await ok<{ totalMinor: number; lines: { id: string; status: string }[] }>(
+      pos('GET', `/orders/${orderId}`),
+    );
+    const total = order.totalMinor;
+    await ok(
+      pos('POST', `/orders/${orderId}/payments`, {
+        method: 'cash',
+        amountMinor: total,
+        tipMinor: 200,
+        tenderedMinor: total + 200,
+      }),
+      201,
+    );
+    const [first] = order.lines;
+
+    // One burger back in cash: staff need a manager; tips only go back with a full refund.
+    const one = { method: 'cash', reason: 'Cold', lines: [{ lineId: first!.id, quantity: 1 }] };
+    const asked = await pos('POST', `/orders/${orderId}/refunds`, one);
+    expect(asked.json().error.code).toBe('APPROVAL_REQUIRED');
+    const tips = await pos('POST', `/orders/${orderId}/refunds`, {
+      ...one,
+      includeTips: true,
+      approval,
+    });
+    expect(tips.json().error.code).toBe('TIPS_FULL_REFUND_ONLY');
+    const part = await ok<{
+      order: { refundedMinor: number; lines: { id: string; refundedQuantity: number }[] };
+      refund: { amountMinor: number; approvedByName: string };
+    }>(pos('POST', `/orders/${orderId}/refunds`, { ...one, approval }), 201);
+    const burger = 1200 + computeTax(1200, 88_750).taxMinor;
+    expect(part.refund).toMatchObject({ amountMinor: burger, approvedByName: mia.name });
+    expect(part.order.lines.find((l) => l.id === first!.id)!.refundedQuantity).toBe(1);
+
+    // The rest, with the tip, to card: then nothing is left.
+    const rest = await ok<{
+      order: { refundedMinor: number; refundedTipsMinor: number };
+      refund: { amountMinor: number; tipMinor: number; label: string };
+    }>(
+      pos('POST', `/orders/${orderId}/refunds`, {
+        method: 'card',
+        reference: 'R9',
+        reason: 'Complaint',
+        includeTips: true,
+        approval,
+      }),
+      201,
+    );
+    expect(rest.refund).toMatchObject({ amountMinor: total - burger, tipMinor: 200 });
+    expect(rest.order).toMatchObject({ refundedMinor: total, refundedTipsMinor: 200 });
+    const more = await pos('POST', `/orders/${orderId}/refunds`, {
+      method: 'card',
+      reason: 'Again',
+      approval,
+    });
+    expect(more.json().error.code).toBe('NOTHING_TO_REFUND');
+
+    // The drawer: float + the cash sale and its tip - the cash refund. Counted exactly, it balances.
+    const expected = 10_000 + total + 200 - burger;
+    const count = await ok<{ expectedMinor: number }>(
+      pos('POST', `/shifts/${shift.id}/count`, { count: { '1': expected } }),
+    );
+    expect(count.expectedMinor).toBe(expected);
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const there = await ok<{ refundedMinor: number; refundedTipsMinor: number }>(
+      cloud('GET', `/orders/${orderId}`),
+    );
+    expect(there).toMatchObject({ refundedMinor: total, refundedTipsMinor: 200 });
+    // Burger one by the first refund, burger two by the second.
+    expect(await owners.db.select().from(schema.refundLines)).toHaveLength(2);
+    const { entries, debits, credits, debitOf } = await journal();
+    expect(entries.map((e) => [e.sourceType, debitOf(e.id)])).toEqual([
+      ['order', total + 200],
+      ['refund', burger],
+      ['refund', total - burger + 200],
+      ['shift_takings', expected - 10_000],
+    ]);
+    expect(debits).toBe(credits);
+  });
+
+  it('trades a whole day offline, and after the outage the cloud has the same day', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 4);
+    const pos = await staffOn(r);
+    const approval = { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN };
+    net.down = true;
+
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 15_000 }),
+      201,
+    );
+    // Bill A: split between a card (with a tip) and cash.
+    const a = await trade(pos);
+    const billA = await ok<{ totalMinor: number; lines: { id: string }[] }>(
+      pos('GET', `/orders/${a}`),
+    );
+    const half = Math.floor(billA.totalMinor / 2);
+    await ok(
+      pos('POST', `/orders/${a}/payments`, {
+        method: 'card',
+        amountMinor: half,
+        tipMinor: 100,
+        reference: 'OFF1',
+        label: 'Guest 1',
+      }),
+      201,
+    );
+    await ok(
+      pos('POST', `/orders/${a}/payments`, {
+        method: 'cash',
+        amountMinor: billA.totalMinor - half,
+        tenderedMinor: 5_000,
+        label: 'Guest 2',
+      }),
+      201,
+    );
+    // Bill B: one burger voided by a manager, then paid by card.
+    const b = await trade(pos);
+    const billB = await ok<{ version: number; lines: { id: string }[] }>(
+      pos('GET', `/orders/${b}`),
+    );
+    await ok(
+      pos('POST', `/orders/${b}/lines/${billB.lines[0]!.id}/void`, {
+        version: billB.version,
+        reason: 'Sent by mistake',
+        approval,
+      }),
+    );
+    const dueB = (await ok<{ balanceMinor: number }>(pos('GET', `/orders/${b}`))).balanceMinor;
+    await ok(pos('POST', `/orders/${b}/payments`, { method: 'card', amountMinor: dueB }), 201);
+    // A burger of bill A back in cash, $10 paid out for milk, and the drawer comes up $3 short.
+    await ok(
+      pos('POST', `/orders/${a}/refunds`, {
+        method: 'cash',
+        reason: 'Cold',
+        lines: [{ lineId: billA.lines[0]!.id, quantity: 1 }],
+        approval,
+      }),
+      201,
+    );
+    await ok(
+      pos('POST', `/shifts/${shift.id}/cash`, {
+        kind: 'out',
+        amountMinor: 1_000,
+        reason: 'Milk',
+        approval,
+      }),
+    );
+    const x = await ok<{ shift: { expectedMinor: number } }>(
+      r.app.inject({
+        method: 'GET',
+        url: `/api/v1/shifts/${shift.id}/report`,
+        headers: { ...bearer(await managerToken(r)), 'x-device-token': ORG_A.deviceToken },
+      }),
+    );
+    const counted = x.shift.expectedMinor - 300;
+    await ok(pos('POST', `/shifts/${shift.id}/count`, { count: { '1': counted } }));
+    const { report: relayZ } = await ok<{ report: Record<string, unknown> }>(
+      pos('POST', `/shifts/${shift.id}/close`, {}),
+    );
+
+    // Offline all along: everything waits on the Relay.
+    const waiting = await r.sync.tick();
+    expect(waiting.cloud).toBe('down');
+    expect(waiting.pending).toBeGreaterThan(10);
+
+    net.down = false;
+    for (let i = 0; i < 10 && (await r.sync.tick()).pending > 0; i++);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // The same bills, to the field, and the same Z report.
+    for (const id of [a, b])
+      expect(await ok(cloud('GET', `/orders/${id}`))).toEqual(
+        await ok(pos('GET', `/orders/${id}`)),
+      );
+    expect(await ok(cloud('GET', `/shifts/${shift.id}/report`))).toEqual(relayZ);
+    expect(relayZ).toMatchObject({ kind: 'Z', orders: 2, shift: { differenceMinor: -300 } });
+
+    // Books: the two sales, the refund, the paid out, the short (it ends below its float: no takings), balanced.
+    const { entries, debits, credits } = await journal();
+    expect(entries.map((e) => e.sourceType).sort()).toEqual([
+      'cash_movement',
+      'order',
+      'order',
+      'refund',
+      'shift_close',
+    ]);
+    expect(debits).toBe(credits);
+  });
+
+  it('numbers on from the orders the cloud took before the Relay was paired', async () => {
+    const pin = await ok<{ accessToken: string }>(
+      ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      }),
+    );
+    for (let i = 0; i < 2; i++)
+      await ok(
+        ctx.app.inject({
+          method: 'POST',
+          url: '/api/v1/orders',
+          headers: bearer(pin.accessToken),
+          payload: { locationId: loc, type: 'takeaway', covers: 1 },
+        }),
+        201,
+      );
+
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const order = await ok<{ id: string; orderNumber: number }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    expect(order.orderNumber).toBe(3);
+
+    const status = await r.sync.tick();
+    expect(status).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const { orders } = await cloudState();
+    expect(orders.map((o) => o.orderNumber).sort()).toEqual([1, 2, 3]);
+  });
+
+  it("tells HQ how each location's Relay is doing", async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    await pairedRelay(net);
+    const status = async () =>
+      (await ok<{ relays: Record<string, unknown>[] }>(cloud('GET', '/relays/status'))).relays;
+    expect(await status()).toEqual([
+      expect.objectContaining({
+        relayName: 'Back office PC',
+        locationId: loc,
+        locationName: ORG_A.locationName,
+        state: 'synced',
+        queuePending: 0,
+        held: 0,
+        tablets: 1,
+        kitchenScreens: 0,
+        lastSyncAt: expect.any(String),
+        lastSeenAt: expect.any(String),
+      }),
+    ]);
+    // The Relay reported changes still queued: uploading.
+    await owners.db.update(schema.relayStreams).set({ queuePending: 38 });
+    expect((await status())[0]).toMatchObject({ state: 'pending', queuePending: 38 });
+    // No call for ten minutes: offline (trading locally).
+    await owners.db
+      .update(schema.devices)
+      .set({ lastSeenAt: new Date(Date.now() - 10 * 60_000) })
+      .where(eq(schema.devices.kind, 'relay'));
+    expect((await status())[0]).toMatchObject({ state: 'offline' });
+    // Another organisation sees none of it.
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    const theirs = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relays/status',
+      headers: bearer(other),
+    });
+    expect(theirs.json()).toEqual({ relays: [] });
+  });
+
+  it('refuses a batch that skips events (a gap), naming where to resume', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const res = await r.sync.upload!({
+      events: [
+        {
+          seq: 3,
+          type: 'pin.locked',
+          aggregateId: ORG_A.ids.staffMembership,
+          occurredAt: new Date().toISOString(),
+          payload: {},
+        },
+      ],
+      sentAt: new Date().toISOString(),
+      queue: { pending: 0, oldestAt: null },
+    }).catch((e: unknown) => e as { status: number; code: string });
+    expect(res).toMatchObject({ status: 409, code: 'SEQ_GAP' });
+  });
+});
+
+describe('failure drills (slice 7)', () => {
+  it('survives a Relay restart mid-batch: nothing lost, nothing applied twice', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    net.down = true;
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const ids = [await trade(pos), await trade(pos)];
+    for (const id of ids) {
+      const due = (await ok<{ balanceMinor: number }>(pos('GET', `/orders/${id}`))).balanceMinor;
+      await ok(
+        pos('POST', `/orders/${id}/payments`, {
+          method: 'cash',
+          amountMinor: due,
+          tenderedMinor: due,
+        }),
+        201,
+      );
+    }
+    const before = await Promise.all(ids.map((id) => ok(pos('GET', `/orders/${id}`))));
+    const queued = await pendingSeqs(r);
+    expect(queued.length).toBeGreaterThan(9);
+
+    // Back online: batch 1 is confirmed; batch 2 is applied in the cloud, but the box loses power before the
+    // answer comes back.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await pendingSeqs(r)).toEqual(queued.slice(3));
+    const { stream: applied } = await cloudState();
+    expect(applied!.lastSeq).toBe(queued[5]);
+    relays.splice(relays.indexOf(r), 1);
+    await r.app.close();
+
+    // The same box starts again from its SQLite file: still paired, its queue intact.
+    const again = await startRelay(relayDirs.get(r)!, net, 3);
+    expect(again.pairing.state.status).toBe('paired');
+    expect(await pendingSeqs(again)).toEqual(queued.slice(3));
+    await vi.waitFor(() => expect(again.sync.upload).not.toBeNull());
+    for (let i = 0; i < 10 && (await again.sync.tick()).pending > 0; i++);
+    expect(await again.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect((await cloudState()).stream!.lastSeq).toBe(queued.at(-1));
+
+    // The cloud has the same bills; each sale is posted once.
+    const posAgain = await staffOn(again);
+    for (const [i, id] of ids.entries()) {
+      expect(await ok(posAgain('GET', `/orders/${id}`))).toEqual(before[i]);
+      expect(await ok(cloud('GET', `/orders/${id}`))).toEqual(before[i]);
+    }
+    const { entries, debits, credits } = await journal();
+    expect(entries.map((e) => e.sourceId).sort()).toEqual([...ids].sort());
+    expect(debits).toBe(credits);
+    expect(await ok(cloud('GET', '/sync-quarantine'))).toEqual({ events: [] });
+    expect(await ok(cloud('GET', `/shifts/${shift.id}`))).toMatchObject({ status: 'open' });
+  });
+
+  it('measures a wrong Relay clock, warns past 2 minutes, and keeps the events past 5', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const status = async () =>
+      (await ok<RelayStatus>(r.app.inject({ method: 'GET', url: '/relay/status' }))).sync;
+    globalThis.Date = RelayDate as DateConstructor;
+    try {
+      // The venue PC runs 3 minutes fast: still syncs, and both sides see how far off it is.
+      relayClock.offsetMs = 3 * 60_000;
+      const order = await ok<{ id: string; openedAt: string }>(
+        pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+        201,
+      );
+      expect((await r.sync.tick()).cloud).toBe('ok');
+      const fast = await status();
+      expect(fast.clockOffsetMs).toBeLessThan(-RELAY_CLOCK_WARN_MS);
+      expect(Math.abs(fast.clockOffsetMs! + 180_000)).toBeLessThan(2_000);
+      const { stream } = await cloudState();
+      expect(Math.abs(stream!.clockOffsetMs! + 180_000)).toBeLessThan(2_000);
+      // The cloud keeps the Relay's time for what happened on the floor.
+      const inCloud = await ok<{ openedAt: string }>(cloud('GET', `/orders/${order.id}`));
+      expect(inCloud.openedAt).toBe(order.openedAt);
+      expect(Date.parse(inCloud.openedAt) - RealDate.now()).toBeGreaterThan(170_000);
+
+      // 6 minutes: signed requests are refused, so it runs offline and says why; nothing is lost or unpaired.
+      relayClock.offsetMs = 6 * 60_000;
+      await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+      const refused = await r.sync.tick();
+      expect(refused).toMatchObject({
+        cloud: 'down',
+        lastError: 'The Relay clock is too far from the cloud: check its time',
+        pending: 1,
+      });
+      expect(Math.abs(refused.clockOffsetMs! + 360_000)).toBeLessThan(2_000);
+      expect(r.pairing.state.status).toBe('paired');
+
+      // Clock fixed: the queue goes up and the warning clears.
+      relayClock.offsetMs = 0;
+      expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0 });
+      expect(Math.abs((await status()).clockOffsetMs!)).toBeLessThan(RELAY_CLOCK_WARN_MS);
+      expect(
+        (await ok<{ lines: unknown[] }>(cloud('GET', `/orders/${order.id}`))).lines,
+      ).toHaveLength(1);
+    } finally {
+      relayClock.offsetMs = 0;
+      globalThis.Date = RealDate;
+    }
+  });
+
+  it('keeps the price the guest was charged when HQ changes it during an outage', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    net.down = true;
+    const order = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+
+    // HQ raises the burger to $15.00 while the venue is offline: the Relay still sells at $12.00.
+    await ok(cloud('PATCH', `/menu-items/${burger}`, { basePriceMinor: 1500 }));
+    await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'down' });
+
+    // Back online: the new price arrives, and the next burger is $15.00.
+    net.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0 });
+    const third = await ok<{ lines: { unitPriceMinor: number }[] }>(
+      pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }),
+      201,
+    );
+    expect(third.lines.map((l) => l.unitPriceMinor)).toEqual([1200, 1200, 1500]);
+    const sent = await ok<{ order: { balanceMinor: number } }>(
+      pos('POST', `/orders/${order.id}/send`, {}),
+    );
+    await ok(
+      pos('POST', `/orders/${order.id}/payments`, {
+        method: 'card',
+        amountMinor: sent.order.balanceMinor,
+      }),
+      201,
+    );
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // The cloud never prices again: the bill and the sale say what the guest was charged.
+    const bill = await ok<{ subtotalMinor: number; totalMinor: number; lines: unknown[] }>(
+      cloud('GET', `/orders/${order.id}`),
+    );
+    expect(bill).toEqual(await ok(pos('GET', `/orders/${order.id}`)));
+    expect(bill.subtotalMinor).toBe(1200 + 1200 + 1500);
+    const { entries, debitOf } = await journal();
+    expect(entries.map((e) => [e.sourceType, debitOf(e.id)])).toEqual([['order', bill.totalMinor]]);
+  });
+
+  it('applies changes by staff removed while the Relay was offline, and flags them in the audit log', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    net.down = true;
+    const first = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+
+    // HQ removes them while the venue is offline: the Relay cannot know, so they keep working.
+    await ok(cloud('PATCH', `/staff/${ORG_A.ids.staffMembership}`, { isActive: false }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await ok(pos('POST', `/orders/${first.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+    const second = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+
+    net.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // The sale happened, so it all counts in the cloud...
+    expect(
+      (await ok<{ lines: unknown[] }>(cloud('GET', `/orders/${first.id}`))).lines,
+    ).toHaveLength(1);
+    await ok(cloud('GET', `/orders/${second.id}`));
+    // ...and what they did after HQ removed them is in the audit log (not the order they opened before).
+    const { entries } = await ok<{ entries: AuditEntry[] }>(
+      cloud('GET', `/audit-log?locationId=${loc}`),
+    );
+    expect(
+      entries.map((e) => [e.kind, e.membershipId, e.details.type, e.relayName, e.seq]),
+    ).toEqual([
+      ['relay.removed_staff', ORG_A.ids.staffMembership, 'order.opened', 'Back office PC', 3],
+      ['relay.removed_staff', ORG_A.ids.staffMembership, 'order.items_added', 'Back office PC', 2],
+    ]);
+    expect(entries[0]!.details.aggregateId).toBe(second.id);
+
+    // Back online, the Relay has the new staff list: they can no longer sign in.
+    const signIn = await r.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    });
+    expect(signIn.statusCode).toBe(401);
+  });
+
+  it('takes over the drawer left open in the cloud, so it is counted and closed on the Relay', async () => {
+    // Before the Relay: the cloud's drawer takes a cash sale and $20 in.
+    const terminal = await cloudTerminal();
+    const shift = await ok<{ id: string }>(
+      terminal('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    await ok(
+      terminal('POST', `/shifts/${shift.id}/cash`, {
+        kind: 'in',
+        amountMinor: 2_000,
+        reason: 'Change',
+      }),
+    );
+    let early = await ok<{ id: string; version: number }>(
+      terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    early = await ok(
+      terminal('POST', `/orders/${early.id}/lines`, { version: early.version, menuItemId: burger }),
+      201,
+    );
+    early = (
+      await ok<{ order: typeof early }>(
+        terminal('POST', `/orders/${early.id}/send`, { version: early.version }),
+      )
+    ).order;
+    const earlyBill = await ok<{ totalMinor: number }>(terminal('GET', `/orders/${early.id}`));
+    await ok(
+      terminal('POST', `/orders/${early.id}/payments`, {
+        method: 'cash',
+        amountMinor: earlyBill.totalMinor,
+        tenderedMinor: earlyBill.totalMinor,
+      }),
+      201,
+    );
+
+    // Paired with the drawer still open: the Relay has it at once, cash and all.
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const onRelay = await ok<{ shift: { id: string; openingFloatMinor: number } }>(
+      pos('GET', `/locations/${loc}/shift`),
+    );
+    expect(onRelay.shift).toMatchObject({ id: shift.id, openingFloatMinor: 10_000 });
+    expect(await ok(pos('GET', `/orders/${early.id}`))).toEqual(
+      await ok(terminal('GET', `/orders/${early.id}`)),
+    );
+    expect(await outbox(r)).toEqual([]); // taken over, not changed: nothing to send back
+
+    // Trading goes on in the same drawer on the Relay; the count includes the cloud's cash.
+    const later = await trade(pos);
+    const due = (await ok<{ balanceMinor: number }>(pos('GET', `/orders/${later}`))).balanceMinor;
+    await ok(
+      pos('POST', `/orders/${later}/payments`, {
+        method: 'cash',
+        amountMinor: due,
+        tenderedMinor: due,
+      }),
+      201,
+    );
+    const expected = 10_000 + 2_000 + earlyBill.totalMinor + due;
+    const counted = await ok<{ expectedMinor: number; differenceMinor: number }>(
+      pos('POST', `/shifts/${shift.id}/count`, { count: { '1': expected } }),
+    );
+    expect(counted).toMatchObject({ expectedMinor: expected, differenceMinor: 0 });
+    const { report: relayZ } = await ok<{ report: Record<string, unknown> }>(
+      pos('POST', `/shifts/${shift.id}/close`, {}),
+    );
+    expect(relayZ).toMatchObject({ kind: 'Z', orders: 2 });
+
+    // The cloud closes the same drawer with the same Z report, and both sales are in the books once.
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect(await ok(cloud('GET', `/shifts/${shift.id}/report`))).toEqual(relayZ);
+    const { entries, debits, credits } = await journal();
+    expect(entries.map((e) => e.sourceType).sort()).toEqual([
+      'cash_movement',
+      'order',
+      'order',
+      'shift_takings',
+    ]);
+    expect(debits).toBe(credits);
+  });
+
+  it('takes over the orders left open in the cloud, so they are finished and paid on the Relay', async () => {
+    // Before the Relay: a table's order in the cloud, sent to the kitchen and half paid by card.
+    const terminal = await cloudTerminal();
+    const table = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/tables`, { name: 'T9', seats: 4 }),
+      201,
+    );
+    let open = await ok<{ id: string; version: number }>(
+      terminal('POST', '/orders', {
+        locationId: loc,
+        type: 'dine_in',
+        tableId: table.id,
+        covers: 2,
+      }),
+      201,
+    );
+    open = await ok(
+      terminal('POST', `/orders/${open.id}/lines`, {
+        version: open.version,
+        menuItemId: burger,
+        quantity: 2,
+      }),
+      201,
+    );
+    open = (
+      await ok<{ order: typeof open }>(
+        terminal('POST', `/orders/${open.id}/send`, { version: open.version }),
+      )
+    ).order;
+    const half = Math.floor(
+      (await ok<{ totalMinor: number }>(terminal('GET', `/orders/${open.id}`))).totalMinor / 2,
+    );
+    await ok(
+      terminal('POST', `/orders/${open.id}/payments`, {
+        method: 'card',
+        amountMinor: half,
+        label: 'Guest 1',
+      }),
+      201,
+    );
+
+    // Paired: the Relay has the order as the cloud had it, its table taken and its ticket on the kitchen screen.
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    expect(await ok(pos('GET', `/orders/${open.id}`))).toEqual(
+      await ok(terminal('GET', `/orders/${open.id}`)),
+    );
+    const taken = await pos('POST', '/orders', {
+      locationId: loc,
+      type: 'dine_in',
+      tableId: table.id,
+      covers: 1,
+    });
+    expect(taken.json().error).toMatchObject({
+      code: 'TABLE_OCCUPIED',
+      details: { orderId: open.id },
+    });
+    const tickets = await r.store.read((db) =>
+      db.select().from(sqlite.liveTickets).where(eq(sqlite.liveTickets.orderId, open.id)),
+    );
+    expect(tickets.map((t) => t.status)).toEqual(['new']);
+
+    // Finished on the Relay: one more burger, then the rest paid.
+    let bill = await ok<{ version: number; balanceMinor: number }>(
+      pos('POST', `/orders/${open.id}/lines`, { menuItemId: burger, quantity: 1 }),
+      201,
+    );
+    bill = (
+      await ok<{ order: typeof bill }>(
+        pos('POST', `/orders/${open.id}/send`, { version: bill.version }),
+      )
+    ).order;
+    await ok(
+      pos('POST', `/orders/${open.id}/payments`, {
+        method: 'card',
+        amountMinor: bill.balanceMinor,
+        label: 'Guest 2',
+      }),
+      201,
+    );
+
+    // The cloud ends up with the same paid bill, both payments, and the sale posted once.
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const done = await ok<{ status: string; payments: unknown[] }>(
+      cloud('GET', `/orders/${open.id}`),
+    );
+    expect(done).toEqual(await ok(pos('GET', `/orders/${open.id}`)));
+    expect(done).toMatchObject({ status: 'paid' });
+    expect(done.payments).toHaveLength(2);
+    const { entries, debits, credits } = await journal();
+    expect(entries.map((e) => [e.sourceType, e.sourceId])).toEqual([['order', open.id]]);
+    expect(debits).toBe(credits);
+  });
+
+  it("flags a PIN HQ replaced while offline, and a removed manager's approval", async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const mia = ORG_A.manager!;
+    net.down = true;
+
+    // While the venue is offline HQ gives the server a new PIN and removes the manager.
+    await ok(cloud('POST', `/staff/${ORG_A.ids.staffMembership}/reset-pin`, { pin: '8642' }));
+    await ok(cloud('PATCH', `/staff/${mia.membershipId}`, { isActive: false }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // The Relay still has the old copy: the old PIN works, and the manager approves a void.
+    const pos = await staffOn(r);
+    let order = await ok<{ id: string; version: number; lines: { id: string }[] }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    order = await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger }), 201);
+    order = (
+      await ok<{ order: typeof order }>(
+        pos('POST', `/orders/${order.id}/send`, { version: order.version }),
+      )
+    ).order;
+    await ok(
+      pos('POST', `/orders/${order.id}/lines/${order.lines[0]!.id}/void`, {
+        version: order.version,
+        reason: 'Wrong table',
+        approval: { membershipId: mia.membershipId, pin: MANAGER_PIN },
+      }),
+    );
+    const [voided] = (await outbox(r)).filter((e) => e.kind === 'order.line_voided');
+    expect((voided!.payload as { approvedBy: unknown }).approvedBy).toMatchObject({
+      membershipId: mia.membershipId,
+      name: 'Mia Manager',
+    });
+
+    net.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const { entries } = await ok<{ entries: AuditEntry[] }>(
+      cloud('GET', `/audit-log?locationId=${loc}`),
+    );
+    expect(
+      entries
+        .map((e) => [e.kind, e.membershipId, e.details.role, e.details.type])
+        .sort((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ['relay.old_pin', ORG_A.ids.staffMembership, 'made', 'order.items_added'],
+      ['relay.old_pin', ORG_A.ids.staffMembership, 'made', 'order.line_voided'],
+      ['relay.old_pin', ORG_A.ids.staffMembership, 'made', 'order.opened'],
+      ['relay.old_pin', ORG_A.ids.staffMembership, 'made', 'order.sent'],
+      ['relay.removed_staff', mia.membershipId, 'approved', 'order.line_voided'],
+    ]);
+
+    // Back online with the new copy: the old PIN no longer works, the new one does.
+    const signIn = (pin: string) =>
+      r.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin },
+      });
+    expect((await signIn(STAFF_PIN)).statusCode).toBe(401);
+    expect((await signIn('8642')).statusCode).toBe(200);
+  });
+});
+
+describe('expenses and free items on the Relay, taken offline', () => {
+  const mia = ORG_A.manager!;
+  const accountOf = async (code: string) =>
+    (
+      await owners.db
+        .select()
+        .from(schema.accounts)
+        .where(and(eq(schema.accounts.businessId, biz), eq(schema.accounts.code, code)))
+    )[0]!;
+  const posted = async (sourceType: string) =>
+    (
+      await owners.db
+        .select({
+          code: schema.accounts.code,
+          debit: schema.journalLines.debitMinor,
+          credit: schema.journalLines.creditMinor,
+          sourceId: schema.journalEntries.sourceId,
+        })
+        .from(schema.journalLines)
+        .innerJoin(schema.journalEntries, eq(schema.journalEntries.id, schema.journalLines.entryId))
+        .innerJoin(schema.accounts, eq(schema.accounts.id, schema.journalLines.accountId))
+        .where(eq(schema.journalEntries.sourceType, sourceType))
+        .orderBy(schema.accounts.code)
+    ).map((l) => [l.sourceId, l.code, l.debit - l.credit]);
+
+  /** What a tablet sends for a change it queued: its own time, its command id and the manager's PIN sealed. */
+  async function tablet(r: Relay, pin: string = MANAGER_PIN) {
+    const { accessToken } = await ok<{ accessToken: string }>(
+      r.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      }),
+    );
+    const { approvalKey } = await ok<{ approvalKey: string }>(
+      r.app.inject({ method: 'GET', url: '/api/v1/venue' }),
+    );
+    return (url: string, body: object, command: string = randomUUID(), agoMs = 0) =>
+      r.app.inject({
+        method: 'POST',
+        url: `/api/v1${url}`,
+        headers: {
+          ...bearer(accessToken),
+          'x-device-token': ORG_A.deviceToken,
+          'x-command-id': command,
+          'x-occurred-at': new Date(Date.now() - agoMs).toISOString(),
+          'x-tablet-time': new Date().toISOString(),
+        },
+        payload: {
+          ...body,
+          approval: {
+            membershipId: mia.membershipId,
+            sealed: publicEncrypt(
+              {
+                key: `-----BEGIN PUBLIC KEY-----\n${approvalKey}\n-----END PUBLIC KEY-----`,
+                padding: constants.RSA_PKCS1_OAEP_PADDING,
+                oaepHash: 'sha256',
+              },
+              Buffer.from(JSON.stringify({ m: mia.membershipId, p: pin, c: command })),
+            ).toString('base64'),
+          },
+        },
+      });
+  }
+
+  it('posts a cash expense once, through a repeat, a lost answer and a dropped line, and the drawer expects it', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 2);
+    const pos = await staffOn(r);
+    const repairs = await accountOf('6520');
+    const { categories } = await ok<{ categories: { id: string; name: string }[] }>(
+      pos('GET', `/locations/${loc}/expense-categories`),
+    );
+    expect(categories).toContainEqual({ id: repairs.id, name: repairs.name });
+    net.down = true;
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const send = await tablet(r);
+    const command = newId();
+    const cash = {
+      id: command,
+      kind: 'out',
+      amountMinor: 4_500,
+      accountId: repairs.id,
+      reason: 'tap washer',
+    };
+    const path = `/shifts/${shift.id}/cash`;
+    await ok(send(path, cash, command));
+    await ok(send(path, cash, command)); // the tablet never heard the first answer
+    // Even under another command id, the same cash moves once.
+    const again = await ok<{ movements: { reason: string; approvedByName: string }[] }>(
+      send(path, cash),
+    );
+    expect(again.movements).toMatchObject([
+      { reason: `Expense: ${repairs.name} · tap washer`, approvedByName: mia.name },
+    ]);
+    const count = await ok<{ expectedMinor: number }>(
+      pos('POST', `/shifts/${shift.id}/count`, { count: { '100': 55 } }),
+    );
+    expect(count.expectedMinor).toBe(5_500);
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    net.failBeforeSend = 1;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    expect(await posted('expense')).toEqual([
+      [command, '1000', -4_500],
+      [command, '6520', 4_500],
+    ]);
+    expect(await posted('cash_movement')).toEqual([]);
+    const rows = await owners.db.select().from(schema.expenses);
+    expect(rows).toMatchObject([
+      { id: command, cashMovementId: command, paidFrom: 'drawer', note: 'tap washer' },
+    ]);
+    const [closed] = await owners.db.select().from(schema.shifts);
+    expect(closed).toMatchObject({ status: 'closed', expectedMinor: 5_500, differenceMinor: 0 });
+  });
+
+  it('keeps an expense whose month was locked or whose category was archived meanwhile', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const m = money(r);
+    const shift = await m.openShift('2026-11-30T17:00:00Z');
+    const marketing = await accountOf('6530');
+    const rent = await accountOf('6500');
+    await m.paidOut(shift, '2026-11-30T18:00:00Z', 700, { accountId: rent.id, note: null });
+    await m.paidOut(shift, '2026-11-30T19:00:00Z', 900, {
+      accountId: marketing.id,
+      note: 'flyers',
+    });
+    await ok(cloud('PATCH', `/accounts/${marketing.id}`, { isActive: false }));
+    await ok(cloud('POST', `/businesses/${biz}/period-locks`, { month: '2026-11' }), 201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect((await posted('expense')).map(([, code, net]) => [code, net])).toEqual([
+      ['1000', -700],
+      ['1000', -900],
+      ['6200', 900],
+      ['6500', 700],
+    ]);
+    const { entries } = await journal();
+    expect(entries.map((e) => [e.entryDate, e.lateOf])).toEqual([
+      ['2026-12-01', '2026-11-30'],
+      ['2026-12-01', '2026-11-30'],
+    ]);
+    const notes = (await owners.db.select().from(schema.expenses)).map((e) => e.note).sort();
+    expect(notes).toEqual([`${marketing.name} · flyers`, null]);
+  });
+
+  it('syncs items and a bill given free offline once: tax, sale and stock cost each right', async () => {
+    const beef = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/stock-items`, {
+        name: 'Beef',
+        category: 'food',
+        baseUnit: 'g',
+      }),
+      201,
+    );
+    const count = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/stock-counts`, { kind: 'first' }),
+      201,
+    );
+    await ok(
+      cloud('PUT', `/stock-counts/${count.id}/lines`, {
+        lines: [{ stockItemId: beef.id, countedMilli: 10_000_000, valueMinor: 10_000 }],
+      }),
+    );
+    await ok(cloud('POST', `/stock-counts/${count.id}/post`));
+    await ok(
+      cloud('POST', `/businesses/${biz}/recipes`, {
+        target: { kind: 'menu_item', id: burger },
+        yieldMilli: 1_000,
+        validFrom: '2026-01-01T00:00:00Z',
+        lines: [{ stockItemId: beef.id, qtyMilli: 150_000 }],
+      }),
+      201,
+    );
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    net.down = true;
+    const send = await tablet(r);
+    const part = await trade(pos); // two burgers each
+    const whole = await trade(pos);
+    const { lines } = await ok<{ lines: { id: string }[] }>(pos('GET', `/orders/${part}`));
+    const command = randomUUID();
+    const free = { lines: [{ lineId: lines[0]!.id, quantity: 1 }], reason: 'Long wait' };
+    const left = await ok<{ balanceMinor: number }>(send(`/orders/${part}/comps`, free, command));
+    await ok(send(`/orders/${part}/comps`, free, command));
+    expect(left.balanceMinor).toBe(1_306); // one burger, $12.00 and $1.06 tax
+    await ok(
+      pos('POST', `/orders/${part}/payments`, { method: 'card', amountMinor: left.balanceMinor }),
+      201,
+    );
+    const given = await ok<{ status: string }>(
+      send(`/orders/${whole}/comps`, { reason: 'Regular guest' }),
+    );
+    expect(given.status).toBe('paid');
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    expect(await posted('order')).toEqual([
+      [part, '1010', 1_306],
+      [part, '2100', -106],
+      [part, '4000', -1_200],
+    ]);
+    const costs = await posted('stock_sale');
+    expect(costs.filter(([id]) => id === part)).toEqual([
+      [part, '1200', -300],
+      [part, '5000', 150],
+      [part, '5110', 150],
+    ]);
+    expect(costs.filter(([id]) => id === whole)).toEqual([
+      [whole, '1200', -300],
+      [whole, '5110', 300],
+    ]);
+    expect(await owners.db.transaction((tx) => reconcileStock(tx, biz))).toEqual([]);
+    const day = (await ok<{ tradingDay: string }>(cloud('GET', `/orders/${part}`))).tradingDay;
+    const report = await ok<{ quantity: number; byReason: { name: string }[] }>(
+      cloud('GET', `/businesses/${biz}/complimentary?from=${day}&to=${day}`),
+    );
+    expect(report).toMatchObject({ quantity: 3, bills: 2, costMinor: 450 });
+    expect(report.byReason.map((x) => x.name)).toEqual(['Regular guest', 'Long wait']);
+  });
+
+  it('posts discounts given at a Relay once: within the limit, by a sealed PIN, and refunded', async () => {
+    const list = `/businesses/${biz}/discounts`;
+    const add = (name: string, value: number) =>
+      ok<{ id: string }>(cloud('POST', list, { name, kind: 'percent', value }), 201);
+    const regular = await add('Regular guest', 100_000);
+    const half = await add('Staff meal', 500_000);
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    net.down = true;
+    const send = await tablet(r);
+    const small = await trade(pos); // two burgers each: $24.00
+    const big = await trade(pos);
+    const a = await ok<{ balanceMinor: number; subtotalMinor: number }>(
+      pos('POST', `/orders/${small}/discount`, {
+        discountId: regular.id,
+        kind: 'percent',
+        value: 100_000,
+      }),
+    );
+    expect(a.subtotalMinor).toBe(2_160);
+    const command = randomUUID();
+    const wanted = {
+      discountId: half.id,
+      kind: 'percent',
+      value: 500_000,
+      reason: 'Food was cold',
+    };
+    const b = await ok<{ balanceMinor: number; lines: { id: string }[] }>(
+      send(`/orders/${big}/discount`, wanted, command),
+    );
+    await ok(send(`/orders/${big}/discount`, wanted, command));
+    for (const [id, amountMinor] of [
+      [small, a.balanceMinor],
+      [big, b.balanceMinor],
+    ] as const)
+      await ok(pos('POST', `/orders/${id}/payments`, { method: 'card', amountMinor }), 201);
+    await ok(
+      pos('POST', `/orders/${big}/refunds`, {
+        method: 'card',
+        reason: 'Cold',
+        lines: [{ lineId: b.lines[0]!.id, quantity: 1 }],
+        approval: { membershipId: mia.membershipId, pin: MANAGER_PIN },
+      }),
+      201,
+    );
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    const sales = await posted('order');
+    expect(sales.filter(([, code]) => code === '4900')).toEqual(
+      expect.arrayContaining([
+        [small, '4900', 240],
+        [big, '4900', 1_200],
+      ]),
+    );
+    expect(sales.filter(([, code]) => code === '4000')).toEqual(
+      expect.arrayContaining([
+        [small, '4000', -2_400],
+        [big, '4000', -2_400],
+      ]),
+    );
+    expect((await posted('refund')).filter(([, code]) => code === '4900')).toMatchObject([
+      [expect.any(String), '4900', -600],
+    ]);
+    const day = (await ok<{ tradingDay: string }>(cloud('GET', `/orders/${small}`))).tradingDay;
+    expect(
+      await ok(cloud('GET', `/businesses/${biz}/discounts-given?from=${day}&to=${day}`)),
+    ).toMatchObject({ givenMinor: 1_440, refundedMinor: 600, amountMinor: 840, ledgerMinor: 840 });
+  });
+
+  it('puts bills on guest credit at a Relay: a manager once it is offline, and an account over its limit is flagged', async () => {
+    const dana = (
+      await ok<{ id: string }>(
+        cloud('POST', `/businesses/${biz}/customers`, {
+          name: 'Dana Whitfield',
+          phone: '(212) 555-0142',
+          consent: true,
+        }),
+        201,
+      )
+    ).id;
+    await ok(cloud('PUT', `/customers/${dana}/credit`, { limitMinor: 6_000, dueDays: 30 }));
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    const find = async () =>
+      (
+        await ok<{ customers: { credit: Record<string, unknown> }[] }>(
+          pos('GET', `/locations/${loc}/customers?q=0142&credit=true`),
+        )
+      ).customers[0]!.credit;
+    expect(await find()).toEqual({
+      owedMinor: 0,
+      limitMinor: 6_000,
+      hold: null,
+      mayBeOld: false,
+    });
+    const charge = async (id: string, extra: object = {}) => {
+      const { balanceMinor } = await ok<{ balanceMinor: number }>(pos('GET', `/orders/${id}`));
+      return pos('POST', `/orders/${id}/payments`, {
+        method: 'account',
+        customerId: dana,
+        amountMinor: balanceMinor,
+        ...extra,
+      });
+    };
+    // Online and within the limit: staff do it themselves. $24.00 and its tax: $26.12 with the lines rounded apart.
+    const [a, b, c] = [await trade(pos), await trade(pos), await trade(pos)];
+    const first = await ok<{ order: { status: string; customerName: string } }>(charge(a), 201);
+    expect(first.order).toMatchObject({ status: 'paid', customerName: 'Dana Whitfield' });
+    const each = (await find()).owedMinor as number;
+    // The cloud has it now: counted once, not twice.
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    await r.sync.tick();
+    expect((await find()).owedMinor).toBe(each);
+
+    // Out of reach of the cloud: the balance may be old, so every bill needs a manager, also below the limit.
+    net.down = true;
+    const book = r.hq.customers as unknown as { held: { checkedAt: Date } };
+    book.held.checkedAt = new Date(Date.now() - 3 * 60_000);
+    expect(await find()).toMatchObject({ mayBeOld: true });
+    const refused = await charge(b);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json()).toMatchObject({
+      error: { code: 'APPROVAL_REQUIRED', message: expect.stringContaining('may be old') },
+    });
+    const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    for (const id of [b, c]) await ok(charge(id, { approval }), 201);
+    expect((await find()).owedMinor).toBe(3 * each);
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // The sales stand, each once, and HQ is told that the account is over its limit.
+    expect((await posted('order')).filter(([, code]) => code === '1050')).toEqual(
+      expect.arrayContaining([a, b, c].map((id) => [id, '1050', each])),
+    );
+    const credit = await ok<{ rows: Record<string, unknown>[] }>(
+      cloud('GET', `/businesses/${biz}/guest-credit?filter=over`),
+    );
+    expect(credit).toMatchObject({ matchesBooks: true, tiles: { overLimit: 1 } });
+    expect(credit.rows).toMatchObject([
+      { customerId: dana, owedMinor: 3 * each, limitMinor: 6_000, overLimit: true },
+    ]);
+    expect(await ok(cloud('GET', '/me/nav-counts'))).toMatchObject({ creditOverLimit: 1 });
+    const detail = await ok<{ account: { bills: { approvedByName: string | null }[] } }>(
+      cloud('GET', `/customers/${dana}`),
+    );
+    expect(detail.account.bills.map((x) => x.approvedByName).sort()).toEqual(
+      [mia.name, mia.name, null].sort(),
+    );
+
+    // Given back: it was never paid in money, so it goes to the account.
+    const refund = { reason: 'Cold', approval };
+    const cash = await pos('POST', `/orders/${b}/refunds`, { method: 'card', ...refund });
+    expect(cash.json()).toMatchObject({ error: { code: 'REFUND_TO_ACCOUNT' } });
+    await ok(pos('POST', `/orders/${b}/refunds`, { method: 'account', ...refund }), 201);
+    expect((await find()).owedMinor).toBe(2 * each);
+    await r.sync.tick();
+    await r.sync.tick();
+    expect((await find()).owedMinor).toBe(2 * each);
+    expect(await ok(cloud('GET', '/me/nav-counts'))).toMatchObject({ creditOverLimit: 0 });
+    for (const id of [a, b])
+      expect(await ok(cloud('GET', `/orders/${id}`))).toEqual(
+        await ok(pos('GET', `/orders/${id}`)),
+      );
+  });
+
+  it('adds a customer and takes a cash debt at a Relay without internet: each reaches the books once', async () => {
+    const add = async (name: string, phone: string) =>
+      (
+        await ok<{ id: string }>(
+          cloud('POST', `/businesses/${biz}/customers`, { name, phone, consent: true }),
+          201,
+        )
+      ).id;
+    const dana = await add('Dana Whitfield', '(212) 555-0142');
+    const lena = await add('Lena Ortiz', '(212) 555-0188');
+    for (const id of [dana, lena])
+      await ok(cloud('PUT', `/customers/${id}/credit`, { limitMinor: 100_000, dueDays: 30 }));
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    const synced = async () => {
+      expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+      await r.sync.tick();
+    };
+    const owes = async (q = '0142') =>
+      (
+        await ok<{ customers: { credit: { owedMinor: number } | null }[] }>(
+          pos('GET', `/locations/${loc}/customers?q=${q}`),
+        )
+      ).customers[0]?.credit?.owedMinor;
+    const agrees = async () => {
+      const books = await ok<{ tiles: { owedMinor: number }; rows: { owedMinor: number }[] }>(
+        cloud('GET', `/businesses/${biz}/guest-credit?filter=all`),
+      );
+      expect(books).toMatchObject({ matchesBooks: true });
+      expect(books.rows.reduce((n, x) => n + x.owedMinor, 0)).toBe(books.tiles.owedMinor);
+      await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
+        expect([
+          ...(await reconcileSales(tx, biz)),
+          ...(await reconcileGuestCredit(tx, biz)),
+        ]).toEqual([]),
+      );
+    };
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const bill = await trade(pos); // $24.00 and tax
+    const due = 2_612;
+    await ok(
+      pos('POST', `/orders/${bill}/payments`, {
+        method: 'account',
+        customerId: dana,
+        amountMinor: due,
+      }),
+      201,
+    );
+    await synced();
+    // The cloud leaves this drawer to the Relay.
+    const inCloud = await cloud('POST', `/shifts/${shift.id}/cash`, {
+      kind: 'in',
+      id: randomUUID(),
+      amountMinor: 100,
+      customerId: dana,
+    });
+    expect(inCloud.json()).toMatchObject({ error: { code: 'RELAY_OWNED' } });
+
+    net.down = true;
+    const noor = { id: randomUUID(), name: 'Noor Haddad', phone: '917 555 0110', consent: true };
+    const newcomer = `/locations/${loc}/customers`;
+    expect((await pos('POST', newcomer, { ...noor, consent: false })).statusCode).toBe(400);
+    await ok(pos('POST', newcomer, noor), 201);
+    await ok(pos('POST', newcomer, noor), 201);
+    // The same number again, on another tablet: nobody new.
+    const again = await ok(pos('POST', newcomer, { ...noor, id: randomUUID(), name: 'Noor H' }));
+    expect(again).toMatchObject({ existing: true, customer: { id: noor.id, credit: null } });
+    const named = await trade(pos);
+    await ok(pos('PATCH', `/orders/${named}`, { customerId: noor.id }));
+    // Never an account from the till.
+    const refused = await pos('POST', `/orders/${named}/payments`, {
+      method: 'account',
+      customerId: noor.id,
+      amountMinor: due,
+    });
+    expect(refused.json()).toMatchObject({ error: { code: 'NO_CREDIT_ACCOUNT' } });
+    await ok(pos('POST', `/orders/${named}/payments`, { method: 'card', amountMinor: due }), 201);
+
+    const debt = { kind: 'in', id: randomUUID(), customerId: dana, amountMinor: 2_000 };
+    const pays = (body: object) => pos('POST', `/shifts/${shift.id}/cash`, body);
+    expect((await pays({ ...debt, amountMinor: due + 1 })).json()).toMatchObject({
+      error: { code: 'MORE_THAN_OWED' },
+    });
+    await ok(pays(debt));
+    const moved = await ok<{ movements: object[] }>(pays(debt));
+    expect(moved.movements).toMatchObject([
+      { kind: 'in', amountMinor: 2_000, reason: 'Guest credit paid' },
+    ]);
+    expect(await owes()).toBe(due - 2_000);
+    // Meanwhile Dana pays everything by bank, which this Relay cannot know.
+    await ok(
+      cloud('POST', `/customers/${dana}/credit/payments`, {
+        id: randomUUID(),
+        amountMinor: due,
+        paidOn: (await ok<{ today: string }>(cloud('GET', `/customers/${dana}`))).today,
+        method: 'bank',
+        locationId: loc,
+      }),
+      201,
+    );
+
+    // A bill shared by both guests and the drawer, one of two burgers given back, then the rest.
+    const shared = await trade(pos);
+    const part = (body: object) => pos('POST', `/orders/${shared}/payments`, body);
+    const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    await ok(part({ method: 'cash', amountMinor: 700, tenderedMinor: 1_000, tipMinor: 100 }), 201);
+    await ok(part({ method: 'account', customerId: lena, amountMinor: 1_000 }), 201);
+    await ok(part({ method: 'account', customerId: dana, amountMinor: due - 1_700 }), 201);
+    const lines = (await ok<{ lines: { id: string }[] }>(pos('GET', `/orders/${shared}`))).lines;
+    const refund = (body: object) =>
+      ok<{ refunds: { method: string; amountMinor: number }[] }>(
+        pos('POST', `/orders/${shared}/refunds`, { reason: 'Cold', approval, ...body }),
+        201,
+      );
+    const one = await refund({ method: 'cash', lines: [{ lineId: lines[0]!.id, quantity: 1 }] });
+    expect(one.refunds.map((x) => [x.method, x.amountMinor])).toEqual([
+      ['cash', 700],
+      ['account', 606],
+    ]);
+    const rest = await refund({ method: 'cash', includeTips: true });
+    expect(rest.refunds.reduce((n, x) => n + x.amountMinor, 0)).toBe(1_306);
+    expect(await owes('0188')).toBe(0);
+    expect(await owes()).toBe(due - 2_000);
+
+    // Back online, with the answer to the batch lost: sent again, applied once.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    await synced();
+    const entry = `${debt.id}`;
+    expect((await posted('guest_credit_payment')).filter(([id]) => id === entry)).toEqual([
+      [entry, '1000', 2_000],
+      [entry, '1050', -2_000],
+    ]);
+    expect(await posted('cash_movement')).toEqual([]);
+    // Both payments stand: she is in credit by what she paid twice, and HQ sees it.
+    const detail = await ok<Record<string, unknown>>(cloud('GET', `/customers/${dana}`));
+    expect(detail).toMatchObject({
+      credit: { owedMinor: -2_000 },
+      account: {
+        entries: expect.arrayContaining([
+          expect.objectContaining({ id: debt.id, method: 'cash', amountMinor: 2_000 }),
+        ]),
+      },
+    });
+    expect(await owes()).toBe(-2_000);
+    expect(await owes('0188')).toBe(0);
+    expect(await ok(cloud('GET', `/orders/${shared}`))).toEqual(
+      await ok(pos('GET', `/orders/${shared}`)),
+    );
+    await agrees();
+
+    // Noor is in HQ once, with the bill; the Relay's queue no longer holds the name or the number.
+    const list = await ok<{ rows: object[] }>(cloud('GET', `/businesses/${biz}/customers?q=noor`));
+    expect(list.rows).toMatchObject([
+      { id: noor.id, name: 'Noor Haddad', phone: '917 555 0110', visits: 1, credit: null },
+    ]);
+    const queue = await r.db.select().from(sqlite.outbox);
+    expect(JSON.stringify(queue)).not.toMatch(/Haddad|0110/);
+    expect((await ok<{ customerName: string }>(pos('GET', `/orders/${named}`))).customerName).toBe(
+      'Noor Haddad',
+    );
+
+    // Taken for the wrong guest: undone once the Relay's drawer is closed and in.
+    const undo = () => cloud('POST', `/guest-credit-entries/${debt.id}/undo`, { reason: 'Wrong' });
+    expect((await undo()).json()).toMatchObject({ error: { code: 'RELAY_OWNED' } });
+    await ok(pos('POST', `/shifts/${shift.id}/count`, { count: { '10000': 1, '2000': 1 } }));
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+    await synced();
+    await ok(undo());
+    expect(await ok(cloud('GET', `/customers/${dana}`))).toMatchObject({
+      credit: { owedMinor: 0 },
+    });
+    await agrees();
+  });
+
+  it('keeps the money of a customer deleted in HQ in sight when a Relay bill arrives late', async () => {
+    const dana = (
+      await ok<{ id: string }>(
+        cloud('POST', `/businesses/${biz}/customers`, { name: 'Dana Whitfield', consent: true }),
+        201,
+      )
+    ).id;
+    await ok(cloud('PUT', `/customers/${dana}/credit`, { limitMinor: 100_000, dueDays: 30 }));
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    net.down = true;
+    const bill = await trade(pos);
+    await ok(
+      pos('POST', `/orders/${bill}/payments`, {
+        method: 'account',
+        customerId: dana,
+        amountMinor: 2_612,
+      }),
+      201,
+    );
+    await ok(cloud('DELETE', `/customers/${dana}`));
+    net.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const list = await ok(cloud('GET', `/businesses/${biz}/guest-credit?filter=owing`));
+    expect(list).toMatchObject({
+      matchesBooks: true,
+      tiles: { owedMinor: 2_612 },
+      rows: [{ customerId: dana, name: 'Deleted customer', owedMinor: 2_612 }],
+    });
+    // An owner can still settle it, and then it is gone for good.
+    expect(await ok(cloud('GET', `/customers/${dana}`))).toMatchObject({
+      name: 'Deleted customer',
+    });
+    await ok(
+      cloud('POST', `/customers/${dana}/credit/write-offs`, {
+        id: randomUUID(),
+        amountMinor: 2_612,
+        reason: 'Deleted on request',
+      }),
+      201,
+    );
+    expect((await cloud('GET', `/customers/${dana}`)).statusCode).toBe(404);
+    expect(await ok(cloud('GET', `/businesses/${biz}/guest-credit?filter=all`))).toMatchObject({
+      matchesBooks: true,
+      rows: [],
+    });
+  });
+
+  it('gives bills of a merged copy that a Relay sends later to the customer that was kept', async () => {
+    const add = async (name: string) => {
+      const { id } = await ok<{ id: string }>(
+        cloud('POST', `/businesses/${biz}/customers`, { name, consent: true }),
+        201,
+      );
+      await ok(cloud('PUT', `/customers/${id}/credit`, { limitMinor: 100_000, dueDays: 30 }));
+      return id;
+    };
+    const [kept, copy] = [await add('Dana Whitfield'), await add('Dana W')];
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const pos = await staffOn(r);
+    const synced = async () => {
+      expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+      await r.sync.tick();
+    };
+    const due = 2_612;
+    const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    const charge = async () => {
+      const bill = await trade(pos);
+      const body = { method: 'account', customerId: copy, amountMinor: due };
+      await ok(pos('POST', `/orders/${bill}/payments`, body), 201);
+      return bill;
+    };
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const first = await charge();
+    const open = await trade(pos);
+    await ok(pos('PATCH', `/orders/${open}`, { customerId: copy }));
+    await synced();
+
+    net.down = true;
+    const later = [await charge()];
+    const { version } = await ok<{ version: string }>(
+      cloud('GET', `/customers/${kept}/merge?otherId=${copy}`),
+    );
+    await ok(cloud('POST', `/customers/${kept}/merge`, { otherId: copy, version }));
+    // The Relay has not heard of it: another bill, a debt in cash and a refund, all for the old copy.
+    later.push(await charge());
+    const debt = { kind: 'in', id: randomUUID(), customerId: copy, amountMinor: 1_000 };
+    await ok(pos('POST', `/shifts/${shift.id}/cash`, debt));
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    await synced();
+    // It has now; the first bill, still written for the copy, is given back.
+    const refund = { method: 'account', reason: 'Cold', approval };
+    await ok(pos('POST', `/orders/${first}/refunds`, refund), 201);
+    await ok(pos('POST', `/orders/${open}/payments`, { method: 'card', amountMinor: due }), 201);
+    await synced();
+
+    expect(await ok(cloud('GET', `/customers/${kept}`))).toMatchObject({
+      visits: 4,
+      credit: { owedMinor: 2 * due - 1_000 },
+      account: { entries: [{ id: debt.id, method: 'cash' }] },
+      mergedFrom: [{ name: 'Dana W' }],
+    });
+    expect(await ok(cloud('GET', `/businesses/${biz}/guest-credit?filter=all`))).toMatchObject({
+      matchesBooks: true,
+      tiles: { owedMinor: 2 * due - 1_000 },
+      rows: [{ customerId: kept }],
+    });
+    await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
+      expect(await reconcileGuestCredit(tx, biz)).toEqual([]),
+    );
+    // The till finds one customer, with everything they owe.
+    expect(await ok(pos('GET', `/locations/${loc}/customers?q=dana`))).toMatchObject({
+      customers: [{ id: kept, credit: { owedMinor: 2 * due - 1_000 } }],
+    });
+
+    // Both given back: the $10.00 is hers again. Not from the drawer the Relay runs, but by bank.
+    for (const id of later) await ok(pos('POST', `/orders/${id}/refunds`, refund), 201);
+    await synced();
+    const { today } = await ok<{ today: string }>(cloud('GET', `/customers/${kept}`));
+    const payout = { id: randomUUID(), amountMinor: 1_000, paidOn: today, locationId: loc };
+    const back = (method: string) =>
+      cloud('POST', `/customers/${kept}/credit/payouts`, { ...payout, method });
+    expect((await back('cash')).json()).toMatchObject({ error: { code: 'RELAY_OWNED' } });
+    await ok(back('bank'), 201);
+    await ok(back('bank'), 201);
+    expect(await posted('guest_credit_payout')).toEqual([
+      [payout.id, '1050', 1_000],
+      [payout.id, '1100', -1_000],
+    ]);
+    await synced();
+    expect(await ok(pos('GET', `/locations/${loc}/customers?q=dana`))).toMatchObject({
+      customers: [{ id: kept, credit: { owedMinor: 0 } }],
+    });
+  });
+
+  it('shows HQ a refused offline PIN once, posts nothing, and the bill is paid as usual', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 2);
+    const pos = await staffOn(r);
+    net.down = true;
+    const bill = await trade(pos); // two burgers
+    const command = randomUUID();
+    const send = await tablet(r, '0000');
+    const refused = await send(`/orders/${bill}/comps`, { reason: 'Regular guest' }, command);
+    expect(refused.json().error).toMatchObject({ code: 'INVALID_PIN' });
+
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    const seenByHq = await ok<{ alerts: unknown[] }>(cloud('GET', '/me/approval-alerts'));
+    expect(seenByHq.alerts).toMatchObject([
+      {
+        id: command,
+        kind: 'comp',
+        orderId: bill,
+        tableName: null,
+        amountMinor: 2_612,
+        what: 'the whole bill',
+        staffName: ORG_A.staffName,
+        managerName: mia.name,
+        refusal: 'Incorrect PIN',
+        locationId: loc,
+      },
+    ]);
+    expect(await ok(cloud('GET', `/orders/${bill}`))).toMatchObject({
+      status: 'open',
+      paidMinor: 0,
+      balanceMinor: 2_612,
+    });
+    expect(await posted('order')).toEqual([]);
+
+    // Not another organisation's, not staff's; a manager marks it seen, once.
+    const other = bearer(await loginAs(ctx.app, ORG_B.ownerEmail));
+    const theirs = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/me/approval-alerts',
+      headers: other,
+    });
+    expect(theirs.json()).toEqual({ alerts: [] });
+    const seen = `/approval-alerts/${command}/seen`;
+    const foreign = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/v1${seen}`,
+      headers: other,
+    });
+    expect(foreign.statusCode).toBe(404);
+    expect((await cloud('POST', seen)).statusCode).toBe(204);
+    expect((await cloud('POST', seen)).statusCode).toBe(204);
+    expect(await ok(cloud('GET', '/me/approval-alerts'))).toEqual({ alerts: [] });
+    const [row] = await owners.db.select().from(schema.approvalAlerts);
+    expect(row?.seenByName).toBeTruthy();
+    // The record itself never changes.
+    await expect(
+      owners.db.update(schema.approvalAlerts).set({ amountMinor: 1 }),
+    ).rejects.toMatchObject({ cause: { message: expect.stringContaining('only take who saw') } });
+
+    await ok(pos('POST', `/orders/${bill}/payments`, { method: 'card', amountMinor: 2_612 }), 201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect((await posted('order')).map(([, code, net]) => [code, net])).toEqual([
+      ['1010', 2_612],
+      ['2100', -212],
+      ['4000', -2_400],
+    ]);
+  });
+});
+
+describe('clock in and out on the Relay (phase 6 slice 3)', () => {
+  const sam = ORG_A.ids.staffMembership!;
+
+  /** A job role with a rate for Sam, so the HQ copy lists it. */
+  async function giveRole(name: string) {
+    const role = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/job-roles`, { name, defaultRateMinor: 1_250 }),
+      201,
+    );
+    await ok(
+      cloud('POST', `/businesses/${biz}/staff/${sam}/rates`, {
+        jobRoleId: role.id,
+        rateMinor: 1_250,
+        validFrom: '2026-01-01',
+      }),
+      201,
+    );
+    return role.id;
+  }
+
+  /** A clock change sent by a tablet that queued it while the Relay was out of reach, made `ago` ms before now. */
+  const queued = (r: Relay, token: string, url: string, ago: number, payload: unknown = {}) => {
+    const sent = new Date();
+    return r.app.inject({
+      method: 'POST',
+      url: `/api/v1${url}`,
+      headers: {
+        ...bearer(token),
+        'x-device-token': ORG_A.deviceToken,
+        'x-command-id': randomUUID(),
+        'x-occurred-at': new Date(sent.getTime() - ago).toISOString(),
+        'x-tablet-time': sent.toISOString(),
+      },
+      payload: payload as never,
+    });
+  };
+
+  const staffToken = async (r: Relay) =>
+    (
+      await ok<{ accessToken: string }>(
+        r.app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/pin-login',
+          headers: { 'x-device-token': ORG_A.deviceToken },
+          payload: { membershipId: sam, pin: STAFF_PIN },
+        }),
+      )
+    ).accessToken;
+
+  const cloudEntries = async () => {
+    const entries = await owners.db
+      .select()
+      .from(schema.timeEntries)
+      .orderBy(asc(schema.timeEntries.clockedInAt));
+    const breaks = await owners.db
+      .select()
+      .from(schema.timeBreaks)
+      .orderBy(asc(schema.timeBreaks.startedAt));
+    return { entries, breaks };
+  };
+  const near = (d: Date | null | undefined, ms: number) =>
+    expect(Math.abs((d?.getTime() ?? 0) - ms)).toBeLessThan(5_000);
+
+  it('clocks in, takes a break and clocks out offline; the cloud records it at the times it happened, once', async () => {
+    const server = await giveRole('Server');
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 2);
+    const token = await staffToken(r);
+
+    // The internet is down; the Relay knows Sam's job roles from its HQ copy.
+    net.down = true;
+    const state = await ok<{ jobRoles: { id: string; name: string }[]; open: unknown }>(
+      r.app.inject({
+        method: 'GET',
+        url: '/api/v1/terminal/clock',
+        headers: { ...bearer(token), 'x-device-token': ORG_A.deviceToken },
+      }),
+    );
+    expect(state).toMatchObject({ jobRoles: [{ id: server, name: 'Server' }], open: null });
+    const mine = await queued(r, token, '/terminal/clock-in', 0, { jobRoleId: null });
+    expect(mine.json().error.code).toBe('NOT_YOUR_JOB_ROLE');
+
+    // The tablet could not reach the Relay either: its changes arrive later, with its own times.
+    const now = Date.now();
+    const H = 3_600_000;
+    const entryId = randomUUID();
+    await ok(
+      queued(r, token, '/terminal/clock-in', 4 * H, { jobRoleId: server, id: entryId }),
+      201,
+    );
+    await ok(queued(r, token, '/terminal/break-start', 2 * H));
+    const again = await queued(r, token, '/terminal/break-start', 2 * H);
+    expect(again.json().error.code).toBe('ON_BREAK');
+    await ok(queued(r, token, '/terminal/break-end', 1.5 * H));
+    const out = await ok<{
+      open: unknown;
+      today: { workedSeconds: number; breakSeconds: number }[];
+    }>(queued(r, token, '/terminal/clock-out', 0));
+    expect(out.open).toBeNull();
+    expect(out.today).toHaveLength(1);
+    expect(Math.abs(out.today[0]!.workedSeconds - 3.5 * 3600)).toBeLessThan(10);
+    expect(Math.abs(out.today[0]!.breakSeconds - 0.5 * 3600)).toBeLessThan(10);
+
+    // While the Relay owns the location the cloud refuses clock changes sent to it.
+    const terminal = await cloudTerminal();
+    const refused = await terminal('POST', '/terminal/clock-in', { jobRoleId: server });
+    expect(refused.json().error.code).toBe('RELAY_OWNED');
+
+    // Back online: an answer is lost on the way, the batch goes again, and it applies once.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    while ((await r.sync.tick()).pending > 0);
+    const { entries, breaks } = await cloudEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      id: entryId,
+      membershipId: sam,
+      locationId: loc,
+      jobRoleId: server,
+      source: 'relay',
+      deviceId: ORG_A.ids.device,
+    });
+    near(entries[0]!.clockedInAt, now - 4 * H);
+    near(entries[0]!.clockedOutAt, now);
+    expect(breaks).toHaveLength(1);
+    near(breaks[0]!.startedAt, now - 2 * H);
+    near(breaks[0]!.endedAt, now - 1.5 * H);
+
+    // HQ sees the shift as the Relay counted it.
+    const onNow = await ok<{ people: { entryId: string; workedSeconds: number; name: string }[] }>(
+      cloud('GET', `/locations/${loc}/on-now`),
+    );
+    const shown = onNow.people.find((p) => p.entryId === entryId);
+    expect(Math.abs(shown!.workedSeconds - out.today[0]!.workedSeconds)).toBeLessThan(10);
+  });
+
+  it("shows the published rota on the Relay's clock, offline too (slice 5)", async () => {
+    const server = await giveRole('Server');
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 5);
+    const token = await staffToken(r);
+    const clockOnRelay = () =>
+      ok<{ tradingDay: string; week?: { id: string; jobRoleName: string | null }[] }>(
+        r.app.inject({
+          method: 'GET',
+          url: '/api/v1/terminal/clock',
+          headers: { ...bearer(token), 'x-device-token': ORG_A.deviceToken },
+        }),
+      );
+    const today = (await clockOnRelay()).tradingDay;
+    const at = (h: number) =>
+      new Date(Date.parse(`${today}T00:00:00Z`) + h * 3_600_000).toISOString();
+    // Planned in HQ (rotas stay in the cloud): one published, one still a draft.
+    const shown = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/rota-shifts`, {
+        membershipId: sam,
+        jobRoleId: server,
+        startsAt: at(15),
+        endsAt: at(20),
+        breakMinutes: 0,
+      }),
+      201,
+    );
+    await ok(cloud('POST', `/locations/${loc}/rota/publish`, { week: today }));
+    await ok(
+      cloud('POST', `/locations/${loc}/rota-shifts`, {
+        membershipId: sam,
+        jobRoleId: server,
+        startsAt: at(21),
+        endsAt: at(23),
+        breakMinutes: 0,
+      }),
+      201,
+    );
+    expect((await r.sync.tick()).cloud).toBe('ok');
+
+    // The internet goes: the tablet still shows the published week from the Relay's HQ copy.
+    net.down = true;
+    const offline = await clockOnRelay();
+    expect(offline.week?.map((s) => [s.id, s.jobRoleName])).toEqual([[shown.id, 'Server']]);
+    expect(JSON.stringify(offline)).not.toContain('rate');
+  });
+
+  it('takes over someone clocked in in the cloud, who clocks out on the Relay', async () => {
+    const server = await giveRole('Server');
+    const terminal = await cloudTerminal();
+    const inCloud = await ok<{ open: { entryId: string } }>(
+      terminal('POST', '/terminal/clock-in', { jobRoleId: server }),
+      201,
+    );
+    const entryId = inCloud.open.entryId;
+
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    expect(await ok(pos('GET', '/terminal/clock'))).toMatchObject({
+      open: { entryId, jobRoleName: 'Server' },
+    });
+    const done = await ok<{ open: unknown }>(pos('POST', '/terminal/clock-out', {}));
+    expect(done.open).toBeNull();
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const { entries } = await cloudEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ id: entryId, source: 'terminal' });
+    expect(entries[0]!.clockedOutAt).not.toBeNull();
+  });
+
+  it('holds the clock-ins of someone still clocked in elsewhere; closing that entry in HQ replays them once', async () => {
+    const server = await giveRole('Server');
+    const other = await ok<{ id: string }>(
+      cloud('POST', '/locations', {
+        businessId: biz,
+        name: 'Second site',
+        timezone: 'America/New_York',
+      }),
+      201,
+    );
+    // Sam is still clocked in at the other site (a terminal there, in the cloud).
+    const [left] = await owners.db
+      .insert(schema.timeEntries)
+      .values({
+        orgId: ORG_A.ids.org,
+        businessId: biz,
+        locationId: other.id,
+        membershipId: sam,
+        jobRoleId: server,
+        tradingDay: '2026-12-21',
+        clockedInAt: new Date(Date.now() - 20 * 3_600_000),
+        source: 'terminal',
+      })
+      .returning();
+
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 50);
+    const pos = await staffOn(r);
+    const inHere = await ok<{ open: { entryId: string } }>(
+      pos('POST', '/terminal/clock-in', { jobRoleId: server }),
+      201,
+    );
+    await ok(pos('POST', '/terminal/clock-out', {}));
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 2 });
+    const held = await ok<{ events: { id: string; type: string; reasonCode: string }[] }>(
+      cloud('GET', `/sync-quarantine?locationId=${loc}`),
+    );
+    expect(held.events.map((e) => [e.type, e.reasonCode])).toEqual([
+      ['time.clocked_in', 'ALREADY_CLOCKED_IN'],
+      ['time.clocked_out', 'HELD_BEHIND'],
+    ]);
+
+    // Fixed in HQ (phase 6 slice 4): the forgotten entry is closed with a reason. That releases the held events: both
+    // are replayed, in order, at once.
+    const closed = await ok<{ change: { status: string }; released: unknown }>(
+      cloud('POST', `/time-entries/${left!.id}/changes`, {
+        kind: 'close',
+        clockedOutAt: new Date(Date.now() - 12 * 3_600_000).toISOString(),
+        reason: 'Forgot to clock out at the second site',
+      }),
+      201,
+    );
+    expect(closed).toMatchObject({
+      change: { status: 'applied' },
+      released: { replayed: 2, stillHeld: 0 },
+    });
+    const history = await ok<{
+      events: { type: string; status: string; resolvedByName: string }[];
+    }>(cloud('GET', `/sync-quarantine?locationId=${loc}&status=all`));
+    expect(history.events.map((e) => [e.type, e.status, e.resolvedByName])).toEqual([
+      ['time.clocked_in', 'replayed', ORG_A.ownerName],
+      ['time.clocked_out', 'replayed', ORG_A.ownerName],
+    ]);
+
+    // Once: another edit releases nothing, the next sync holds nothing, and each entry is there once.
+    const again = await ok<{ released: unknown }>(
+      cloud('POST', `/time-entries/${left!.id}/changes`, {
+        kind: 'correct',
+        clockedOutAt: new Date(Date.now() - 11 * 3_600_000).toISOString(),
+        reason: 'Stayed an hour longer',
+      }),
+      201,
+    );
+    expect(again.released).toEqual({ replayed: 0, stillHeld: 0 });
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const { entries } = await cloudEntries();
+    expect(entries.map((e) => e.id).sort()).toEqual([left!.id, inHere.open.entryId].sort());
+    const here = entries.find((e) => e.id === inHere.open.entryId);
+    expect(here).toMatchObject({ source: 'relay', locationId: loc });
+    expect(here!.clockedOutAt).not.toBeNull();
+  });
+});
+
+describe('stock deduction from Relay sales (phase 4 slice 5)', () => {
+  /** Beef on the books (10 kg for $100 at the first count) and a burger that uses 150 g of it. */
+  async function stockSetup() {
+    const beef = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/stock-items`, {
+        name: 'Beef',
+        category: 'food',
+        baseUnit: 'g',
+      }),
+      201,
+    );
+    const count = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/stock-counts`, { kind: 'first' }),
+      201,
+    );
+    await ok(
+      cloud('PUT', `/stock-counts/${count.id}/lines`, {
+        lines: [{ stockItemId: beef.id, countedMilli: 10_000_000, valueMinor: 10_000 }],
+      }),
+    );
+    await ok(cloud('POST', `/stock-counts/${count.id}/post`));
+    await recipe(beef.id, 150_000, '2026-01-01T00:00:00Z');
+    return beef.id;
+  }
+  const recipe = (beef: string, qtyMilli: number, validFrom: string) =>
+    ok(
+      cloud('POST', `/businesses/${biz}/recipes`, {
+        target: { kind: 'menu_item', id: burger },
+        yieldMilli: 1_000,
+        validFrom,
+        lines: [{ stockItemId: beef, qtyMilli }],
+      }),
+      201,
+    );
+  const sales = async (beef: string) =>
+    (
+      await owners.db
+        .select()
+        .from(schema.stockMovements)
+        .where(eq(schema.stockMovements.stockItemId, beef))
+        .orderBy(asc(schema.stockMovements.occurredAt))
+    )
+      .filter((mv) => mv.kind === 'sale')
+      .map((mv) => [mv.sourceId, mv.qtyMilli, mv.valueMinor, mv.occurredAt.toISOString()]);
+  const reconcile = () => owners.db.transaction((tx) => reconcileStock(tx, biz));
+
+  it('deducts an offline day once, with the recipe in force at each sale, through a lost answer and a dropped line', async () => {
+    const beef = await stockSetup();
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 4);
+    net.down = true;
+    const pos = await staffOn(r);
+    const first = await trade(pos); // two burgers each
+    const second = await trade(pos);
+    const m = money(r);
+    const t0 = Date.now();
+    const at = (minutesAgo: number) => new Date(t0 - minutesAgo * 60_000).toISOString();
+    const shift = await m.openShift(at(60));
+    await m.pay(first, at(30), shift.id);
+    // during the outage HQ makes the burger bigger, from 20 minutes ago: the first sale keeps 150 g
+    await recipe(beef, 200_000, at(20));
+    await m.pay(second, at(10), shift.id);
+
+    // back online: one answer lost (the cloud applied that batch), then a send that dies on the way
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    net.failBeforeSend = 1;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    // each sale deducted once, at the tablet's time, with its own recipe; cost at $10/kg
+    expect(await sales(beef)).toEqual([
+      [first, -300_000, -300, at(30)],
+      [second, -400_000, -400, at(10)],
+    ]);
+    const costs = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.sourceType, 'stock_sale'));
+    expect(costs.map((e) => e.sourceId).sort()).toEqual([first, second].sort());
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('deducts the sales of a replaced Relay and of its replacement, each once', async () => {
+    const beef = await stockSetup();
+    const netA: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const a = await pairedRelay(netA, 50);
+    const first = await trade(await staffOn(a));
+    const mA = money(a);
+    const shift = await mA.openShift(new Date().toISOString());
+    await mA.pay(first, new Date().toISOString(), shift.id);
+
+    // the old box goes offline before it synced the sale, and a new one takes its place
+    netA.down = true;
+    const netB: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const b = await unpairedRelay(netB);
+    await ok(
+      cloud('POST', `/locations/${loc}/relays`, { code: b.code, name: 'New PC', replace: true }),
+      201,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    netA.down = false;
+    await a.sync.tick(); // its queue goes up (all from before the replacement), then it forgets the pairing
+    expect((await b.r.pairing.tick()).status).toBe('paired');
+    await vi.waitFor(() => expect(b.r.sync.upload).not.toBeNull());
+    expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok' });
+
+    const second = await trade(await staffOn(b.r));
+    await money(b.r).pay(second, new Date().toISOString(), shift.id);
+    expect(await b.r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+    expect((await sales(beef)).map(([id, qty]) => [id, qty])).toEqual([
+      [first, -300_000],
+      [second, -300_000],
+    ]);
+    expect(await reconcile()).toEqual([]);
+  });
+});
+
+describe('HTTPS on the venue network (plan §12)', () => {
+  const HTTPS = { RELAY_HTTPS: 'on', RELAY_LAN_ADDRESS: '127.0.0.1' };
+
+  /** GET over TLS to the Relay on 127.0.0.1, presenting `servername` and trusting only the test CA. */
+  function tlsGet(port: number, servername: string, url: string) {
+    return new Promise<{ status: number; body: string }>((resolve, reject) => {
+      https
+        .get(
+          {
+            host: '127.0.0.1',
+            port,
+            servername,
+            ca: CA.cert,
+            path: url,
+            headers: { host: `${servername}:${port}` },
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (c: Buffer) => (body += c.toString()));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+          },
+        )
+        .on('error', reject);
+    });
+  }
+
+  async function listen(r: { app: { listen: (o: object) => Promise<unknown>; server: unknown } }) {
+    await r.app.listen({ host: '127.0.0.1', port: 0 });
+    return (r.app.server as { address: () => AddressInfo }).address().port;
+  }
+
+  it('serves tablets over TLS with a certificate for its own name, also after an offline restart', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 5, undefined, HTTPS);
+    const identity = r.pairing.state.status === 'paired' ? r.pairing.state.identity : null;
+    const label = `r${identity!.deviceId.replaceAll('-', '')}`;
+    // The cloud check fetched a certificate for the Relay's public key (its private key never left it).
+    const cert = r.tls.cert!;
+    expect(cert.name).toBe(`*.${label}.venue.tably.test`);
+    expect(cert.ca).toBe(CA.cert);
+    const host = `127-0-0-1.${label}.venue.tably.test`;
+    const status = await ok<RelayStatus>(r.app.inject({ method: 'GET', url: '/relay/status' }));
+    expect(status.baseUrl).toBe(`https://${host}:4100`);
+    expect(status.https).toEqual({ on: true, name: cert.name, notAfter: cert.notAfter });
+
+    const port = await listen(r);
+    const venue = await tlsGet(port, host, '/api/v1/venue');
+    expect(venue.status).toBe(200);
+    expect(JSON.parse(venue.body)).toMatchObject({ mode: 'relay' });
+    // Tablet calls still need their device token, over TLS as before.
+    expect((await tlsGet(port, host, '/api/v1/pos/menu')).status).toBe(401);
+    // Another name does not match the certificate: the client refuses it.
+    await expect(
+      tlsGet(port, `127-0-0-1.rsomeoneelse.venue.tably.test`, '/health'),
+    ).rejects.toThrow(/altnames|Hostname/);
+    // Plain HTTP gets nothing on the TLS port.
+    await expect(fetch(`http://127.0.0.1:${port}/api/v1/venue`)).rejects.toThrow();
+
+    // Restart with the internet down: the key and certificate are in SQLite, so HTTPS works offline.
+    await r.app.close();
+    net.down = true;
+    const again = await startRelay(relayDirs.get(r)!, net, 5, undefined, HTTPS);
+    expect(again.tls.cert?.certificate).toBe(cert.certificate);
+    const againPort = await listen(again);
+    expect((await tlsGet(againPort, host, '/api/v1/venue')).status).toBe(200);
+  });
+
+  it('renews 30 days before the end, and forgets the certificate and key when revoked', async () => {
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 5, undefined, HTTPS);
+    const first = r.tls.cert!;
+    const pairing = await loadPairing(r.db);
+    const signedBy = { keys: r.keys, credential: pairing!.credential };
+    const cloudClient = new CloudClient('http://cloud.test', internet(net));
+    // Well before the end: kept.
+    expect(await r.tls.ensure(cloudClient, signedBy)).toBe(false);
+    // 29 days before the end: a new certificate for the same name, served without a restart.
+    const late = Date.parse(first.notAfter) - 29 * 86_400_000;
+    expect(await r.tls.ensure(cloudClient, signedBy, late)).toBe(true);
+    expect(r.tls.cert!.certificate).not.toBe(first.certificate);
+    expect(r.tls.cert!.name).toBe(first.name);
+    const port = await listen(r);
+    const host = `127-0-0-1${first.name.slice(1)}`;
+    expect((await tlsGet(port, host, '/health')).status).toBe(200);
+
+    // Revoked in HQ: the Relay drops its certificate and makes a new key for the next pairing.
+    const revoke = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/devices/${pairing!.identity.deviceId}`,
+      headers: bearer(owner),
+    });
+    expect(revoke.statusCode, revoke.body).toBe(204);
+    await r.sync.tick();
+    expect(r.tls.cert).toBeNull();
+    const status = await ok<RelayStatus>(r.app.inject({ method: 'GET', url: '/relay/status' }));
+    expect(status.https.name).toBeNull();
+  });
+
+  it('refuses plain HTTP in production', () => {
+    expect(() => loadRelayConfig({ NODE_ENV: 'production', RELAY_HTTPS: 'off' })).toThrow(
+      /development only/,
+    );
+    expect(loadRelayConfig({ NODE_ENV: 'production' }).https).toBe(true);
+    expect(loadRelayConfig({}).https).toBe(false);
+  });
+});
+
+describe('automatic Relay updates', () => {
+  const netUp = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  beforeEach(() => {
+    for (const f of readdirSync(UPDATES)) rmSync(path.join(UPDATES, f), { force: true });
+  });
+
+  /** Publish a release in the cloud's RELAY_UPDATES_DIR, signed with `key` (as `pnpm ... release` does). */
+  function publish(version: string, key: KeyObject) {
+    const release = mkdtempSync(path.join(tmpdir(), 'tably-release-'));
+    dirs.push(release);
+    mkdirSync(path.join(release, 'relay'));
+    mkdirSync(path.join(release, 'apps', 'terminal'), { recursive: true });
+    writeFileSync(path.join(release, 'relay', 'main.js'), `console.log('Relay ${version}')`);
+    writeFileSync(path.join(release, 'relay', 'update-key.pem'), publicPem(key));
+    writeFileSync(path.join(release, 'apps', 'terminal', 'index.html'), '<!doctype html>');
+    return makeRelease({ release, out: UPDATES, version, privateKey: key });
+  }
+
+  async function updatingRelay(key: KeyObject) {
+    const updateDir = mkdtempSync(path.join(tmpdir(), 'tably-relay-updates-'));
+    dirs.push(updateDir);
+    const r = await pairedRelay(
+      netUp(),
+      5,
+      undefined,
+      {},
+      {
+        updates: { dir: updateDir, publicKey: createPublicKey(key), running: '' },
+      },
+    );
+    return { r, updateDir };
+  }
+
+  it('downloads a signed release, waits for the drawer and the outbox, then installs it', async () => {
+    const { privateKey: key } = generateKeyPairSync('ed25519');
+    const { r, updateDir } = await updatingRelay(key);
+    await ok(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: true }));
+    expect(r.updates.status.current).toBe(RELAY_VERSION);
+    expect(await r.updates.check()).toBeNull();
+    // Older than this Relay: not offered.
+    publish('0.0.9', key);
+    expect(await r.updates.check()).toBeNull();
+
+    publish('9.0.0', key);
+    expect(await r.updates.check()).toBe('9.0.0');
+    expect(
+      readFileSync(path.join(updateDir, 'versions', '9.0.0', 'relay', 'main.js'), 'utf8'),
+    ).toContain('Relay 9.0.0');
+
+    // Trading: a drawer is open and its change has not reached the cloud yet.
+    const pos = await staffOn(r);
+    const restart = vi.fn(async () => {});
+    r.updates.onRestart = restart;
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    expect(await r.updates.tryInstall()).toBe('waiting');
+    expect(r.updates.status.waitingFor).toEqual(['drawer', 'outbox']);
+    await ok(pos('POST', `/shifts/${shift.id}/count`, { count: { '1': 10_000 } }));
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+    expect(await r.updates.tryInstall()).toBe('waiting');
+    expect(r.updates.status.waitingFor).toEqual(['outbox']);
+    expect(restart).not.toHaveBeenCalled();
+
+    // Synced: quiet, so it installs.
+    await r.sync.tick();
+    expect(await pendingSeqs(r)).toEqual([]);
+    expect(await r.updates.tryInstall()).toBe('installed');
+    expect(restart).toHaveBeenCalledWith('9.0.0');
+    const state = readUpdateState(updateDir);
+    expect(state).toMatchObject({ version: '9.0.0', previous: '', state: 'trial', failed: [] });
+    expect(state.db).toBe(path.join(relayDirs.get(r)!, 'relay.sqlite'));
+
+    // The backup is the database as it was: the closed drawer, nothing waiting.
+    const backup = new DatabaseSync(state.backup, { readOnly: true });
+    expect(backup.prepare('select status from live_shifts').all()).toEqual([{ status: 'closed' }]);
+    expect(
+      backup.prepare("select count(*) as n from outbox where status = 'pending'").get(),
+    ).toEqual({
+      n: 0,
+    });
+    backup.close();
+
+    // Nothing may change after the backup: tablets are told to wait for the restart.
+    const late = await pos('GET', `/locations/${loc}/shift`);
+    expect(late.statusCode).toBe(503);
+    expect(late.json()).toMatchObject({ error: { code: 'RELAY_UPDATING' } });
+  });
+
+  it('rolls out to pilot locations first, then everyone, never while paused, and HQ sees each Relay', async () => {
+    const { privateKey: key } = generateKeyPairSync('ed25519');
+    const { r } = await updatingRelay(key);
+    publish('9.0.0', key);
+    const here = (v: RelayRollout) => v.locations.find((l) => l.locationId === loc)!;
+
+    // Not a pilot, and nothing released to everyone yet: not offered.
+    expect(await r.updates.check()).toBeNull();
+    await r.sync.tick();
+    let view = await ok<RelayRollout>(cloud('GET', '/relay-rollout'));
+    expect(view).toMatchObject({
+      releases: [{ version: '9.0.0' }],
+      everyoneVersion: null,
+      paused: false,
+      updatesConfigured: true,
+      canManage: true,
+    });
+    expect(here(view)).toMatchObject({
+      pilot: false,
+      offered: null,
+      state: 'up_to_date',
+      relay: {
+        relayName: 'Back office PC',
+        software: { version: RELAY_VERSION, autoUpdates: true },
+      },
+    });
+
+    // A pilot gets it at once.
+    view = await ok<RelayRollout>(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: true }));
+    expect(here(view)).toMatchObject({ pilot: true, offered: '9.0.0', state: 'available' });
+
+    // Paused: nobody does.
+    view = await ok<RelayRollout>(cloud('PATCH', '/relay-rollout', { paused: true }));
+    expect(view).toMatchObject({ paused: true, updatedByName: ORG_A.ownerName });
+    expect(here(view)).toMatchObject({ offered: null, state: 'paused' });
+    expect(await r.updates.check()).toBeNull();
+
+    // Resumed, but no longer a pilot: waits until it is released to everyone.
+    await ok(cloud('PATCH', '/relay-rollout', { paused: false }));
+    await ok(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: false }));
+    expect(await r.updates.check()).toBeNull();
+    const unknown = await cloud('PATCH', '/relay-rollout', { everyoneVersion: '9.9.9' });
+    expect(unknown.statusCode).toBe(404);
+    view = await ok<RelayRollout>(cloud('PATCH', '/relay-rollout', { everyoneVersion: '9.0.0' }));
+    expect(view.everyoneVersion).toBe('9.0.0');
+    expect(await r.updates.check()).toBe('9.0.0');
+
+    // Downloaded: HQ sees it ready to install.
+    await r.sync.tick();
+    view = await ok<RelayRollout>(cloud('GET', '/relay-rollout'));
+    expect(here(view)).toMatchObject({
+      state: 'waiting',
+      relay: { software: { staged: '9.0.0' } },
+    });
+
+    // Another organisation sees none of it.
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    const theirs = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relay-rollout',
+      headers: bearer(other),
+    });
+    expect(theirs.json()).toMatchObject({ everyoneVersion: null, paused: false });
+    expect(theirs.json().locations.map((l: { locationId: string }) => l.locationId)).toEqual([
+      ORG_B.ids.location,
+    ]);
+  });
+
+  it('refuses a release not signed with its key or not matching its hash, and never one that failed here', async () => {
+    const { privateKey: key } = generateKeyPairSync('ed25519');
+    const { privateKey: stranger } = generateKeyPairSync('ed25519');
+    const { r, updateDir } = await updatingRelay(key);
+    await ok(cloud('PUT', `/locations/${loc}/relay-pilot`, { pilot: true }));
+
+    publish('9.0.0', stranger);
+    await expect(r.updates.check()).rejects.toThrow(/signature is not valid/);
+    expect(existsSync(path.join(updateDir, 'versions', '9.0.0'))).toBe(false);
+
+    // The right key, but the bundle was changed after signing (same size).
+    const changed = publish('9.0.1', key);
+    const bytes = readFileSync(changed.bundle);
+    bytes[bytes.length - 10]! ^= 0xff;
+    writeFileSync(changed.bundle, bytes);
+    await expect(r.updates.check()).rejects.toThrow(/size and SHA-256/);
+    expect(r.updates.status.staged).toBeNull();
+
+    // A version that failed its health check here (the wrapper rolled it back) is not taken again.
+    publish('9.0.2', key);
+    writeUpdateState(updateDir, {
+      version: '',
+      previous: '',
+      state: 'ok',
+      failed: ['9.0.2'],
+      db: '',
+      backup: '',
+    });
+    expect(await r.updates.check()).toBeNull();
+
+    // The cloud's update routes need a signed Relay request.
+    const unsigned = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relay/update?current=0.1.0',
+    });
+    expect(unsigned.statusCode).toBe(401);
+    const bundle = await ctx.app.inject({
+      method: 'GET',
+      url: '/api/v1/relay/updates/9.0.2/bundle',
+    });
+    expect(bundle.statusCode).toBe(401);
+  });
+});
+
+describe('online orders at a Relay location (phase 7 slice 7)', () => {
+  const SLUG = 'alpha-relay';
+  let guestN = 0;
+  const guest = (method: 'GET' | 'POST', url: string, payload?: unknown) =>
+    ctx.app.inject({
+      method,
+      url: `/api/v1${url}`,
+      payload: payload as never,
+      remoteAddress: `198.51.100.${(guestN++ % 250) + 1}`,
+    });
+  const newNet = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+
+  async function storefront() {
+    await ok(
+      cloud('PUT', `/locations/${loc}/storefront`, {
+        slug: SLUG,
+        displayName: 'Alpha Relay',
+        contactPhone: '(212) 555-0100',
+      }),
+    );
+    await ok(
+      cloud('PUT', `/locations/${loc}/storefront/hours`, {
+        weekly: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          opensMinute: 0,
+          closesMinute: 1440,
+        })),
+        closedDays: [],
+      }),
+    );
+    await ok(cloud('POST', `/locations/${loc}/storefront/publish`, { published: true }));
+  }
+
+  /** A guest's order of two burgers; its online order id and status token. */
+  async function placeOrder(digits: string, email?: string) {
+    const q = await guest('POST', `/public/storefronts/${SLUG}/quotes`, {
+      lines: [{ menuItemId: burger, quantity: 2 }],
+    });
+    expect(q.statusCode, q.body).toBe(200);
+    const res = await guest('POST', `/public/storefronts/${SLUG}/orders`, {
+      idempotencyKey: newId(),
+      humanToken: FAKE_HUMAN_TOKEN,
+      lines: [{ menuItemId: burger, quantity: 2, note: 'no onions' }],
+      pickupAt: q.json().pickupAt,
+      name: 'Lucia',
+      phone: `(212) 555-${digits}`,
+      note: 'Ring the bell',
+      ...(email ? { email } : {}),
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    const [row] = await owners.db
+      .select()
+      .from(schema.onlineOrders)
+      .where(eq(schema.onlineOrders.guestPhone, `+1212555${digits}`));
+    return { id: row!.id, token: res.json().token as string };
+  }
+  const onlineRow = async (id: string) =>
+    (await owners.db.select().from(schema.onlineOrders).where(eq(schema.onlineOrders.id, id)))[0]!;
+  const cloudOrders = () =>
+    owners.db.select().from(schema.orders).where(eq(schema.orders.locationId, loc));
+  const liveOrders = (r: Relay) => r.db.select().from(sqlite.liveOrders);
+
+  it('arrives exactly once after a lost answer, and two tablets accepting at once make one order', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id, token } = await placeOrder('0140');
+    const pos = await staffOn(r);
+    const list = await ok<{ orders: { id: string; status: string }[] }>(
+      pos('GET', `/locations/${loc}/online-orders`),
+    );
+    expect(list.orders.find((o) => o.id === id)?.status).toBe('pending');
+
+    // The cloud takes the claim, but its answer is lost on the way back: nothing is made yet.
+    net.loseAnswerFor = new RegExp(`/relay/online-orders/${id}/accept$`);
+    const lost = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(lost.statusCode).toBe(503);
+    expect(lost.json().error.code).toBe('CLOUD_UNREACHABLE');
+    net.loseAnswerFor = undefined;
+    const claimed = await onlineRow(id);
+    expect(claimed.status).toBe('accepted');
+    expect(claimed.relayOrderId).not.toBeNull();
+    expect(claimed.orderId).toBeNull();
+    expect(await liveOrders(r)).toHaveLength(0);
+
+    // Two tablets try again at once: the same claim, one order, with the claimed id.
+    const [a, b] = await Promise.all([
+      pos('POST', `/online-orders/${id}/accept`, {}),
+      pos('POST', `/online-orders/${id}/accept`, {}),
+    ]);
+    expect(a.statusCode, a.body).toBe(200);
+    expect(b.statusCode, b.body).toBe(200);
+    expect(a.json().order.id).toBe(claimed.relayOrderId);
+    expect(b.json().order.id).toBe(claimed.relayOrderId);
+    const live = await liveOrders(r);
+    expect(live).toHaveLength(1);
+    const order = a.json().order;
+    expect(order.type).toBe('takeaway');
+    expect(order.lines.every((l: { status: string }) => l.status === 'sent')).toBe(true);
+    // the price is the one the guest was quoted at checkout
+    expect(order.totalMinor).toBe(claimed.totalMinor);
+    expect(await r.db.select().from(sqlite.liveTickets)).toHaveLength(1);
+
+    // It reaches the cloud once; the online order is linked to it; the guest sees its number.
+    await r.sync.tick();
+    await r.sync.tick();
+    const inCloud = await cloudOrders();
+    expect(inCloud.map((o) => o.id)).toEqual([claimed.relayOrderId]);
+    expect((await onlineRow(id)).orderId).toBe(claimed.relayOrderId);
+    const tickets = await owners.db
+      .select()
+      .from(schema.kitchenTickets)
+      .where(eq(schema.kitchenTickets.orderId, claimed.relayOrderId!));
+    expect(tickets).toHaveLength(1);
+    const page = (await guest('GET', `/public/online-orders/${token}`)).json();
+    expect(page).toMatchObject({ status: 'accepted', number: order.orderNumber, paid: false });
+
+    // Paid at the till on the Relay: the cloud posts the sale once, as for any order.
+    const paid = await pos('POST', `/orders/${order.id}/payments`, {
+      method: 'card',
+      amountMinor: order.totalMinor,
+      reference: 'R1',
+    });
+    expect(paid.statusCode, paid.body).toBe(201);
+    await r.sync.tick();
+    const sales = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(
+        and(
+          eq(schema.journalEntries.sourceType, 'order'),
+          eq(schema.journalEntries.sourceId, order.id),
+        ),
+      );
+    expect(sales).toHaveLength(1);
+    expect((await guest('GET', `/public/online-orders/${token}`)).json().paid).toBe(true);
+  });
+
+  it('arrives exactly once after a Relay restart in the middle of accepting', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0141');
+    const pos = await staffOn(r);
+    net.loseAnswerFor = new RegExp(`/relay/online-orders/${id}/accept$`);
+    expect((await pos('POST', `/online-orders/${id}/accept`, {})).statusCode).toBe(503);
+    net.loseAnswerFor = undefined;
+    const claimed = await onlineRow(id);
+
+    // The venue PC restarts before the order was made: on its first check with the cloud it finishes the claim.
+    const dir = relayDirs.get(r)!;
+    relays.splice(relays.indexOf(r), 1);
+    await r.app.close();
+    const again = await startRelay(dir, net);
+    expect(await liveOrders(again)).toHaveLength(0);
+    await again.sync.tick();
+    const live = await liveOrders(again);
+    expect(live.map((o) => o.id)).toEqual([claimed.relayOrderId]);
+    await again.sync.tick();
+    expect(await liveOrders(again)).toHaveLength(1);
+    // A tablet accepting it now gets that order.
+    const pos2 = await staffOn(again);
+    const accepted = await ok<{ order: { id: string } }>(
+      pos2('POST', `/online-orders/${id}/accept`, {}),
+    );
+    expect(accepted.order.id).toBe(claimed.relayOrderId);
+    expect((await cloudOrders()).map((o) => o.id)).toEqual([claimed.relayOrderId]);
+    expect((await onlineRow(id)).orderId).toBe(claimed.relayOrderId);
+  });
+
+  it('never accepts an order the guest was told has expired', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id, token } = await placeOrder('0142');
+    const pos = await staffOn(r);
+
+    // Staff tap Accept while the internet is down: nothing is made, the cloud never heard of it.
+    net.down = true;
+    const off = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(off.statusCode).toBe(503);
+    expect(off.json().error.code).toBe('CLOUD_UNREACHABLE');
+    net.down = false;
+    expect((await onlineRow(id)).status).toBe('pending');
+
+    // Ten minutes pass: the cloud expires it, and the guest's page says so.
+    await expireEveryOrg(owners.db, new Date(Date.now() + 11 * 60_000));
+    expect((await guest('GET', `/public/online-orders/${token}`)).json().status).toBe('expired');
+
+    // The claim left on the Relay is refused when it retries; a tablet accepting now is refused too.
+    await r.sync.tick();
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toHaveLength(0);
+    const late = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(late.statusCode).toBe(409);
+    expect(late.json().error.code).toBe('ONLINE_ORDER_EXPIRED');
+    expect(await liveOrders(r)).toHaveLength(0);
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toHaveLength(0);
+    const row = await onlineRow(id);
+    expect(row).toMatchObject({ status: 'expired', relayOrderId: null, orderId: null });
+    expect(await cloudOrders()).toHaveLength(0);
+  });
+
+  it('stops taking orders when the Relay has been out of reach too long, and says so', async () => {
+    const net = newNet();
+    await pairedRelay(net);
+    await storefront();
+    expect((await guest('GET', `/public/storefronts/${SLUG}`)).json()).toMatchObject({
+      orderingOpen: true,
+      closedReason: null,
+    });
+    // Unseen for more than 2 minutes (here: its last call made older).
+    await owners.db
+      .update(schema.devices)
+      .set({ lastSeenAt: new Date(Date.now() - 3 * 60_000) })
+      .where(and(eq(schema.devices.locationId, loc), eq(schema.devices.kind, 'relay')));
+    expect((await guest('GET', `/public/storefronts/${SLUG}`)).json()).toMatchObject({
+      orderingOpen: false,
+      closedReason: 'offline',
+    });
+    const q = await guest('POST', `/public/storefronts/${SLUG}/quotes`, {
+      lines: [{ menuItemId: burger, quantity: 1 }],
+    });
+    expect(q.statusCode).toBe(409);
+    expect(q.json().error).toMatchObject({ code: 'LOCATION_OFFLINE' });
+    expect(q.json().error.message).toMatch(/can't receive online orders right now/);
+  });
+
+  it('closes an order nobody collected on the Relay; the cloud logs the waste once and posts no sale', async () => {
+    // Inventory is live: a recipe for the burger (one patty) and a posted first count of 10 patties for $20.
+    const patty = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/stock-items`, {
+        name: 'Patty',
+        category: 'food',
+        baseUnit: 'each',
+      }),
+      201,
+    );
+    await ok(
+      cloud('POST', `/businesses/${biz}/recipes`, {
+        target: { kind: 'menu_item', id: burger },
+        yieldMilli: 1_000,
+        validFrom: '2026-01-01T00:00:00Z',
+        lines: [{ stockItemId: patty.id, qtyMilli: 1_000 }],
+      }),
+      201,
+    );
+    const count = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/stock-counts`, { kind: 'first' }),
+      201,
+    );
+    await ok(
+      cloud('PUT', `/stock-counts/${count.id}/lines`, {
+        lines: [{ stockItemId: patty.id, countedMilli: 10_000, valueMinor: 2_000 }],
+      }),
+    );
+    await ok(cloud('POST', `/stock-counts/${count.id}/post`));
+
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id, token } = await placeOrder('0143');
+    const pos = await staffOn(r);
+    const { order } = await ok<{ order: { id: string } }>(
+      pos('POST', `/online-orders/${id}/accept`, {}),
+    );
+    // Staff need a manager's PIN to void food already made.
+    const noPin = await pos('POST', `/online-orders/${id}/not-collected`, { reason: 'No show' });
+    expect(noPin.statusCode).toBe(403);
+    // Offline too: it is a change of the Relay's own order.
+    net.down = true;
+    const closed = await ok<{ onlineOrder: { status: string }; waste: unknown }>(
+      pos('POST', `/online-orders/${id}/not-collected`, {
+        reason: 'No show',
+        approval: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+      }),
+    );
+    expect(closed.onlineOrder.status).toBe('not_collected');
+    expect(closed.waste).toBeNull();
+    const [live] = await liveOrders(r);
+    expect((live!.data as OrderState).status).toBe('void');
+    net.down = false;
+
+    await r.sync.tick();
+    await r.sync.tick();
+    const row = await onlineRow(id);
+    expect(row).toMatchObject({ status: 'not_collected', closedReason: 'No show' });
+    expect(row.closedApprovedByName).toBeTruthy();
+    const [cloudOrder] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(cloudOrder!.status).toBe('void');
+    const waste = await owners.db
+      .select()
+      .from(schema.stockWaste)
+      .where(eq(schema.stockWaste.locationId, loc));
+    expect(waste).toHaveLength(1);
+    expect(waste[0]).toMatchObject({ reason: 'not_collected', qtyMilli: 2_000, valueMinor: 400 });
+    const sales = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.sourceType, 'order'));
+    expect(sales).toHaveLength(0);
+    expect((await guest('GET', `/public/online-orders/${token}`)).json().status).toBe(
+      'not_collected',
+    );
+  });
+
+  it('e-mails the guest once a Relay accepts, with the number once its order has synced (slice 9)', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0146', 'relay.guest@example.test');
+    const pos = await staffOn(r);
+    const mailer = ctx.services.mailer as LogMailer;
+    const before = mailer.sent.length;
+    const accepted = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    // The Relay's claim reached the cloud; its order syncs first, then the job finds the mail.
+    await r.sync.tick();
+    await r.sync.tick();
+    expect(await ctx.services.guestMail.everyOrg()).toEqual({ sent: 1, failed: 0 });
+    const sent = mailer.sent.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe('relay.guest@example.test');
+    expect(sent[0]!.text).toContain(`#${accepted.json().order.orderNumber}`);
+    expect(await ctx.services.guestMail.everyOrg()).toEqual({ sent: 0, failed: 0 });
+  });
+
+  it('refuses a Relay replaying an old claim with another order id: no second order (slice 9)', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0145');
+    const pos = await staffOn(r);
+    const accepted = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const orderId = accepted.json().order.id as string;
+    await r.sync.tick();
+    expect((await onlineRow(id)).relayOrderId).toBe(orderId);
+
+    // A claim comes back half done with a different POS order id (an old copy of the Relay's data, or a forged one).
+    await r.db
+      .update(sqlite.liveOnlineOrders)
+      .set({ status: 'claiming', orderId: newId() })
+      .where(eq(sqlite.liveOnlineOrders.id, id));
+    expect(await r.online.recover()).toBe(0);
+    // The cloud refuses it (ONLINE_ORDER_DECIDED) and keeps the first claim; the replay is dropped and makes nothing.
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toHaveLength(0);
+    expect((await liveOrders(r)).map((o) => o.id)).toEqual([orderId]);
+    await r.sync.tick();
+    expect((await onlineRow(id)).relayOrderId).toBe(orderId);
+    expect((await cloudOrders()).map((o) => o.id)).toEqual([orderId]);
+  });
+
+  it('forgets the guest after 90 days on the Relay and in the cloud, also from a late Relay event', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0144');
+    const pos = await staffOn(r);
+    const { order } = await ok<{ order: { id: string; totalMinor: number; note: string } }>(
+      pos('POST', `/online-orders/${id}/accept`, {}),
+    );
+    expect(order.note).toContain('Lucia');
+    await r.sync.tick();
+    await r.sync.tick();
+
+    // 91 days on, the cloud's job runs first: the online order and the POS order lose the guest's details.
+    const later = new Date(Date.now() + 91 * 86_400_000);
+    expect(await anonymiseEveryOrg(owners.db, later)).toEqual({ anonymised: 1 });
+    const cloudNote = async () => {
+      const [o] = await owners.db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, order.id));
+      const lines = await owners.db
+        .select()
+        .from(schema.orderLines)
+        .where(eq(schema.orderLines.orderId, order.id));
+      return { note: o!.note, lineNotes: lines.map((l) => l.note) };
+    };
+    expect(await cloudNote()).toEqual({ note: 'Online order', lineNotes: [null] });
+
+    // The Relay still has them, and pays the order: its event (the whole order) cannot bring them back.
+    const paid = await pos('POST', `/orders/${order.id}/payments`, {
+      method: 'card',
+      amountMinor: order.totalMinor,
+      reference: 'R2',
+    });
+    expect(paid.statusCode, paid.body).toBe(201);
+    await r.sync.tick();
+    expect(await cloudNote()).toEqual({ note: 'Online order', lineNotes: [null] });
+    const [cloudOrder] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(cloudOrder!.status).toBe('paid');
+
+    // The Relay's own sweep: its claim row goes and its copy of the order no longer names the guest.
+    expect(await r.online.forgetGuests(new Date(Date.now() + 89 * 86_400_000))).toBe(0);
+    expect(await r.online.forgetGuests(later)).toBe(1);
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toHaveLength(0);
+    const [live] = await liveOrders(r);
+    const state = live!.data as OrderState;
+    expect(state.note).toBe('Online order');
+    expect(state.lines.map((l) => l.note)).toEqual([null]);
+    expect(state.status).toBe('paid');
+    expect(JSON.stringify(state)).not.toMatch(
+      /Lucia|\+1212555|\(212\) 555|Ring the bell|no onions/,
+    );
+    // The sale stands, once.
+    const sales = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(
+        and(
+          eq(schema.journalEntries.sourceType, 'order'),
+          eq(schema.journalEntries.sourceId, order.id),
+        ),
+      );
+    expect(sales).toHaveLength(1);
+  });
+
+  it('removes the guest from quarantined events after 90 days; they still replay with the same amounts', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    await storefront();
+    const { id } = await placeOrder('0145');
+    const pos = await staffOn(r);
+    const { order } = await ok<{ order: { id: string; totalMinor: number } }>(
+      pos('POST', `/online-orders/${id}/accept`, {}),
+    );
+    await r.sync.tick();
+    // Tips payable is gone from the chart: the payment (with a tip) cannot post and is set aside.
+    const [tips] = await owners.db
+      .delete(schema.accounts)
+      .where(eq(schema.accounts.code, '2200'))
+      .returning();
+    const paid = await pos('POST', `/orders/${order.id}/payments`, {
+      method: 'card',
+      amountMinor: order.totalMinor,
+      tipMinor: 300,
+      reference: 'Q1',
+    });
+    expect(paid.statusCode, paid.body).toBe(201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', held: 1 });
+    const held = () =>
+      owners.db
+        .select()
+        .from(schema.syncQuarantine)
+        .where(eq(schema.syncQuarantine.locationId, loc))
+        .orderBy(asc(schema.syncQuarantine.seq));
+    const before = await held();
+    expect(JSON.stringify(before[0]!.payload)).toMatch(/Lucia/);
+    expect(JSON.stringify(before[0]!.payload)).toMatch(/no onions/);
+
+    // 91 days on: the online order and its quarantined event lose the guest's details, nothing else.
+    expect(await anonymiseEveryOrg(owners.db, new Date(Date.now() + 91 * 86_400_000))).toEqual({
+      anonymised: 1,
+    });
+    const after = await held();
+    const guestless = (p: unknown) => {
+      const copy = structuredClone(p) as { order: { note: unknown; lines: { note: unknown }[] } };
+      copy.order.note = null;
+      for (const l of copy.order.lines) l.note = null;
+      return copy;
+    };
+    expect(after[0]!.payload).not.toEqual(before[0]!.payload);
+    expect(guestless(after[0]!.payload)).toEqual(guestless(before[0]!.payload));
+    expect(JSON.stringify(after[0]!.payload)).not.toMatch(
+      /Lucia|\+1212555|\(212\) 555|Ring the bell|no onions/,
+    );
+    expect((after[0]!.payload as { order: { note: string } }).order.note).toBe('Online order');
+
+    // An event of that order set aside later (held behind the first) keeps no guest details either.
+    const refund = await pos('POST', `/orders/${order.id}/refunds`, {
+      method: 'card',
+      reason: 'Wrong order',
+      approval: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+    });
+    expect(refund.statusCode, refund.body).toBe(201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', held: 2 });
+    const both = await held();
+    expect(both.map((e) => [e.type, e.reasonCode])).toEqual([
+      ['payment.captured', 'LEDGER_NOT_READY'],
+      ['refund.issued', 'HELD_BEHIND'],
+    ]);
+    expect(JSON.stringify(both[1]!.payload)).not.toMatch(
+      /Lucia|\+1212555|\(212\) 555|Ring the bell|no onions/,
+    );
+
+    // Fixed and replayed: the sale and the refund post with their amounts, tip included.
+    await owners.db.insert(schema.accounts).values(tips!);
+    const done = await ok(cloud('POST', `/sync-quarantine/${both[0]!.id}/replay`));
+    expect(done).toEqual({ replayed: 2, stillHeld: 0, error: null });
+    const pays = await owners.db
+      .select()
+      .from(schema.payments)
+      .where(eq(schema.payments.orderId, order.id))
+      .orderBy(asc(schema.payments.createdAt));
+    expect(pays.map((p) => [p.kind, p.amountMinor, p.tipMinor])).toEqual([
+      ['payment', order.totalMinor, 300],
+      ['refund', order.totalMinor, 0],
+    ]);
+    const [cloudOrder] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(cloudOrder!.note).toBe('Online order');
+    const sale = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.sourceId, order.id));
+    expect(sale.map((e) => e.sourceType)).toEqual(['order']);
+  });
+});
+
+describe('tables and availability changed in HQ at a Relay location', () => {
+  const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  type Floor = { tables: { id: string; name: string; order: { id: string } | null }[] };
+
+  const setup = async () => {
+    const line = net();
+    const table = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/tables`, { name: 'T1', area: 'Main' }),
+      201,
+    );
+    const { code } = await ok<{ code: string }>(
+      cloud('POST', '/devices/pairing-codes', { locationId: loc, kind: 'kds', name: 'Pass' }),
+      201,
+    );
+    const { deviceToken } = await ok<{ deviceToken: string }>(
+      ctx.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } }),
+    );
+    const r = await pairedRelay(line);
+    const pos = await staffOn(r);
+    /** The kitchen screen on the Relay marks the burger. */
+    const kitchen = (isAvailable: boolean) =>
+      ok(
+        r.app.inject({
+          method: 'PUT',
+          url: `/api/v1/kds/items/${burger}/availability`,
+          headers: { 'x-device-token': deviceToken },
+          payload: { isAvailable },
+        }),
+      );
+    const hq = (isAvailable: boolean) =>
+      ok(cloud('PUT', `/locations/${loc}/items/${burger}/availability`, { isAvailable }));
+    const sellable = (menu: { categories: { items: { id: string }[] }[] }) =>
+      menu.categories.some((c) => c.items.some((i) => i.id === burger));
+    return {
+      r,
+      line,
+      pos,
+      table,
+      kitchen,
+      hq,
+      onRelay: async () => sellable(await ok(pos('GET', `/locations/${loc}/menu`))),
+      inHq: async () => {
+        const res = await ok<{ items: { id: string; isAvailable: boolean }[] }>(
+          cloud('GET', `/locations/${loc}/item-availability`),
+        );
+        return res.items.find((i) => i.id === burger)!.isAvailable;
+      },
+      floor: async () => (await ok<Floor>(pos('GET', `/locations/${loc}/floor`))).tables,
+    };
+  };
+  const later = () => new Promise((done) => setTimeout(done, 15));
+
+  it('an item sold out in HQ while the Relay was offline is sold out there once it is back', async () => {
+    const v = await setup();
+    v.line.down = true;
+    await v.hq(false);
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(true);
+    v.line.down = false;
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(false);
+    await v.hq(true);
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(true);
+  });
+
+  it('HQ can bring back what the kitchen sold out on the Relay', async () => {
+    const v = await setup();
+    await v.kitchen(false);
+    expect(await v.onRelay()).toBe(false);
+    await v.r.sync.tick();
+    expect(await v.inHq()).toBe(false);
+    // Confirmed, and still sold out on the Relay from the HQ copy.
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(false);
+    await later();
+    await v.hq(true);
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(true);
+    expect(await v.inHq()).toBe(true);
+  });
+
+  it('after an outage the later change wins, whichever side made it', async () => {
+    const v = await setup();
+    // The kitchen first, then HQ: the kitchen's change arrives late and does not undo HQ's.
+    v.line.down = true;
+    await v.kitchen(false);
+    await later();
+    await v.hq(true);
+    v.line.down = false;
+    await v.r.sync.tick();
+    await v.r.sync.tick();
+    expect([await v.inHq(), await v.onRelay()]).toEqual([true, true]);
+    // HQ first, then the kitchen.
+    v.line.down = true;
+    await v.hq(true);
+    await later();
+    await v.kitchen(false);
+    v.line.down = false;
+    await v.r.sync.tick();
+    await v.r.sync.tick();
+    expect([await v.inHq(), await v.onRelay()]).toEqual([false, false]);
+  });
+
+  it("a kitchen change is not dropped for the Relay's slow clock", async () => {
+    const v = await setup();
+    await v.hq(true);
+    vi.stubGlobal('Date', RelayDate);
+    try {
+      relayClock.offsetMs = -3 * 60_000;
+      await v.kitchen(false);
+      await v.r.sync.tick();
+    } finally {
+      relayClock.offsetMs = 0;
+      vi.unstubAllGlobals();
+    }
+    expect(await v.inHq()).toBe(false);
+  });
+
+  it('a table removed in HQ stays on the Relay until its bill there is closed', async () => {
+    const v = await setup();
+    v.line.down = true;
+    const seat = { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2 };
+    const order = await ok<{ id: string; version: number }>(v.pos('POST', '/orders', seat), 201);
+    // HQ has not heard of the order.
+    await ok(cloud('PATCH', `/tables/${v.table.id}`, { area: 'Patio' }));
+    await ok(cloud('PATCH', `/tables/${v.table.id}`, { isActive: false }));
+    await ok(cloud('POST', `/locations/${loc}/tables`, { name: 'T1', area: 'Patio' }), 201);
+    v.line.down = false;
+    await v.r.sync.tick();
+    const during = await v.floor();
+    expect(during).toHaveLength(2);
+    expect(during.find((t) => t.id === v.table.id)?.order?.id).toBe(order.id);
+    // The cloud took the order all the same, and shows its table too.
+    const { orders } = await cloudState();
+    expect(orders).toMatchObject([{ id: order.id, tableId: v.table.id, status: 'open' }]);
+    // In the area the table was in when the order was made, not the one HQ gave it since.
+    expect(orders[0]!.tableArea).toBe('Main');
+    const terminal = await cloudTerminal();
+    const inCloud = await ok<Floor>(terminal('GET', `/locations/${loc}/floor`));
+    expect(inCloud.tables.map((t) => t.id)).toContain(v.table.id);
+    const held = await owners.db.select().from(schema.syncQuarantine);
+    expect(held).toEqual([]);
+
+    await ok(v.pos('POST', `/orders/${order.id}/cancel`, { version: order.version }));
+    expect((await v.floor()).map((t) => t.id)).not.toContain(v.table.id);
+    expect((await v.pos('POST', '/orders', seat)).statusCode).toBe(404);
+  });
+
+  it('a requested bill reaches HQ at the time the guests asked; HQ only looks at the floor', async () => {
+    const v = await setup();
+    const seat = { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2 };
+    const order = await ok<{ id: string }>(v.pos('POST', '/orders', seat), 201);
+    const line = { menuItemId: burger, course: 1 };
+    await ok(v.pos('POST', `/orders/${order.id}/lines`, line), 201);
+    await ok(v.pos('POST', `/orders/${order.id}/send`, {}));
+    v.line.down = true;
+    const asked = await ok<{ billRequestedAt: string }>(
+      v.pos('PATCH', `/orders/${order.id}`, { billRequested: true }),
+    );
+    expect((await v.floor())[0]!.order).toMatchObject({ billRequestedAt: asked.billRequestedAt });
+    const live = async () =>
+      await ok<{ link: string; tables: { id: string; order: object | null }[] }>(
+        cloud('GET', `/locations/${loc}/live-floor`),
+      );
+    expect((await live()).tables).toMatchObject([{ order: null }]);
+    v.line.down = false;
+    await v.r.sync.tick();
+    expect(await live()).toMatchObject({
+      link: 'relay',
+      tables: [
+        {
+          order: {
+            id: order.id,
+            billRequestedAt: asked.billRequestedAt,
+            lines: [{ name: 'Burger', stage: 'cooking' }],
+          },
+        },
+      ],
+    });
+    const other = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/tables`, { name: 'T2', area: 'Main' }),
+      201,
+    );
+    const move = await cloud('POST', `/orders/${order.id}/move`, { tableId: other.id });
+    expect([move.statusCode, move.json().error.code]).toEqual([409, 'RELAY_OWNED']);
+
+    // Something more is ordered: the bill is no longer asked for, there and here.
+    await ok(v.pos('POST', `/orders/${order.id}/lines`, line), 201);
+    await v.r.sync.tick();
+    const again = (await live()).tables.find((t) => t.id === v.table.id);
+    expect(again?.order).toMatchObject({ billRequestedAt: null });
+  });
+
+  it('prices, tax and availability changed in bulk reach the Relay together', async () => {
+    const v = await setup();
+    const { items } = await ok<{ items: { taxCategoryId: string }[] }>(
+      cloud('GET', `/businesses/${biz}/menu`),
+    );
+    const none = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/tax-categories`, { name: 'No tax', ratePpm: 0 }),
+      201,
+    );
+    const bulk = (change: object) =>
+      ok(
+        cloud('PATCH', `/businesses/${biz}/menu-items/bulk`, {
+          items: [{ itemId: burger, ...change }],
+        }),
+      );
+    await bulk({
+      basePriceMinor: { from: 1200, to: 1300 },
+      taxCategoryId: { from: items[0]!.taxCategoryId, to: none.id },
+      locations: [{ locationId: loc, priceMinor: { from: null, to: 1450 } }],
+    });
+    await v.r.sync.tick();
+    type Menu = { categories: { items: { priceMinor: number; taxCategoryId: string }[] }[] };
+    const menu = await ok<Menu>(v.pos('GET', `/locations/${loc}/menu`));
+    expect(menu.categories[0]!.items).toMatchObject([{ priceMinor: 1450, taxCategoryId: none.id }]);
+    await bulk({ locations: [{ locationId: loc, isAvailable: { from: true, to: false } }] });
+    await v.r.sync.tick();
+    expect(await v.onRelay()).toBe(false);
+  });
+
+  it('keeps an order a tablet took offline on a table HQ removed meanwhile', async () => {
+    const v = await setup();
+    await ok(cloud('PATCH', `/tables/${v.table.id}`, { isActive: false }));
+    await v.r.sync.tick();
+    const signIn = await v.r.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    });
+    const now = new Date().toISOString();
+    const queued = await v.r.app.inject({
+      method: 'POST',
+      url: '/api/v1/orders',
+      headers: {
+        ...bearer(signIn.json().accessToken),
+        'x-device-token': ORG_A.deviceToken,
+        'x-occurred-at': now,
+        'x-tablet-time': now,
+      },
+      payload: { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2, id: newId() },
+    });
+    expect(queued.statusCode, queued.body).toBe(201);
+    expect((await v.floor()).map((t) => t.id)).toContain(v.table.id);
+  });
+});
+
+describe('printers and pictures set up in HQ at a Relay location', () => {
+  const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+
+  /** A network printer on the LAN: keeps what each connection printed, and says its paper is fine. */
+  async function printer() {
+    const printed: Buffer[] = [];
+    const server = createServer((socket) => {
+      const parts: Buffer[] = [];
+      socket.on('data', (d: Buffer) => {
+        if (d.length === 3 && d[0] === 0x10) socket.write(Buffer.from([0x12]));
+        else parts.push(d);
+      });
+      socket.on('end', () => {
+        if (parts.length) printed.push(Buffer.concat(parts));
+        socket.end();
+      });
+      socket.on('error', () => undefined);
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    printers.push(server);
+    return { port: (server.address() as AddressInfo).port, printed };
+  }
+  const printers: ReturnType<typeof createServer>[] = [];
+  afterEach(async () => {
+    for (const s of printers.splice(0)) await new Promise((done) => s.close(done));
+  });
+
+  const here = async () =>
+    (await ok<HqPrinters>(cloud('GET', '/printers'))).locations.find((l) => l.locationId === loc)!;
+  const front = (port: number, more: object = {}) => ({
+    name: 'Front bar',
+    host: '127.0.0.1',
+    port,
+    columns: 48,
+    receipts: true,
+    stationIds: ['none'],
+    ...more,
+  });
+  const ask = (method: 'POST' | 'PUT' | 'DELETE', path: string, body?: object) =>
+    ok<{ commandId: string; printerId: string }>(
+      cloud(method, `/locations/${loc}/printers${path}`, body),
+      202,
+    );
+  const picture = async (width: number, height: number) => ({
+    photo: (
+      await sharp({ create: { width, height, channels: 3, background: '#000000' } })
+        .png()
+        .toBuffer()
+    ).toString('base64'),
+  });
+
+  it('adds a printer from HQ, prints a test page once, and says how it ended', async () => {
+    const refused = await cloud('POST', `/locations/${loc}/printers`, front(9100));
+    expect(refused.json().error.code).toBe('NO_RELAY');
+    const line = net();
+    const r = await pairedRelay(line);
+    const p = await printer();
+    const added = await ask('POST', '', front(p.port));
+    expect((await here()).commands).toMatchObject([{ kind: 'save', status: 'waiting' }]);
+    await r.sync.tick(); // collects it and sets the printer up
+    expect(r.sync.nextDelayMs()).toBeLessThanOrEqual(2_000); // someone is watching: report soon
+    await r.sync.tick(); // says so
+    expect(await here()).toMatchObject({
+      relay: { online: true, manageable: true },
+      printers: [{ id: added.printerId, name: 'Front bar', receipts: true }],
+      commands: [{ id: added.commandId, status: 'done' }],
+    });
+
+    // The answer that carries the test page is lost, then the result's: still one page.
+    const test = await ask('POST', `/${added.printerId}/test`);
+    line.loseAnswerOf = line.batches + 1;
+    await r.sync.tick();
+    await r.sync.tick();
+    await vi.waitFor(() => expect(p.printed).toHaveLength(1));
+    await r.printing.idle();
+    line.loseAnswerOf = line.batches + 1;
+    await r.sync.tick();
+    await r.sync.tick();
+    await r.sync.tick();
+    await r.printing.idle();
+    expect(p.printed).toHaveLength(1);
+    expect(p.printed[0]!.toString('latin1')).toContain('Test print');
+    expect((await here()).commands[0]).toMatchObject({
+      id: test.commandId,
+      kind: 'test',
+      status: 'done',
+      requestedByName: 'Alice Alpha',
+    });
+
+    // Changed and removed the same way.
+    await ask('PUT', `/${added.printerId}`, front(p.port, { name: 'Back bar', columns: 32 }));
+    await r.sync.tick();
+    await r.sync.tick();
+    expect((await here()).printers).toMatchObject([{ name: 'Back bar', columns: 32 }]);
+    await ask('DELETE', `/${added.printerId}`);
+    await r.sync.tick();
+    await r.sync.tick();
+    expect((await here()).printers).toEqual([]);
+    expect(
+      (await cloud('POST', `/locations/${loc}/printers/${added.printerId}/test`)).statusCode,
+    ).toBe(404);
+  });
+
+  it('does not print a test page asked for long ago, but still sets the printer up', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const p = await printer();
+    const { printerId } = await ask('POST', '', front(p.port));
+    await r.sync.tick();
+    await r.sync.tick();
+    line.down = true;
+    const test = await ask('POST', `/${printerId}/test`);
+    const save = await ask('PUT', `/${printerId}`, front(p.port, { name: 'Moved' }));
+    await owners.db
+      .update(schema.printerCommands)
+      .set({ createdAt: new Date(Date.now() - 11 * 60_000) });
+    line.down = false;
+    await r.sync.tick();
+    await r.sync.tick();
+    await r.printing.idle();
+    expect(p.printed).toEqual([]);
+    const after = await here();
+    expect(after.printers).toMatchObject([{ name: 'Moved' }]);
+    expect(after.commands.find((c) => c.id === test.commandId)!.status).toBe('expired');
+    expect(after.commands.find((c) => c.id === save.commandId)!.status).toBe('done');
+  });
+
+  it('only whoever manages devices there may, and a replacement Relay gets the same printers', async () => {
+    const r = await pairedRelay(net());
+    const { printerId } = await ask('POST', '', front(9100));
+    await r.sync.tick();
+    await r.sync.tick();
+    const pin = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pin-login',
+      headers: { 'x-device-token': ORG_A.deviceToken },
+      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+    });
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    for (const [token, status] of [
+      [pin.json().accessToken, 403],
+      [other, 404],
+    ] as const)
+      expect(
+        (
+          await ctx.app.inject({
+            method: 'POST',
+            url: `/api/v1/locations/${loc}/printers`,
+            headers: bearer(token),
+            payload: front(9100),
+          })
+        ).statusCode,
+      ).toBe(status);
+    // Nothing on the internet: a printer is on the venue's own network.
+    expect(
+      (await cloud('POST', `/locations/${loc}/printers`, front(9100, { host: '8.8.8.8' })))
+        .statusCode,
+    ).toBe(400);
+
+    const { r: next, code } = await unpairedRelay(net());
+    await ok(
+      cloud('POST', `/locations/${loc}/relays`, { code, name: 'New PC', replace: true }),
+      201,
+    );
+    await next.pairing.tick();
+    await vi.waitFor(() => expect(next.sync.upload).not.toBeNull());
+    await next.sync.tick();
+    expect((await here()).printers).toMatchObject([{ id: printerId, name: 'Front bar' }]);
+  });
+
+  it('prints the logo and footer on receipts, and hands tablets the menu photos, with the internet down', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const p = await printer();
+    await ask('POST', '', front(p.port));
+    const { photoId } = await ok<{ photoId: string }>(
+      cloud('PUT', `/menu-items/${burger}/photo`, await picture(800, 600)),
+    );
+    await ok(
+      cloud('PUT', `/locations/${loc}/receipt-settings`, {
+        footer: 'Grazie!\nSee you soon',
+        showAddress: false,
+        showTaxNumber: true,
+        taxNumber: '12-3456789',
+        addressLine1: null,
+        city: null,
+        postcode: null,
+      }),
+    );
+    await ok(cloud('PUT', `/locations/${loc}/receipt-logo`, await picture(320, 160)));
+    await r.sync.tick();
+    const photo = (id: string, token = ORG_A.deviceToken) =>
+      r.app.inject({
+        url: `/api/v1/photos/${id}?size=thumb`,
+        headers: { 'x-device-token': token },
+      });
+    await vi.waitFor(async () => expect((await photo(photoId)).statusCode).toBe(200));
+    line.down = true;
+
+    const got = await photo(photoId);
+    expect(got.headers['content-type']).toBe('image/webp');
+    expect(got.headers['cache-control']).toContain('immutable');
+    expect(await sharp(got.rawPayload).metadata()).toMatchObject({ width: 400, height: 300 });
+    expect((await photo(photoId, 'nonsense')).statusCode).toBe(401);
+
+    const pos = await staffOn(r);
+    const menu = await ok<{ categories: { items: { photoId: string }[] }[] }>(
+      pos('GET', `/locations/${loc}/menu`),
+    );
+    expect(menu.categories[0]!.items[0]!.photoId).toBe(photoId);
+    const order = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+    await ok(pos('POST', `/orders/${order.id}/receipt/print`));
+    await r.printing.idle();
+    const paper = p.printed.at(-1)!;
+    // GS v 0: 40 bytes a row, 160 rows, all black.
+    const at = paper.indexOf(Buffer.from([0x1d, 0x76, 0x30, 0, 40, 0, 160, 0]));
+    expect(at).toBeGreaterThan(-1);
+    expect(paper.subarray(at + 8, at + 8 + 6400).every((b) => b === 0xff)).toBe(true);
+    const text = paper.subarray(at + 8 + 6400).toString('latin1');
+    for (const s of ['Alpha Bistro', 'Tax ID 12-3456789', 'Grazie!', 'See you soon'])
+      expect(text).toContain(s);
+    expect(text).not.toContain('Prices are before tax');
+
+    // A photo taken off the menu goes from the Relay too.
+    line.down = false;
+    await ok(cloud('DELETE', `/menu-items/${burger}/photo`));
+    await r.sync.tick();
+    await vi.waitFor(async () => expect((await photo(photoId)).statusCode).toBe(404));
+  });
+});
+
+describe('roles and leave at a Relay location', () => {
+  const token = ORG_A.deviceToken;
+  /** A role copied from Staff and given to the staff member. */
+  async function shiftLead(permissions: string[]) {
+    const role = await ok<{ id: string; key: string }>(
+      cloud('POST', '/roles', { name: 'Shift lead', copyOf: 'staff', permissions }),
+      201,
+    );
+    await ok(cloud('PATCH', `/staff/${ORG_A.ids.staffMembership}`, { roleKey: role.key }));
+    return role;
+  }
+  const change = (id: string, permissions: string[]) =>
+    ok(cloud('PUT', `/roles/${id}`, { name: 'Shift lead', permissions }));
+
+  it('a role made in HQ works offline as chosen, and a right taken away stops with the next copy', async () => {
+    const role = await shiftLead(['pos:use', 'payments:take', 'orders:void']);
+    const net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    net.down = true;
+
+    const list = await ok<{ staff: Record<string, unknown>[] }>(
+      r.app.inject({ url: '/api/v1/terminal/staff', headers: { 'x-device-token': token } }),
+    );
+    expect(list.staff.find((s) => s.membershipId === ORG_A.ids.staffMembership)).toMatchObject({
+      roleName: 'Shift lead',
+      canApprove: true,
+      approves: ['orders:void'],
+    });
+
+    const pos = await staffOn(r);
+    const sent = async () => {
+      const o = await ok<{ id: string }>(
+        pos('POST', '/orders', { locationId: loc, type: 'takeaway' }),
+        201,
+      );
+      await ok(pos('POST', `/orders/${o.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+      return ok<{ order: { id: string; version: number; lines: { id: string }[] } }>(
+        pos('POST', `/orders/${o.id}/send`, {}),
+      ).then((x) => x.order);
+    };
+    const pay = (o: { id: string; version: number }) =>
+      pos('POST', `/orders/${o.id}/payments`, {
+        method: 'card',
+        amountMinor: 1306,
+        tipMinor: 0,
+        version: o.version,
+      });
+    // Offline, by its own right: no manager's PIN.
+    const first = await sent();
+    await ok(
+      pos('POST', `/orders/${first.id}/lines/${first.lines[0]!.id}/void`, {
+        reason: 'Dropped',
+        version: first.version,
+      }),
+    );
+    const second = await sent();
+    await ok(pay(second), 201);
+
+    // HQ takes both rights away; the Relay's copy says so from its next check, for whoever is signed in already.
+    await change(role.id, ['pos:use']);
+    const third = await sent();
+    net.down = false;
+    await r.sync.tick();
+    net.down = true;
+    const refused = await pay(third);
+    expect(refused.statusCode, refused.body).toBe(403);
+    expect(refused.json().error.code).toBe('MISSING_PERMISSION');
+    const voided = await pos('POST', `/orders/${third.id}/lines/${third.lines[0]!.id}/void`, {
+      reason: 'Dropped',
+      version: third.version,
+    });
+    expect(voided.json().error.code).toBe('APPROVAL_REQUIRED');
+
+    // What was done while it was allowed is in the cloud all the same.
+    net.down = false;
+    await r.sync.tick();
+    const held = await ok<{ events: unknown[] }>(cloud('GET', '/sync-quarantine'));
+    expect(held.events).toEqual([]);
+  });
+
+  it('passes a request for leave on to HQ once, and says that it needs the internet', async () => {
+    const policy = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/leave-policies`, {
+        name: 'Unpaid',
+        kind: 'unpaid',
+        trackedBy: 'none',
+      }),
+      201,
+    );
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net);
+    const pos = await staffOn(r);
+    const seen = await ok<{ policies: { name: string }[]; requests: unknown[] }>(
+      pos('GET', '/terminal/leave?startsOn=2027-01-04&endsOn=2027-01-05'),
+    );
+    expect(seen).toMatchObject({ policies: [{ name: 'Unpaid' }], requests: [] });
+
+    const body = {
+      id: newId(),
+      policyId: policy.id,
+      startsOn: '2027-01-04',
+      endsOn: '2027-01-05',
+      seconds: 57_600,
+    };
+    // The answer is lost: the tablet cannot tell, asks again, and it is still one request.
+    net.loseAnswerFor = /leave-requests$/;
+    const lost = await pos('POST', '/terminal/leave-requests', body);
+    expect(lost.statusCode).toBe(503);
+    expect(lost.json().error.message).toMatch(/^Asking for leave needs the internet/);
+    net.loseAnswerFor = undefined;
+    await ok(pos('POST', '/terminal/leave-requests', body), 201);
+    const page = await ok<{ pending: { personName: string; requestedByName: string }[] }>(
+      cloud('GET', `/locations/${loc}/leave`),
+    );
+    expect(page.pending).toMatchObject([
+      { personName: ORG_A.staffName, requestedByName: ORG_A.staffName },
+    ]);
+    // The cloud's own refusals come through.
+    const overlap = await pos('POST', '/terminal/leave-requests', { ...body, id: newId() });
+    expect(overlap.json().error.code).toBe('LEAVE_OVERLAPS');
+    net.down = true;
+    expect((await pos('GET', '/terminal/leave')).statusCode).toBe(503);
+  });
+});

@@ -8,6 +8,83 @@
       "when": 1797535621483,
       "tag": "0000_relay_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797702140541,
+      "tag": "0001_hq_snapshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797705504814,
+      "tag": "0002_live_data",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797741702587,
+      "tag": "0003_live_money",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797745335181,
+      "tag": "0004_commands",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797748868376,
+      "tag": "0005_command_device",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797782775393,
+      "tag": "0006_printing",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797930333414,
+      "tag": "0007_time_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797979593667,
+      "tag": "0008_online_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798081871431,
+      "tag": "0009_refused_approvals",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798111066009,
+      "tag": "0010_photos_and_printers",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798144607906,
+      "tag": "0011_hq_customers",
+      "breakpoints": true
     }
   ]
 }

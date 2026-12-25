@@ -9,7 +9,15 @@ export const emailSchema = z
   .max(254)
   .transform((v) => v.toLowerCase());
 export const passwordSchema = z.string().min(10).max(200);
-export const pinSchema = z.string().regex(/^\d{4,6}$/, 'PIN must be 4 to 6 digits');
+/** A staff PIN is this many digits, wherever it is given or typed. */
+export const PIN_MIN_LENGTH = 4;
+export const PIN_MAX_LENGTH = 6;
+export const pinSchema = z
+  .string()
+  .regex(
+    new RegExp(`^\\d{${PIN_MIN_LENGTH},${PIN_MAX_LENGTH}}$`),
+    `PIN must be ${PIN_MIN_LENGTH} to ${PIN_MAX_LENGTH} digits`,
+  );
 export const minorUnitsSchema = z.number().int().refine(Number.isSafeInteger, 'Not a safe integer');
 export const accountTypeSchema = z.enum(ACCOUNT_TYPES);
 export const systemRoleSchema = z.enum(SYSTEM_ROLES);
@@ -20,6 +28,15 @@ export const loginRequestSchema = z.object({
   orgId: uuidSchema.optional(),
 });
 export type LoginRequest = z.infer<typeof loginRequestSchema>;
+
+/** Your own profile: the name colleagues, tablets and records show. */
+export const updateProfileSchema = z.object({
+  displayName: z.string().trim().min(1, 'Enter your name').max(120),
+});
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Enter your current password').max(200),
+  newPassword: passwordSchema,
+});
 
 export const refreshRequestSchema = z.object({ refreshToken: z.string().min(20) });
 export type RefreshRequest = z.infer<typeof refreshRequestSchema>;
@@ -54,6 +71,14 @@ export const staffListItemSchema = z.object({
   membershipId: uuidSchema,
   displayName: z.string(),
   role: z.string(),
+  /** Can approve voids and refunds with their PIN (a manager). */
+  canApprove: z.boolean(),
+  /** What their PIN can approve (`APPROVAL_PERMISSIONS`); missing from a Relay older than 0.1.7. */
+  approves: z.array(z.string()).optional(),
+  /** The role's name, as HQ shows it; missing from a Relay older than 0.1.7. */
+  roleName: z.string().optional(),
+  /** Clocked in at this location now (on a break too). */
+  onShift: z.boolean(),
 });
 export type StaffListItem = z.infer<typeof staffListItemSchema>;
 

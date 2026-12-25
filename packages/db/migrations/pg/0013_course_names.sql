@@ -1,0 +1,1 @@
+ALTER TABLE "businesses" ADD COLUMN "course_names" text[] DEFAULT '{Starters,Mains,Desserts}'::text[] NOT NULL;

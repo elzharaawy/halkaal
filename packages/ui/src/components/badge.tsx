@@ -3,16 +3,17 @@ import * as React from 'react';
 import { cn } from '../lib/cn';
 
 export const badgeVariants = cva(
-  'inline-flex items-center gap-0.5 whitespace-nowrap rounded-sm px-1 py-0.25 text-xs font-medium',
+  'inline-flex h-3 items-center gap-0.5 whitespace-nowrap rounded-sm px-1 text-caption font-medium',
   {
     variants: {
+      /** One meaning per colour everywhere (design: status pills). */
       tone: {
         neutral: 'bg-muted text-muted-foreground',
-        primary: 'bg-primary-subtle text-primary dark:text-ring',
-        success: 'bg-success/15 text-success',
-        warning: 'bg-warning/15 text-warning',
-        danger: 'bg-danger/15 text-danger',
-        info: 'bg-info/15 text-info',
+        primary: 'bg-primary-soft text-primary',
+        success: 'bg-success-soft text-success',
+        warning: 'bg-warning-soft text-warning',
+        danger: 'bg-danger-soft text-danger',
+        info: 'bg-info-soft text-info',
       },
     },
     defaultVariants: { tone: 'neutral' },
@@ -52,10 +53,13 @@ export function StatusPill({
   ...props
 }: StatusPillProps) {
   return (
-    <span className={cn(badgeVariants({ tone }), 'rounded-full px-1.5', className)} {...props}>
+    <span
+      className={cn(badgeVariants({ tone }), 'rounded-full px-1.5 text-body-sm', className)}
+      {...props}
+    >
       <span
         aria-hidden
-        className={cn('size-1 rounded-full', dotTone[tone], pulse && 'animate-pulse')}
+        className={cn('size-0.75 shrink-0 rounded-full', dotTone[tone], pulse && 'animate-pulse')}
       />
       {children}
     </span>

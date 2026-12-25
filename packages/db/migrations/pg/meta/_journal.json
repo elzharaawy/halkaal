@@ -15,6 +15,923 @@
       "when": 1797535631836,
       "tag": "0001_rls_and_ledger_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797538654313,
+      "tag": "0002_phase1_locations_pairing",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797538658528,
+      "tag": "0003_pairing_rls_and_functions",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797539976209,
+      "tag": "0004_menu",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797539980619,
+      "tag": "0005_menu_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797541115599,
+      "tag": "0006_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797541127489,
+      "tag": "0007_orders_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797542557836,
+      "tag": "0008_currency_and_tax",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797542569261,
+      "tag": "0009_drop_legacy_tax_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797598501431,
+      "tag": "0010_drop_tax_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797598506908,
+      "tag": "0011_business_tax_number",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797598512231,
+      "tag": "0012_drop_vat_number",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797625629402,
+      "tag": "0013_course_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797626634240,
+      "tag": "0014_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797626640953,
+      "tag": "0015_payments_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797626951480,
+      "tag": "0016_payments_immutable",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797679488070,
+      "tag": "0017_payment_tips",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797680264355,
+      "tag": "0018_refunds_and_voids",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797680268531,
+      "tag": "0019_refunds_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797681824432,
+      "tag": "0020_shifts",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797681828657,
+      "tag": "0021_shifts_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797691857405,
+      "tag": "0022_cash_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797692954102,
+      "tag": "0023_blind_count",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797700338570,
+      "tag": "0024_relay_pairing",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797700343819,
+      "tag": "0025_relay_pairing_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797709866624,
+      "tag": "0026_relay_streams",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797709870571,
+      "tag": "0027_relay_streams_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797711193668,
+      "tag": "0028_sync_quarantine",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797711197650,
+      "tag": "0029_sync_quarantine_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797745793906,
+      "tag": "0030_relay_revoked_lookup",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797746806131,
+      "tag": "0031_audit_log",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797746810192,
+      "tag": "0032_audit_log_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797748302966,
+      "tag": "0033_pin_changed_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797787699019,
+      "tag": "0034_relay_rollout",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797787707248,
+      "tag": "0035_relay_rollouts_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797803159694,
+      "tag": "0036_inventory_catalogue",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797803168286,
+      "tag": "0037_inventory_catalogue_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1797805365277,
+      "tag": "0038_stock_ledger",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1797805372637,
+      "tag": "0039_stock_ledger_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797833304801,
+      "tag": "0040_purchasing",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797833335149,
+      "tag": "0041_purchasing_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797840655378,
+      "tag": "0042_stock_item_area",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797841555239,
+      "tag": "0043_recipes",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797841558190,
+      "tag": "0044_recipes_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797843647177,
+      "tag": "0045_stock_deduction",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797843650310,
+      "tag": "0046_stock_deduction_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797844547452,
+      "tag": "0047_stock_waste",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797844560700,
+      "tag": "0048_stock_waste_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797850569344,
+      "tag": "0049_stock_counts_regular",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797850573192,
+      "tag": "0050_stock_counts_regular_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797851929753,
+      "tag": "0051_stock_reconciliations",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797851938562,
+      "tag": "0052_stock_reconciliations_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797856045885,
+      "tag": "0053_report_favourites",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797856055012,
+      "tag": "0054_report_favourites_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797867088848,
+      "tag": "0055_daily_sales_rollups",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797867091813,
+      "tag": "0056_daily_sales_rollups_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797870771129,
+      "tag": "0057_account_finance",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797870775997,
+      "tag": "0058_account_finance_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797873988329,
+      "tag": "0059_journal_numbers",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797873997293,
+      "tag": "0060_journal_numbers_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797875176738,
+      "tag": "0061_manual_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797875184044,
+      "tag": "0062_manual_entries_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797876476459,
+      "tag": "0063_statements",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797883548123,
+      "tag": "0064_bank",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1797883552651,
+      "tag": "0065_bank_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1797885707122,
+      "tag": "0066_month_end",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797885715370,
+      "tag": "0067_month_end_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797925882258,
+      "tag": "0068_staff",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1797925886188,
+      "tag": "0069_staff_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1797929134521,
+      "tag": "0070_time",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797929139671,
+      "tag": "0071_time_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797933544816,
+      "tag": "0072_timesheets",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797933550499,
+      "tag": "0073_timesheet_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797935656066,
+      "tag": "0074_rota",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797935670704,
+      "tag": "0075_rota_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797938362856,
+      "tag": "0076_self_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1797938398472,
+      "tag": "0077_self_approval_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1797940641838,
+      "tag": "0078_labour_target",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797941907004,
+      "tag": "0079_leave",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797941927416,
+      "tag": "0080_leave_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797944695804,
+      "tag": "0081_pay_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797944715399,
+      "tag": "0082_pay_run_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797947805826,
+      "tag": "0083_pay_run_reversal",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797947809539,
+      "tag": "0084_pay_run_reversal_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797952511196,
+      "tag": "0085_plans_subscriptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797952515405,
+      "tag": "0086_plans_subscriptions_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797953552704,
+      "tag": "0087_processor_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797953557368,
+      "tag": "0088_billing_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1797959208637,
+      "tag": "0089_storefronts",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797959214311,
+      "tag": "0090_storefront_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797969068597,
+      "tag": "0091_storefront_overnight_hours",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1797970826338,
+      "tag": "0092_online_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1797970830383,
+      "tag": "0093_online_orders_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1797972742019,
+      "tag": "0094_subscription_changes",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1797972746364,
+      "tag": "0095_subscription_changes_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1797977188549,
+      "tag": "0096_online_orders_not_collected",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1797977194490,
+      "tag": "0097_online_orders_not_collected_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1797979311852,
+      "tag": "0098_online_orders_relay",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1797979317641,
+      "tag": "0099_online_orders_relay_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1797981975679,
+      "tag": "0100_online_orders_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1797981986050,
+      "tag": "0101_online_orders_retention_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1798027887692,
+      "tag": "0102_online_guest_email",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798027891382,
+      "tag": "0103_online_guest_email_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798053503507,
+      "tag": "0104_page_favourites",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1798053510260,
+      "tag": "0105_page_favourites_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1798068274141,
+      "tag": "0106_public_wiccan",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1798073104001,
+      "tag": "0107_expenses",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1798073110769,
+      "tag": "0108_expenses_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1798077080920,
+      "tag": "0109_order_line_comps",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1798077092461,
+      "tag": "0110_expense_categories",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1798081865199,
+      "tag": "0111_approval_alerts",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1798081868781,
+      "tag": "0112_approval_alerts_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1798111060515,
+      "tag": "0113_photos_and_printers",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1798111071947,
+      "tag": "0114_photos_and_printers_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1798117150012,
+      "tag": "0115_report_schedule_format",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1798122328586,
+      "tag": "0116_bill_requested",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1798127933741,
+      "tag": "0117_order_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1798127941145,
+      "tag": "0118_order_audit_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1798140635877,
+      "tag": "0119_order_table_area",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1798142057481,
+      "tag": "0120_staff_discounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1798142070234,
+      "tag": "0121_staff_discounts_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1798144590964,
+      "tag": "0122_customers_guest_credit",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1798144599921,
+      "tag": "0123_customers_guest_credit_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1798151620814,
+      "tag": "0124_split_refunds",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1798158774406,
+      "tag": "0125_customer_merges",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1798158782770,
+      "tag": "0126_customer_merges_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1798205779416,
+      "tag": "0127_roles_and_segments",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1798205785648,
+      "tag": "0128_roles_and_segments_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1798214418852,
+      "tag": "0129_default_tax_rate",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1798214439976,
+      "tag": "0130_default_tax_rate_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1798233586536,
+      "tag": "0131_stock_item_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1798233591961,
+      "tag": "0132_opening_balance_equity",
+      "breakpoints": true
     }
   ]
 }

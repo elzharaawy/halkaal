@@ -1,12 +1,20 @@
 import { Delete } from 'lucide-react';
 import * as React from 'react';
 import { cn } from '../lib/cn';
+import { Button } from './button';
 
 export interface PinPadProps {
-  /** Number of digits in a complete PIN (4–6). */
+  /** The most digits it takes. Reaching it completes the entry. */
   length?: number;
-  /** Called once the PIN reaches `length` digits. */
-  onComplete: (pin: string) => void;
+  /**
+   * The fewest digits of a complete entry, when that varies: a staff PIN is 4 to 6 digits and nobody but its owner knows
+   * how many, so the pad gets a button (and takes Enter) to say it is done. Left out for a code of a fixed length.
+   */
+  minLength?: number;
+  /** Called with the complete entry, which is then cleared. Left out: the PIN stays, and is read with `onChange`. */
+  onComplete?: (pin: string) => void;
+  /** The button's text, where the length varies. */
+  submitLabel?: string;
   onChange?: (pin: string) => void;
   disabled?: boolean;
   /** Error message shown under the dots (the entry is already cleared once a PIN completes). */
@@ -20,7 +28,9 @@ const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'clear', '0', 'back']
 /** Touch-first PIN entry for staff sign-in on terminals. Also accepts the keyboard. */
 export function PinPad({
   length = 4,
+  minLength = length,
   onComplete,
+  submitLabel = 'Continue',
   onChange,
   disabled = false,
   error = null,
@@ -33,13 +43,21 @@ export function PinPad({
     (next: string) => {
       setPin(next);
       onChange?.(next);
-      if (next.length === length) {
+      if (onComplete && next.length === length) {
         onComplete(next);
         setPin('');
       }
     },
     [length, onChange, onComplete],
   );
+
+  const varies = minLength < length;
+  const ready = !disabled && pin.length >= minLength;
+  const submit = () => {
+    if (!ready || !onComplete) return;
+    onComplete(pin);
+    setPin('');
+  };
 
   const press = React.useCallback(
     (key: (typeof KEYS)[number]) => {
@@ -55,6 +73,7 @@ export function PinPad({
     if (/^\d$/.test(event.key)) press(event.key as (typeof KEYS)[number]);
     else if (event.key === 'Backspace') press('back');
     else if (event.key === 'Escape') press('clear');
+    else if (event.key === 'Enter' && onComplete && ready) submit();
     else return;
     event.preventDefault();
   };
@@ -68,25 +87,27 @@ export function PinPad({
       className={cn('flex w-full max-w-40 flex-col items-center gap-3 outline-none', className)}
     >
       <div className="flex flex-col items-center gap-1">
-        <div className="text-sm font-medium text-muted-foreground">{label}</div>
+        <div className="text-title-sm font-semibold text-foreground">{label}</div>
         <div
           className="flex gap-2"
           aria-live="polite"
-          aria-label={`${pin.length} of ${length} digits entered`}
+          aria-label={
+            varies ? `${pin.length} digits entered` : `${pin.length} of ${length} digits entered`
+          }
         >
-          {Array.from({ length }, (_, i) => (
+          {Array.from({ length: Math.max(minLength, pin.length) }, (_, i) => (
             <span
               key={i}
               data-filled={i < pin.length}
               className={cn(
-                'size-2 rounded-full border-2 border-input transition-colors',
+                'size-2 rounded-full border-2 border-border transition-colors',
                 'data-[filled=true]:border-primary data-[filled=true]:bg-primary',
                 error && 'border-danger',
               )}
             />
           ))}
         </div>
-        <div role="alert" className="min-h-3 text-sm text-danger">
+        <div role="alert" className="min-h-3 text-body text-danger">
           {error}
         </div>
       </div>
@@ -101,15 +122,14 @@ export function PinPad({
               onClick={() => press(key)}
               aria-label={key === 'back' ? 'Delete last digit' : key === 'clear' ? 'Clear' : key}
               className={cn(
-                'flex h-9 items-center justify-center rounded-lg text-2xl font-semibold transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40',
-                isDigit
-                  ? 'border bg-background hover:bg-muted active:bg-primary-subtle'
-                  : 'text-base text-muted-foreground hover:bg-muted',
+                'flex h-9 items-center justify-center rounded-lg border bg-surface transition-colors',
+                'hover:bg-muted active:bg-primary-soft disabled:opacity-40',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                isDigit ? 'text-display text-foreground' : 'text-body-lg text-muted-foreground',
               )}
             >
               {key === 'back' ? (
-                <Delete className="size-3" aria-hidden />
+                <Delete className="size-3 text-foreground" aria-hidden />
               ) : key === 'clear' ? (
                 'Clear'
               ) : (
@@ -119,6 +139,11 @@ export function PinPad({
           );
         })}
       </div>
+      {varies && onComplete ? (
+        <Button size="lg" className="w-full" disabled={!ready} onClick={submit}>
+          {submitLabel}
+        </Button>
+      ) : null}
     </div>
   );
 }

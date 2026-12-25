@@ -1,0 +1,752 @@
+import { schema } from '@tably/db/pg';
+import * as fc from 'fast-check';
+import { eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDb, withTenant, type Db } from '../src/db';
+import { reconcileStock } from '../src/stock/levels';
+import {
+  bearer,
+  createTestApp,
+  expectPgError,
+  loginAs,
+  ORG_A,
+  ORG_B,
+  resetDatabase,
+} from './helpers';
+
+let ctx: Awaited<ReturnType<typeof createTestApp>>;
+let owner: string;
+let db: Db;
+let owned: ReturnType<typeof createDb>;
+let closeDb: () => Promise<void>;
+beforeAll(async () => {
+  ctx = await createTestApp();
+  const c = createDb(process.env.DATABASE_URL!);
+  db = c.db;
+  owned = createDb(process.env.DATABASE_OWNER_URL!);
+  closeDb = async () => {
+    await c.pool.end();
+    await owned.pool.end();
+  };
+});
+afterAll(async () => {
+  await ctx.app.close();
+  await closeDb();
+});
+beforeEach(async () => {
+  await resetDatabase();
+  owner = await loginAs(ctx.app, ORG_A.ownerEmail);
+});
+
+const api = (
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+  url: string,
+  token: string,
+  payload?: unknown,
+) =>
+  ctx.app.inject({
+    method,
+    url: `/api/v1${url}`,
+    headers: bearer(token),
+    payload: payload as never,
+  });
+const biz = ORG_A.ids.business;
+const loc = ORG_A.ids.location;
+
+async function ok(res: Awaited<ReturnType<typeof api>>, status = 200) {
+  expect(res.statusCode, res.body).toBe(status);
+  return res.json();
+}
+
+interface Item {
+  id: string;
+  units: { id: string; name: string }[];
+}
+async function makeItem(name: string, category: string, baseUnit: string, factorMilli: number) {
+  return (await ok(
+    await api('POST', `/businesses/${biz}/stock-items`, owner, {
+      name,
+      category,
+      baseUnit,
+      units: [{ name: `Pack of ${name}`, factorMilli, isDefault: true }],
+    }),
+    201,
+  )) as Item;
+}
+const makeSupplier = async (name: string, extra: object = {}) =>
+  (await ok(
+    await api('POST', `/businesses/${biz}/suppliers`, owner, {
+      name,
+      paymentTermsDays: 14,
+      ...extra,
+    }),
+    201,
+  )) as { id: string };
+
+async function balances(): Promise<Record<string, number>> {
+  const rows = await withTenant(db, ORG_A.ids.org, (tx) =>
+    tx.execute<{ code: string; balance: string }>(sql`
+      select a.code, sum(jl.debit_minor - jl.credit_minor) as balance
+      from journal_lines jl join accounts a on a.id = jl.account_id
+      where a.business_id = ${biz} group by a.code`),
+  );
+  return Object.fromEntries(rows.rows.map((r) => [r.code, Number(r.balance)]));
+}
+const reconcile = () => withTenant(db, ORG_A.ids.org, (tx) => reconcileStock(tx, biz));
+
+const draft = async (supplierId: string, lines: object[], extra: object = {}) =>
+  ok(
+    await api('POST', `/locations/${loc}/purchase-orders`, owner, { supplierId, lines, ...extra }),
+    201,
+  );
+const sendIt = (id: string) => api('POST', `/purchase-orders/${id}/send`, owner);
+
+describe('purchase orders', () => {
+  it('drafts, edits, sends and numbers orders per location', async () => {
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const s = await makeSupplier('Molino');
+    const a = await draft(s.id, [
+      {
+        stockItemId: flour.id,
+        unitId: flour.units[0]!.id,
+        orderedMilli: 4_000,
+        unitPriceMinor: 2_150,
+      },
+    ]);
+    expect(a).toMatchObject({ number: 1, status: 'draft', goodsMinor: 8_600, totalMinor: 8_600 });
+    const b = await draft(s.id, [
+      {
+        stockItemId: flour.id,
+        unitId: flour.units[0]!.id,
+        orderedMilli: 1_500,
+        unitPriceMinor: 2_150,
+      },
+    ]);
+    expect(b.number).toBe(2);
+    expect(b.goodsMinor).toBe(3_225); // 1.5 × 21.50
+
+    const changed = await ok(
+      await api('PUT', `/purchase-orders/${a.id}`, owner, {
+        supplierId: s.id,
+        expectedDate: '2026-12-23',
+        notes: 'Rear door',
+        extraMinor: 300,
+        lines: [
+          {
+            stockItemId: flour.id,
+            unitId: flour.units[0]!.id,
+            orderedMilli: 2_000,
+            unitPriceMinor: 2_200,
+          },
+        ],
+      }),
+    );
+    expect(changed).toMatchObject({
+      expectedDate: '2026-12-23',
+      notes: 'Rear door',
+      totalMinor: 4_700,
+    });
+
+    const sent = await ok(await sendIt(a.id));
+    expect(sent.status).toBe('sent');
+    expect(sent.sentAt).toBeTruthy();
+    // a sent order is what was ordered
+    const edit = await api('PUT', `/purchase-orders/${a.id}`, owner, {
+      supplierId: s.id,
+      lines: [
+        {
+          stockItemId: flour.id,
+          unitId: flour.units[0]!.id,
+          orderedMilli: 1_000,
+          unitPriceMinor: 1,
+        },
+      ],
+    });
+    expect(edit.statusCode).toBe(409);
+    expect(edit.json().error.code).toBe('NOT_A_DRAFT');
+
+    const cancelled = await ok(await api('POST', `/purchase-orders/${b.id}/cancel`, owner));
+    expect(cancelled.status).toBe('cancelled');
+    const list = await ok(await api('GET', `/locations/${loc}/purchase-orders`, owner));
+    expect(list.orders.map((o: { number: number }) => o.number)).toEqual([2, 1]);
+  });
+
+  it('takes the supplier price when none is given, and refuses nonsense', async () => {
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const s = await makeSupplier('Molino');
+    const line = { stockItemId: flour.id, unitId: flour.units[0]!.id, orderedMilli: 1_000 };
+    const noPrice = await api('POST', `/locations/${loc}/purchase-orders`, owner, {
+      supplierId: s.id,
+      lines: [line],
+    });
+    expect(noPrice.statusCode).toBe(400);
+    expect(noPrice.json().error.code).toBe('MISSING_PRICE');
+
+    const cleaner = await makeSupplier('CleanCo', { expenseOnly: true });
+    const expenseOnly = await api('POST', `/locations/${loc}/purchase-orders`, owner, {
+      supplierId: cleaner.id,
+      lines: [{ ...line, unitPriceMinor: 100 }],
+    });
+    expect(expenseOnly.statusCode).toBe(409);
+    expect(expenseOnly.json().error.code).toBe('EXPENSE_ONLY');
+
+    const noLines = await api('POST', `/locations/${loc}/purchase-orders`, owner, {
+      supplierId: s.id,
+      lines: [],
+    });
+    expect(noLines.statusCode).toBe(400);
+    // a unit that belongs to another item
+    const oil = await makeItem('Oil', 'food', 'ml', 5_000_000);
+    const wrong = await api('POST', `/locations/${loc}/purchase-orders`, owner, {
+      supplierId: s.id,
+      lines: [
+        { stockItemId: flour.id, unitId: oil.units[0]!.id, orderedMilli: 1_000, unitPriceMinor: 1 },
+      ],
+    });
+    expect(wrong.statusCode).toBe(400);
+  });
+});
+
+describe('receiving goods', () => {
+  it('stocks the goods at their cost including tax, posts inventory against payable, and makes a bill', async () => {
+    const mozz = await makeItem('Mozzarella', 'food', 'g', 1_000_000);
+    const water = await makeItem('Sparkling water', 'beverage', 'ml', 9_000_000);
+    const s = await makeSupplier('Greco Foods');
+    const order = await draft(s.id, [
+      {
+        stockItemId: mozz.id,
+        unitId: mozz.units[0]!.id,
+        orderedMilli: 20_000,
+        unitPriceMinor: 980,
+      },
+      {
+        stockItemId: water.id,
+        unitId: water.units[0]!.id,
+        orderedMilli: 2_000,
+        unitPriceMinor: 1_740,
+      },
+    ]);
+    // cannot receive a draft
+    const early = await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+      lines: [{ poLineId: order.lines[0].id, receivedMilli: 1_000, unitPriceMinor: 980 }],
+    });
+    expect(early.statusCode).toBe(409);
+    expect(early.json().error.code).toBe('NOT_RECEIVABLE');
+    await ok(await sendIt(order.id));
+
+    const res = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [
+          { poLineId: order.lines[0].id, receivedMilli: 20_000, unitPriceMinor: 980 },
+          { poLineId: order.lines[1].id, receivedMilli: 2_000, unitPriceMinor: 1_740 },
+        ],
+        extraMinor: 1_420,
+        invoiceNumber: 'INV-77',
+      }),
+      201,
+    );
+    // goods 19 600 + 3 480 = 23 080, plus 1 420 tax and delivery
+    expect(res.receipt).toMatchObject({
+      goodsMinor: 23_080,
+      extraMinor: 1_420,
+      totalMinor: 24_500,
+    });
+    expect(res.order.status).toBe('received');
+    expect(res.short).toEqual([]);
+    expect(res.priceJumps).toEqual([]);
+
+    const bal = await balances();
+    // food gets its share of the tax: 19 600 + round(1 420 × 19 600 / 23 080) = 19 600 + 1 206
+    expect(bal['1200']! + bal['1210']!).toBe(24_500);
+    expect(bal['1210']).toBe(3_480 + 214);
+    expect(bal['2300']).toBe(-24_500);
+    expect(await reconcile()).toEqual([]);
+
+    const levels = await ok(await api('GET', `/locations/${loc}/stock-levels`, owner));
+    const mozzLevel = levels.levels.find((l: { stockItemId: string }) => l.stockItemId === mozz.id);
+    expect(mozzLevel).toMatchObject({ qtyMilli: 20_000_000, valueMinor: 20_806 });
+
+    const bills = await ok(await api('GET', `/locations/${loc}/supplier-bills`, owner));
+    expect(bills.bills).toHaveLength(1);
+    expect(bills.bills[0]).toMatchObject({
+      kind: 'goods',
+      totalMinor: 24_500,
+      balanceMinor: 24_500,
+      status: 'open',
+      invoiceNumber: 'INV-77',
+      purchaseOrderNumber: 1,
+    });
+
+    // the supplier's price is remembered
+    const sup = await ok(await api('GET', `/businesses/${biz}/suppliers`, owner));
+    expect(JSON.stringify(sup)).toContain('980');
+  });
+
+  it('handles part deliveries, shortages, over-delivery and price jumps', async () => {
+    const oil = await makeItem('Olive oil', 'food', 'ml', 5_000_000);
+    const s = await makeSupplier('Greco Foods');
+    const order = await draft(s.id, [
+      { stockItemId: oil.id, unitId: oil.units[0]!.id, orderedMilli: 2_000, unitPriceMinor: 5_900 },
+    ]);
+    await ok(await sendIt(order.id));
+    const lineId = order.lines[0].id;
+
+    const first = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [{ poLineId: lineId, receivedMilli: 1_000, unitPriceMinor: 6_500 }],
+      }),
+      201,
+    );
+    expect(first.order.status).toBe('part_received');
+    expect(first.short).toEqual([expect.objectContaining({ shortMilli: 1_000 })]);
+    // 59.00 -> 65.00 is +10.2%
+    expect(first.priceJumps).toEqual([
+      expect.objectContaining({ previousMinor: 5_900, priceMinor: 6_500, changePpm: 101_695 }),
+    ]);
+    expect(first.order.lines[0].receivedMilli).toBe(1_000);
+
+    // nothing arrived is not a receipt
+    const none = await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+      lines: [{ poLineId: lineId, receivedMilli: 0, unitPriceMinor: 6_500 }],
+    });
+    expect(none.json().error.code).toBe('NOTHING_RECEIVED');
+
+    // one more than the rest of the order arrives: allowed, the order is complete
+    const second = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [{ poLineId: lineId, receivedMilli: 2_000, unitPriceMinor: 6_500 }],
+      }),
+      201,
+    );
+    expect(second.order.status).toBe('received');
+    expect(second.order.lines[0].receivedMilli).toBe(3_000);
+    expect(second.priceJumps).toEqual([]); // 65.00 is now the last price
+    expect(second.order.receipts).toHaveLength(2);
+    expect((await balances())['1200']).toBe(6_500 + 13_000);
+    expect(await reconcile()).toEqual([]);
+
+    // a received order takes no more goods
+    const late = await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+      lines: [{ poLineId: lineId, receivedMilli: 1_000, unitPriceMinor: 6_500 }],
+    });
+    expect(late.statusCode).toBe(409);
+  });
+
+  it('can close an order that arrived short', async () => {
+    const oil = await makeItem('Olive oil', 'food', 'ml', 5_000_000);
+    const s = await makeSupplier('Greco Foods');
+    const order = await draft(s.id, [
+      { stockItemId: oil.id, unitId: oil.units[0]!.id, orderedMilli: 4_000, unitPriceMinor: 5_900 },
+    ]);
+    await ok(await sendIt(order.id));
+    const res = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [{ poLineId: order.lines[0].id, receivedMilli: 3_000, unitPriceMinor: 5_900 }],
+        complete: true,
+      }),
+      201,
+    );
+    expect(res.order.status).toBe('received');
+    expect(res.short).toEqual([expect.objectContaining({ shortMilli: 1_000 })]);
+
+    // part received then closed by hand
+    const o2 = await draft(s.id, [
+      { stockItemId: oil.id, unitId: oil.units[0]!.id, orderedMilli: 4_000, unitPriceMinor: 5_900 },
+    ]);
+    await ok(await sendIt(o2.id));
+    await ok(
+      await api('POST', `/purchase-orders/${o2.id}/receive`, owner, {
+        lines: [{ poLineId: o2.lines[0].id, receivedMilli: 1_000, unitPriceMinor: 5_900 }],
+      }),
+      201,
+    );
+    const closed = await ok(await api('POST', `/purchase-orders/${o2.id}/close`, owner));
+    expect(closed.status).toBe('received');
+  });
+});
+
+describe('bills and payments', () => {
+  async function receivedBill(total = 10_000) {
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const s = await makeSupplier('Molino');
+    const order = await draft(s.id, [
+      {
+        stockItemId: flour.id,
+        unitId: flour.units[0]!.id,
+        orderedMilli: 1_000,
+        unitPriceMinor: total,
+      },
+    ]);
+    await ok(await sendIt(order.id));
+    const res = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [{ poLineId: order.lines[0].id, receivedMilli: 1_000, unitPriceMinor: total }],
+      }),
+      201,
+    );
+    return { billId: res.receipt.billId as string, supplierId: s.id };
+  }
+
+  it('pays from the bank in parts and refuses to overpay', async () => {
+    const { billId, supplierId } = await receivedBill(10_000);
+    const part = await ok(
+      await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 4_000,
+        reference: 'TRF-1',
+      }),
+      201,
+    );
+    expect(part).toMatchObject({ paidMinor: 4_000, balanceMinor: 6_000, status: 'open' });
+    const bal = await ok(await api('GET', `/businesses/${biz}/supplier-balances`, owner));
+    expect(bal.balances).toEqual([{ supplierId, owedMinor: 6_000, openBills: 1, overdueBills: 0 }]);
+
+    const over = await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+      method: 'bank',
+      amountMinor: 6_001,
+    });
+    expect(over.statusCode).toBe(409);
+    expect(over.json().error.code).toBe('OVERPAYMENT');
+
+    const rest = await ok(
+      await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 6_000,
+      }),
+      201,
+    );
+    expect(rest).toMatchObject({ balanceMinor: 0, status: 'paid' });
+    const again = await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+      method: 'bank',
+      amountMinor: 1,
+    });
+    expect(again.json().error.code).toBe('ALREADY_PAID');
+    const b = await balances();
+    expect(b['2300']).toBe(0);
+    expect(b['1100']).toBe(-10_000);
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('pays from the drawer as a paid-out, and only with cash in it', async () => {
+    const { billId } = await receivedBill(20_000);
+    const noShift = await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+      method: 'cash',
+      amountMinor: 2_500,
+    });
+    expect(noShift.statusCode).toBe(409);
+    expect(noShift.json().error.code).toBe('NO_OPEN_SHIFT');
+
+    await ok(
+      await api('POST', `/locations/${loc}/shifts`, owner, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const tooMuch = await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+      method: 'cash',
+      amountMinor: 10_001,
+    });
+    expect(tooMuch.json().error.code).toBe('NOT_ENOUGH_CASH');
+
+    const paid = await ok(
+      await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+        method: 'cash',
+        amountMinor: 2_500,
+      }),
+      201,
+    );
+    expect(paid.balanceMinor).toBe(17_500);
+    const moves = await owned.db.select().from(schema.cashMovements);
+    expect(moves).toHaveLength(1);
+    expect(moves[0]).toMatchObject({ kind: 'out', amountMinor: 2_500 });
+    const b = await balances();
+    expect(b['1000']).toBe(-2_500);
+    expect(b['6200']).toBeUndefined(); // not a paid-out expense: it settles a debt
+    expect(b['2300']).toBe(-17_500);
+  });
+
+  it('books a bill for something that is not stock as an expense', async () => {
+    const cleaner = await makeSupplier('CleanCo', { expenseOnly: true });
+    const bill = await ok(
+      await api('POST', `/locations/${loc}/supplier-bills`, owner, {
+        supplierId: cleaner.id,
+        description: 'Sanitiser and cloths',
+        amountMinor: 4_500,
+        invoiceNumber: 'C-9',
+      }),
+      201,
+    );
+    expect(bill).toMatchObject({ kind: 'expense', totalMinor: 4_500, status: 'open' });
+    let b = await balances();
+    expect(b['6300']).toBe(4_500);
+    expect(b['2300']).toBe(-4_500);
+    const notExpense = await api('POST', `/locations/${loc}/supplier-bills`, owner, {
+      supplierId: cleaner.id,
+      description: 'x',
+      amountMinor: 100,
+      accountCode: '1000',
+    });
+    expect(notExpense.json().error.code).toBe('NOT_AN_EXPENSE_ACCOUNT');
+    await ok(
+      await api('POST', `/supplier-bills/${bill.id}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 4_500,
+      }),
+      201,
+    );
+    b = await balances();
+    expect(b['2300']).toBe(0);
+    expect(await reconcile()).toEqual([]);
+  });
+});
+
+describe('supplier credit notes (phase 4 slice 7)', () => {
+  it('lowers what a goods bill owes and takes the value off the stock, the rest to cost of sales', async () => {
+    // 25 kg of flour for $100.00
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const other = await makeItem('Sugar', 'food', 'g', 1_000_000);
+    const s = await makeSupplier('Molino');
+    const order = await draft(s.id, [
+      {
+        stockItemId: flour.id,
+        unitId: flour.units[0]!.id,
+        orderedMilli: 1_000,
+        unitPriceMinor: 10_000,
+      },
+    ]);
+    await ok(await sendIt(order.id));
+    const res = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [{ poLineId: order.lines[0].id, receivedMilli: 1_000, unitPriceMinor: 10_000 }],
+      }),
+      201,
+    );
+    const billId = res.receipt.billId as string;
+    const credit = (body: object) => api('POST', `/supplier-bills/${billId}/credits`, owner, body);
+    const level = async () =>
+      (await ok(await api('GET', `/locations/${loc}/stock-levels`, owner))).levels.find(
+        (l: { stockItemId: string }) => l.stockItemId === flour.id,
+      );
+
+    // a price allowance on what is still on hand lowers its value
+    const allowed = await ok(
+      await credit({ amountMinor: 1_500, reason: 'Price agreed lower', stockItemId: flour.id }),
+      201,
+    );
+    expect(allowed).toMatchObject({ creditedMinor: 1_500, balanceMinor: 8_500, status: 'open' });
+    expect(allowed.credits[0]).toMatchObject({ amountMinor: 1_500, qtyMilli: 0 });
+    expect(await level()).toMatchObject({ qtyMilli: 25_000_000, valueMinor: 8_500 });
+
+    // 5 kg sent back for $20.00: they were worth $17.00 on the books, so $3.00 is a saving on cost of sales
+    const back = await ok(
+      await credit({
+        amountMinor: 2_000,
+        reason: 'Damaged bags',
+        creditNumber: 'CN-12',
+        stockItemId: flour.id,
+        qtyMilli: 5_000_000,
+      }),
+      201,
+    );
+    expect(back.balanceMinor).toBe(6_500);
+    expect(await level()).toMatchObject({ qtyMilli: 20_000_000, valueMinor: 6_800 });
+    const b = await balances();
+    expect(b['1200']).toBe(6_800);
+    expect(b['2300']).toBe(-6_500);
+    expect(b['5000']).toBe(-300);
+
+    const refuse = async (body: object, code: string) =>
+      expect((await credit(body)).json().error.code).toBe(code);
+    await refuse({ amountMinor: 6_501, reason: 'x', stockItemId: flour.id }, 'MORE_THAN_OWED');
+    await refuse({ amountMinor: 100, reason: 'x' }, 'ITEM_REQUIRED');
+    await refuse({ amountMinor: 100, reason: 'x', stockItemId: other.id }, 'NOT_ON_BILL');
+    await refuse(
+      { amountMinor: 100, reason: 'x', stockItemId: flour.id, qtyMilli: 20_000_001 },
+      'NOT_ENOUGH_STOCK',
+    );
+    // the payment sees the credits
+    expect(
+      (
+        await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+          method: 'bank',
+          amountMinor: 6_501,
+        })
+      ).json().error.code,
+    ).toBe('OVERPAYMENT');
+    const paid = await ok(
+      await api('POST', `/supplier-bills/${billId}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 6_500,
+      }),
+      201,
+    );
+    expect(paid).toMatchObject({ balanceMinor: 0, status: 'paid' });
+    expect((await balances())['2300']).toBe(0);
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('credits an expense bill against its expense account', async () => {
+    const cleaner = await makeSupplier('CleanCo', { expenseOnly: true });
+    const bill = await ok(
+      await api('POST', `/locations/${loc}/supplier-bills`, owner, {
+        supplierId: cleaner.id,
+        description: 'Sanitiser',
+        amountMinor: 4_500,
+      }),
+      201,
+    );
+    const out = await ok(
+      await api('POST', `/supplier-bills/${bill.id}/credits`, owner, {
+        amountMinor: 500,
+        reason: 'One box missing',
+      }),
+      201,
+    );
+    expect(out).toMatchObject({ balanceMinor: 4_000, creditedMinor: 500 });
+    const b = await balances();
+    expect(b['6300']).toBe(4_000);
+    expect(b['2300']).toBe(-4_000);
+    const bal = await ok(await api('GET', `/businesses/${biz}/supplier-balances`, owner));
+    expect(bal.balances[0].owedMinor).toBe(4_000);
+  });
+});
+
+describe('history and access', () => {
+  it('never lets a receipt, bill or payment change, or the lines of a sent order', async () => {
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const s = await makeSupplier('Molino');
+    const order = await draft(s.id, [
+      {
+        stockItemId: flour.id,
+        unitId: flour.units[0]!.id,
+        orderedMilli: 1_000,
+        unitPriceMinor: 2_000,
+      },
+    ]);
+    await ok(await sendIt(order.id));
+    const res = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [{ poLineId: order.lines[0].id, receivedMilli: 1_000, unitPriceMinor: 2_000 }],
+      }),
+      201,
+    );
+    await ok(
+      await api('POST', `/supplier-bills/${res.receipt.billId}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 500,
+      }),
+      201,
+    );
+    for (const stmt of [
+      sql`update goods_receipts set goods_minor = 1`,
+      sql`delete from goods_receipt_lines`,
+      sql`update supplier_bills set total_minor = 1`,
+      sql`delete from supplier_payments`,
+      sql`update purchase_order_lines set unit_price_minor = 1`,
+    ])
+      await expectPgError(owned.db.execute(stmt), /cannot be changed|restrict|immutable/i);
+    // and the runtime role has no way to either
+    await expectPgError(
+      withTenant(db, ORG_A.ids.org, (tx) => tx.execute(sql`delete from goods_receipts`)),
+      /permission denied/i,
+    );
+  });
+
+  it('keeps one organisation out of another, and needs the permissions', async () => {
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const s = await makeSupplier('Molino');
+    const order = await draft(s.id, [
+      {
+        stockItemId: flour.id,
+        unitId: flour.units[0]!.id,
+        orderedMilli: 1_000,
+        unitPriceMinor: 2_000,
+      },
+    ]);
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    expect((await api('GET', `/purchase-orders/${order.id}`, other)).statusCode).toBe(404);
+    expect((await api('POST', `/purchase-orders/${order.id}/send`, other)).statusCode).toBe(404);
+    const anon = await ctx.app.inject({
+      method: 'GET',
+      url: `/api/v1/purchase-orders/${order.id}`,
+    });
+    expect(anon.statusCode).toBe(401);
+    const rows = await owned.db
+      .select()
+      .from(schema.purchaseOrders)
+      .where(eq(schema.purchaseOrders.id, order.id));
+    expect(rows[0]?.status).toBe('draft');
+  });
+});
+
+describe('the books and the stock agree', () => {
+  it('after any run of receipts, payments and bills', async () => {
+    const items = [
+      await makeItem('Flour', 'food', 'g', 25_000_000),
+      await makeItem('Wine', 'beverage', 'each', 6_000),
+      await makeItem('Boxes', 'packaging', 'each', 100_000),
+    ];
+    const s = await makeSupplier('Mixed Supplies');
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(
+          fc.record({
+            item: fc.integer({ min: 0, max: 2 }),
+            ordered: fc.integer({ min: 1, max: 40 }),
+            received: fc.integer({ min: 1, max: 60 }),
+            price: fc.integer({ min: 1, max: 20_000 }),
+            extra: fc.integer({ min: 0, max: 5_000 }),
+            payPercent: fc.integer({ min: 0, max: 100 }),
+          }),
+          { minLength: 1, maxLength: 3 },
+        ),
+        async (steps) => {
+          for (const st of steps) {
+            const it = items[st.item]!;
+            const o = await draft(s.id, [
+              {
+                stockItemId: it.id,
+                unitId: it.units[0]!.id,
+                orderedMilli: st.ordered * 500,
+                unitPriceMinor: st.price,
+              },
+            ]);
+            await ok(await sendIt(o.id));
+            const r = await ok(
+              await api('POST', `/purchase-orders/${o.id}/receive`, owner, {
+                lines: [
+                  {
+                    poLineId: o.lines[0].id,
+                    receivedMilli: st.received * 250,
+                    unitPriceMinor: st.price,
+                  },
+                ],
+                extraMinor: st.extra,
+                complete: true,
+              }),
+              201,
+            );
+            if (r.receipt.billId && st.payPercent > 0) {
+              const pay = Math.floor((r.receipt.totalMinor * st.payPercent) / 100);
+              if (pay > 0)
+                await ok(
+                  await api('POST', `/supplier-bills/${r.receipt.billId}/payments`, owner, {
+                    method: 'bank',
+                    amountMinor: pay,
+                  }),
+                  201,
+                );
+            }
+          }
+          expect(await reconcile()).toEqual([]);
+          const bills = await ok(await api('GET', `/locations/${loc}/supplier-bills`, owner));
+          const owed = bills.bills.reduce(
+            (x: number, b: { balanceMinor: number }) => x + b.balanceMinor,
+            0,
+          );
+          // 0 - owed, not -owed: with nothing owed, -0 is not 0 to toBe.
+          expect((await balances())['2300'] ?? 0).toBe(0 - owed);
+        },
+      ),
+      { numRuns: 8 },
+    );
+  });
+});

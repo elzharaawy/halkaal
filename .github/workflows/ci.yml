@@ -56,10 +56,42 @@ jobs:
       - run: pnpm build
       - run: pnpm test
 
+  staging:
+    name: Test copy (Docker, backup and restore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash infra/staging/test.sh
+
   e2e:
     name: Playwright (HQ)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: postgres://tably_app:tably_app@localhost:5432/tably
+      DATABASE_OWNER_URL: postgres://tably_owner:tably_owner@localhost:5432/tably
+      JWT_SECRET: ci-only-jwt-secret-ci-only-jwt-secret-12345
+      STATUS_LINK_KEYS: ci-only-status-link-key-ci-only-status-link-1
+      SEED_OWNER_PASSWORD: tably-dev-password
+      SEED_DEVICE_TOKEN: dev-terminal-token
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: tably_owner
+          POSTGRES_PASSWORD: tably_owner
+          POSTGRES_DB: tably
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U tably_owner -d tably"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      redis:
+        image: redis:8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -68,6 +100,10 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Prepare Postgres roles
+        run: psql "postgres://tably_owner:tably_owner@localhost:5432/tably" -v ON_ERROR_STOP=1 -f infra/postgres/init.sql
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
       - run: pnpm --filter @tably/hq exec playwright install --with-deps chromium
       - run: pnpm test:e2e
       - uses: actions/upload-artifact@v4

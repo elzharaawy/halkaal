@@ -1,9 +1,41 @@
 import type { JournalEntryDraft } from '@tably/ledger';
 import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
+import type { Db } from './db';
 import type { LedgerService } from './ledger/ledger-service';
+import { expireEveryOrg } from './online/online-orders';
+import { anonymiseEveryOrg } from './online/retention';
+import { rollStaleDays } from './reports/rollup-job';
+import { reconcileEveryBusiness } from './stock/reconcile-job';
 
-export const QUEUE_NAMES = { ledgerPosting: 'ledger-posting', sync: 'sync' } as const;
+export const QUEUE_NAMES = {
+  ledgerPosting: 'ledger-posting',
+  sync: 'sync',
+  stockReconcile: 'stock-reconcile',
+  salesRollup: 'sales-rollup',
+  reportSchedule: 'report-schedule',
+  onlineExpiry: 'online-order-expiry',
+  guestRetention: 'online-guest-retention',
+  guestMail: 'online-guest-mail',
+} as const;
+
+/** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
+export const STOCK_RECONCILE_EVERY_MS = 60 * 60 * 1000;
+
+/** How often days with new sales or refunds get their rollup rebuilt (phase 5 slice 2). */
+export const SALES_ROLLUP_EVERY_MS = 5 * 60 * 1000;
+
+/** How often scheduled reports that are due go out (phase 5 slice 8): times are to the quarter hour in HQ. */
+export const REPORT_SCHEDULE_EVERY_MS = 60 * 1000;
+
+/** How often online orders nobody accepted in time are expired (phase 7 slice 6; reads also expire them). */
+export const ONLINE_EXPIRY_EVERY_MS = 60 * 1000;
+
+/** How often guests' details older than 90 days are replaced on online orders (phase 7, plan §12). */
+export const GUEST_RETENTION_EVERY_MS = 60 * 60 * 1000;
+
+/** How often guests' "accepted" and "ready" e-mails are looked for (slice 9; cloud routes also kick a run). */
+export const GUEST_MAIL_EVERY_MS = 30 * 1000;
 
 export interface LedgerPostingJob {
   orgId: string;
@@ -19,6 +51,12 @@ export interface SyncJob {
 export interface Queues {
   ledgerPosting: Queue<LedgerPostingJob>;
   sync: Queue<SyncJob>;
+  stockReconcile: Queue;
+  salesRollup: Queue;
+  reportSchedule: Queue;
+  onlineExpiry: Queue;
+  guestRetention: Queue;
+  guestMail: Queue;
   close(): Promise<void>;
 }
 
@@ -28,7 +66,17 @@ export interface Queues {
  */
 export function startQueues(
   redisUrl: string,
-  ledger: LedgerService,
+  {
+    ledger,
+    db,
+    sendReports,
+    mailGuests,
+  }: {
+    ledger: LedgerService;
+    db: Db;
+    sendReports: () => Promise<{ sent: number; problems: number }>;
+    mailGuests: () => Promise<{ sent: number; failed: number }>;
+  },
   log: FastifyBaseLogger,
 ): Queues {
   const url = new URL(redisUrl);
@@ -41,6 +89,35 @@ export function startQueues(
 
   const ledgerPosting = new Queue<LedgerPostingJob>(QUEUE_NAMES.ledgerPosting, { connection });
   const sync = new Queue<SyncJob>(QUEUE_NAMES.sync, { connection });
+  const stockReconcile = new Queue(QUEUE_NAMES.stockReconcile, { connection });
+  // One scheduler, however many API processes start: upserting the same id keeps a single repeat.
+  void stockReconcile
+    .upsertJobScheduler('hourly', { every: STOCK_RECONCILE_EVERY_MS }, { name: 'reconcile' })
+    .catch(() => undefined); // Redis down: reported by /health and the error handler below
+
+  const salesRollup = new Queue(QUEUE_NAMES.salesRollup, { connection });
+  void salesRollup
+    .upsertJobScheduler('every-5-min', { every: SALES_ROLLUP_EVERY_MS }, { name: 'roll' })
+    .catch(() => undefined);
+
+  const reportSchedule = new Queue(QUEUE_NAMES.reportSchedule, { connection });
+  void reportSchedule
+    .upsertJobScheduler('every-min', { every: REPORT_SCHEDULE_EVERY_MS }, { name: 'send' })
+    .catch(() => undefined);
+
+  const onlineExpiry = new Queue(QUEUE_NAMES.onlineExpiry, { connection });
+  void onlineExpiry
+    .upsertJobScheduler('every-min', { every: ONLINE_EXPIRY_EVERY_MS }, { name: 'expire' })
+    .catch(() => undefined);
+  const guestRetention = new Queue(QUEUE_NAMES.guestRetention, { connection });
+  void guestRetention
+    .upsertJobScheduler('hourly', { every: GUEST_RETENTION_EVERY_MS }, { name: 'anonymise' })
+    .catch(() => undefined);
+
+  const guestMail = new Queue(QUEUE_NAMES.guestMail, { connection });
+  void guestMail
+    .upsertJobScheduler('every-30-s', { every: GUEST_MAIL_EVERY_MS }, { name: 'mail' })
+    .catch(() => undefined);
 
   const workers = [
     new Worker<LedgerPostingJob>(
@@ -62,6 +139,28 @@ export function startQueues(
       },
       { connection },
     ),
+    new Worker(
+      QUEUE_NAMES.stockReconcile,
+      async () => {
+        const result = await reconcileEveryBusiness(db);
+        if (result.failed > 0) log.warn(result, 'stock reconciliation found differences');
+        return result;
+      },
+      { connection },
+    ),
+    new Worker(QUEUE_NAMES.salesRollup, async () => rollStaleDays(db), { connection }),
+    new Worker(
+      QUEUE_NAMES.reportSchedule,
+      async () => {
+        const result = await sendReports();
+        if (result.problems > 0) log.warn(result, 'some scheduled reports did not reach everyone');
+        return result;
+      },
+      { connection },
+    ),
+    new Worker(QUEUE_NAMES.onlineExpiry, async () => expireEveryOrg(db), { connection }),
+    new Worker(QUEUE_NAMES.guestRetention, async () => anonymiseEveryOrg(db), { connection }),
+    new Worker(QUEUE_NAMES.guestMail, async () => mailGuests(), { connection }),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -72,6 +171,12 @@ export function startQueues(
   };
   ledgerPosting.on('error', onError);
   sync.on('error', onError);
+  stockReconcile.on('error', onError);
+  salesRollup.on('error', onError);
+  reportSchedule.on('error', onError);
+  onlineExpiry.on('error', onError);
+  guestRetention.on('error', onError);
+  guestMail.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -82,11 +187,23 @@ export function startQueues(
   return {
     ledgerPosting,
     sync,
+    stockReconcile,
+    salesRollup,
+    reportSchedule,
+    onlineExpiry,
+    guestRetention,
+    guestMail,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
         ledgerPosting.close(),
         sync.close(),
+        stockReconcile.close(),
+        salesRollup.close(),
+        reportSchedule.close(),
+        onlineExpiry.close(),
+        guestRetention.close(),
+        guestMail.close(),
       ]);
     },
   };

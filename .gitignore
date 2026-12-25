@@ -13,4 +13,6 @@ test-results/
 *.sqlite
 *.sqlite-*
 apps/relay/data/
+apps/relay/release/
+infra/staging/*.pem
 .DS_Store

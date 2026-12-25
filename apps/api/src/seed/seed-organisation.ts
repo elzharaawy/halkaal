@@ -1,13 +1,61 @@
 import { schema } from '@tably/db/pg';
-import { PERMISSIONS, type Permission, type SystemRole } from '@tably/domain';
-import { UK_HOSPITALITY_CHART } from '@tably/ledger';
+import {
+  PERMISSIONS,
+  TRIAL_DAYS,
+  TRIAL_PLAN,
+  type Permission,
+  type SystemRole,
+} from '@tably/domain';
+import { SYSTEM_ACCOUNT_CODES, US_HOSPITALITY_CHART } from '@tably/ledger';
 import { hashSecret, sha256 } from '../auth/crypto';
 import type { Db } from '../db';
 
 const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
   owner: PERMISSIONS,
-  manager: ['location:manage', 'staff:manage', 'ledger:read', 'pos:use', 'kds:use'],
-  staff: ['pos:use', 'kds:use'],
+  manager: [
+    'location:manage',
+    'staff:manage',
+    'devices:manage',
+    'menu:manage',
+    'ledger:read',
+    'orders:void',
+    'orders:discount',
+    'customers:manage',
+    'payments:take',
+    'payments:refund',
+    'shifts:manage',
+    'reports:read',
+    'pos:use',
+    'kds:use',
+    'inventory:view',
+    'inventory:manage',
+    'inventory:receive',
+    'inventory:count',
+    'time:approve',
+    'staff:schedule',
+    'storefront:manage',
+  ],
+  staff: ['pos:use', 'kds:use', 'payments:take'],
+  // Phase 5 decision 7: the books of the whole business, and the reports. finance:approve lets a bookkeeper be the
+  // second person on a manual entry over $500 that someone else typed (decision 11).
+  bookkeeper: [
+    'finance:view',
+    'finance:manage',
+    'finance:approve',
+    'finance:close',
+    'reports:read',
+  ],
+  // Phase 6 slice 7: runs payroll (pay rates, pay runs, leave policies), approves time and plans the rota. Only someone
+  // who runs payroll may make or change one.
+  payroll_admin: ['payroll:run', 'time:approve', 'staff:schedule', 'reports:read'],
+};
+
+const ROLE_NAMES: Record<SystemRole, string> = {
+  owner: 'Owner',
+  manager: 'Manager',
+  staff: 'Staff',
+  bookkeeper: 'Bookkeeper',
+  payroll_admin: 'Payroll admin',
 };
 
 export interface OrganisationSeed {
@@ -33,11 +81,15 @@ export interface OrganisationSeed {
   staffPin: string;
   deviceName: string;
   deviceToken: string;
+  /** Optionally, a manager at the location who approves voids and refunds with a PIN. */
+  manager?: { userId: string; membershipId: string; name: string; pin: string };
+  /** Optionally, a kitchen display already paired to the location. */
+  kitchenDisplay?: { id: string; name: string; token: string };
 }
 
 /**
  * Create (or leave in place) one organisation > business > location with roles, an owner,
- * a PIN-only staff member, a registered terminal and the starter chart of accounts.
+ * a PIN-only staff member, a registered terminal and the US starter chart of accounts.
  * Must run as the schema owner (bypasses RLS). Idempotent: existing rows are left untouched.
  */
 export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<void> {
@@ -53,13 +105,23 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
         id: ids.business,
         orgId: ids.org,
         name: s.businessName,
-        countryCode: 'GB',
-        currency: 'GBP',
+        countryCode: 'US',
+        currency: 'USD',
       })
       .onConflictDoNothing();
     await tx
       .insert(schema.locations)
       .values({ id: ids.location, orgId: ids.org, businessId: ids.business, name: s.locationName })
+      .onConflictDoNothing();
+    // Every organisation starts on a trial of Pro (phase 7 §14.5); an existing subscription is left alone.
+    await tx
+      .insert(schema.subscriptions)
+      .values({
+        orgId: ids.org,
+        planKey: TRIAL_PLAN,
+        status: 'trialing',
+        trialEndsAt: new Date(Date.now() + TRIAL_DAYS * 86_400_000),
+      })
       .onConflictDoNothing();
 
     for (const key of Object.keys(ROLE_PERMISSIONS) as SystemRole[]) {
@@ -69,11 +131,14 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
           id: ids.roles[key],
           orgId: ids.org,
           key,
-          name: key[0]!.toUpperCase() + key.slice(1),
+          name: ROLE_NAMES[key],
           permissions: [...ROLE_PERMISSIONS[key]],
           isSystem: true,
         })
-        .onConflictDoNothing();
+        .onConflictDoUpdate({
+          target: [schema.roles.orgId, schema.roles.key],
+          set: { permissions: [...ROLE_PERMISSIONS[key]] },
+        });
     }
 
     await tx
@@ -105,6 +170,25 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
       ])
       .onConflictDoNothing();
 
+    if (s.manager) {
+      await tx
+        .insert(schema.users)
+        .values({ id: s.manager.userId, email: null, displayName: s.manager.name })
+        .onConflictDoNothing();
+      await tx
+        .insert(schema.memberships)
+        .values({
+          id: s.manager.membershipId,
+          orgId: ids.org,
+          userId: s.manager.userId,
+          roleId: ids.roles.manager,
+          businessId: ids.business,
+          locationId: ids.location,
+          pinHash: await hashSecret(s.manager.pin),
+        })
+        .onConflictDoNothing();
+    }
+
     await tx
       .insert(schema.devices)
       .values({
@@ -118,16 +202,31 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
       })
       .onConflictDoNothing();
 
+    if (s.kitchenDisplay)
+      await tx
+        .insert(schema.devices)
+        .values({
+          id: s.kitchenDisplay.id,
+          orgId: ids.org,
+          businessId: ids.business,
+          locationId: ids.location,
+          name: s.kitchenDisplay.name,
+          kind: 'kds',
+          tokenHash: sha256(s.kitchenDisplay.token),
+        })
+        .onConflictDoNothing();
+
     await tx
       .insert(schema.accounts)
       .values(
-        UK_HOSPITALITY_CHART.map((a) => ({
+        US_HOSPITALITY_CHART.map((a) => ({
           orgId: ids.org,
           businessId: ids.business,
           code: a.code,
           name: a.name,
           type: a.type,
-          currency: 'GBP',
+          currency: 'USD',
+          isSystem: SYSTEM_ACCOUNT_CODES.includes(a.code),
         })),
       )
       .onConflictDoNothing();
@@ -143,6 +242,8 @@ export const DEMO_SEED_IDS: OrganisationSeed['ids'] = {
     owner: '019b2a00-0000-7000-8000-000000000011',
     manager: '019b2a00-0000-7000-8000-000000000012',
     staff: '019b2a00-0000-7000-8000-000000000013',
+    bookkeeper: '019b2a00-0000-7000-8000-000000000014',
+    payroll_admin: '019b2a00-0000-7000-8000-000000000015',
   },
   ownerUser: '019b2a00-0000-7000-8000-000000000021',
   ownerMembership: '019b2a00-0000-7000-8000-000000000031',
@@ -150,3 +251,13 @@ export const DEMO_SEED_IDS: OrganisationSeed['ids'] = {
   staffMembership: '019b2a00-0000-7000-8000-000000000032',
   device: '019b2a00-0000-7000-8000-000000000041',
 };
+
+/** The demo manager (approves voids and refunds on the terminal). */
+export const DEMO_MANAGER = {
+  userId: '019b2a00-0000-7000-8000-000000000023',
+  membershipId: '019b2a00-0000-7000-8000-000000000033',
+  name: 'Ana Costa',
+};
+
+/** The demo kitchen display (its id is outside `ids` so test organisations need not have one). */
+export const DEMO_KDS_ID = '019b2a00-0000-7000-8000-000000000042';
