@@ -1,4 +1,4 @@
-import { MANUAL_ENTRY_APPROVAL_MINOR, needsSecondApprover, type ManualEntry } from '@tably/domain';
+import { type ManualEntry } from '@tably/domain';
 import {
   Button,
   Card,
@@ -130,7 +130,6 @@ export default function NewJournalPage({ loaderData }: Route.ComponentProps) {
     used.length >= 2 &&
     used.every((l) => l.accountId && (l.d ?? 0) > 0 !== (l.c ?? 0) > 0) &&
     description.trim() !== '';
-  const big = needsSecondApprover(Math.max(debits, credits));
   const busy = fetcher.state !== 'idle';
 
   const send = (submit: boolean) =>
@@ -172,7 +171,7 @@ export default function NewJournalPage({ loaderData }: Route.ComponentProps) {
               Save draft
             </Button>
             <Button disabled={busy || !balanced || !complete} onClick={() => send(true)}>
-              {big ? 'Send for approval' : 'Post journal'}
+              Post journal
             </Button>
           </>
         }
@@ -332,11 +331,7 @@ export default function NewJournalPage({ loaderData }: Route.ComponentProps) {
           </TableBody>
         </Table>
       </Card>
-      <Field
-        label="Description"
-        htmlFor="je-note"
-        hint="Why, for the approver and the auditor (optional)."
-      >
+      <Field label="Description" htmlFor="je-note" hint="Why, for the auditor (optional).">
         <textarea
           id="je-note"
           value={note}
@@ -350,10 +345,7 @@ export default function NewJournalPage({ loaderData }: Route.ComponentProps) {
         <Banner tone="danger">Amounts are dollars and cents, like 1250.00.</Banner>
       ) : balanced ? (
         <Banner tone="success">
-          Balanced. Debits equal credits, difference {formatMoney(0)}.{' '}
-          {big
-            ? `Over ${formatMoney(MANUAL_ENTRY_APPROVAL_MINOR)}: someone else with finance approval must approve it before it posts.`
-            : 'Ready to post.'}
+          Balanced. Debits equal credits, difference {formatMoney(0)}. Ready to post.
         </Banner>
       ) : debits === 0 && credits === 0 ? (
         <p className="text-body text-muted-foreground">

@@ -6,7 +6,6 @@ import {
   manualEntryListSchema,
   manualEntryQuerySchema,
   manualEntrySchema,
-  needsSecondApprover,
   rejectManualEntrySchema,
   reverseEntrySchema,
   uuidSchema,
@@ -33,7 +32,7 @@ import {
 } from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
-import { AppError, forbidden, notFound } from '../errors';
+import { AppError, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
 import { lockedThrough } from '../ledger/periods';
 
@@ -61,9 +60,9 @@ const ledgerProblem = (e: LedgerError) => new AppError(400, e.code, e.message);
 
 /**
  * Manual journal entries and reversals (phase 5 slice 5). Typing, editing, submitting and withdrawing need
- * `finance:manage`; above $500 someone else with `finance:approve` approves or rejects (decision 11). Every step
- * stays on the request (who typed it, who decided, when), and the entry it posts points back at it (source
- * `manual`). All business-wide.
+ * `finance:manage`; an entry posts at once, whatever the amount. Requests still waiting from the old $500 rule are
+ * approved or rejected with `finance:approve`, also by whoever typed them. Every step stays on the request (who typed
+ * it, who decided, when), and the entry it posts points back at it (source `manual`). All business-wide.
  */
 export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }> = async (
   app,
@@ -126,7 +125,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
     return stored;
   }
 
-  /** Posts an approved (or small) request in the caller's transaction; returns the entry ids. */
+  /** Posts a submitted or approved request in the caller's transaction; returns the entry ids. */
   async function postRequest(tx: Tx, row: Row) {
     const chart = await ledger.loadChart(tx, row.businessId);
     const lines = row.lines as StoredLine[];
@@ -171,10 +170,9 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
     }
   }
 
-  /** Submit: post now up to the limit, else wait for a second approver. */
+  /** Submit: post now. */
   async function submit(tx: Tx, c: AccessClaims, row: Row, name: string): Promise<Partial<Row>> {
     const now = new Date();
-    if (needsSecondApprover(Number(row.debitMinor))) return { status: 'pending', submittedAt: now };
     const posted = await postRequest(tx, row);
     return {
       status: 'posted',
@@ -245,7 +243,6 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       }),
       debitMinor: Number(row.debitMinor),
       creditMinor: Number(row.creditMinor),
-      needsApproval: needsSecondApprover(Number(row.debitMinor)),
       requestedByName: row.requestedByName,
       requestedAt: row.requestedAt.toISOString(),
       submittedAt: row.submittedAt?.toISOString() ?? null,
@@ -255,10 +252,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       entry: ref(row.entryId),
       autoReversal: ref(row.autoReversalEntryId),
       reverses: ref(row.reversesEntryId),
-      canDecide:
-        row.status === 'pending' &&
-        c.perms.includes('finance:approve') &&
-        c.sub !== row.requestedByUserId,
+      canDecide: row.status === 'pending' && c.perms.includes('finance:approve'),
       canEdit: open && c.perms.includes('finance:manage'),
       lockedThrough: await lockedThrough(tx, row.businessId),
     };
@@ -332,8 +326,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       preHandler: manage,
       schema: {
         tags: ['finance'],
-        summary:
-          'Type a manual entry: keep it as a draft, post it, or send it for approval above $500',
+        summary: 'Type a manual entry: keep it as a draft, or post it',
         security: bearer,
         params: z.object({ businessId: uuidSchema }),
         body: manualEntryInputSchema,
@@ -463,7 +456,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       }),
   );
 
-  // ─── second approver ───────────────────────────────────────────────────────
+  // ─── requests left waiting by the old $500 rule ─────────────────────────────
 
   const decide = async (
     c: AccessClaims,
@@ -475,11 +468,6 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       const row = await load(tx, c, id, true);
       if (row.status !== 'pending')
         throw conflict('Only a request waiting for approval can be decided', 'NOT_PENDING');
-      if (row.requestedByUserId === c.sub)
-        throw forbidden(
-          'Someone other than the person who typed it must approve it',
-          'SAME_PERSON',
-        );
       const name = await nameOf(tx, c.sub);
       const now = new Date();
       const set: Partial<Row> =
@@ -504,7 +492,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       preHandler: approve,
       schema: {
         tags: ['finance'],
-        summary: 'Approve and post a request over $500 (not the person who typed it)',
+        summary: 'Approve and post a request that is still waiting',
         security: bearer,
         params: z.object({ id: uuidSchema }),
         response: { 200: manualEntrySchema, ...errors },
@@ -519,7 +507,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       preHandler: approve,
       schema: {
         tags: ['finance'],
-        summary: 'Reject a request over $500, with a reason',
+        summary: 'Reject a request that is still waiting, with a reason',
         security: bearer,
         params: z.object({ id: uuidSchema }),
         body: rejectManualEntrySchema,
@@ -537,8 +525,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       preHandler: manage,
       schema: {
         tags: ['finance'],
-        summary:
-          'Reverse a manual entry: posts the opposite entry, or asks for approval above $500',
+        summary: 'Reverse a manual entry: posts the opposite entry',
         security: bearer,
         params: z.object({ entryId: uuidSchema }),
         body: reverseEntrySchema,

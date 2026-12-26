@@ -1,4 +1,4 @@
-import { MANUAL_ENTRY_APPROVAL_MINOR, MANUAL_STATUS_LABEL, type ManualEntry } from '@tably/domain';
+import { MANUAL_STATUS_LABEL, type ManualEntry } from '@tably/domain';
 import {
   Button,
   Card,
@@ -150,7 +150,7 @@ export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
           <span className="text-body text-muted-foreground">
             Typed by {m.requestedByName} · {clock.dateTime(m.requestedAt)}
             {m.decidedByName && m.decidedAt
-              ? ` · ${m.status === 'posted' ? (m.needsApproval ? 'approved' : 'posted') : m.status} by ${m.decidedByName} · ${clock.dateTime(m.decidedAt)}`
+              ? ` · ${m.status === 'posted' ? (m.submittedAt !== m.decidedAt ? 'approved' : 'posted') : m.status} by ${m.decidedByName} · ${clock.dateTime(m.decidedAt)}`
               : ''}
           </span>
         </div>
@@ -166,9 +166,8 @@ export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
         >
           <AlertTriangle aria-hidden className="size-2 shrink-0 text-warning" />
           <span>
-            <strong>Over {formatMoney(MANUAL_ENTRY_APPROVAL_MINOR)}.</strong> Someone with finance
-            approval other than {m.requestedByName} must approve it before it posts. Nothing is in
-            the books until then.
+            <strong>Waiting for approval.</strong> It was typed when entries over a limit needed a
+            second person. Nothing is in the books until someone with finance approval approves it.
           </span>
         </p>
       ) : null}
@@ -256,12 +255,6 @@ export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
                 {m.status === 'posted' || !m.lockedThrough
                   ? 'Open'
                   : `${periodOpen ? 'Open, l' : 'L'}ocked up to ${day(m.lockedThrough)}`}
-              </Rule>
-              <Rule
-                label={`Second approver over ${formatMoney(MANUAL_ENTRY_APPROVAL_MINOR)}`}
-                ok={!m.needsApproval || m.status === 'posted'}
-              >
-                {!m.needsApproval ? 'Not needed' : m.status === 'posted' ? 'Approved' : 'Needed'}
               </Rule>
             </dl>
           </CardContent>

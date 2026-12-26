@@ -83,59 +83,31 @@ beforeEach(async () => {
 });
 
 describe('manual entries', () => {
-  it('posts up to $500 at once, with its audit and a JE number', async () => {
-    const m = await ok(await create(rent(50_000)), 201);
-    expect(m.status).toBe('posted');
-    expect(m.needsApproval).toBe(false);
-    expect(m.requestedByName).toBe(ORG_A.ownerName);
-    expect(m.decidedByName).toBe(ORG_A.ownerName);
-    expect(m.entry.ref).toMatch(/^JE-\d{6}$/);
-    expect(m.locationName).toBe(ORG_A.locationName);
-    expect(await balance('6300')).toBe(50_000);
-    expect(await balance('2300')).toBe(50_000);
+  it.each([50_000, 50_001, 25_000_000])(
+    'posts %i cents at once, with its audit and a JE number',
+    async (amount) => {
+      const m = await ok(await create(rent(amount)), 201);
+      expect(m.status).toBe('posted');
+      expect(m).not.toHaveProperty('needsApproval');
+      expect(m.requestedByName).toBe(ORG_A.ownerName);
+      expect(m.decidedByName).toBe(ORG_A.ownerName);
+      expect(m.entry.ref).toMatch(/^JE-\d{6}$/);
+      expect(m.locationName).toBe(ORG_A.locationName);
+      expect(await balance('6300')).toBe(amount);
+      expect(await balance('2300')).toBe(amount);
 
-    const detail = await ok(await api('GET', `/journal-entries/${m.entry.id}`, owner));
-    expect(detail.source).toMatchObject({ label: 'Manual entry', refId: m.id });
-  });
+      const detail = await ok(await api('GET', `/journal-entries/${m.entry.id}`, owner));
+      expect(detail.source).toMatchObject({ label: 'Manual entry', refId: m.id });
+    },
+  );
 
-  it('over $500 waits for someone else with finance:approve', async () => {
-    const m = await ok(await create(rent(50_001)), 201);
-    expect(m.status).toBe('pending');
-    expect(m.entry).toBeNull();
-    expect(m.canDecide).toBe(false); // the owner typed it
+  it('posts a large draft at once when it is submitted', async () => {
+    const draft = await ok(await create(rent(90_000, { submit: false })), 201);
+    expect(draft.status).toBe('draft');
     expect(await balance('6300')).toBe(0);
-
-    await refused(await api('POST', `/manual-entries/${m.id}/approve`, owner), 403, 'SAME_PERSON');
-    const manager = await member('manager', 'mgr@alpha.test', loc);
-    await refused(
-      await api('POST', `/manual-entries/${m.id}/approve`, manager),
-      403,
-      'MISSING_PERMISSION',
-    );
-
-    const books = await member('bookkeeper', 'books@alpha.test');
-    const seen = await ok(await api('GET', `/manual-entries/${m.id}`, books));
-    expect(seen.canDecide).toBe(true);
-    const posted = await ok(await api('POST', `/manual-entries/${m.id}/approve`, books));
+    const posted = await ok(await api('PUT', `/manual-entries/${draft.id}`, owner, rent(90_000)));
     expect(posted.status).toBe('posted');
-    expect(posted.decidedByName).toBe('Bea Books');
-    expect(posted.requestedByName).toBe(ORG_A.ownerName);
-    expect(await balance('6300')).toBe(50_001);
-    await refused(await api('POST', `/manual-entries/${m.id}/approve`, books), 409, 'NOT_PENDING');
-  });
-
-  it('a rejection keeps its reason and posts nothing', async () => {
-    const books = await member('bookkeeper', 'books@alpha.test');
-    const m = await ok(await create(rent(90_000), books), 201);
-    const rejected = await ok(
-      await api('POST', `/manual-entries/${m.id}/reject`, owner, { reason: 'Wrong month' }),
-    );
-    expect(rejected).toMatchObject({ status: 'rejected', rejectReason: 'Wrong month' });
-    expect(await balance('6300')).toBe(0);
-    const list = await ok(
-      await api('GET', `/businesses/${biz}/manual-entries?status=rejected`, owner),
-    );
-    expect(list.entries.map((e: { id: string }) => e.id)).toEqual([m.id]);
+    expect(await balance('6300')).toBe(90_000);
   });
 
   it('drafts can be half typed, edited, withdrawn; posted ones cannot change', async () => {
@@ -196,48 +168,27 @@ describe('manual entries', () => {
     expect(auto.reverses.id).toBe(m.entry.id);
   });
 
-  it('reverses a manual entry once, with approval above $500', async () => {
-    const small = await ok(await create(rent(20_000)), 201);
+  it('reverses a manual entry once, whatever the amount', async () => {
+    const books = await member('bookkeeper', 'books@alpha.test');
+    const big = await ok(await create(rent(80_000), books), 201);
     const back = await ok(
-      await api('POST', `/journal-entries/${small.entry.id}/reverse`, owner, {
+      await api('POST', `/journal-entries/${big.entry.id}/reverse`, books, {
         entryDate: '2027-01-02',
         reason: 'Booked twice',
       }),
       201,
     );
     expect(back).toMatchObject({ kind: 'reversal', status: 'posted' });
-    expect(back.reverses.id).toBe(small.entry.id);
+    expect(back.reverses.id).toBe(big.entry.id);
     expect(await balance('6300')).toBe(0);
     await refused(
-      await api('POST', `/journal-entries/${small.entry.id}/reverse`, owner, {
+      await api('POST', `/journal-entries/${big.entry.id}/reverse`, owner, {
         entryDate: '2027-01-02',
         reason: 'Again',
       }),
       409,
       'ALREADY_REVERSED',
     );
-
-    const books = await member('bookkeeper', 'books@alpha.test');
-    const big = await ok(await create(rent(80_000), books), 201);
-    const bigPosted = await ok(await api('POST', `/manual-entries/${big.id}/approve`, owner));
-    const request = await ok(
-      await api('POST', `/journal-entries/${bigPosted.entry.id}/reverse`, owner, {
-        entryDate: '2027-01-02',
-        reason: 'Wrong account',
-      }),
-      201,
-    );
-    expect(request.status).toBe('pending');
-    await refused(
-      await api('POST', `/journal-entries/${bigPosted.entry.id}/reverse`, books, {
-        entryDate: '2027-01-02',
-        reason: 'Twice',
-      }),
-      409,
-      'ALREADY_REVERSED',
-    );
-    await ok(await api('POST', `/manual-entries/${request.id}/approve`, books));
-    expect(await balance('6300')).toBe(0);
   });
 
   it('only reverses manual entries here, never before their date', async () => {
@@ -259,6 +210,73 @@ describe('manual entries', () => {
       409,
       'NOT_MANUAL',
     );
+  });
+});
+
+describe('requests left waiting by the old $500 rule', () => {
+  /** A request as the old rule left it: submitted, in no book. */
+  async function waiting(token = owner, amount = 90_000) {
+    const draft = await ok(await create(rent(amount, { submit: false }), token), 201);
+    const { db, pool } = createDb(process.env.DATABASE_URL!);
+    const t = schema.manualEntryRequests;
+    try {
+      await withTenant(db, ORG_A.ids.org, (tx) =>
+        tx
+          .update(t)
+          .set({ status: 'pending', submittedAt: new Date('2026-12-01T10:00:00Z') })
+          .where(eq(t.id, draft.id)),
+      );
+    } finally {
+      await pool.end();
+    }
+    return draft.id as string;
+  }
+
+  it('do not post by themselves; the person who typed one may approve it', async () => {
+    const id = await waiting();
+    await ok(await create(rent(1_000)), 201);
+    const seen = await ok(await api('GET', `/manual-entries/${id}`, owner));
+    expect(seen).toMatchObject({ status: 'pending', entry: null, canDecide: true, canEdit: true });
+    expect(await balance('6300')).toBe(1_000);
+
+    const posted = await ok(await api('POST', `/manual-entries/${id}/approve`, owner));
+    expect(posted).toMatchObject({ status: 'posted', decidedByName: ORG_A.ownerName });
+    expect(await balance('6300')).toBe(91_000);
+    await refused(await api('POST', `/manual-entries/${id}/approve`, owner), 409, 'NOT_PENDING');
+  });
+
+  it('can be approved by somebody else, but only with finance:approve', async () => {
+    const id = await waiting();
+    const manager = await member('manager', 'mgr@alpha.test', loc);
+    await refused(
+      await api('POST', `/manual-entries/${id}/approve`, manager),
+      403,
+      'MISSING_PERMISSION',
+    );
+    const books = await member('bookkeeper', 'books@alpha.test');
+    const posted = await ok(await api('POST', `/manual-entries/${id}/approve`, books));
+    expect(posted).toMatchObject({
+      status: 'posted',
+      requestedByName: ORG_A.ownerName,
+      decidedByName: 'Bea Books',
+    });
+  });
+
+  it('can be rejected with a reason, or withdrawn, and then post nothing', async () => {
+    const id = await waiting();
+    const rejected = await ok(
+      await api('POST', `/manual-entries/${id}/reject`, owner, { reason: 'Wrong month' }),
+    );
+    expect(rejected).toMatchObject({ status: 'rejected', rejectReason: 'Wrong month' });
+    const list = await ok(
+      await api('GET', `/businesses/${biz}/manual-entries?status=rejected`, owner),
+    );
+    expect(list.entries.map((e: { id: string }) => e.id)).toEqual([id]);
+
+    const other = await waiting();
+    const gone = await ok(await api('POST', `/manual-entries/${other}/withdraw`, owner));
+    expect(gone.status).toBe('withdrawn');
+    expect(await balance('6300')).toBe(0);
   });
 });
 

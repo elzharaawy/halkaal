@@ -269,9 +269,8 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
      the `Journal entry` design; the manual form is slice 5), `/finance/ledger`, `/finance/trial-balance`, CSV at
      `/finance/export/journal|ledger|trial-balance`. Finance in the sidebar with `finance:view`. The books are the whole
      business's by default (a location select narrows them); the days are the selected location's.
-5. **Manual entries and reversal**: `manualEntry` builder, a second approver over **$500** (`finance:approve`, not the
-   person who typed it), reverse from
-   the entry screen (`reverse()`), audit of who did what.
+5. **Manual entries and reversal**: `manualEntry` builder, reverse from the entry screen (`reverse()`), audit of who did
+   what. (First built with a second approver over $500; removed on 2026-12-26, decision 11.)
    As built:
    - Permission `finance:approve` (business-wide like the others); owners and the bookkeeper role have it.
    - `@tably/ledger` `manual.ts`: `manualEntryProblem` (at least two lines, one side each, whole cents, active accounts of
@@ -284,17 +283,17 @@ summary`: net, tax, tips, refunds, by hour, by category, by payment type), `sale
      `tably_app` cannot delete. This row is the audit (`audit_log` needs a location).
    - API `routes/manual-entries.ts`: `GET|POST /businesses/:id/manual-entries`, `GET|PUT /manual-entries/:id` (PUT = drafts
      only, 409 `NOT_A_DRAFT`), `POST /manual-entries/:id/withdraw|approve|reject` and `POST /journal-entries/:id/reverse`.
-     Typing, submitting and reversing need `finance:manage`; up to `MANUAL_ENTRY_APPROVAL_MINOR` ($500.00, the larger of
-     debits and credits) it posts at once, above it it waits for **someone else** with `finance:approve` (403
-     `SAME_PERSON`). A draft may be unbalanced or half typed but never names a system account. Optional automatic
+     Typing, submitting and reversing need `finance:manage`; it posts at once, whatever the amount. Requests left
+     `pending` by the old $500 rule post only when somebody with `finance:approve` approves them (the person who typed
+     one may), and can be rejected or withdrawn. A draft may be unbalanced or half typed but never names a system account. Optional automatic
      reversal on a later day (accruals), posted with the entry. Reversing (only manual, non-reversal entries: 409
      `NOT_MANUAL`; once: 409 `ALREADY_REVERSED`, backed by a partial unique index; not before the entry: 400 `BAD_DATE`)
-     is a request too, with the same $500 rule, and posts `reversalOf` the original.
+     is a request too and posts `reversalOf` the original.
    - Deviation: the location is one per entry (as each journal entry has one), not one per line as in the `Journal entry`
      design; an entry split across locations is typed as one entry per location.
    - HQ: `/finance/journal/new` (design `Journal entry`: date, reference, location, auto-reverse, lines, totals, balanced /
-     out-of-balance banner; Save draft, Post journal or Send for approval; `?draft=` edits a draft),
-     `/finance/manual/:id` (design `manual-entry`: status, who typed it, the over-$500 banner, lines, description, rules,
+     out-of-balance banner; Save draft, Post journal; `?draft=` edits a draft),
+     `/finance/manual/:id` (design `manual-entry`: status, who typed it, a banner while it waits for approval, lines, description, rules,
      Reject with a reason / Approve and post, Withdraw, Edit draft), "New journal" and the requests not posted yet on
      `/finance/journal`, Reverse (date and reason) on `/finance/journal/:id` for manual entries. The period rule shows "No
      closed periods yet" until slice 8 (now whether the entry's day is open).
@@ -404,7 +403,7 @@ Slices 1 to 3 are useful to an owner on their own; 4 to 8 are the bookkeeper's. 
    and owners already have, rather than a new `reports:view`) follows the membership's scope: a
    location manager sees only their own locations, and a business-wide one sees each location and the whole business.
    `finance:view` (statements, journal, ledger), `finance:manage` (accounts, manual entries, bank, tax, tips),
-   `finance:approve` (the second approval of manual entries over $500) and `finance:close` (lock and unlock) need
+   `finance:approve` (decides the manual entries still waiting from the old $500 rule) and `finance:close` (lock and unlock) need
    **business-wide** scope, like `menu:manage`: only finance roles see the whole business's books. Owners have all;
    managers keep `reports:read`; a new system role **Bookkeeper** gets the four finance permissions and `reports:read`.
 8. **Scheduled reports go to members only** (no free-form addresses), so a schedule cannot send a business's figures
@@ -413,8 +412,9 @@ Slices 1 to 3 are useful to an owner on their own; 4 to 8 are the bookkeeper's. 
    later, payroll. No tip pooling or distribution rules in this phase.
 10. **Several tax rates** (answer 8): rates stay per item, through its tax category, as built in phase 1. The sales tax
     report lists every rate used in the period (net, tax), so several jurisdictions are several rates.
-11. **Manual entries over $500 need a second approver** (answer 10): `MANUAL_ENTRY_APPROVAL_MINOR = 50_000`, the larger
-    of total debits and credits; the approver has `finance:approve` and is not the person who typed it.
+11. **Manual entries post at once, whatever the amount** (changed on 2026-12-26). Until then entries over $500 needed a
+    second approver (answer 10); those still waiting never post by themselves: anyone with `finance:approve` approves or
+    rejects them, the person who typed them too.
 12. **Exports** (answer 1): QuickBooks Online's journal entry import first, a plain journal CSV for any other software;
     Xero later. No live sync.
 
@@ -433,7 +433,7 @@ Slices 1 to 3 are useful to an owner on their own; 4 to 8 are the bookkeeper's. 
 8. **Several tax rates?** Yes, set per item as already built (decision 10).
 9. **Report access?** Location managers see only their own locations' reports; only finance roles see the whole
    business (decision 7).
-10. **Manual entry approval?** Entries over $500 need a second approver (decision 11).
+10. **Manual entry approval?** Entries over $500 needed a second approver; no longer since 2026-12-26 (decision 11).
 
 ## 13. Not in this phase
 

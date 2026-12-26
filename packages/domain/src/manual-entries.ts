@@ -3,14 +3,10 @@ import { uuidSchema } from './schemas';
 
 /**
  * Manual journal entries (phase 5 slice 5). A request is typed in HQ (`finance:manage`), saved as a draft or
- * submitted; up to `MANUAL_ENTRY_APPROVAL_MINOR` it posts at once, above it someone else with `finance:approve`
- * approves it (decision 11). Reversing a manual entry is a request too, with the same rule.
+ * submitted, and posts at once, whatever the amount. Reversing a manual entry is a request too. `pending` is left from
+ * the time when entries over $500 waited for a second person: nothing becomes pending any more, and those still
+ * waiting post only when somebody with `finance:approve` approves them.
  */
-
-/** Decision 11: entries above $500 (the larger of debits and credits) need a second person. */
-export const MANUAL_ENTRY_APPROVAL_MINOR = 50_000;
-
-export const needsSecondApprover = (totalMinor: number) => totalMinor > MANUAL_ENTRY_APPROVAL_MINOR;
 
 export const MANUAL_ENTRY_STATUSES = [
   'draft',
@@ -26,7 +22,7 @@ export type ManualEntryKind = (typeof MANUAL_ENTRY_KINDS)[number];
 
 export const MANUAL_STATUS_LABEL: Record<ManualEntryStatus, string> = {
   draft: 'Draft',
-  pending: 'Waiting for a second approver',
+  pending: 'Waiting for approval',
   posted: 'Posted',
   rejected: 'Rejected',
   withdrawn: 'Withdrawn',
@@ -48,14 +44,14 @@ export const manualEntryInputSchema = z
     entryDate: day,
     /** The entry's description in the journal ("Accrual · December rent"). */
     description: z.string().trim().min(1).max(120),
-    /** Why, for the approver and the auditor. */
+    /** Why, for the auditor. */
     note: z.string().trim().max(1000).nullish(),
     /** null = the whole business. */
     locationId: uuidSchema.nullish(),
     /** Post the reversal on this day too (accruals). */
     autoReverseOn: day.nullish(),
     lines: z.array(manualLineSchema).min(1).max(50),
-    /** false = keep as a draft; true = post, or send for approval above the limit. */
+    /** false = keep as a draft; true = post. */
     submit: z.boolean(),
   })
   .refine((v) => !v.autoReverseOn || v.autoReverseOn > v.entryDate, {
@@ -92,7 +88,6 @@ export const manualEntrySchema = z.object({
   ),
   debitMinor: z.number().int(),
   creditMinor: z.number().int(),
-  needsApproval: z.boolean(),
   requestedByName: z.string(),
   requestedAt: z.string(),
   submittedAt: z.string().nullable(),
@@ -103,7 +98,7 @@ export const manualEntrySchema = z.object({
   entry: z.object({ id: uuidSchema, ref: z.string() }).nullable(),
   autoReversal: z.object({ id: uuidSchema, ref: z.string() }).nullable(),
   reverses: z.object({ id: uuidSchema, ref: z.string() }).nullable(),
-  /** For the member asking: may they approve or reject it (finance:approve, and not the one who typed it)? */
+  /** For the member asking: may they approve or reject it (finance:approve, while it waits)? */
   canDecide: z.boolean(),
   /** May they edit, submit or withdraw it (finance:manage, while a draft or waiting)? */
   canEdit: z.boolean(),

@@ -30,7 +30,7 @@ export const handle: PageHandle = { section: 'Finance', title: 'Journal' };
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   const data = await loadJournal(request, context);
-  // Manual entries still open (drafts, and those waiting for a second approver) are not in the books yet.
+  // Manual entries still open (drafts, and those left waiting for approval) are not in the books yet.
   const { entries } = await apiOrThrow<ManualEntryList>(
     context,
     `/businesses/${data.businessId}/manual-entries`,

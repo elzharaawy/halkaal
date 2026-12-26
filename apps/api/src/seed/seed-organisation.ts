@@ -36,8 +36,8 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'storefront:manage',
   ],
   staff: ['pos:use', 'kds:use', 'payments:take'],
-  // Phase 5 decision 7: the books of the whole business, and the reports. finance:approve lets a bookkeeper be the
-  // second person on a manual entry over $500 that someone else typed (decision 11).
+  // Phase 5 decision 7: the books of the whole business, and the reports. finance:approve decides
+  // the manual entries still waiting from the old $500 rule.
   bookkeeper: [
     'finance:view',
     'finance:manage',

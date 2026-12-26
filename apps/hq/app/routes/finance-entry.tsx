@@ -50,7 +50,7 @@ export async function loader({ params, context }: Route.LoaderArgs) {
   return { detail };
 }
 
-/** Reverse a manual entry: posts the opposite entry, or asks a second approver above $500. */
+/** Reverse a manual entry: posts the opposite entry. */
 export async function action({
   request,
   params,
@@ -218,7 +218,7 @@ function Reverse({ entryDate, entryRef }: { entryDate: string; entryRef: string 
       </ModalTrigger>
       <ModalContent
         title={`Reverse ${entryRef}`}
-        description="Posts the opposite entry on the day you choose; the original stays as it is. Above $500 someone else with finance approval approves it first."
+        description="Posts the opposite entry on the day you choose; the original stays as it is."
       >
         <fetcher.Form method="post" className="grid gap-2">
           <TextField

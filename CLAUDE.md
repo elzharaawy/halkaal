@@ -561,10 +561,10 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
 - **Manual entries** (slice 5, `routes/manual-entries.ts`): `manual_entry_requests` (tenant table; lines as typed in JSON,
   status draft / pending / posted / rejected / withdrawn moves forward only, content changes only as a draft, no DELETE;
   the row is the audit: who typed and who decided). `finance:manage` types, edits drafts, submits, withdraws and reverses;
-  up to `MANUAL_ENTRY_APPROVAL_MINOR` ($500) it posts at once, above it **someone else** with `finance:approve` approves
-  (403 `SAME_PERSON`) or rejects with a reason. Ledger `manualEntry` / `manualEntryProblem` (source `manual`, id = the
+  it posts at once, **whatever the amount** (no second approver since 2026-12-26). Requests still `pending` from the old $500 rule never post
+  by themselves: `finance:approve` approves or rejects them, also whoever typed them. Ledger `manualEntry` / `manualEntryProblem` (source `manual`, id = the
   request; never a system account, `SYSTEM_ACCOUNT`); optional automatic reversal on a later day. Reverse only manual
-  entries (`POST /journal-entries/:id/reverse`, a request with the same rule; once). HQ `/finance/journal/new`
+  entries (`POST /journal-entries/:id/reverse`, a request too; once). HQ `/finance/journal/new`
   (`?draft=`), `/finance/manual/:id`, Reverse on `/finance/journal/:id`. Location is per entry, not per line.
 - **Statements** (slice 6, `routes/statements.ts`, maths in `@tably/ledger` `statements.ts`): `GET
 /businesses/:id/profit-loss?from&to&locationId&compare&by` and `/balance-sheet?asOf&compareTo` (`finance:view`). Layout by
