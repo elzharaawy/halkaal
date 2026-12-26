@@ -104,8 +104,12 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   Terminals = registered device token + tap-your-name + PIN (hashed per membership, 5 failures locks 15 min).
   A PIN is `PIN_MIN_LENGTH` to `PIN_MAX_LENGTH` (4 to 6) digits and nothing tells the tablet how many: `PinPad` with `minLength` shows a button
   (and takes Enter); only a fixed-length code (pairing) submits by itself.
-- **Access is read live**: `requireAuth` takes the role and permissions from `auth_access(user, membership)` (`SECURITY DEFINER`) on every request,
-  never from the token's claims; somebody deactivated gets 401 `SESSION_ENDED`. The Relay reads them from its copy of HQ on each request.
+- **Access is read live**: `requireAuth` takes the role, permissions, business and location from `auth_access(user, membership)` (`SECURITY DEFINER`) on
+  every request, never from the token's claims; somebody deactivated gets 401 `SESSION_ENDED`, and so does a tablet session at a location the person left. The Relay reads them from its copy of HQ on each request.
+- **All locations** (`routes/staff.ts`, HQ Add staff and Manage): `locationId: null` in `POST /staff` / `PATCH /staff/:id`. Finance and Payroll need it. Only
+  somebody with all locations gives it (`isOrgWide`, 403 `OUT_OF_SCOPE`), never with a role beyond their own; nobody changes their own locations (400
+  `CANNOT_CHANGE_OWN_LOCATIONS`). It needs an HQ login (409 `NEEDS_HQ_LOGIN`) and ends the person's PIN, which belongs to one location. `GET
+/staff?locationId=` lists people with all locations too.
 - **Roles** (`routes/roles.ts`, `@tably/domain` `roles.ts`, HQ `/staff/roles`): the five system roles never change (409 `SYSTEM_ROLE`, trigger). Owners of the whole
   organisation (403 `OWNERS_ONLY`) copy one (key `custom-<id>`) and choose its permissions; `org:manage` is in the Owner role only. **Nobody gives a role
   that may do more than they may, or changes somebody who has one** (`assertWithin` in `routes/staff.ts`, 403 `BEYOND_YOUR_ACCESS`). Rules that go by role

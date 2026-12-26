@@ -92,7 +92,7 @@ export const createStaffSchema = z
     displayName: z.string().trim().min(1).max(120),
     /** One of the five, or the key of a role the owner made. */
     roleKey: z.string().min(1).max(60),
-    /** null/absent = whole organisation (needs an HQ login) */
+    /** null/absent = all locations (needs an HQ login; only somebody with all locations gives it) */
     locationId: uuidSchema.nullish(),
     pin: pinSchema.optional(),
     email: emailSchema.optional(),
@@ -115,6 +115,8 @@ export type CreateStaff = z.infer<typeof createStaffSchema>;
 export const updateStaffSchema = z.object({
   displayName: z.string().trim().min(1).max(120).optional(),
   roleKey: z.string().min(1).max(60).optional(),
+  /** Where they have access: null = all locations, absent = as it is. */
+  locationId: uuidSchema.nullable().optional(),
   isActive: z.boolean().optional(),
 });
 export type UpdateStaff = z.infer<typeof updateStaffSchema>;

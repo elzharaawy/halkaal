@@ -61,11 +61,14 @@ async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: strin
     } catch {
       throw unauthorized();
     }
-    // What they may do is read again each time: a role changed or taken away counts at once, not when the token runs out.
+    // What they may do, and where, is read again each time: a role or location changed or taken away counts at once,
+    // not when the token runs out.
     const { rows } = await opts.db.execute<{
       session_epoch: number;
       role_key: string | null;
       permissions: string[] | null;
+      business_id: string | null;
+      location_id: string | null;
     }>(sql`select * from auth_access(${req.user.sub}, ${req.user.mid})`);
     const now = rows[0];
     // A password change signs out the person's other HQ sessions.
@@ -73,6 +76,16 @@ async function authPlugin(app: FastifyInstance, opts: { db: Db; jwtSecret: strin
       throw unauthorized('Your password was changed: sign in again', 'SESSION_ENDED');
     if (!now.role_key || !now.permissions)
       throw unauthorized('Your access was removed', 'SESSION_ENDED');
+    if (req.user.typ === 'user') {
+      req.user.bid = now.business_id;
+      req.user.lid = now.location_id;
+    } else if (
+      // A tablet session is for the tablet's location: it ends when their access no longer covers it.
+      now.location_id
+        ? now.location_id !== req.user.lid
+        : now.business_id && now.business_id !== req.user.bid
+    )
+      throw unauthorized('Your access to this location was removed', 'SESSION_ENDED');
     req.user.role = now.role_key;
     req.user.perms = now.permissions;
   });

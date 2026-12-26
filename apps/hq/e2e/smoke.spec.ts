@@ -76,8 +76,11 @@ test('add and edit a location, then switch to it', async ({ page }) => {
     page.getByRole('option', { name, exact: true }).click(),
   ]);
   await page.goto('/staff');
-  await expect(page.getByText(`People at ${name}.`)).toBeVisible();
-  await expect(page.getByText('No staff here yet.')).toBeVisible();
+  await expect(page.getByText(`People at ${name}, and those with all locations.`)).toBeVisible();
+  // Nobody of its own yet: only people who have all locations.
+  const people = page.getByRole('table', { name: 'Staff' }).locator('tbody').getByRole('row');
+  await expect(people.first()).toBeVisible();
+  await expect(people.filter({ hasNotText: 'All locations' })).toHaveCount(0);
 
   await page.getByRole('combobox', { name: 'Location' }).click();
   await Promise.all([

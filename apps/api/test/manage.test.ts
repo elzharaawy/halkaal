@@ -190,7 +190,8 @@ describe('staff', () => {
         .json()
         .staff.map((s: { displayName: string }) => s.displayName)
         .sort(),
-    ).toEqual(['Mia Manager', 'Sam Alpha']);
+      // The owner has all locations, so this one too.
+    ).toEqual(['Alice Alpha', 'Mia Manager', 'Sam Alpha']);
   });
 
   it('resets a PIN, and unlocks a locked one', async () => {

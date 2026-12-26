@@ -9,7 +9,7 @@ import {
   updateStaffSchema,
   uuidSchema,
 } from '@tably/domain';
-import { asc, eq, sql, type and } from 'drizzle-orm';
+import { asc, eq, isNull, or, sql, type and } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
@@ -92,6 +92,28 @@ async function roleToGive(tx: Tx, c: AccessClaims, key: string) {
   return role;
 }
 
+/**
+ * Where somebody gets access: one location, or all of them (`null`), which only somebody who has all locations may give
+ * (`isOrgWide`).
+ */
+async function placeToGive(tx: Tx, c: AccessClaims, locationId: string | null) {
+  if (!locationId) {
+    if (!isOrgWide(c))
+      throw forbidden(
+        'Only someone with access to all locations can give access to all locations',
+        'OUT_OF_SCOPE',
+      );
+    return { businessId: null, locationId: null };
+  }
+  const [loc] = await tx.select().from(locations).where(eq(locations.id, locationId));
+  if (!loc) throw notFound('Location not found');
+  assertLocationAccess(c, loc);
+  return { businessId: loc.businessId, locationId: loc.id };
+}
+
+const alreadyMember = () =>
+  conflict('That person already has access at this scope', 'ALREADY_MEMBER');
+
 export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
   const manage = app.requirePermission('staff:manage');
 
@@ -122,7 +144,17 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           tx,
           and2(
             membershipScope(req.user),
-            locationId ? eq(memberships.locationId, locationId) : undefined,
+            // People with all locations (or all of its business's) have this one too.
+            locationId
+              ? or(
+                  eq(memberships.locationId, locationId),
+                  and2(
+                    isNull(memberships.locationId),
+                    sql`(${memberships.businessId} is null or ${memberships.businessId} = (
+                      select l.business_id from locations l where l.id = ${locationId}))`,
+                  ),
+                )
+              : undefined,
           ),
         ),
       );
@@ -145,8 +177,6 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
     async (req, reply) => {
       const c = req.user;
       const body = req.body;
-      if (!body.locationId && !isOrgWide(c))
-        throw forbidden('You can only add staff to a location', 'OUT_OF_SCOPE');
 
       const [pinHash, passwordHash] = await Promise.all([
         body.pin ? hashSecret(body.pin) : null,
@@ -157,16 +187,7 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
         const created = await withTenant(db, c.org, async (tx) => {
           const role = await roleToGive(tx, c, body.roleKey);
 
-          let businessId: string | null = null;
-          if (body.locationId) {
-            const [loc] = await tx
-              .select()
-              .from(locations)
-              .where(eq(locations.id, body.locationId));
-            if (!loc) throw notFound('Location not found');
-            assertLocationAccess(c, loc);
-            businessId = loc.businessId;
-          }
+          const place = await placeToGive(tx, c, body.locationId ?? null);
 
           let userId: string;
           if (body.email) {
@@ -196,8 +217,7 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
               orgId: c.org,
               userId,
               roleId: role.id,
-              businessId,
-              locationId: body.locationId ?? null,
+              ...place,
               pinHash,
             })
             .returning({ id: memberships.id });
@@ -206,8 +226,7 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
         });
         return reply.code(201).send(created);
       } catch (err) {
-        if (isUniqueViolation(err))
-          throw conflict('That person already has access at this scope', 'ALREADY_MEMBER');
+        if (isUniqueViolation(err)) throw alreadyMember();
         throw err;
       }
     },
@@ -219,7 +238,8 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       preHandler: manage,
       schema: {
         tags: ['staff'],
-        summary: 'Rename, change role, or deactivate a staff member',
+        summary:
+          'Rename, change role or location (null = all locations), or deactivate a staff member',
         security: bearer,
         params,
         body: updateStaffSchema,
@@ -240,6 +260,44 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
             .update(memberships)
             .set({ roleId: role.id })
             .where(eq(memberships.id, target.membershipId));
+        }
+        // Sent back as it was with the rest of the form, it is no change (somebody may have all of one business).
+        if (patch.locationId !== undefined && patch.locationId !== target.locationId) {
+          // An owner who left themselves one location could not take it back.
+          if (target.membershipId === c.mid)
+            throw new AppError(
+              400,
+              'CANNOT_CHANGE_OWN_LOCATIONS',
+              'You cannot change your own locations: ask someone else with access to all of them',
+            );
+          const place = await placeToGive(tx, c, patch.locationId);
+          if (!place.locationId && !target.hasPassword)
+            throw conflict(
+              'They sign in with a PIN only, which works at one location: all locations needs an HQ login',
+              'NEEDS_HQ_LOGIN',
+            );
+          try {
+            await tx.transaction((sp) =>
+              sp
+                .update(memberships)
+                .set({
+                  ...place,
+                  // A PIN belongs to one location.
+                  ...(!place.locationId && target.hasPin
+                    ? {
+                        pinHash: null,
+                        failedPinAttempts: 0,
+                        pinLockedUntil: null,
+                        pinChangedAt: new Date(),
+                      }
+                    : {}),
+                })
+                .where(eq(memberships.id, target.membershipId)),
+            );
+          } catch (err) {
+            if (isUniqueViolation(err)) throw alreadyMember();
+            throw err;
+          }
         }
         if (patch.isActive !== undefined) {
           await tx

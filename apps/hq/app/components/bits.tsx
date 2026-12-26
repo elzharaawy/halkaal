@@ -147,6 +147,15 @@ export function useViewer(): PageViewer {
   return layout?.me.membership ?? { permissions: [], locationId: null };
 }
 
+/** The signed-in person's own membership, and whether it covers all locations. */
+export function useOwnAccess(): { membershipId: string | null; allLocations: boolean } {
+  const layout = useRouteLoaderData<{
+    me: { membership: { id: string; businessId: string | null; locationId: string | null } };
+  }>('routes/app-layout');
+  const m = layout?.me.membership;
+  return { membershipId: m?.id ?? null, allLocations: !!m && !m.businessId && !m.locationId };
+}
+
 /** The signed-in member's permissions. */
 export const usePermissions = (): readonly string[] => useViewer().permissions;
 

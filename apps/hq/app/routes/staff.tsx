@@ -33,6 +33,7 @@ import {
   TableRow,
 } from '@tably/ui';
 import { KeyRound, Plus, Settings2, Unlock } from 'lucide-react';
+import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import {
   Field,
@@ -42,6 +43,7 @@ import {
   TextField,
   fail,
   useDialogState,
+  useOwnAccess,
   usePermissions,
   type ActionResult,
 } from '../components/bits';
@@ -90,6 +92,10 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   };
 }
 
+/** The choice "All locations" in the form (a select has no empty value). */
+const ALL = 'all';
+const place = (v: string) => (v === ALL ? null : v);
+
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
 
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
@@ -104,7 +110,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
         body: {
           displayName: text(form, 'displayName'),
           roleKey: text(form, 'roleKey'),
-          locationId: text(form, 'locationId') || null,
+          locationId: place(text(form, 'locationId')),
           pin: text(form, 'pin') || undefined,
           email: text(form, 'email') || undefined,
           password: text(form, 'password') || undefined,
@@ -117,6 +123,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
         body: {
           displayName: text(form, 'displayName'),
           roleKey: text(form, 'roleKey'),
+          ...(form.has('locationId') ? { locationId: place(text(form, 'locationId')) } : {}),
           isActive: form.get('isActive') === 'on',
         },
       });
@@ -166,6 +173,41 @@ function RoleSelect({
   );
 }
 
+/** One location, or all of them: `all` only for somebody who has all locations themselves (the API refuses it too). */
+function LocationSelect({
+  id,
+  value,
+  onChange,
+  locations,
+  all,
+  hint,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  locations: readonly Location[];
+  all: boolean;
+  hint?: string;
+}) {
+  return (
+    <Field label="Location" htmlFor={id} hint={hint}>
+      <Select name="locationId" value={value} onValueChange={onChange}>
+        <SelectTrigger id={id}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {all ? <SelectItem value={ALL}>All locations</SelectItem> : null}
+          {locations.map((l) => (
+            <SelectItem key={l.id} value={l.id}>
+              {l.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
+}
+
 function AddStaff({
   locations,
   currentLocationId,
@@ -178,8 +220,17 @@ function AddStaff({
   const fetcher = useFetcher<typeof action>({ key: 'add-staff' });
   const [open, setOpen] = useDialogState(fetcher.data);
   const busy = fetcher.state !== 'idle';
+  const { allLocations: all } = useOwnAccess();
+  const start = currentLocationId ?? locations[0]?.id ?? '';
+  const [where, setWhere] = useState(start);
   return (
-    <Modal open={open} onOpenChange={setOpen}>
+    <Modal
+      open={open}
+      onOpenChange={(o) => {
+        if (o) setWhere(start);
+        setOpen(o);
+      }}
+    >
       <ModalTrigger asChild>
         <Button>
           <Plus aria-hidden /> Add staff
@@ -198,26 +249,25 @@ function AddStaff({
               defaultValue={roles.find((r) => r.key === 'staff' && r.canGive)?.key ?? ''}
               roles={roles}
             />
-            <Field label="Location" htmlFor="add-location">
-              <Select name="locationId" defaultValue={currentLocationId ?? locations[0]?.id}>
-                <SelectTrigger id="add-location">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {locations.map((l) => (
-                    <SelectItem key={l.id} value={l.id}>
-                      {l.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
+            <LocationSelect
+              id="add-location"
+              value={where}
+              onChange={setWhere}
+              locations={locations}
+              all={all}
+            />
           </div>
+          {all ? (
+            <p className="text-body text-muted-foreground">
+              Finance and Payroll open only for people with all locations.
+            </p>
+          ) : null}
           <TextField
             id="add-pin"
             name="pin"
             label="Terminal PIN"
-            hint="4 to 6 digits"
+            hint={where === ALL ? 'A PIN works at one location only.' : '4 to 6 digits'}
+            disabled={where === ALL}
             inputMode="numeric"
             pattern="\d{4,6}"
             autoComplete="off"
@@ -227,7 +277,8 @@ function AddStaff({
               id="add-email"
               name="email"
               type="email"
-              label="HQ email (optional)"
+              label={where === ALL ? 'HQ email' : 'HQ email (optional)'}
+              required={where === ALL}
               autoComplete="off"
             />
             <TextField
@@ -235,6 +286,7 @@ function AddStaff({
               name="password"
               type="password"
               label="HQ password"
+              required={where === ALL}
               hint="At least 10 characters"
               autoComplete="new-password"
             />
@@ -256,8 +308,18 @@ function AddStaff({
   );
 }
 
-function ManageStaff({ member, roles }: { member: StaffMember; roles: readonly Role[] }) {
+function ManageStaff({
+  member,
+  roles,
+  locations,
+}: {
+  member: StaffMember;
+  roles: readonly Role[];
+  locations: readonly Location[];
+}) {
   const clock = useClock();
+  const { membershipId: mine, allLocations: all } = useOwnAccess();
+  const [where, setWhere] = useState(member.locationId ?? ALL);
   const details = useFetcher<typeof action>();
   const pin = useFetcher<typeof action>();
   const unlock = useFetcher<typeof action>();
@@ -281,6 +343,21 @@ function ManageStaff({ member, roles }: { member: StaffMember; roles: readonly R
           required
         />
         <RoleSelect id={`r-${member.membershipId}`} defaultValue={member.roleKey} roles={roles} />
+        {/* Nobody changes their own. Somebody without all locations sees it only when there is a choice. */}
+        {member.membershipId !== mine && (all || (member.locationId && locations.length > 1)) ? (
+          <LocationSelect
+            id={`l-${member.membershipId}`}
+            value={where}
+            onChange={setWhere}
+            locations={locations}
+            all={all}
+            hint={
+              where === ALL && member.hasPin
+                ? 'Their terminal PIN stops working: a PIN works at one location only.'
+                : undefined
+            }
+          />
+        ) : null}
         <label className="flex items-center gap-1 text-sm">
           <input
             type="checkbox"
@@ -410,7 +487,9 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
     <>
       <PageHeader
         description={
-          current ? `People at ${current.name}.` : 'Everyone you manage, across all locations.'
+          current
+            ? `People at ${current.name}, and those with all locations.`
+            : 'Everyone you manage, across all locations.'
         }
         actions={
           <>
@@ -490,7 +569,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
                     title={m.displayName}
                     description={`${m.roleName} · ${m.locationName ?? 'All locations'}`}
                   >
-                    <ManageStaff member={m} roles={roles} />
+                    <ManageStaff member={m} roles={roles} locations={locations} />
                   </SheetContent>
                 </Sheet>
               </TableCell>
