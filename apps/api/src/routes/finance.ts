@@ -16,6 +16,7 @@ import {
   trialBalanceReportSchema,
   updateAccountSchema,
   uuidSchema,
+  type CancelKind,
   type ChartOfAccounts,
   type FinanceAccount,
   type GeneralLedger,
@@ -30,7 +31,7 @@ import {
   EXPENSE_CATEGORY_CODES,
   US_HOSPITALITY_CHART,
 } from '@tably/ledger';
-import { and, asc, count, desc, eq, gte, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { and2, assertBusinessWide, conflict, isUniqueViolation } from '../authz';
@@ -45,6 +46,7 @@ const {
   journalEntries,
   journalLines,
   locations,
+  manualEntryRequests,
   menuCategories,
   orderLines,
   orders,
@@ -286,6 +288,11 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     locationId: journalEntries.locationId,
     locationName: locations.name,
     reversesEntryId: journalEntries.reversesEntryId,
+    // How it was cancelled, or what it cancels: the entry changed or deleted, its automatic reversal, and their
+    // opposites (at most one request names an entry in any of these ways).
+    cancelled: sql<CancelKind | null>`(select r.cancels from manual_entry_requests r
+      where r.cancels is not null and r.status = 'posted' and (r.reverses_entry_id in (${journalEntries.id}, ${journalEntries.reversesEntryId})
+        or r.auto_reversal_entry_id = ${journalEntries.id}) limit 1)`,
     postedAt: journalEntries.postedAt,
     totalMinor: sql<string>`(select coalesce(sum(jl.debit_minor), 0) from journal_lines jl where jl.entry_id = ${journalEntries.id})`,
   };
@@ -299,6 +306,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     locationId: string | null;
     locationName: string | null;
     reversesEntryId: string | null;
+    cancelled: CancelKind | null;
     postedAt: Date;
   };
   const toRow = (r: EntryRow) => ({
@@ -313,8 +321,17 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     locationName: r.locationName,
     totalMinor: num(r.totalMinor),
     reversesEntryId: r.reversesEntryId,
+    cancelled: r.cancelled,
     postedAt: r.postedAt.toISOString(),
   });
+
+  /** Entries of the business that a change or a deletion cancelled, with what cancels them. */
+  const isCancelled = (businessId: string) => {
+    const by = sql`from manual_entry_requests r where r.business_id = ${businessId} and r.cancels is not null and r.status = 'posted'`;
+    return sql`(${journalEntries.id} in (select r.reverses_entry_id ${by})
+      or coalesce(${journalEntries.reversesEntryId} in (select r.reverses_entry_id ${by}), false)
+      or ${journalEntries.id} in (select r.auto_reversal_entry_id ${by} and r.auto_reversal_entry_id is not null))`;
+  };
 
   app.get(
     '/businesses/:businessId/journal',
@@ -332,12 +349,12 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     async (req): Promise<JournalList> =>
       withTenant(db, req.user.org, async (tx) => {
         const { businessId } = req.params;
-        const { from, to, locationId, accountId, q, offset, limit } = req.query;
+        const { from, to, locationId, accountId, q, offset, limit, hideCancelled } = req.query;
         if (from > to) throw new AppError(400, 'BAD_RANGE', 'The range ends before it starts');
         await requireBusiness(tx, req.user, businessId);
         await requireLocation(tx, businessId, locationId);
         const number = q ? journalNoOf(q) : null;
-        const where = and2(
+        const asked = and2(
           eq(journalEntries.businessId, businessId),
           gte(journalEntries.entryDate, from),
           lte(journalEntries.entryDate, to),
@@ -351,10 +368,19 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
               : sql`${journalEntries.description} ilike ${contains(q)}`
             : undefined,
         );
-        const [{ total } = { total: 0 }] = await tx
-          .select({ total: count() })
+        const cancelled = isCancelled(businessId);
+        const where = hideCancelled ? and2(asked, sql`not ${cancelled}`) : asked;
+        const [{ total, cancelledHidden } = { total: 0, cancelledHidden: 0 }] = await tx
+          .select({
+            total: hideCancelled
+              ? sql<number>`(count(*) filter (where not ${cancelled}))::int`
+              : count(),
+            cancelledHidden: hideCancelled
+              ? sql<number>`(count(*) filter (where ${cancelled}))::int`
+              : sql<number>`0`,
+          })
           .from(journalEntries)
-          .where(where);
+          .where(asked);
         const rows = await tx
           .select(entryColumns)
           .from(journalEntries)
@@ -369,11 +395,78 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           to,
           entries: rows.map((r) => toRow(r as EntryRow)),
           total,
+          cancelledHidden,
           offset,
           limit,
         };
       }),
   );
+
+  /**
+   * What was done to a manual entry (or by it): the change or deletion it belongs to, the entry it corrects, and whether
+   * it can still be changed or deleted.
+   */
+  async function historyOf(tx: Tx, e: EntryRow) {
+    if (e.sourceType !== 'manual')
+      return { cancellation: null, corrects: null, open: false } as const;
+    const r = manualEntryRequests;
+    // The entry somebody typed: this one, or the one that it (or the automatic reversal it cancels) reverses.
+    const [typed] = await tx
+      .select()
+      .from(r)
+      .where(
+        and(
+          eq(r.kind, 'entry'),
+          or(
+            eq(r.entryId, e.id),
+            eq(r.autoReversalEntryId, e.id),
+            e.reversesEntryId ? eq(r.entryId, e.reversesEntryId) : undefined,
+            e.reversesEntryId ? eq(r.autoReversalEntryId, e.reversesEntryId) : undefined,
+          ),
+        ),
+      );
+    if (!typed?.entryId) return { cancellation: null, corrects: null, open: false } as const;
+    const [reversal] = await tx
+      .select()
+      .from(r)
+      .where(and(eq(r.reversesEntryId, typed.entryId), inArray(r.status, ['pending', 'posted'])));
+    const [corrected] = await tx
+      .select({ entryId: r.entryId })
+      .from(r)
+      .where(eq(r.correctsEntryId, typed.entryId));
+    const ids = [
+      typed.entryId,
+      typed.autoReversalEntryId,
+      typed.correctsEntryId,
+      reversal?.entryId,
+      reversal?.autoReversalEntryId,
+      corrected?.entryId,
+    ].filter((x): x is string => !!x);
+    const numbers = await tx
+      .select({ id: journalEntries.id, no: journalEntries.entryNo })
+      .from(journalEntries)
+      .where(inArray(journalEntries.id, ids));
+    const link = (id: string | null | undefined) =>
+      id ? { id, ref: journalRef(numbers.find((n) => n.id === id)?.no ?? 0) } : null;
+    return {
+      cancellation:
+        reversal?.cancels && reversal.status === 'posted'
+          ? {
+              how: reversal.cancels as CancelKind,
+              byName: reversal.decidedByName ?? reversal.requestedByName,
+              at: (reversal.decidedAt ?? reversal.requestedAt).toISOString(),
+              reason: reversal.note ?? '',
+              original: link(typed.entryId)!,
+              opposite: link(reversal.entryId)!,
+              autoReversal: link(typed.autoReversalEntryId),
+              autoOpposite: link(reversal.autoReversalEntryId),
+              corrected: link(corrected?.entryId),
+            }
+          : null,
+      corrects: typed.entryId === e.id ? link(typed.correctsEntryId) : null,
+      open: typed.entryId === e.id && !reversal,
+    };
+  }
 
   /** "Order #431", "PO-0012", ... read from the record that posted the entry. */
   async function sourceOf(
@@ -460,6 +553,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
               .where(eq(journalEntries.id, row.reversesEntryId))
           : [];
         const source = await sourceOf(tx, row);
+        const { open, ...history } = await historyOf(tx, row as EntryRow);
         return {
           businessId: row.businessId,
           entry: toRow(row as EntryRow),
@@ -471,6 +565,9 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             entryDate: r.entryDate,
             ref: journalRef(r.entryNo ?? 0),
           })),
+          ...history,
+          canChange: open && req.user.perms.includes('finance:edit_posted'),
+          canDelete: open && req.user.perms.includes('finance:delete_posted'),
         };
       }),
   );

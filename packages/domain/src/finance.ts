@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CANCEL_KINDS } from './manual-entries';
 import { ACCOUNT_TYPES, type AccountType } from './enums';
 import { uuidSchema } from './schemas';
 
@@ -158,6 +159,11 @@ export const journalQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   offset: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(200).default(JOURNAL_PAGE_SIZE),
+  /** Leave out changed and deleted entries with what cancels them (the page's default; never an export's). */
+  hideCancelled: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 export type JournalQuery = z.infer<typeof journalQuerySchema>;
 
@@ -175,6 +181,8 @@ export const journalEntryRowSchema = z.object({
   /** Total of the debits (= the credits). */
   totalMinor: z.number().int(),
   reversesEntryId: uuidSchema.nullable(),
+  /** It was changed or deleted, or it is what cancels such an entry: together they add up to nothing. */
+  cancelled: z.enum(CANCEL_KINDS).nullable(),
   postedAt: z.string(),
 });
 export type JournalEntryRow = z.infer<typeof journalEntryRowSchema>;
@@ -186,10 +194,14 @@ export const journalListSchema = z.object({
   entries: z.array(journalEntryRowSchema),
   /** Entries matching the filters, all pages. */
   total: z.number().int(),
+  /** Those left out by `hideCancelled`, in none of the above. */
+  cancelledHidden: z.number().int(),
   offset: z.number().int(),
   limit: z.number().int(),
 });
 export type JournalList = z.infer<typeof journalListSchema>;
+
+const entryLink = z.object({ id: uuidSchema, ref: z.string() });
 
 export const journalEntryDetailSchema = z.object({
   businessId: uuidSchema,
@@ -211,6 +223,25 @@ export const journalEntryDetailSchema = z.object({
     .nullable(),
   reverses: z.object({ id: uuidSchema, ref: z.string() }).nullable(),
   reversedBy: z.array(z.object({ id: uuidSchema, ref: z.string(), entryDate: day })),
+  /** The change or deletion this entry belongs to, whichever of its entries it is. */
+  cancellation: z
+    .object({
+      how: z.enum(CANCEL_KINDS),
+      byName: z.string(),
+      at: z.string(),
+      reason: z.string(),
+      original: entryLink,
+      opposite: entryLink,
+      autoReversal: entryLink.nullable(),
+      autoOpposite: entryLink.nullable(),
+      corrected: entryLink.nullable(),
+    })
+    .nullable(),
+  /** The entry this one was posted in place of. */
+  corrects: entryLink.nullable(),
+  /** For the member asking: a posted entry typed by hand, not cancelled yet, and the permission. */
+  canChange: z.boolean(),
+  canDelete: z.boolean(),
 });
 export type JournalEntryDetail = z.infer<typeof journalEntryDetailSchema>;
 

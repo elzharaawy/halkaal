@@ -41,7 +41,11 @@ export const handle: PageHandle = {
   titleFrom: (d) => {
     const m = (d as { manual?: ManualEntry } | undefined)?.manual;
     if (!m) return null;
-    const what = m.kind === 'reversal' ? 'Reversal' : 'Manual entry';
+    const what = m.cancels
+      ? { change: 'Opposite of a changed entry', delete: 'Opposite of a deleted entry' }[m.cancels]
+      : m.kind === 'reversal'
+        ? 'Reversal'
+        : 'Manual entry';
     return m.entry ? `${what} ${m.entry.ref}` : what;
   },
 };
@@ -228,9 +232,20 @@ export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
                 </Link>
               </p>
             ) : null}
+            {m.corrects ? (
+              <p className="text-body">
+                Corrects{' '}
+                <Link
+                  to={`/finance/journal/${m.corrects.id}`}
+                  className="text-primary hover:underline"
+                >
+                  {m.corrects.ref}
+                </Link>
+              </p>
+            ) : null}
             {m.autoReversal ? (
               <p className="text-body">
-                Reversed automatically by{' '}
+                {m.cancels ? 'Its automatic reversal is cancelled by' : 'Reversed automatically by'}{' '}
                 <Link
                   to={`/finance/journal/${m.autoReversal.id}`}
                   className="text-primary hover:underline"
@@ -261,8 +276,8 @@ export default function ManualEntryPage({ loaderData }: Route.ComponentProps) {
         </Card>
       </div>
       <p className="text-body text-muted-foreground">
-        Posted entries are never edited: a mistake is put right with Reverse on the entry, which
-        posts the opposite entry.
+        Posted entries are never edited in place: Change or Delete on the entry posts its opposite,
+        and both stay on record.
       </p>
     </div>
   );

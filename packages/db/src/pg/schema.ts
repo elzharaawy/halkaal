@@ -2713,7 +2713,7 @@ export const manualEntryRequests = pgTable(
     locationId: uuid('location_id'),
     /** `entry` or `reversal` (of `reverses_entry_id`). */
     kind: text('kind').notNull().default('entry'),
-    /** draft, pending (waiting for a second approver), posted, rejected, withdrawn. */
+    /** draft, pending (left from when entries over $500 waited for approval), posted, rejected, withdrawn. */
     status: text('status').notNull().default('draft'),
     entryDate: date('entry_date', { mode: 'string' }).notNull(),
     description: text('description').notNull(),
@@ -2727,6 +2727,10 @@ export const manualEntryRequests = pgTable(
     debitMinor: minor('debit_minor').notNull(),
     creditMinor: minor('credit_minor').notNull(),
     reversesEntryId: uuid('reverses_entry_id'),
+    /** A reversal that changed or deleted the entry it reverses (`change`, `delete`); `note` says why. */
+    cancels: text('cancels'),
+    /** The entry this one was posted in place of (a change). */
+    correctsEntryId: uuid('corrects_entry_id'),
     requestedByUserId: uuid('requested_by_user_id').notNull(),
     requestedByName: text('requested_by_name').notNull(),
     requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
@@ -2736,6 +2740,7 @@ export const manualEntryRequests = pgTable(
     decidedAt: timestamp('decided_at', { withTimezone: true }),
     rejectReason: text('reject_reason'),
     entryId: uuid('entry_id'),
+    /** The entry's automatic reversal; on a reversal that cancels, the opposite of the original's. */
     autoReversalEntryId: uuid('auto_reversal_entry_id'),
     updatedAt: updatedAt(),
   },
@@ -2766,6 +2771,23 @@ export const manualEntryRequests = pgTable(
       'manual_entry_requests_reversal',
       sql`(${t.kind} = 'reversal') = (${t.reversesEntryId} IS NOT NULL)`,
     ),
+    foreignKey({
+      name: 'manual_entry_requests_corrects_fk',
+      columns: [t.correctsEntryId, t.orgId],
+      foreignColumns: [journalEntries.id, journalEntries.orgId],
+    }),
+    check(
+      'manual_entry_requests_cancels',
+      sql`${t.cancels} IS NULL OR (${t.kind} = 'reversal' AND ${t.cancels} IN ('change', 'delete'))`,
+    ),
+    check(
+      'manual_entry_requests_corrects',
+      sql`${t.correctsEntryId} IS NULL OR ${t.kind} = 'entry'`,
+    ),
+    // One corrected entry per entry changed.
+    uniqueIndex('manual_entry_requests_one_correction')
+      .on(t.correctsEntryId)
+      .where(sql`${t.correctsEntryId} IS NOT NULL`),
     // One live reversal per entry.
     uniqueIndex('manual_entry_requests_one_reversal')
       .on(t.reversesEntryId)

@@ -95,15 +95,11 @@ test('a bookkeeper, a payroll admin and a second owner get all locations', async
     expect((await olive.goto('/payroll'))?.status()).toBe(200);
     await olive.context().close();
   } finally {
-    if (entryId) {
-      const { entry } = await (
-        await request.get(`${API}/journal-entries/${entryId}`, { headers })
-      ).json();
-      await request.post(`${API}/journal-entries/${entryId}/reverse`, {
+    if (entryId)
+      await request.post(`${API}/journal-entries/${entryId}/delete`, {
         headers,
-        data: { entryDate: entry.entryDate, reason: 'E2E clean up' },
+        data: { reason: 'E2E clean up' },
       });
-    }
     const { staff } = await (await request.get(`${API}/staff`, { headers })).json();
     for (const m of staff.filter((s: { displayName: string }) => s.displayName.endsWith(tag)))
       await request.patch(`${API}/staff/${m.membershipId}`, {

@@ -42,6 +42,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'finance:view',
     'finance:manage',
     'finance:approve',
+    'finance:edit_posted',
     'finance:close',
     'reports:read',
   ],

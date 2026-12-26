@@ -167,50 +167,6 @@ describe('manual entries', () => {
     expect(auto.entry.entryDate).toBe('2027-01-01');
     expect(auto.reverses.id).toBe(m.entry.id);
   });
-
-  it('reverses a manual entry once, whatever the amount', async () => {
-    const books = await member('bookkeeper', 'books@alpha.test');
-    const big = await ok(await create(rent(80_000), books), 201);
-    const back = await ok(
-      await api('POST', `/journal-entries/${big.entry.id}/reverse`, books, {
-        entryDate: '2027-01-02',
-        reason: 'Booked twice',
-      }),
-      201,
-    );
-    expect(back).toMatchObject({ kind: 'reversal', status: 'posted' });
-    expect(back.reverses.id).toBe(big.entry.id);
-    expect(await balance('6300')).toBe(0);
-    await refused(
-      await api('POST', `/journal-entries/${big.entry.id}/reverse`, owner, {
-        entryDate: '2027-01-02',
-        reason: 'Again',
-      }),
-      409,
-      'ALREADY_REVERSED',
-    );
-  });
-
-  it('only reverses manual entries here, never before their date', async () => {
-    const m = await ok(await create(rent(1_000)), 201);
-    await refused(
-      await api('POST', `/journal-entries/${m.entry.id}/reverse`, owner, {
-        entryDate: '2026-12-30',
-        reason: 'Early',
-      }),
-      400,
-      'BAD_DATE',
-    );
-    const auto = await ok(await create(rent(1_000, { autoReverseOn: '2027-01-01' })), 201);
-    await refused(
-      await api('POST', `/journal-entries/${auto.autoReversal.id}/reverse`, owner, {
-        entryDate: '2027-01-02',
-        reason: 'Reverse the reversal',
-      }),
-      409,
-      'NOT_MANUAL',
-    );
-  });
 });
 
 describe('requests left waiting by the old $500 rule', () => {

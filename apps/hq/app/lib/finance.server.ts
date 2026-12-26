@@ -53,7 +53,24 @@ export function loadChart(context: Ctx, businessId: string) {
   return apiOrThrow<ChartOfAccounts>(context, `/businesses/${businessId}/accounts`);
 }
 
-/** The journal page (`/finance/journal`): search, range, location, account, page. */
+/** What a journal typed by hand can be posted to: never system accounts (decision 5) or archived ones. */
+export async function loadJournalChoices(
+  context: Ctx,
+  f: { businessId: string; choices: { id: string; name: string }[] },
+) {
+  const chart = await loadChart(context, f.businessId);
+  return {
+    accounts: chart.accounts
+      .filter((a) => a.isActive && !a.isSystem)
+      .map((a) => ({ id: a.id, label: `${a.code} ${a.name}` })),
+    locations: f.choices,
+  };
+}
+
+/**
+ * The journal page (`/finance/journal`): search, range, location, account, page. Changed and deleted entries are left
+ * out unless `cancelled=1`; an export (`limit`) always has them.
+ */
 export async function loadJournal(request: Request, context: Ctx, limit?: number) {
   const f = await financeQuery(request, context);
   const api = new URLSearchParams({ from: f.from, to: f.to });
@@ -65,11 +82,13 @@ export async function loadJournal(request: Request, context: Ctx, limit?: number
   const offset = Math.max(0, Number(f.query.get('offset')) || 0);
   api.set('offset', String(offset));
   if (limit) api.set('limit', String(limit));
+  const showCancelled = f.query.get('cancelled') === '1';
+  if (!limit && !showCancelled) api.set('hideCancelled', 'true');
   const journal = await apiOrThrow<JournalList>(
     context,
     `/businesses/${f.businessId}/journal?${api.toString()}`,
   );
-  return { ...f, journal, search: search ?? '', account };
+  return { ...f, journal, search: search ?? '', account, showCancelled };
 }
 
 /** The journal's whole range for an export, whatever page is open: 200 entries a request. */

@@ -95,9 +95,9 @@ test('finance: chart of accounts, journal, general ledger and trial balance', as
   expect(await tb.text()).toContain('Code,Account,Type,Debit,Credit');
 });
 
-// Phase 5 slice 5: a manual journal posts at once, whatever the amount, and is reversed from its entry; a draft is
-// kept and withdrawn. The books end as they began.
-test('finance: manual journal, reversal and a draft', async ({ page }) => {
+// Phase 5 slice 5: a manual journal posts at once, whatever the amount, and is changed and deleted from its entry
+// (each leaves the old one behind, cancelled); a draft is kept and withdrawn. The books end as they began.
+test('finance: manual journal, change, delete and a draft', async ({ page }) => {
   await signIn(page);
   const journal = async (description: string, amount: string) => {
     await page.goto('/finance/journal');
@@ -120,12 +120,47 @@ test('finance: manual journal, reversal and a draft', async ({ page }) => {
   await page.getByRole('button', { name: 'Post journal' }).click();
   await expect(page.getByRole('heading', { name: /^JE-\d{6}$/ })).toBeVisible();
   await expect(page.getByRole('main').getByRole('link', { name: 'Manual entry' })).toBeVisible();
-  await page.getByRole('button', { name: 'Reverse' }).click();
-  const dialog = page.getByRole('dialog', { name: /^Reverse JE-/ });
+  const first = (await page.getByRole('heading', { name: /^JE-\d{6}$/ }).textContent())!;
+
+  // Change: a reason, and the form filled with the entry.
+  await page.getByRole('main').getByRole('link', { name: 'Change' }).click();
+  await expect(page.getByRole('heading', { name: `Change ${first}` })).toBeVisible();
+  await expect(page.getByLabel('Debit of line 1')).toHaveValue('650.00');
+  await page.getByLabel('Debit of line 1').fill('560.00');
+  await page.getByLabel('Credit of line 2').fill('560.00');
+  await expect(page.getByRole('button', { name: 'Post the change' })).toBeDisabled();
+  await page.getByLabel('Why is it changed?').fill('E2E digits swapped');
+  await page.getByRole('button', { name: 'Post the change' }).click();
+  await expect(page.getByText(`Corrects ${first}`)).toBeVisible();
+  const second = (await page.getByRole('heading', { name: /^JE-\d{6}$/ }).textContent())!;
+  await page.getByRole('main').getByRole('link', { name: first }).first().click();
+  const note = page.getByRole('main').getByRole('status', { name: 'Changed' });
+  await expect(note).toContainText('E2E digits swapped');
+  await expect(note.getByRole('link', { name: second })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('link', { name: 'Change' })).toHaveCount(0);
+
+  // Delete: a reason and a tick.
+  await note.getByRole('link', { name: second }).click();
+  await page.getByRole('button', { name: 'Delete' }).click();
+  const dialog = page.getByRole('dialog', { name: `Delete ${second}` });
   await dialog.getByLabel('Reason').fill('E2E clean up');
-  await dialog.getByRole('button', { name: 'Reverse' }).click();
-  await expect(page.getByRole('heading', { name: /^Reversal JE-\d{6}$/ })).toBeVisible();
-  await expect(page.getByText('Posted', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Delete entry' })).toBeDisabled();
+  await dialog.getByLabel(/^Take .* out of the books/).check();
+  await dialog.getByRole('button', { name: 'Delete entry' }).click();
+  await expect(page.getByRole('main').getByRole('status', { name: 'Deleted' })).toContainText(
+    'E2E clean up',
+  );
+
+  // The journal hides both and their opposites until asked.
+  await page.goto('/finance/journal');
+  const entries = page.getByRole('table', { name: 'Journal entries' });
+  await expect(entries.getByRole('link', { name: first })).toHaveCount(0);
+  await expect(entries.getByRole('link', { name: second })).toHaveCount(0);
+  await page.getByRole('switch', { name: 'Show cancelled entries' }).click();
+  await expect(entries.getByRole('row').filter({ hasText: first }).first()).toContainText(
+    'Changed',
+  );
+  await expect(entries.getByRole('link', { name: second })).toBeVisible();
 
   await journal('E2E accrual draft', '650.00');
   await page.getByRole('button', { name: 'Save draft' }).click();

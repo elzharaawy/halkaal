@@ -63,6 +63,16 @@ export const PERMISSION_GROUPS: readonly {
       { key: 'finance:view', label: 'See the books', hint: 'Whole business only' },
       { key: 'finance:manage', label: 'Record expenses, banking and journal entries' },
       { key: 'finance:approve', label: 'Approve journal entries' },
+      {
+        key: 'finance:edit_posted',
+        label: 'Change posted entries',
+        hint: 'Journal entries typed by hand; whole business only',
+      },
+      {
+        key: 'finance:delete_posted',
+        label: 'Delete posted entries',
+        hint: 'Journal entries typed by hand; whole business only',
+      },
       { key: 'finance:close', label: 'Lock and unlock months' },
     ],
   },
@@ -102,6 +112,8 @@ export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'inventory:manage': 'inventory:view',
   'finance:manage': 'finance:view',
   'finance:approve': 'finance:view',
+  'finance:edit_posted': 'finance:view',
+  'finance:delete_posted': 'finance:view',
   'finance:close': 'finance:view',
 };
 

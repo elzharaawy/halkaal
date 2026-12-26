@@ -1,9 +1,15 @@
-import { journalSourceLabel, MANUAL_STATUS_LABEL, type ManualEntryList } from '@tably/domain';
+import {
+  CANCEL_LABEL,
+  journalSourceLabel,
+  MANUAL_STATUS_LABEL,
+  type ManualEntryList,
+} from '@tably/domain';
 import {
   Button,
   Card,
   Input,
   StatusPill,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -12,11 +18,12 @@ import {
   TableRow,
 } from '@tably/ui';
 import { Plus, Search } from 'lucide-react';
-import { Form, Link, useSearchParams } from 'react-router';
+import { Form, Link, useNavigate, useSearchParams } from 'react-router';
 import { usePermissions } from '../components/bits';
 import { FinanceBar } from '../components/finance-bar';
 import { apiOrThrow } from '../lib/api.server';
 import { Pager } from '../components/pager';
+import { useQueryLink } from '../components/sales-report-bar';
 import { sourceTone } from '../lib/finance';
 import { loadJournal } from '../lib/finance.server';
 import { formatMoney } from '../lib/money';
@@ -40,9 +47,11 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 }
 
 export default function JournalPage({ loaderData }: Route.ComponentProps) {
-  const { journal: j, range, locationId, choices, search, open } = loaderData;
+  const { journal: j, range, locationId, choices, search, open, showCancelled } = loaderData;
   const canManage = usePermissions().includes('finance:manage');
   const [params] = useSearchParams();
+  const link = useQueryLink();
+  const navigate = useNavigate();
   return (
     <div className="grid gap-3">
       <FinanceBar
@@ -82,10 +91,23 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
           </div>
         }
         aside={
-          <p className="text-body-lg text-muted-foreground">
-            {daysLabel(j.from, j.to)} · {j.total} {j.total === 1 ? 'entry' : 'entries'}
-            {search ? ` matching “${search}”` : ''}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-body-lg text-muted-foreground">
+              {daysLabel(j.from, j.to)} · {j.total} {j.total === 1 ? 'entry' : 'entries'}
+              {search ? ` matching “${search}”` : ''}
+              {j.cancelledHidden ? ` · ${j.cancelledHidden} cancelled not shown` : ''}
+            </p>
+            <label className="flex items-center gap-1 text-body">
+              <Switch
+                aria-label="Show cancelled entries"
+                checked={showCancelled}
+                onCheckedChange={(on) =>
+                  void navigate(link({ cancelled: on ? '1' : null, offset: null }))
+                }
+              />
+              Show cancelled entries
+            </label>
+          </div>
         }
       />
       {open.length > 0 ? (
@@ -126,7 +148,7 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
         </Card>
       ) : null}
       <Card className="overflow-hidden p-0">
-        <Table>
+        <Table aria-label="Journal entries">
           <TableHeader>
             <TableRow>
               <TableHead>Date</TableHead>
@@ -157,6 +179,9 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
                   <StatusPill tone={sourceTone(e.sourceType)}>
                     {e.reversesEntryId ? 'Reversal' : journalSourceLabel(e.sourceType)}
                   </StatusPill>
+                  {e.cancelled ? (
+                    <StatusPill className="ml-0.5">{CANCEL_LABEL[e.cancelled]}</StatusPill>
+                  ) : null}
                 </TableCell>
                 <TableCell>{e.description}</TableCell>
                 <TableCell>{e.locationName ?? '–'}</TableCell>

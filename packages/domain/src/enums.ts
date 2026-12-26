@@ -35,6 +35,10 @@ export const PERMISSIONS = [
   'finance:view',
   'finance:manage',
   'finance:approve',
+  /** Change a posted manual entry: the opposite entry and a corrected one. */
+  'finance:edit_posted',
+  /** Delete a posted manual entry: the opposite entry (owners only). */
+  'finance:delete_posted',
   'finance:close',
   'payroll:run',
   'time:approve',

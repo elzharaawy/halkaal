@@ -549,8 +549,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Operations reports** (slice 3, `routes/operations-reports.ts`, maths in `@tably/domain` `operations-reports.ts`):
   `GET /businesses/:id/kitchen-times|covers|voids-refunds`, on demand from tickets, orders, voided lines and refunds
   (each by its own trading day). HQ `/reports/operations`, `/kitchen`, `/voids`, CSV at `/reports/operations/export/:report`.
-- **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only** (and `finance:approve`, slice 5; `finance:close`, slice 8); owners and the
-  **bookkeeper** role (all four + `reports:read`; only `finance:manage` may grant it). `accounts.report_group`, `accounts.is_system`
+- **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only** (and `finance:approve`, `finance:edit_posted`, `finance:delete_posted`, slice 5; `finance:close`, slice 8); owners and the
+  **bookkeeper** role (all but `finance:delete_posted`, + `reports:read`; only `finance:manage` may grant it). `accounts.report_group`, `accounts.is_system`
   (`SYSTEM_ACCOUNT_CODES` 1010, 1020, 1050, 1200-1220, 2200: no rename, archive or manual lines); starter-chart codes are never
   archived (Tably posts to them by code); archive needs a zero balance and no category / open order using it. A trigger
   keeps code, type and system accounts; `tably_app` cannot DELETE accounts. API: `/businesses/:id/accounts|journal|
@@ -564,12 +564,18 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   `.server.ts`, `FinanceBar`).
 - **Manual entries** (slice 5, `routes/manual-entries.ts`): `manual_entry_requests` (tenant table; lines as typed in JSON,
   status draft / pending / posted / rejected / withdrawn moves forward only, content changes only as a draft, no DELETE;
-  the row is the audit: who typed and who decided). `finance:manage` types, edits drafts, submits, withdraws and reverses;
+  the row is the audit: who typed and who decided). `finance:manage` types, edits drafts, submits and withdraws;
   it posts at once, **whatever the amount** (no second approver since 2026-12-26). Requests still `pending` from the old $500 rule never post
   by themselves: `finance:approve` approves or rejects them, also whoever typed them. Ledger `manualEntry` / `manualEntryProblem` (source `manual`, id = the
-  request; never a system account, `SYSTEM_ACCOUNT`); optional automatic reversal on a later day. Reverse only manual
-  entries (`POST /journal-entries/:id/reverse`, a request too; once). HQ `/finance/journal/new`
-  (`?draft=`), `/finance/manual/:id`, Reverse on `/finance/journal/:id`. Location is per entry, not per line.
+  request; never a system account, `SYSTEM_ACCOUNT`); optional automatic reversal on a later day. HQ `/finance/journal/new`
+  (`?draft=`), `/finance/manual/:id`; the form is `JournalForm`. Location is per entry, not per line.
+- **Change and Delete for posted manual entries** (`POST /journal-entries/:id/change|delete`, a reason each; they replaced Reverse): never an UPDATE of a
+  posted row. Delete posts the opposite, Change the opposite and a corrected entry, in one transaction. `finance:edit_posted` (Owner, Bookkeeper) and
+  `finance:delete_posted` (Owner), each with `finance:view` and the whole business. **The opposite of the entry's automatic reversal posts too**, on that
+  one's day or the opposite's when later, so no day has anything left over. Dated the entry's own day by default, never before (400 `BAD_DATE`), never in a
+  locked month. Once (409 `ALREADY_CANCELLED`; the request row is locked, unique index), and only entries typed by hand (409 `NOT_MANUAL`). Kept on the
+  requests: `cancels` (`change` / `delete`, on the `reversal`; `note` = the reason) and `corrects_entry_id`. The journal page leaves cancelled entries and
+  what cancels them out (`hideCancelled`, `?cancelled=1` shows them); **the API's default, exports, the ledger and every total have them**.
 - **Statements** (slice 6, `routes/statements.ts`, maths in `@tably/ledger` `statements.ts`): `GET
 /businesses/:id/profit-loss?from&to&locationId&compare&by` and `/balance-sheet?asOf&compareTo` (`finance:view`). Layout by
   account code (4 / 5 / 6-7 / 8-9), `report_group` merges accounts into one line. No year-end entry: earlier years'

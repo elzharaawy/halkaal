@@ -1,5 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
+  cancelledEntrySchema,
+  changeEntrySchema,
+  deleteEntrySchema,
   errorResponseSchema,
   journalRef,
   manualEntryInputSchema,
@@ -7,8 +10,9 @@ import {
   manualEntryQuerySchema,
   manualEntrySchema,
   rejectManualEntrySchema,
-  reverseEntrySchema,
   uuidSchema,
+  type CancelKind,
+  type ChangeEntry,
   type ManualEntry,
   type ManualEntryInput,
   type ManualEntryList,
@@ -23,16 +27,10 @@ import {
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import {
-  and2,
-  assertBusinessExists,
-  assertBusinessWide,
-  conflict,
-  isUniqueViolation,
-} from '../authz';
+import { and2, assertBusinessExists, assertBusinessWide, conflict } from '../authz';
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
-import { AppError, notFound } from '../errors';
+import { AppError, forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
 import { lockedThrough } from '../ledger/periods';
 
@@ -59,10 +57,12 @@ type StoredLine = {
 const ledgerProblem = (e: LedgerError) => new AppError(400, e.code, e.message);
 
 /**
- * Manual journal entries and reversals (phase 5 slice 5). Typing, editing, submitting and withdrawing need
- * `finance:manage`; an entry posts at once, whatever the amount. Requests still waiting from the old $500 rule are
- * approved or rejected with `finance:approve`, also by whoever typed them. Every step stays on the request (who typed
- * it, who decided, when), and the entry it posts points back at it (source `manual`). All business-wide.
+ * Manual journal entries, and changing or deleting posted ones (phase 5 slice 5). Typing, editing, submitting and
+ * withdrawing need `finance:manage`; an entry posts at once, whatever the amount. Requests still waiting from the old
+ * $500 rule are approved or rejected with `finance:approve`, also by whoever typed them. A posted entry is never touched:
+ * `finance:edit_posted` changes one and `finance:delete_posted` deletes one by posting its opposite. Every step stays on
+ * the request (who typed it, who decided, when), and the entries it posts point back at it (source `manual`). All
+ * business-wide.
  */
 export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }> = async (
   app,
@@ -71,6 +71,8 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
   const view = app.requirePermission('finance:view');
   const manage = app.requirePermission('finance:manage');
   const approve = app.requirePermission('finance:approve');
+  const edit = app.requirePermission('finance:edit_posted');
+  const remove = app.requirePermission('finance:delete_posted');
 
   async function nameOf(tx: Tx, userId: string) {
     const [u] = await tx
@@ -170,19 +172,24 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
     }
   }
 
-  /** Submit: post now. */
-  async function submit(tx: Tx, c: AccessClaims, row: Row, name: string): Promise<Partial<Row>> {
+  /** A request closed at once, with the entries it posted. */
+  const closed = (c: AccessClaims, name: string, entryId: string, autoId: string | null) => {
     const now = new Date();
-    const posted = await postRequest(tx, row);
     return {
       status: 'posted',
       submittedAt: now,
       decidedByUserId: c.sub,
       decidedByName: name,
       decidedAt: now,
-      entryId: posted.entryId,
-      autoReversalEntryId: posted.autoReversalId,
+      entryId,
+      autoReversalEntryId: autoId,
     };
+  };
+
+  /** Submit: post now. */
+  async function submit(tx: Tx, c: AccessClaims, row: Row, name: string): Promise<Partial<Row>> {
+    const posted = await postRequest(tx, row);
+    return closed(c, name, posted.entryId, posted.autoReversalId);
   }
 
   async function toDto(tx: Tx, c: AccessClaims, row: Row): Promise<ManualEntry> {
@@ -200,9 +207,12 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
           .where(inArray(accounts.id, ids))
       : [];
     const byId = new Map(chart.map((a) => [a.id, a]));
-    const entryIds = [row.entryId, row.autoReversalEntryId, row.reversesEntryId].filter(
-      (x): x is string => !!x,
-    );
+    const entryIds = [
+      row.entryId,
+      row.autoReversalEntryId,
+      row.reversesEntryId,
+      row.correctsEntryId,
+    ].filter((x): x is string => !!x);
     const numbers = entryIds.length
       ? await tx
           .select({ id: journalEntries.id, no: journalEntries.entryNo })
@@ -252,6 +262,8 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       entry: ref(row.entryId),
       autoReversal: ref(row.autoReversalEntryId),
       reverses: ref(row.reversesEntryId),
+      cancels: row.cancels as ManualEntry['cancels'],
+      corrects: ref(row.correctsEntryId),
       canDecide: row.status === 'pending' && c.perms.includes('finance:approve'),
       canEdit: open && c.perms.includes('finance:manage'),
       lockedThrough: await lockedThrough(tx, row.businessId),
@@ -517,87 +529,229 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
     async (req) => decide(req.user, req.params.id, 'reject', req.body.reason),
   );
 
-  // ─── reverse ─────────────────────────────────────────────────────────────────
+  // ─── change or delete a posted entry ─────────────────────────────────────────
+
+  /** The entry somebody may change or delete: typed by hand, posted, and not cancelled yet. */
+  async function loadToCancel(tx: Tx, c: AccessClaims, entryId: string) {
+    const original = await ledger.loadEntry(tx, entryId);
+    assertBusinessWide(c, original.businessId);
+    if (!c.perms.includes('finance:view'))
+      throw forbidden('Missing permission finance:view', 'MISSING_PERMISSION');
+    const [request] =
+      original.sourceType === 'manual' && !original.reversesEntryId
+        ? await tx
+            .select()
+            .from(manualEntryRequests)
+            .where(
+              and(
+                eq(manualEntryRequests.entryId, original.id),
+                eq(manualEntryRequests.kind, 'entry'),
+              ),
+            )
+            // Two people at once: the second waits, then finds it cancelled.
+            .for('update')
+        : [];
+    if (!request)
+      throw conflict(
+        'Only entries typed by hand are changed or deleted here: Tably corrects its own postings through their source',
+        'NOT_MANUAL',
+      );
+    const [reversal] = await tx
+      .select({ status: manualEntryRequests.status })
+      .from(manualEntryRequests)
+      .where(
+        and(
+          eq(manualEntryRequests.reversesEntryId, original.id),
+          inArray(manualEntryRequests.status, ['pending', 'posted']),
+        ),
+      );
+    if (reversal?.status === 'pending')
+      throw conflict(
+        'A reversal of this entry is waiting for approval: approve, reject or withdraw it first',
+        'REVERSAL_WAITING',
+      );
+    if (reversal)
+      throw conflict('This entry was already changed, deleted or reversed', 'ALREADY_CANCELLED');
+    const [no] = await tx
+      .select({ no: journalEntries.entryNo })
+      .from(journalEntries)
+      .where(eq(journalEntries.id, original.id));
+    return { original, request, ref: journalRef(no?.no ?? 0) };
+  }
+
+  /**
+   * Takes a posted entry out of the books: its opposite on `asked` (default its own day), and the opposite of its
+   * automatic reversal on that one's day, or on `asked` when that is later, so that nothing is left over in between.
+   */
+  async function cancelEntry(
+    tx: Tx,
+    c: AccessClaims,
+    { original, request, ref }: Awaited<ReturnType<typeof loadToCancel>>,
+    how: CancelKind,
+    reason: string,
+    asked: string | undefined,
+    name: string,
+  ) {
+    const entryDate = asked ?? original.entryDate;
+    if (entryDate < original.entryDate)
+      throw new AppError(
+        400,
+        'BAD_DATE',
+        `The opposite entry cannot be dated before the entry (${original.entryDate})`,
+      );
+    const what = how === 'change' ? 'Change' : 'Deletion';
+    const description = `${what} of ${ref}: ${reason}`;
+    const lines: StoredLine[] = original.lines.map((l) => ({
+      accountId: l.accountId,
+      debitMinor: l.creditMinor,
+      creditMinor: l.debitMinor,
+      memo: l.memo,
+    }));
+    const [row] = await tx
+      .insert(manualEntryRequests)
+      .values({
+        orgId: c.org,
+        businessId: original.businessId,
+        locationId: original.locationId,
+        kind: 'reversal',
+        cancels: how,
+        status: 'draft',
+        entryDate,
+        description,
+        note: reason,
+        lines,
+        ...totals(lines),
+        reversesEntryId: original.id,
+        requestedByUserId: c.sub,
+        requestedByName: name,
+      })
+      .returning();
+    const source = { sourceType: 'manual', sourceId: row!.id };
+    try {
+      const opposite = await ledger.postInTx(tx, {
+        ...reversalOf(original, entryDate, description),
+        ...source,
+      });
+      let autoOppositeId: string | null = null;
+      if (request.autoReversalEntryId) {
+        const auto = await ledger.loadEntry(tx, request.autoReversalEntryId);
+        const day = auto.entryDate > entryDate ? auto.entryDate : entryDate;
+        const posted = await ledger.postInTx(tx, {
+          ...reversalOf(auto, day, `${what} of ${ref} (its automatic reversal): ${reason}`),
+          ...source,
+        });
+        autoOppositeId = posted.id;
+      }
+      await tx
+        .update(manualEntryRequests)
+        .set(closed(c, name, opposite.id, autoOppositeId))
+        .where(eq(manualEntryRequests.id, row!.id));
+      return { entryId: original.id, oppositeId: opposite.id, autoOppositeId };
+    } catch (error) {
+      if (error instanceof LedgerError)
+        throw new AppError(409, error.code, `The opposite cannot post: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /** The corrected entry of a change: a manual entry like any other, that says what it was posted in place of. */
+  async function postCorrected(
+    tx: Tx,
+    c: AccessClaims,
+    businessId: string,
+    correctsEntryId: string,
+    entry: ChangeEntry['entry'],
+    name: string,
+  ) {
+    const locationId = await requireLocation(tx, businessId, entry.locationId);
+    const lines = await checkLines(tx, businessId, entry.lines, true);
+    const [row] = await tx
+      .insert(manualEntryRequests)
+      .values({
+        orgId: c.org,
+        businessId,
+        locationId,
+        kind: 'entry',
+        correctsEntryId,
+        status: 'draft',
+        entryDate: entry.entryDate,
+        description: entry.description,
+        note: entry.note ?? null,
+        autoReverseOn: entry.autoReverseOn ?? null,
+        lines,
+        ...totals(lines),
+        requestedByUserId: c.sub,
+        requestedByName: name,
+      })
+      .returning();
+    const posted = await postRequest(tx, row!);
+    await tx
+      .update(manualEntryRequests)
+      .set(closed(c, name, posted.entryId, posted.autoReversalId))
+      .where(eq(manualEntryRequests.id, row!.id));
+    return posted.entryId;
+  }
 
   app.post(
-    '/journal-entries/:entryId/reverse',
+    '/journal-entries/:entryId/change',
     {
-      preHandler: manage,
+      preHandler: edit,
       schema: {
         tags: ['finance'],
-        summary: 'Reverse a manual entry: posts the opposite entry',
+        summary:
+          'Change a posted manual entry: posts its opposite and a corrected entry, together (once)',
         security: bearer,
         params: z.object({ entryId: uuidSchema }),
-        body: reverseEntrySchema,
-        response: { 201: manualEntrySchema, ...errors },
+        body: changeEntrySchema,
+        response: { 201: cancelledEntrySchema, ...errors },
       },
     },
     async (req, reply) => {
-      const dto = await withTenant(db, req.user.org, async (tx) => {
+      const done = await withTenant(db, req.user.org, async (tx) => {
         const c = req.user;
-        const original = await ledger.loadEntry(tx, req.params.entryId);
-        assertBusinessWide(c, original.businessId);
-        if (original.sourceType !== 'manual' || original.reversesEntryId)
-          throw conflict(
-            'Only manual entries are reversed here: Tably corrects its own postings through their source',
-            'NOT_MANUAL',
-          );
-        if (req.body.entryDate < original.entryDate)
-          throw new AppError(400, 'BAD_DATE', 'A reversal cannot be dated before the entry');
-        const [taken] = await tx
-          .select({ id: journalEntries.id })
-          .from(journalEntries)
-          .where(eq(journalEntries.reversesEntryId, original.id))
-          .limit(1);
-        if (taken) throw conflict('This entry is already reversed', 'ALREADY_REVERSED');
-        const [no] = await tx
-          .select({ no: journalEntries.entryNo })
-          .from(journalEntries)
-          .where(eq(journalEntries.id, original.id));
-        const lines: StoredLine[] = original.lines.map((l) => ({
-          accountId: l.accountId,
-          debitMinor: l.creditMinor,
-          creditMinor: l.debitMinor,
-          memo: l.memo,
-        }));
+        const { reason, reverseOn, entry } = req.body;
+        const old = await loadToCancel(tx, c, req.params.entryId);
         const name = await nameOf(tx, c.sub);
-        let row: Row;
-        try {
-          [row] = (await tx
-            .insert(manualEntryRequests)
-            .values({
-              orgId: c.org,
-              businessId: original.businessId,
-              locationId: original.locationId,
-              kind: 'reversal',
-              status: 'draft',
-              entryDate: req.body.entryDate,
-              description: `Reversal of ${journalRef(no?.no ?? 0)}: ${req.body.reason}`,
-              note: req.body.reason,
-              lines,
-              ...totals(lines),
-              reversesEntryId: original.id,
-              requestedByUserId: c.sub,
-              requestedByName: name,
-            })
-            .returning()) as [Row];
-        } catch (error) {
-          // The partial unique index: a reversal of this entry is already waiting.
-          if (isUniqueViolation(error))
-            throw conflict(
-              'A reversal of this entry is already waiting for approval',
-              'ALREADY_REVERSED',
-            );
-          throw error;
-        }
-        const [next] = await tx
-          .update(manualEntryRequests)
-          .set(await submit(tx, c, row, name))
-          .where(eq(manualEntryRequests.id, row.id))
-          .returning();
-        return toDto(tx, c, next!);
+        const cancelled = await cancelEntry(tx, c, old, 'change', reason, reverseOn, name);
+        const correctedId = await postCorrected(
+          tx,
+          c,
+          old.original.businessId,
+          old.original.id,
+          entry,
+          name,
+        );
+        return { ...cancelled, correctedId };
       });
-      return reply.code(201).send(dto);
+      return reply.code(201).send(done);
+    },
+  );
+
+  app.post(
+    '/journal-entries/:entryId/delete',
+    {
+      preHandler: remove,
+      schema: {
+        tags: ['finance'],
+        summary: 'Delete a posted manual entry: posts its opposite (once); nothing is removed',
+        security: bearer,
+        params: z.object({ entryId: uuidSchema }),
+        body: deleteEntrySchema,
+        response: { 201: cancelledEntrySchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const done = await withTenant(db, req.user.org, async (tx) => {
+        const c = req.user;
+        const { reason, entryDate } = req.body;
+        const old = await loadToCancel(tx, c, req.params.entryId);
+        const name = await nameOf(tx, c.sub);
+        return {
+          ...(await cancelEntry(tx, c, old, 'delete', reason, entryDate, name)),
+          correctedId: null,
+        };
+      });
+      return reply.code(201).send(done);
     },
   );
 };

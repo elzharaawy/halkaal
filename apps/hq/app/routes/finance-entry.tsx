@@ -1,4 +1,9 @@
-import { journalSourceLabel, type JournalEntryDetail, type ManualEntry } from '@tably/domain';
+import {
+  CANCEL_LABEL,
+  journalSourceLabel,
+  type CancelledEntry,
+  type JournalEntryDetail,
+} from '@tably/domain';
 import {
   Button,
   Card,
@@ -17,15 +22,15 @@ import {
   TableRow,
 } from '@tably/ui';
 import { OrderLink } from '../components/order-panel';
-import { ArrowLeft, Undo2 } from 'lucide-react';
-import { Link, redirect, useFetcher } from 'react-router';
+import { ArrowLeft, Pencil, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { Link, useFetcher } from 'react-router';
 import {
   FormError,
   PageHeader,
   TextField,
   fail,
   useDialogState,
-  usePermissions,
   type ActionResult,
 } from '../components/bits';
 import { useClockOf } from '../components/location-clock';
@@ -50,22 +55,21 @@ export async function loader({ params, context }: Route.LoaderArgs) {
   return { detail };
 }
 
-/** Reverse a manual entry: posts the opposite entry. */
+/** Delete a posted manual entry: posts its opposite. */
 export async function action({
   request,
   params,
   context,
 }: Route.ActionArgs): Promise<ActionResult> {
   const form = await request.formData();
-  const done = await api<ManualEntry>(context, `/journal-entries/${params.id}/reverse`, {
+  const done = await api<CancelledEntry>(context, `/journal-entries/${params.id}/delete`, {
     method: 'POST',
     body: {
       entryDate: String(form.get('entryDate') ?? ''),
       reason: String(form.get('reason') ?? '').trim(),
     },
   });
-  if (!done.ok) return fail(done.error?.message ?? 'Could not reverse the entry');
-  throw redirect(`/finance/manual/${done.data.id}`);
+  return done.ok ? { ok: true } : fail(done.error?.message ?? 'Could not delete the entry');
 }
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
@@ -84,15 +88,10 @@ export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
   const path = sourcePath(d);
   const debits = d.lines.reduce((s, l) => s + l.debitMinor, 0);
   const credits = d.lines.reduce((s, l) => s + l.creditMinor, 0);
-  const reversible =
-    usePermissions().includes('finance:manage') &&
-    e.sourceType === 'manual' &&
-    !d.reverses &&
-    d.reversedBy.length === 0;
   return (
     <div className="grid gap-3">
       <PageHeader
-        description={`${e.description} · posted to the ledger and cannot be edited, only reversed`}
+        description={`${e.description} · posted to the ledger, never edited in place`}
         actions={
           <>
             <Link
@@ -101,10 +100,26 @@ export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
             >
               <ArrowLeft aria-hidden className="size-2" /> Journal
             </Link>
-            {reversible ? <Reverse entryDate={e.entryDate} entryRef={e.ref} /> : null}
+            {d.canDelete ? <Delete entryDate={e.entryDate} entryRef={e.ref} /> : null}
+            {d.canChange ? (
+              <Button asChild variant="outline">
+                <Link to={`/finance/journal/${e.id}/change`}>
+                  <Pencil aria-hidden /> Change
+                </Link>
+              </Button>
+            ) : null}
           </>
         }
       />
+      {d.cancellation ? <Cancelled c={d.cancellation} entryId={e.id} /> : null}
+      {d.corrects ? (
+        <p className="text-body">
+          Corrects{' '}
+          <Link to={`/finance/journal/${d.corrects.id}`} className="text-primary hover:underline">
+            {d.corrects.ref}
+          </Link>
+        </p>
+      ) : null}
       <div className="grid items-start gap-3 lg:grid-cols-[1fr_360px]">
         <Card className="overflow-hidden p-0">
           <Table>
@@ -206,31 +221,93 @@ export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
   );
 }
 
-function Reverse({ entryDate, entryRef }: { entryDate: string; entryRef: string }) {
+/** What happened to a changed or deleted entry: who, when, why, and every entry it left. */
+function Cancelled({
+  c,
+  entryId,
+}: {
+  c: NonNullable<JournalEntryDetail['cancellation']>;
+  entryId: string;
+}) {
+  const clock = useClockOf()(null);
+  const entries = [
+    ['The entry', c.original],
+    ['Its opposite', c.opposite],
+    ['Its automatic reversal', c.autoReversal],
+    ['The opposite of that', c.autoOpposite],
+    ['Corrected entry', c.corrected],
+  ] as const;
+  return (
+    <div
+      role="status"
+      aria-label={CANCEL_LABEL[c.how]}
+      className="grid gap-1 rounded-md bg-warning-soft px-2 py-1.5 text-body text-foreground"
+    >
+      <p>
+        <strong>{CANCEL_LABEL[c.how]}</strong> by {c.byName} · {clock.dateTime(c.at)} · {c.reason}
+      </p>
+      <p className="flex flex-wrap gap-x-2 gap-y-0.5">
+        {entries.map(([label, link]) =>
+          link ? (
+            <span key={label}>
+              {label}:{' '}
+              {link.id === entryId ? (
+                `${link.ref} (this one)`
+              ) : (
+                <Link to={`/finance/journal/${link.id}`} className="text-primary hover:underline">
+                  {link.ref}
+                </Link>
+              )}
+            </span>
+          ) : null,
+        )}
+      </p>
+    </div>
+  );
+}
+
+function Delete({ entryDate, entryRef }: { entryDate: string; entryRef: string }) {
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useDialogState(fetcher.data);
+  const [sure, setSure] = useState(false);
   return (
-    <Modal open={open} onOpenChange={setOpen}>
+    <Modal
+      open={open}
+      onOpenChange={(o) => {
+        setSure(false);
+        setOpen(o);
+      }}
+    >
       <ModalTrigger asChild>
         <Button variant="outline">
-          <Undo2 aria-hidden /> Reverse
+          <Trash2 aria-hidden /> Delete
         </Button>
       </ModalTrigger>
       <ModalContent
-        title={`Reverse ${entryRef}`}
-        description="Posts the opposite entry on the day you choose; the original stays as it is."
+        title={`Delete ${entryRef}`}
+        description="Posts the opposite entry, also of its automatic reversal. Both stay on record; this cannot be undone."
       >
         <fetcher.Form method="post" className="grid gap-2">
+          <TextField id="delete-reason" name="reason" label="Reason" maxLength={200} required />
           <TextField
-            id="reverse-date"
+            id="delete-date"
             name="entryDate"
-            label="Reversal date"
+            label="Date of the opposite entry"
+            hint="The day of the entry, or later when its month is locked."
             type="date"
             min={entryDate}
             defaultValue={entryDate}
             required
           />
-          <TextField id="reverse-reason" name="reason" label="Reason" maxLength={200} required />
+          <label className="flex items-center gap-1 text-body">
+            <input
+              type="checkbox"
+              checked={sure}
+              onChange={(e) => setSure(e.target.checked)}
+              className="size-2 accent-primary"
+            />
+            Take {entryRef} out of the books
+          </label>
           <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
           <ModalFooter>
             <ModalClose asChild>
@@ -238,8 +315,12 @@ function Reverse({ entryDate, entryRef }: { entryDate: string; entryRef: string 
                 Cancel
               </Button>
             </ModalClose>
-            <Button type="submit" disabled={fetcher.state !== 'idle'}>
-              Reverse
+            <Button
+              type="submit"
+              variant="destructive"
+              disabled={!sure || fetcher.state !== 'idle'}
+            >
+              Delete entry
             </Button>
           </ModalFooter>
         </fetcher.Form>

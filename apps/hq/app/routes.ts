@@ -97,6 +97,7 @@ export default [
       route('finance/journal', 'routes/finance-journal.tsx'),
       route('finance/journal/new', 'routes/finance-journal-new.tsx'),
       route('finance/journal/:id', 'routes/finance-entry.tsx'),
+      route('finance/journal/:id/change', 'routes/finance-change.tsx'),
       route('finance/manual/:id', 'routes/finance-manual.tsx'),
       route('finance/ledger', 'routes/finance-ledger.tsx'),
       route('finance/trial-balance', 'routes/finance-trial-balance.tsx'),
