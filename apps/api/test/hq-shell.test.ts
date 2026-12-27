@@ -124,6 +124,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'report-payments': [`/businesses/${biz}/payments?${days}`],
   'report-covers': [`/businesses/${biz}/covers?${days}`],
   'report-kitchen': [`/businesses/${biz}/kitchen-times?${days}`],
+  'report-table-orders': [`/businesses/${biz}/table-orders-report?${days}`],
   'report-complimentary': [`/businesses/${biz}/complimentary?${days}`],
   'report-discounts': [`/businesses/${biz}/discounts-given?${days}`],
   'report-voids': [`/businesses/${biz}/voids-refunds?${days}`],

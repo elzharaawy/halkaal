@@ -22,6 +22,8 @@ import {
   tradingDay,
   voidsTables,
   type BalanceSheetReport,
+  tableOrdersTables,
+  type TableOrdersReport,
   type ComplimentaryReport,
   type DiscountsReport,
   type CoversReport,
@@ -166,6 +168,8 @@ async function partsFor(
       return ranged<ComplimentaryReport>(`complimentary?${q}`, complimentaryTables);
     case 'discounts':
       return ranged<DiscountsReport>(`discounts-given?${q}`, discountTables);
+    case 'table-orders':
+      return ranged<TableOrdersReport>(`table-orders-report?${q}`, tableOrdersTables);
     case 'voids-refunds':
       return ranged<VoidsRefundsReport>(`voids-refunds?${q}`, (r) => voidsTables(r));
     case 'stock-value':

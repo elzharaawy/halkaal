@@ -38,6 +38,7 @@ import {
   type InventoryReportItem,
 } from './stock-reports';
 import { WASTE_REASON_LABEL } from './stock-schemas';
+import { TABLE_REQUEST_LABEL, type TableOrdersReport } from './table-orders';
 import { formatRate } from './pricing';
 
 /*
@@ -383,6 +384,69 @@ export function complimentaryTables(r: ComplimentaryReport): ReportTable[] {
       title: 'Cost',
       head: [],
       rows: [rowOf('Cost of ingredients', '', moneyCell(r.costMinor))],
+    },
+  ];
+}
+
+export function tableOrdersTables(r: TableOrdersReport): ReportTable[] {
+  const time = (seconds: number | null) => (seconds === null ? '' : numberCell(seconds));
+  return [
+    {
+      title: 'Table orders',
+      head: [
+        'Sent',
+        'Location',
+        'Table',
+        'Items',
+        'With tax',
+        'Result',
+        'Reason',
+        'Answered by',
+        'Seconds to answer',
+        'Bill',
+      ],
+      rows: r.rows.map((x) =>
+        rowOf(
+          timeCell(x.at, x.timezone),
+          x.locationName,
+          x.tableName,
+          x.items,
+          moneyCell(x.totalMinor),
+          TABLE_REQUEST_LABEL[x.status],
+          x.rejectReason ?? '',
+          x.byName ?? '',
+          time(x.seconds),
+          x.orderNumber === null ? '' : numberCell(x.orderNumber),
+        ),
+      ),
+    },
+    {
+      title: 'By waiter',
+      head: ['Who', 'Accepted', 'Rejected', 'Not answered', 'Average seconds to accept'],
+      rows: [
+        ...r.byWaiter.map((w) =>
+          rowOf(
+            w.name,
+            numberCell(w.accepted),
+            numberCell(w.rejected),
+            '',
+            time(w.averageAcceptSeconds),
+          ),
+        ),
+        ...(r.expired ? [rowOf('Nobody', '', '', numberCell(r.expired), '')] : []),
+        totalRow(
+          'All',
+          numberCell(r.accepted),
+          numberCell(r.rejected),
+          numberCell(r.expired),
+          time(r.averageAcceptSeconds),
+        ),
+      ],
+    },
+    {
+      title: 'Put on bills',
+      head: [],
+      rows: [rowOf('Accepted, with tax', moneyCell(r.acceptedMinor))],
     },
   ];
 }

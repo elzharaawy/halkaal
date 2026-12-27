@@ -26,6 +26,8 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'shifts:manage',
     'reports:read',
     'pos:use',
+    'tables:answer',
+    'reports:table_orders',
     'kds:use',
     'inventory:view',
     'inventory:manage',
@@ -39,7 +41,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'staff:schedule',
     'storefront:manage',
   ],
-  staff: ['pos:use', 'kds:use', 'payments:take'],
+  staff: ['pos:use', 'tables:answer', 'kds:use', 'payments:take'],
   // Phase 5 decision 7: the books of the whole business, and the reports. finance:approve decides
   // the manual entries still waiting from the old $500 rule.
   bookkeeper: [

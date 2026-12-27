@@ -14,6 +14,8 @@ import {
   kitchenSummary,
   operationsQuerySchema,
   previousPeriod,
+  tableOrdersReportSchema,
+  tableOrdersSummary,
   ticketStats,
   tradingDay,
   uuidSchema,
@@ -23,13 +25,15 @@ import {
   type DiscountsReport,
   type KitchenReport,
   type ReportTicket,
+  type TableOrdersReport,
   type VoidsRefundsReport,
 } from '@tably/domain';
 import { compsOf } from '@tably/pos-core';
-import { and, asc, between, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, between, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { withTenant, type Db, type Tx } from '../db';
+import { expireTableRequests } from '../online/table-requests';
 import { DISCOUNT_ACCOUNT } from '../ledger/postings';
 import { discountsGiven } from '../reports/sales';
 import { COMPLIMENTARY_ACCOUNT } from '../stock/deduct';
@@ -46,6 +50,7 @@ const {
   orders,
   payments,
   refundLines,
+  tableRequests,
 } = schema;
 
 const errors = {
@@ -542,6 +547,75 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
           byItem: discountTotals(items),
           byStaff: by((r) => r.byName),
           byApprover: by((r) => r.approvedByName),
+          rows,
+        };
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/table-orders-report',
+    {
+      preHandler: app.requirePermission('reports:table_orders'),
+      config: { feature: 'storefront' },
+      schema: {
+        tags: ['reports'],
+        summary:
+          'Orders guests sent from their tables, by the trading day they were sent: who answered, how fast, on which bill',
+        security: bearer,
+        params,
+        querystring: operationsQuerySchema,
+        response: { 200: tableOrdersReportSchema, ...errors },
+      },
+    },
+    async (req): Promise<TableOrdersReport> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { from, to } = req.query;
+        const locs = await scopeOf(tx, req.user, req.params.businessId, req.query);
+        for (const l of locs) await expireTableRequests(tx, l.id);
+        const { start, end } = windowOf(from, to);
+        const keep = inRange(locs, from, to);
+        const found = await tx
+          .select({ r: tableRequests, orderNumber: orders.orderNumber })
+          .from(tableRequests)
+          .leftJoin(orders, eq(orders.id, tableRequests.orderId))
+          .where(
+            and(
+              inArray(
+                tableRequests.locationId,
+                locs.map((l) => l.id),
+              ),
+              between(tableRequests.createdAt, start, end),
+            ),
+          )
+          .orderBy(desc(tableRequests.createdAt), desc(tableRequests.id));
+        const rows = found
+          .filter(({ r }) => keep(r.locationId, r.createdAt))
+          .map(({ r, orderNumber }): TableOrdersReport['rows'][number] => {
+            const loc = locs.find((l) => l.id === r.locationId)!;
+            const answered = r.status === 'accepted' || r.status === 'rejected';
+            return {
+              id: r.id,
+              at: r.createdAt.toISOString(),
+              timezone: loc.timezone,
+              locationName: loc.name,
+              tableName: r.tableName,
+              items: r.lines.map((l) => `${l.quantity} × ${l.name}`).join(', '),
+              totalMinor: r.totalMinor,
+              status: r.status as TableOrdersReport['rows'][number]['status'],
+              rejectReason: r.rejectReason,
+              byName: r.decidedByName,
+              seconds:
+                answered && r.decidedAt
+                  ? Math.max(0, Math.round((r.decidedAt.getTime() - r.createdAt.getTime()) / 1000))
+                  : null,
+              orderId: r.orderId,
+              orderNumber,
+              billMissing: r.status === 'accepted' && r.orderId === null,
+            };
+          });
+        return {
+          ...header(req.params.businessId, locs, from, to),
+          ...tableOrdersSummary(rows),
           rows,
         };
       }),

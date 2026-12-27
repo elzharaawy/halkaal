@@ -178,6 +178,7 @@ await call(
   token,
 );
 await call('POST', `/locations/${location}/storefront/publish`, { published: true }, token);
+await call('PUT', `/locations/${location}/storefront/switches`, { pickupOrders: true }, token);
 const menu = await call<{
   categories: { items: { id: string; modifierGroups: { minSelect: number }[] }[] }[];
 }>('GET', `/public/storefronts/${SLUG}/menu`);

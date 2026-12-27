@@ -22,6 +22,7 @@ import { registerKitchenRoutes } from './kitchen-routes';
 import { LogBook, redact } from './log-book';
 import { registerLeaveRoutes } from './leave-routes';
 import { registerOnlineRoutes, type OnlineLink } from './online-routes';
+import { registerTableRoutes } from './table-routes';
 import { PhotoStore, registerPhotoRoutes } from './photos';
 import { registerPosRoutes } from './pos-routes';
 import { PrinterCommands } from './printer-commands';
@@ -194,6 +195,7 @@ export async function buildRelay(
   let onlineLink: OnlineLink | null = null;
   // Set below with the routes; the sync check uses it only once the Relay runs.
   let online: ReturnType<typeof registerOnlineRoutes> | null = null;
+  let tables: ReturnType<typeof registerTableRoutes> | null = null;
 
   /**
    * Once paired, each cloud check is a signed pull of the HQ data (down-sync): it proves the credential,
@@ -231,6 +233,11 @@ export async function buildRelay(
           return 0;
         });
         if (recovered) app.log.info({ recovered }, 'finished accepted online orders');
+        const onBills = await (tables?.recover() ?? Promise.resolve(0)).catch((err: unknown) => {
+          app.log.warn({ err }, 'could not finish accepted orders from tables');
+          return 0;
+        });
+        if (onBills) app.log.info({ recovered: onBills }, 'finished accepted orders from tables');
         if (config.https) await certificate(signedBy);
         // Beside the sync, never before it: a slow picture must not hold up sales.
         void syncPhotos(signedBy);
@@ -309,14 +316,19 @@ export async function buildRelay(
   );
   registerPosRoutes(app, { auth, store, printing, approvalKey: approvalKey.publicKey });
   online = registerOnlineRoutes(app, { auth, store, printing, link: () => onlineLink });
+  tables = registerTableRoutes(app, { auth, store, printing, link: () => onlineLink });
   // Guest data of online orders is cleared after 90 days (plan §12), online or not: at start, then every hour.
   const forgetGuests = () =>
     online?.forgetGuests().catch((err: unknown) => {
       app.log.warn({ err }, 'could not clear old guest data');
       return 0;
     });
+  void tables.forget();
   void forgetGuests();
-  const forgetTimer = setInterval(() => void forgetGuests(), 60 * 60_000);
+  const forgetTimer = setInterval(() => {
+    void forgetGuests();
+    void tables?.forget();
+  }, 60 * 60_000);
   forgetTimer.unref();
   app.addHook('onClose', async () => clearInterval(forgetTimer));
   registerKitchenRoutes(app, { auth, store });

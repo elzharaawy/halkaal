@@ -26,7 +26,10 @@ export const PERMISSIONS = [
   'payments:refund',
   'shifts:manage',
   'reports:read',
+  'reports:table_orders',
   'pos:use',
+  /** Answer orders guests send from their table (docs/phase-8-plan.md §10). */
+  'tables:answer',
   'kds:use',
   'inventory:view',
   'inventory:manage',

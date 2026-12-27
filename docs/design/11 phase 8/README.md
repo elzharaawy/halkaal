@@ -50,6 +50,16 @@ tokens and shell; the real sidebar says Customers where the boards say CRM). Eve
 | `inventory-method` | HQ › Settings › Inventory method: the three methods, a change under way, the history          |
 | `method-change`    | Changing the method: what happens, and whether every venue is set up for it                   |
 
+**Slice 7 (§10), built 2026-12-28.**
+
+| PNG                     | Screen                                                                              |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `table-order`           | The guest's page of a table: menu, "Send to the waiter", what this phone sent        |
+| `terminal-table-orders` | Terminal › Table orders: accept, reject with a reason, pause                         |
+| `storefront-switches`   | HQ › Storefront: pickup orders and table orders, each on or off                      |
+| `table-codes`           | HQ › QR codes while table orders are on: made, renewed                               |
+| `report-table-orders`   | HQ › Reports › Operations › Table orders: who answered, the result, the time to accept |
+
 ## What the pictures assume
 
 - The bar with the three figures of 2300 shows only to people who may open the books (`finance:view`) for all locations.
@@ -61,6 +71,8 @@ tokens and shell; the real sidebar says Customers where the boards say CRM). Eve
 - `supplier-account`: no "See the $250.00" button. The name 2300 Accounts payable opens its ledger.
 - `customer-account`: the page keeps its layout and names the account on the Guest credit card. Guest credit names it too.
 - `report-print`: a report that is too long says so in the tab Print opened, with a link to export to Excel.
+
+- `table-order`: on a phone a bar at the bottom leads to the order, so the guest does not have to scroll back up.
 
 ## Files
 

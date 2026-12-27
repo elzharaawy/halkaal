@@ -8,10 +8,10 @@ import {
   type Quote,
 } from '@tably/domain';
 import { Button, Card, CardContent, CardHeader, CardTitle } from '@tably/ui';
-import { Minus, Plus } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFetcher, useNavigate } from 'react-router';
-import { estimateLine, setQuantity, type BasketLine } from '../lib/basket';
+import type { BasketLine } from '../lib/basket';
+import { BasketList, BasketTotals } from './basket-list';
 import { HumanCheck } from './human-check';
 import { localNow } from '../lib/hours';
 
@@ -61,8 +61,6 @@ export function OrderCard({
   // The answer to an older basket is not shown as this one's.
   const current =
     quote && quote.lines.length + quote.problems.length === lines.length ? quote : undefined;
-  const problemAt = new Map(current?.problems.map((p) => [p.index, p.message]));
-  const estimate = lines.reduce((s, l) => s + (estimateLine(menu, l) ?? 0), 0);
   const busy = fetcher.state !== 'idle';
 
   // Checkout: one idempotency key per order as sent, so a double click or a retry gives the same order, and a changed
@@ -126,75 +124,9 @@ export function OrderCard({
         {lines.length === 0 ? (
           <p className="text-muted-foreground">Choose something from the menu.</p>
         ) : (
-          <ul className="grid gap-1" aria-label="Basket">
-            {lines.map((l, i) => {
-              const item = menu.categories
-                .flatMap((c) => c.items)
-                .find((x) => x.id === l.menuItemId);
-              const priced = current?.lines.find((x) => x.index === i);
-              const amount = priced?.netMinor ?? estimateLine(menu, l);
-              const options = priced?.modifiers.map((m) => m.name) ?? [];
-              return (
-                <li key={i} className="grid gap-0.5" data-testid="basket-line">
-                  <div className="flex items-start justify-between gap-1">
-                    <span>
-                      {l.quantity} × {priced?.name ?? item?.name ?? 'Item no longer on the menu'}
-                    </span>
-                    <span className="tabular-nums">
-                      {amount === null ? '–' : formatMinor(amount)}
-                    </span>
-                  </div>
-                  {options.length > 0 || l.note ? (
-                    <span className="text-body-sm text-muted-foreground">
-                      {[...options, l.note ? `“${l.note}”` : null].filter(Boolean).join(' · ')}
-                    </span>
-                  ) : null}
-                  {problemAt.has(i) ? (
-                    <span role="alert" className="text-body-sm text-danger">
-                      {problemAt.get(i)}
-                    </span>
-                  ) : null}
-                  <div className="flex items-center gap-0.5">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`One fewer ${item?.name ?? 'item'}`}
-                      onClick={() => update((now) => setQuantity(now, i, l.quantity - 1))}
-                    >
-                      <Minus aria-hidden />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`One more ${item?.name ?? 'item'}`}
-                      onClick={() => update((now) => setQuantity(now, i, l.quantity + 1))}
-                    >
-                      <Plus aria-hidden />
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <BasketList menu={menu} lines={lines} priced={current} update={update} />
         )}
-        {lines.length > 0 ? (
-          <dl className="grid grid-cols-[1fr_auto] gap-x-1 gap-y-0.5 border-t border-border pt-1.5">
-            <dt className="text-muted-foreground">Subtotal</dt>
-            <dd className="text-right tabular-nums" data-testid="subtotal">
-              {formatMinor(current?.subtotalMinor ?? estimate)}
-            </dd>
-            <dt className="text-muted-foreground">Tax</dt>
-            <dd className="text-right tabular-nums" data-testid="tax">
-              {current ? formatMinor(current.taxMinor) : '–'}
-            </dd>
-            <dt className="font-semibold">Total</dt>
-            <dd className="text-right font-semibold tabular-nums" data-testid="total">
-              {current ? formatMinor(current.totalMinor) : '–'}
-            </dd>
-          </dl>
-        ) : null}
+        {lines.length > 0 ? <BasketTotals menu={menu} lines={lines} priced={current} /> : null}
         {answer?.error ? (
           <p role="alert" className="text-body-sm text-danger">
             {answer.error}

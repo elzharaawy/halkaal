@@ -10,11 +10,11 @@ import {
   type TableState,
 } from '@tably/domain';
 import { Button, cn, Modal, ModalContent, SegmentedControl, tableStateLook } from '@tably/ui';
-import { Clock, Globe, Plus, ReceiptText, Wallet, WifiOff } from 'lucide-react';
+import { Clock, Globe, Plus, QrCode, ReceiptText, Wallet, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
 import { pos, useQueue } from './offline';
-import { useOnlineOrders, waiting } from './online-feed';
+import { useOnlineOrders, useTableOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
 import { orderRef, ShellContext, TopBar, type Staff } from './shell';
 
@@ -155,6 +155,7 @@ export function FloorScreen({
   onDrawer,
   onClock,
   onOnline,
+  onTableOrders,
 }: {
   device: PairedDevice['device'];
   me: Staff;
@@ -163,9 +164,12 @@ export function FloorScreen({
   onDrawer: () => void;
   onClock: () => void;
   onOnline: () => void;
+  onTableOrders: () => void;
 }) {
   const { online, relayDown } = useContext(ShellContext);
   const { feed } = useOnlineOrders();
+  const { feed: tables } = useTableOrders();
+  const tablesWaiting = waiting(tables.list?.requests ?? []).length;
   const onlineWaiting = waiting(feed.list?.orders ?? []).length;
   const [floor, setFloor] = useState<Floor | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -338,6 +342,17 @@ export function FloorScreen({
           <Button variant="outline" size="lg" onClick={onClock}>
             <Clock aria-hidden /> Clock in / out
           </Button>
+          {tables.list?.on || (tables.list?.requests.length ?? 0) > 0 ? (
+            <Button
+              variant={tablesWaiting > 0 ? 'primary' : 'outline'}
+              size="lg"
+              onClick={onTableOrders}
+            >
+              <QrCode aria-hidden /> Table orders
+              {tablesWaiting > 0 ? ` (${tablesWaiting} waiting)` : ''}
+              {tables.list?.pausedUntil ? ' · paused' : ''}
+            </Button>
+          ) : null}
           {feed.list?.storefront || (feed.list?.orders.length ?? 0) > 0 ? (
             <Button
               variant={onlineWaiting > 0 ? 'primary' : 'outline'}

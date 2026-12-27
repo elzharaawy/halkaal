@@ -98,6 +98,14 @@ export const REPORTS = [
     built: true,
   },
   {
+    key: 'table-orders',
+    section: 'operations',
+    name: 'Table orders',
+    sub: 'Sent by guests: who answered, how fast',
+    path: '/reports/operations/table-orders',
+    built: true,
+  },
+  {
     key: 'stock-value',
     section: 'inventory',
     name: 'Stock value',

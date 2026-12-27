@@ -3,7 +3,13 @@
 Online orders are pay at pickup and nothing is charged online, so the worst a fault can do is lose or delay an order.
 
 **A restaurant is overwhelmed, or its kitchen is down.** Staff press Pause (15 / 30 / 60 minutes) on the terminal or in
-HQ `/online-orders`, and the storefront says ordering is paused. To stop it for longer, unpublish the storefront in HQ.
+HQ `/online-orders`, and the storefront says ordering is paused. To stop it for longer, turn it off in HQ (below).
+
+**Two switches per venue** (HQ › Locations › Storefront, "What guests can order"): Pickup orders and Table orders. Both are off until
+somebody turns them on. Off closes that way of ordering only; the menu stays. Both also need the Turnstile key.
+
+**Orders come from a table where nobody sits.** Somebody kept a photo of its code. Nothing is cooked before a waiter accepts, so
+reject them, then renew the table's code on HQ › QR codes (the old one stops at once) and print it again.
 
 **Spam orders.** What already stops them:
 

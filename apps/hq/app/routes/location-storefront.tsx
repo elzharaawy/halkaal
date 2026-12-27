@@ -1,10 +1,16 @@
-import { PICKUP_LEAD_CHOICES, WEEKDAY_NAMES, type StorefrontSettings } from '@tably/domain';
+import {
+  PICKUP_LEAD_CHOICES,
+  TABLE_ORDERS_RELAY_VERSION,
+  WEEKDAY_NAMES,
+  type StorefrontSettings,
+} from '@tably/domain';
 import {
   Button,
   Card,
   CardContent,
   CardHeader,
   CardTitle,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -24,6 +30,7 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { useClockOf } from '../components/location-clock';
 import { selectClass } from '../components/po-form';
 import { apiOrThrow } from '../lib/api.server';
 import { send, text } from '../lib/bank.server';
@@ -63,6 +70,8 @@ export async function action({
     if (typeof hours === 'string') return fail(hours);
     return send(context, `${base}/hours`, hours, 'PUT');
   }
+  if (intent === 'pickupOrders' || intent === 'tableOrders')
+    return send(context, `${base}/switches`, { [intent]: text(form, 'on') === 'yes' }, 'PUT');
   if (intent === 'publish' || intent === 'unpublish')
     return send(context, `${base}/publish`, { published: intent === 'publish' });
   return send(
@@ -87,6 +96,109 @@ function Saved({ fetcher }: { fetcher: ReturnType<typeof useFetcher<typeof actio
       Saved.
     </span>
   ) : null;
+}
+
+/** One way of ordering, on or off at once, with who last changed it. */
+function OrderSwitch({
+  s,
+  name,
+  label,
+  sub,
+  canEdit,
+}: {
+  s: StorefrontSettings;
+  name: 'pickupOrders' | 'tableOrders';
+  label: string;
+  sub: string;
+  canEdit: boolean;
+}) {
+  const fetcher = useFetcher<typeof action>();
+  const clock = useClockOf()(s.locationId);
+  const sent = fetcher.formData?.get('on');
+  const on = sent ? sent === 'yes' : s.storefront![name];
+  const last = s.switched[name];
+  return (
+    <div className="flex items-start gap-1.5">
+      <Switch
+        id={`sf-${name}`}
+        aria-describedby={`sf-${name}-sub`}
+        className="mt-0.5"
+        checked={on}
+        disabled={!canEdit || fetcher.state !== 'idle'}
+        onCheckedChange={(next) =>
+          void fetcher.submit({ intent: name, on: next ? 'yes' : 'no' }, { method: 'post' })
+        }
+      />
+      <div className="min-w-0">
+        <label htmlFor={`sf-${name}`} className="text-body font-medium">
+          {label}
+        </label>
+        <p id={`sf-${name}-sub`} className="text-body-sm text-muted-foreground">
+          {sub}
+        </p>
+        <p className="text-body-sm text-muted-foreground" data-testid={`switched-${name}`}>
+          {last
+            ? `Turned ${s.storefront![name] ? 'on' : 'off'} by ${last.byName}, ${clock.date(last.at)}`
+            : 'Off'}
+        </p>
+        <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
+      </div>
+    </div>
+  );
+}
+
+function SwitchesCard({ s, canEdit }: { s: StorefrontSettings; canEdit: boolean }) {
+  const f = s.storefront!;
+  const note = 'rounded-md px-2 py-1 text-body';
+  return (
+    <Card role="region" aria-label="What guests can order">
+      <CardHeader className="border-b">
+        <CardTitle>What guests can order</CardTitle>
+        <p className="text-body-sm text-muted-foreground">The page shows the menu either way.</p>
+      </CardHeader>
+      <CardContent className="grid gap-2 pt-2">
+        <div className="grid gap-2 lg:grid-cols-2">
+          <OrderSwitch
+            s={s}
+            name="pickupOrders"
+            label="Pickup orders"
+            sub="Guests order from anywhere and pay when they pick it up."
+            canEdit={canEdit}
+          />
+          <OrderSwitch
+            s={s}
+            name="tableOrders"
+            label="Table orders"
+            sub="Guests scan the code on their table; a waiter accepts each order."
+            canEdit={canEdit}
+          />
+        </div>
+        {s.guestsCannotOrder ? (
+          <p role="status" className={`${note} bg-warning-soft`}>
+            Tably&rsquo;s check against robots is not set up yet, so guests cannot order even when
+            this is on.
+          </p>
+        ) : null}
+        {s.oldRelay ? (
+          <p role="status" className={`${note} bg-warning-soft`}>
+            Table orders need Relay {TABLE_ORDERS_RELAY_VERSION} or newer; this location&rsquo;s is{' '}
+            {s.oldRelay}.{' '}
+            <Link to="/devices/updates" className="text-primary underline-offset-2 hover:underline">
+              Relay updates
+            </Link>
+          </p>
+        ) : null}
+        {f.tableOrders ? (
+          <p role="status" className={`${note} bg-info-soft`}>
+            Print the codes for the tables again: old ones open the menu only.{' '}
+            <Link to="/qr-codes" className="text-primary underline-offset-2 hover:underline">
+              QR codes
+            </Link>
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
 }
 
 function PageCard({
@@ -223,7 +335,7 @@ function HoursCard({ s, canEdit }: { s: StorefrontSettings; canEdit: boolean }) 
   return (
     <Card className="overflow-hidden">
       <CardHeader className="border-b">
-        <CardTitle>Opening hours for pickup</CardTitle>
+        <CardTitle>Opening hours</CardTitle>
       </CardHeader>
       <fetcher.Form method="post">
         <input type="hidden" name="intent" value="hours" />
@@ -356,7 +468,7 @@ export default function LocationStorefrontPage({ loaderData }: Route.ComponentPr
   return (
     <div className="grid gap-3">
       <PageHeader
-        description="Your page for guests to see the menu and order for pickup."
+        description="Your page for guests: the menu, and what they can order."
         actions={
           <>
             <Button asChild variant="outline">
@@ -406,6 +518,7 @@ export default function LocationStorefrontPage({ loaderData }: Route.ComponentPr
           </Link>
         </p>
       ) : null}
+      {f ? <SwitchesCard s={s} canEdit={canEdit} /> : null}
       <div className="grid items-start gap-2 lg:grid-cols-2">
         <PageCard s={s} canEdit={canEdit} siteUrl={siteUrl} />
         <HoursCard s={s} canEdit={canEdit} />

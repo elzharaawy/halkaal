@@ -116,19 +116,33 @@ export function pickupSlots(rules: PickupRules, now: Date): PickupSlot[] {
     .slice(0, MAX_PICKUP_SLOTS);
 }
 
+/** Whether the restaurant is open at `now`: inside a period of today, or of yesterday running past midnight. */
+export function isOpenAt(
+  rules: Pick<PickupRules, 'weekly' | 'closedDays' | 'timezone'>,
+  now: Date,
+): boolean {
+  const { date, minute } = localTime(now, rules.timezone);
+  return [0, -1].some((n) => {
+    const opensOn = addDays(date, n);
+    const at = minute - n * MINUTES_PER_DAY;
+    return (
+      !rules.closedDays.includes(opensOn) &&
+      rules.weekly.some(
+        (p) => p.weekday === weekdayOf(opensOn) && p.opensMinute <= at && at < p.closesMinute,
+      )
+    );
+  });
+}
+
 /**
  * Price a storefront basket from the location's menu (already without items not shown online): each line with
  * `priceLine` and its tax per line (`computeTax`, like the POS), totals as the sum of the lines. A line whose item
  * is gone or whose options no longer fit is not priced but listed in `problems`, so the guest can fix the basket.
- * The pickup time is the chosen slot if it is still free, else the earliest.
  */
-export function quoteOnlineOrder(input: {
+export function priceBasket(input: {
   menu: PosMenu;
   lines: readonly CartLine[];
-  pickup: PickupRules;
-  pickupAt?: string | null;
-  now: Date;
-}): Quote {
+}): Omit<Quote, 'slots' | 'pickupAt' | 'pickupMoved'> {
   if (input.lines.length === 0) throw badRequest('EMPTY_BASKET', 'The basket is empty');
   if (input.lines.length > MAX_BASKET_LINES)
     throw badRequest('BASKET_TOO_BIG', `At most ${MAX_BASKET_LINES} lines in one order`);
@@ -176,15 +190,23 @@ export function quoteOnlineOrder(input: {
   });
   const subtotalMinor = lines.reduce((s, l) => s + l.netMinor, 0);
   const taxMinor = lines.reduce((s, l) => s + l.taxMinor, 0);
+  return { lines, problems, subtotalMinor, taxMinor, totalMinor: subtotalMinor + taxMinor };
+}
+
+/** A basket priced for pickup (`priceBasket`), with the free slots. The time is the chosen slot if still free, else the earliest. */
+export function quoteOnlineOrder(input: {
+  menu: PosMenu;
+  lines: readonly CartLine[];
+  pickup: PickupRules;
+  pickupAt?: string | null;
+  now: Date;
+}): Quote {
+  const priced = priceBasket(input);
   const slots = pickupSlots(input.pickup, input.now);
   const wanted = input.pickupAt ? new Date(input.pickupAt).toISOString() : null;
   const chosen = wanted ? slots.find((s) => s.startsAt === wanted) : undefined;
   return {
-    lines,
-    problems,
-    subtotalMinor,
-    taxMinor,
-    totalMinor: subtotalMinor + taxMinor,
+    ...priced,
     slots,
     pickupAt: chosen?.startsAt ?? slots[0]?.startsAt ?? null,
     pickupMoved: wanted !== null && !chosen,

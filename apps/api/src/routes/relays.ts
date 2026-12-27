@@ -78,6 +78,7 @@ import {
 } from '../authz';
 import { randomToken, sha256 } from '../auth/crypto';
 import { relayOnlineRoutes } from './relay-online';
+import { relayTableRoutes } from './relay-table';
 import { relayLeaveRoutes } from './terminal-leave';
 import { withTenant, type Db, type Tx } from '../db';
 import { logoRaster } from '../photos';
@@ -271,6 +272,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
 
   // Online orders at the Relay's location (phase 7 slice 7): signed like everything else here.
   await app.register(relayOnlineRoutes, { db, requireRelay });
+  await app.register(relayTableRoutes, { db, requireRelay });
   await app.register(relayLeaveRoutes, { db, requireRelay });
 
   // Public: an unpaired Relay has no identity yet.

@@ -49,6 +49,7 @@ import {
 } from '../online/online-orders';
 import { type HumanCheck } from '../online/human-check';
 import { loadPosMenu } from './menu';
+import { publicTableRoutes } from './public-table';
 
 const {
   storefronts,
@@ -174,7 +175,7 @@ async function publicStorefront(
 }
 
 /** The location's POS menu (overrides applied, 86'd and archived items gone) minus items not shown online. */
-async function onlineMenu(tx: Tx, t: PublicTenant): Promise<PosMenu> {
+export async function onlineMenu(tx: Tx, t: PublicTenant): Promise<PosMenu> {
   const menu = await loadPosMenu(tx, t.locationId);
   const hidden = new Set(
     (
@@ -226,7 +227,7 @@ export async function publicMenu(tx: Tx, t: PublicTenant): Promise<PublicMenu> {
  * 6): a Relay location's orders must reach its Relay (slice 7), so its storefront takes none yet. The pause switch
  * closes it for a while.
  */
-type ClosedReason = null | 'offline' | 'paused' | 'unavailable';
+type ClosedReason = null | 'off' | 'offline' | 'paused' | 'unavailable';
 
 async function closedReason(
   tx: Tx,
@@ -234,6 +235,12 @@ async function closedReason(
   checkoutRefused: boolean,
   now = new Date(),
 ): Promise<ClosedReason> {
+  const [sf] = await tx
+    .select({ on: storefronts.pickupOrders, pausedUntil: storefronts.pausedUntil })
+    .from(storefronts)
+    .where(eq(storefronts.id, t.storefrontId));
+  // HQ's switch (`PUT /locations/:id/storefront/switches`): the storefront is a menu then.
+  if (!sf?.on) return 'off';
   // No working human check (production with the fake or without Turnstile's keys): no online checkout at all.
   if (checkoutRefused) return 'unavailable';
   // A Relay location takes orders only while its Relay is in reach (plan §9): the Relay makes the POS order, and an
@@ -254,15 +261,17 @@ async function closedReason(
     (!relay.lastSeenAt || now.getTime() - relay.lastSeenAt.getTime() > RELAY_OFFLINE_AFTER_MS)
   )
     return 'offline';
-  const [sf] = await tx
-    .select({ pausedUntil: storefronts.pausedUntil })
-    .from(storefronts)
-    .where(eq(storefronts.id, t.storefrontId));
-  if (sf?.pausedUntil && sf.pausedUntil > now) return 'paused';
+  if (sf.pausedUntil && sf.pausedUntil > now) return 'paused';
   return null;
 }
 
 function assertOpen(reason: ClosedReason) {
+  if (reason === 'off')
+    throw new AppError(
+      409,
+      'PICKUP_OFF',
+      'This restaurant takes no pickup orders online: call them to order',
+    );
   if (reason === 'unavailable')
     throw new AppError(
       503,
@@ -296,6 +305,23 @@ async function pickupRules(tx: Tx, t: PublicTenant, store: PublicStorefront): Pr
     leadMinutes: store.pickupLeadMinutes,
     slotCapacity: sf?.capacity ?? 1,
   };
+}
+
+/** Something new from a guest: ask the human check first (it asks Cloudflare, so outside any transaction). */
+export async function assertHuman(check: HumanCheck, token: string | undefined, ip: string) {
+  const verdict = await check.verify(token, ip);
+  if (verdict === 'unavailable')
+    throw new AppError(
+      503,
+      'HUMAN_CHECK_UNAVAILABLE',
+      "We couldn't check your order just now: try again in a moment",
+    );
+  if (verdict === 'failed')
+    throw new AppError(
+      403,
+      'HUMAN_CHECK_FAILED',
+      'Please complete the check above the order button, then try again',
+    );
 }
 
 const cached = (reply: FastifyReply) => reply.header('cache-control', CACHE_PUBLIC);
@@ -493,20 +519,8 @@ export const publicRoutes: FastifyPluginAsyncZod<{
         return row !== undefined;
       });
       if (!repeat) {
-        if (refused || !human.check) assertOpen('unavailable');
-        const verdict = await human.check!.verify(body.humanToken, req.ip);
-        if (verdict === 'unavailable')
-          throw new AppError(
-            503,
-            'HUMAN_CHECK_UNAVAILABLE',
-            "We couldn't check your order just now: try again in a moment",
-          );
-        if (verdict === 'failed')
-          throw new AppError(
-            403,
-            'HUMAN_CHECK_FAILED',
-            'Please complete the check above the order button, then try again',
-          );
+        if (refused) assertOpen('unavailable');
+        await assertHuman(human.check!, body.humanToken, req.ip);
       }
       const out = await resolveStorefront(db, req.params.slug, async (tx, t) => {
         await lockLocationCheckout(tx, t.locationId);
@@ -639,4 +653,6 @@ export const publicRoutes: FastifyPluginAsyncZod<{
       });
     },
   );
+
+  await app.register(publicTableRoutes, { db, statusKeys, human });
 };

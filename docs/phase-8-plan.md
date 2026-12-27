@@ -540,21 +540,56 @@ the kitchen. With a report: who answered, the result, the time to accept.
 
 1. **A table order is a request.** Nothing reaches a bill, the kitchen or the books before a waiter accepts. The bill is paid
    at the till as always, so nothing new is posted.
-2. **Its own switch per venue, off by default**, and a pause of its own. **Pickup needs a switch of its own too**: today
-   online pickup is off in production only because Cloudflare Turnstile has no keys. Table orders need those keys, and
-   setting them would open pickup checkout. So this slice first adds "Pickup orders", also off.
+2. **Two switches per venue, both off until somebody turns them on**: "Pickup orders" and "Table orders", with who turned them and when.
+   Until now pickup is closed in production only because Cloudflare Turnstile has no keys; table orders need those keys, and setting them
+   would have opened pickup too. With pickup off, the storefront shows the menu without a basket. Table orders also have a pause of their own.
 3. Accepting adds the items to the table's open order, or opens one, at the prices of the request. Two waiters accepting at
    once give one result. An unanswered request expires after 10 minutes and the guest is told to call a waiter.
-4. **No name or phone is asked**, so there is no guest data to keep. The guest sees their own requests, never the table's bill.
+4. **No name or phone is asked**, so there is no guest data to keep. The guest sees the requests sent from their own phone, never the table's bill.
 
-**Protection against fake orders.** The waiter's answer comes first. Before it: a secret code in each table's QR, which can
-be renewed; the human check; opening hours; one waiting request per table; limits per table and per address (guests share the
-venue's Wi-Fi, so an address alone cannot be the limit); limits on lines and quantities. A photo of a code still works from
-home until it is renewed. **QR codes already printed open the menu only and must be printed again to take orders.**
+**What happens to a bill.** Only the accepted items are sent to the kitchen; what a waiter typed and did not send yet stays as it is. Accepting
+clears "asked for the bill" and counts as a change of the bill (`version`), so a tablet that has it open reads it again. A bill that is partly
+paid can take more items, as today. Opening a bill for an empty table asks for the number of guests (1 unless changed). Who accepted is on the
+request and, for a bill it opened, on the bill.
 
-**Relay venues.** As pickup orders do: the waiter answers on the till, the Relay claims the request in the cloud, puts it on
-the bill once, and a lost answer is finished later. Without internet for 2 minutes the page says "call a waiter". It needs a
-**new Relay version**; HQ keeps the switch off for a venue with an older one.
+**Codes.** Each table has one secret code (128 random bits) in its QR address, `/<storefront>/t/<code>`. A code can be renewed for one table or for
+all; the old one stops at once. History: who made and who replaced each code. **QR codes already printed open the menu only and must be printed
+again to take orders.** The address is a secret like a status link: it is taken out of every log.
+
+**Protection against fake orders.** The waiter's answer comes first. Before it: the code; the human check; the storefront's opening hours; one waiting
+request per table; 12 requests an hour per table; 60 in 10 minutes per address (guests share the venue's Wi-Fi, so an address alone cannot be the
+limit); 30 lines and 20 of each. A photo of a code still works from home until it is renewed.
+
+**Alcohol.** A request with an alcoholic item is marked "Check age" for the waiter.
+
+**Relay venues.** As pickup orders do: the waiter answers on the till; the Relay writes down the claim, claims the request in the cloud, then puts it on
+the bill once, with the change's events; a lost answer or a restart is finished later with the same claim. Without the Relay for 2 minutes the page
+says "call a waiter". It needs Relay **0.1.9**; HQ keeps the switch off for a venue with an older one (409 `RELAY_TOO_OLD`), and the page is closed if
+an older one is put in later. A request that was accepted but whose bill has not reached the cloud is marked in the report.
+
+**Screens** (`docs/design/11 phase 8/`): `table-order` (the guest: menu, basket, "Send to the waiter", their requests), `terminal-table-orders` (waiting
+requests, Accept, Reject with a reason, pause), `storefront-switches` (HQ › Storefront), `table-codes` (HQ › QR codes), `report-table-orders`.
+
+**Data.** `storefronts.pickup_orders`, `.table_orders` (both false), `.table_paused_until`; `storefront_changes` (insert-only: who turned what);
+`table_codes` (one in use per table; replaced once, never deleted); `table_requests` (lines and totals never change, one waiting per table, status
+moves once from pending to accepted / rejected / expired).
+
+**API.** Public: `POST /public/storefronts/:slug/table` (which table, open or why not), `/table/quotes`, `/table/requests`, `/table/status` (codes and tokens in the
+body, never in an address). Staff: `GET /locations/:id/table-requests`, `POST /table-requests/:id/accept|reject`, `POST /locations/:id/table-pause`. Relay: the same
+under `/relay/`. HQ: `PUT /locations/:id/storefront/switches`, `GET /locations/:id/table-codes`, `POST /locations/:id/table-codes/renew`,
+`GET /businesses/:id/table-orders-report`.
+
+**Permissions.** `tables:answer` (needs `pos:use`; owners, managers and staff who use the tablets), `reports:table_orders` (needs `reports:read`; owners and managers). The switches and the
+codes: `storefront:manage`.
+
+**Offline.** A tablet cut off from its Relay, or a Relay without internet, cannot see or answer requests.
+
+**Migration.** Two tables' columns, three tables, permissions. Both switches start off for every storefront there is, so **a venue that takes pickup orders today
+has to turn them on again**. In production none does (no Turnstile keys).
+
+**Tests, written first.** Nothing on the bill, in the kitchen, in stock or in the books before accepting; the bill, tax and tickets after it, to the cent; accepted twice at
+once; prices changed between; the table's own unsent items; rejected, expired, paused, closed, switch off, code renewed, table removed; every limit; no
+answer names the bill, another table or another venue; permissions; a real Relay with the line cut at each step; the report.
 
 **Risks.** Two people changing one bill at once; requests missed in a rush; alcohol, where the waiter must check age; the
 first public page that ends on an open bill.
@@ -576,7 +611,7 @@ Order for each slice: the API with its migration, then the web apps, then the Re
 | 7 Table orders      | Yes             | Yes         | Yes       | Yes                 | –          | Yes               | **Yes**                                              |
 
 - **At a Relay venue the till and the kitchen display come from the Relay**, not from Vercel. A change to either reaches such
-  a venue only with a new Relay version (now 0.1.8).
+  a venue only with a new Relay version (0.1.8 is the last one released; 0.1.9 is prepared for slice 7).
 - The repository holds no Railway or Vercel settings, so this table follows the request, not a file. How migrations run on
   the live database has to be known before slice 1 is published (question 5).
 - The live host must be checked for two things before slice 7: that request logs hide status links, and that the guest's real

@@ -20,6 +20,7 @@ import { postCashMovement, postDrawerClose, postRefund } from '../ledger/posting
 import { settleBill } from '../ledger/settle';
 import { wasteOrderSafely } from '../stock/waste';
 import { scrubPosOrders } from '../online/retention';
+import { linkRelayBill } from '../online/table-requests';
 import { loadOrders } from '../routes/orders';
 import {
   relayEventSchema,
@@ -905,6 +906,7 @@ export async function applyEvent(
       if (e.orderId !== e.order.id)
         throw new ApplyError('INVALID_EVENT', 'The event names another order than it carries');
       await applyOrderState(tx, relay, e.order, e.tickets);
+      if (e.tableRequestId) await linkRelayBill(tx, relay.locationId, e.tableRequestId, e.orderId);
       if (e.type === 'order.cancelled' && e.notCollected) await closeNotCollected(tx, relay, e);
       if ((e.type === 'order.comped' || e.type === 'order.closed') && e.order.status === 'paid')
         await settlePaid(tx, relay, e);

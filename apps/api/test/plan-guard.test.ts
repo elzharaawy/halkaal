@@ -17,7 +17,7 @@ const owners = createDb(process.env.DATABASE_OWNER_URL!);
 const { org, business: biz, location: loc } = ORG_A.ids;
 
 /**
- * Used without the plan on purpose: guests already waiting are answered, a storefront can be taken down, and a pay run
+ * Used without the plan on purpose: guests already waiting are answered, a storefront or its orders can be turned off, and a pay run
  * already made is finished or reversed (it keeps its pay period locked until then).
  */
 const WINDING_DOWN = [
@@ -25,6 +25,9 @@ const WINDING_DOWN = [
   'POST /online-orders/{id}/reject',
   'POST /online-orders/{id}/not-collected',
   'POST /locations/{locationId}/storefront/publish',
+  'PUT /locations/{locationId}/storefront/switches',
+  'POST /table-requests/{id}/accept',
+  'POST /table-requests/{id}/reject',
   'POST /pay-runs/{id}/results',
   'POST /pay-runs/{id}/post',
   'POST /pay-runs/{id}/reverse',
@@ -35,6 +38,7 @@ const BY_TAG: Record<string, Feature> = {
   purchasing: 'inventory',
   storefront: 'storefront',
   'online orders': 'storefront',
+  'table orders': 'storefront',
 };
 const RELAY = ['GET /locations/{locationId}/relay', 'POST /locations/{locationId}/relays'];
 
@@ -56,7 +60,9 @@ beforeAll(async () => {
           ? 'relay'
           : /\/(pay-runs?|payroll|payroll-export)(\/|$)/.test(path)
             ? 'payroll'
-            : (BY_TAG[op.tags?.[0] ?? ''] ?? null);
+            : path.endsWith('/table-orders-report')
+              ? 'storefront'
+              : (BY_TAG[op.tags?.[0] ?? ''] ?? null);
       return { method, path, feature };
     }),
   );

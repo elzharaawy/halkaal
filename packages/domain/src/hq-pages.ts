@@ -288,6 +288,13 @@ export const HQ_PAGES = [
     permissions: ['reports:read'],
   },
   {
+    key: 'report-table-orders',
+    label: 'Table orders',
+    path: '/reports/operations/table-orders',
+    permissions: ['reports:table_orders'],
+    feature: 'storefront',
+  },
+  {
     key: 'report-inventory',
     label: 'Inventory reports',
     path: '/reports/inventory',

@@ -19,7 +19,7 @@ import { loadState, orderOf } from '@tably/relay/src/pos-routes';
 import { publicPem, makeRelease } from '@tably/relay/src/release';
 import { buildRelay } from '@tably/relay/src/server';
 import { readUpdateState, writeUpdateState } from '@tably/relay/src/updates';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import {
   constants,
   createPublicKey,
@@ -3573,6 +3573,7 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
       }),
     );
     await ok(cloud('POST', `/locations/${loc}/storefront/publish`, { published: true }));
+    await ok(cloud('PUT', `/locations/${loc}/storefront/switches`, { pickupOrders: true }));
   }
 
   /** A guest's order of two burgers; its online order id and status token. */
@@ -4667,5 +4668,244 @@ describe('roles and leave at a Relay location', () => {
     expect(overlap.json().error.code).toBe('LEAVE_OVERLAPS');
     net.down = true;
     expect((await pos('GET', '/terminal/leave')).statusCode).toBe(503);
+  });
+});
+
+describe('orders from the table at a Relay location (phase 8 slice 7)', () => {
+  const SLUG = 'alpha-tables-relay';
+  let guestN = 0;
+  const newNet = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  const guest = (path: string, payload: object) =>
+    ctx.app.inject({
+      method: 'POST',
+      url: `/api/v1/public/storefronts/${SLUG}/table${path}`,
+      payload,
+      remoteAddress: `198.51.102.${(guestN++ % 250) + 1}`,
+    });
+
+  /** A paired Relay that has reported its version, and a table whose code takes orders. */
+  async function setUp() {
+    const net = newNet();
+    const table = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/tables`, { name: 'Q7', area: 'Main', seats: 4 }),
+      201,
+    );
+    const r = await pairedRelay(net);
+    await r.sync.tick();
+    await ok(cloud('PUT', `/locations/${loc}/storefront`, { slug: SLUG, displayName: 'Alpha' }));
+    await ok(
+      cloud('PUT', `/locations/${loc}/storefront/hours`, {
+        weekly: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+          weekday,
+          opensMinute: 0,
+          closesMinute: 1440,
+        })),
+        closedDays: [],
+      }),
+    );
+    await ok(cloud('POST', `/locations/${loc}/storefront/publish`, { published: true }));
+    await ok(cloud('PUT', `/locations/${loc}/storefront/switches`, { tableOrders: true }));
+    const { codes } = await ok<{ codes: { tableId: string; code: string }[] }>(
+      cloud('GET', `/locations/${loc}/table-codes`),
+    );
+    const code = codes.find((c) => c.tableId === table.id)!.code;
+    return { net, r, pos: await staffOn(r), table: table.id, code };
+  }
+  async function ask(code: string, quantity = 2) {
+    const res = await guest('/requests', {
+      code,
+      idempotencyKey: newId(),
+      humanToken: FAKE_HUMAN_TOKEN,
+      lines: [{ menuItemId: burger, quantity, note: 'no onions' }],
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    const [row] = await owners.db
+      .select()
+      .from(schema.tableRequests)
+      .orderBy(desc(schema.tableRequests.createdAt))
+      .limit(1);
+    return { id: row!.id, token: res.json().token as string, totalMinor: row!.totalMinor };
+  }
+  const requestRow = async (id: string) =>
+    (
+      await owners.db.select().from(schema.tableRequests).where(eq(schema.tableRequests.id, id))
+    )[0]!;
+  const live = async (r: Relay) =>
+    (await r.db.select().from(sqlite.liveOrders)).map((o) => o.data as OrderState);
+  const cloudOrders = () =>
+    owners.db.select().from(schema.orders).where(eq(schema.orders.locationId, loc));
+
+  it('goes on the open bill exactly once after a lost answer, two tablets, and a lost sync', async () => {
+    const { net, r, pos, table, code } = await setUp();
+    // The waiter has a bill open with something typed and not sent, and the guests asked for the bill.
+    const open = await ok<{ id: string; version: number }>(
+      pos('POST', '/orders', { locationId: loc, type: 'dine_in', tableId: table, covers: 2 }),
+      201,
+    );
+    const typed = await ok<{ totalMinor: number }>(
+      pos('POST', `/orders/${open.id}/lines`, { menuItemId: burger, quantity: 1 }),
+      201,
+    );
+    await ok(pos('PATCH', `/orders/${open.id}`, { billRequested: true }));
+    const { id, token, totalMinor } = await ask(code);
+
+    const list = await ok<{ requests: { id: string; bill: unknown }[]; on: boolean }>(
+      pos('GET', `/locations/${loc}/table-requests`),
+    );
+    expect(list.on).toBe(true);
+    // The bill as this Relay knows it, though none of it has reached the cloud.
+    expect(list.requests[0]).toMatchObject({ id, bill: { totalMinor: typed.totalMinor } });
+
+    // The cloud takes the claim, but its answer is lost: nothing is on the bill.
+    net.loseAnswerFor = new RegExp(`/relay/table-requests/${id}/accept$`);
+    const lost = await pos('POST', `/table-requests/${id}/accept`, {});
+    expect(lost.statusCode).toBe(503);
+    expect(lost.json().error.code).toBe('CLOUD_UNREACHABLE');
+    net.loseAnswerFor = undefined;
+    expect(await requestRow(id)).toMatchObject({ status: 'accepted', orderId: null });
+    expect((await live(r))[0]!.lines).toHaveLength(1);
+
+    const both = await Promise.all([
+      pos('POST', `/table-requests/${id}/accept`, {}),
+      pos('POST', `/table-requests/${id}/accept`, {}),
+    ]);
+    for (const res of both) {
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json().order.id).toBe(open.id);
+    }
+    const [bill, ...others] = await live(r);
+    expect(others).toHaveLength(0);
+    expect(bill!.lines.map((l) => [l.quantity, l.status])).toEqual([
+      [1, 'pending'],
+      [2, 'sent'],
+    ]);
+    expect(bill!.billRequestedAt ?? null).toBeNull();
+    expect(both[0]!.json().order.totalMinor).toBe(typed.totalMinor + totalMinor);
+    expect(await r.db.select().from(sqlite.liveTickets)).toHaveLength(1);
+
+    // The batch with it is applied, its answer lost, and sent again: still once.
+    net.loseAnswerOf = net.batches + 1;
+    await r.sync.tick();
+    net.loseAnswerOf = null;
+    await r.sync.tick();
+    await r.sync.tick();
+    expect((await cloudOrders()).map((o) => o.id)).toEqual([open.id]);
+    expect(await requestRow(id)).toMatchObject({
+      orderId: open.id,
+      decidedByName: ORG_A.staffName,
+    });
+    const lines = await owners.db.select().from(schema.orderLines);
+    expect(lines.map((l) => l.quantity).toSorted()).toEqual([1, 2]);
+    expect(await owners.db.select().from(schema.kitchenTickets)).toHaveLength(1);
+    expect(await owners.db.select().from(schema.syncQuarantine)).toHaveLength(0);
+
+    // Paid at the till: one sale, of the whole bill.
+    const all = await ok<{ order: { totalMinor: number } }>(
+      pos('POST', `/orders/${open.id}/send`, {}),
+    );
+    const paid = await pos('POST', `/orders/${open.id}/payments`, {
+      method: 'card',
+      amountMinor: all.order.totalMinor,
+      reference: 'T1',
+    });
+    expect(paid.statusCode, paid.body).toBe(201);
+    await r.sync.tick();
+    const entries = await owners.db
+      .select()
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.sourceType, 'order'));
+    expect(entries.map((e) => e.sourceId)).toEqual([open.id]);
+    expect((await guest('/status', { tokens: [token] })).json().requests).toMatchObject([
+      { status: 'accepted' },
+    ]);
+  });
+
+  it('opens a bill once after a Relay restart in the middle of accepting, with the guests typed then', async () => {
+    const { net, r, pos, table, code } = await setUp();
+    const { id, totalMinor } = await ask(code);
+    net.loseAnswerFor = new RegExp(`/relay/table-requests/${id}/accept$`);
+    expect((await pos('POST', `/table-requests/${id}/accept`, { covers: 3 })).statusCode).toBe(503);
+    net.loseAnswerFor = undefined;
+    const dir = relayDirs.get(r)!;
+    relays.splice(relays.indexOf(r), 1);
+    await r.app.close();
+    const again = await startRelay(dir, net);
+    expect(await live(again)).toHaveLength(0);
+    await again.sync.tick();
+    await again.sync.tick();
+    const [bill, ...others] = await live(again);
+    expect(others).toHaveLength(0);
+    expect(bill).toMatchObject({ tableId: table, covers: 3, status: 'open', type: 'dine_in' });
+    expect(bill!.lines).toHaveLength(1);
+    // A tablet accepting it now gets that bill.
+    const pos2 = await staffOn(again);
+    const accepted = await ok<{ order: { id: string; totalMinor: number } }>(
+      pos2('POST', `/table-requests/${id}/accept`, {}),
+    );
+    expect(accepted.order).toMatchObject({ id: bill!.id, totalMinor });
+    await again.sync.tick();
+    expect((await cloudOrders()).map((o) => [o.id, o.covers])).toEqual([[bill!.id, 3]]);
+    expect((await requestRow(id)).orderId).toBe(bill!.id);
+  });
+
+  it('never accepts what the guests were told nobody answered, and rejecting or pausing needs the cloud', async () => {
+    const { net, r, pos, code } = await setUp();
+    const { id, token } = await ask(code);
+    net.down = true;
+    for (const res of [
+      await pos('POST', `/table-requests/${id}/accept`, {}),
+      await pos('POST', `/table-requests/${id}/reject`, { reason: 'x' }),
+      await pos('POST', `/locations/${loc}/table-pause`, { minutes: 15 }),
+      await pos('GET', `/locations/${loc}/table-requests`),
+    ])
+      expect(res.json().error.code).toBe('CLOUD_UNREACHABLE');
+    net.down = false;
+    expect((await requestRow(id)).status).toBe('pending');
+    await owners.db.execute(sql`alter table table_requests disable trigger user`);
+    await owners.db.execute(
+      sql`update table_requests set expires_at = now() - interval '1 second'`,
+    );
+    await owners.db.execute(sql`alter table table_requests enable trigger user`);
+    expect((await guest('/status', { tokens: [token] })).json().requests[0].status).toBe('expired');
+    // The claim left on the Relay is refused when it is tried again, and forgotten.
+    await r.sync.tick();
+    expect(await r.db.select().from(sqlite.liveTableRequests)).toHaveLength(0);
+    const late = await pos('POST', `/table-requests/${id}/accept`, {});
+    expect([late.statusCode, late.json().error.code]).toEqual([409, 'TABLE_REQUEST_EXPIRED']);
+    expect(await live(r)).toHaveLength(0);
+
+    const next = await ask(code);
+    await ok(pos('POST', `/table-requests/${next.id}/reject`, { reason: 'Sold out tonight' }));
+    expect(await requestRow(next.id)).toMatchObject({
+      status: 'rejected',
+      rejectReason: 'Sold out tonight',
+      decidedByName: ORG_A.staffName,
+    });
+    await ok(pos('POST', `/locations/${loc}/table-pause`, { minutes: 15 }));
+    expect((await guest('', { code })).json()).toMatchObject({ closedReason: 'paused' });
+    // The cloud leaves the location's bills to its Relay.
+    await ok(pos('POST', `/locations/${loc}/table-pause`, { minutes: 0 }));
+    const third = await ask(code);
+    const direct = await cloud('POST', `/table-requests/${third.id}/accept`, {});
+    expect([direct.statusCode, direct.json().error.code]).toEqual([409, 'RELAY_OWNED']);
+    expect(await cloudOrders()).toHaveLength(0);
+  });
+
+  it('a role without the permission answers nothing on the Relay either', async () => {
+    const { r, code } = await setUp();
+    const { id } = await ask(code);
+    await owners.db.execute(
+      sql`update roles set permissions = array_remove(permissions, 'tables:answer') where key = 'staff'`,
+    );
+    await r.sync.tick();
+    const pos = await staffOn(r);
+    for (const res of [
+      await pos('GET', `/locations/${loc}/table-requests`),
+      await pos('POST', `/table-requests/${id}/accept`, {}),
+      await pos('POST', `/table-requests/${id}/reject`, { reason: 'x' }),
+      await pos('POST', `/locations/${loc}/table-pause`, { minutes: 15 }),
+    ])
+      expect([res.statusCode, res.json().error.code]).toEqual([403, 'MISSING_PERMISSION']);
+    expect((await requestRow(id)).status).toBe('pending');
   });
 });

@@ -4,7 +4,7 @@ import { BellRing, Lock, ServerOff } from 'lucide-react';
 import { createContext, useContext, type ReactNode } from 'react';
 import { RefusedApprovals } from './approval-alerts';
 import { dismissFailed, useQueue } from './offline';
-import { useOnlineOrders, waiting } from './online-feed';
+import { useOnlineOrders, useTableOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
 
 export interface Staff {
@@ -131,6 +131,34 @@ export function OnlineAlert() {
   );
 }
 
+/** The same for an order from a table: which table, how much, and a button to answer it. */
+export function TableAlert() {
+  const { feed, open, showing } = useTableOrders();
+  const { me } = useContext(ShellContext);
+  const pending = waiting(feed.list?.requests ?? []);
+  if (!me || showing || pending.length === 0) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-center gap-1.5 bg-primary px-2 py-1.5 text-body-lg text-on-primary"
+    >
+      <BellRing className="size-3 shrink-0 animate-pulse" aria-hidden />
+      <span className="min-w-0 flex-1">
+        <strong>
+          {pending.length === 1 ? 'Order from a table' : `${pending.length} tables sent an order`}
+        </strong>
+        {` · ${pending
+          .slice(0, 3)
+          .map((r) => `Table ${r.tableName}, ${formatMoney(r.totalMinor)}`)
+          .join(' · ')}`}
+      </span>
+      <Button size="lg" variant="outline" className="bg-surface text-foreground" onClick={open}>
+        Answer
+      </Button>
+    </div>
+  );
+}
+
 const timeOf = (iso: string) =>
   new Date(iso).toLocaleTimeString('en-US', {
     hour: '2-digit',
@@ -186,6 +214,7 @@ export function TopBar({ children }: { children?: ReactNode }) {
       </header>
       <OfflineNotice />
       <RefusedApprovals />
+      <TableAlert />
       <OnlineAlert />
     </>
   );

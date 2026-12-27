@@ -85,6 +85,13 @@
       "when": 1798144607906,
       "tag": "0011_hq_customers",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798411009386,
+      "tag": "0012_table_requests",
+      "breakpoints": true
     }
   ]
 }

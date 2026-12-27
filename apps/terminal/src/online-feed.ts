@@ -1,4 +1,4 @@
-import type { OnlineOrder, OnlineOrdersList } from '@tably/domain';
+import type { OnlineOrder, OnlineOrdersList, TableRequest, TableRequestsList } from '@tably/domain';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 
@@ -8,14 +8,14 @@ export const ONLINE_POLL_MS = 5_000;
 export const ONLINE_REMIND_MS = 30_000;
 
 /** Waiting orders this terminal has not chimed for yet, oldest first. */
-export function arrivals(seen: ReadonlySet<string>, orders: readonly OnlineOrder[]): OnlineOrder[] {
+export function arrivals<I extends Waits>(seen: ReadonlySet<string>, orders: readonly I[]): I[] {
   return orders
     .filter((o) => o.status === 'pending' && !seen.has(o.id))
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
 }
 
 /** Waiting orders, the one expiring first on top. */
-export const waiting = (orders: readonly OnlineOrder[]) =>
+export const waiting = <I extends Waits>(orders: readonly I[]) =>
   orders.filter((o) => o.status === 'pending').sort((a, b) => (a.expiresAt < b.expiresAt ? -1 : 1));
 
 /** Accepted and still to be paid at the till (or marked not collected). */
@@ -55,53 +55,78 @@ export function chime() {
   }
 }
 
-export interface OnlineFeed {
-  /** Null until the first answer, and where online orders are not served. */
-  list: OnlineOrdersList | null;
-  /** The newest order that arrived while this terminal was watching (for the alert's text). */
-  latest: OnlineOrder | null;
-  reload: () => Promise<void>;
-  setList: (list: OnlineOrdersList) => void;
+interface Waits {
+  id: string;
+  status: string;
+  createdAt: string;
+  expiresAt: string;
 }
+export interface Feed<L, I> {
+  /** Null until the first answer, and where they are not served to this person. */
+  list: L | null;
+  /** The newest that arrived while this terminal was watching (for the alert's text). */
+  latest: I | null;
+  reload: () => Promise<void>;
+  setList: (list: L) => void;
+}
+export type OnlineFeed = Feed<OnlineOrdersList, OnlineOrder>;
+export type TableFeed = Feed<TableRequestsList, TableRequest>;
 
-export const OnlineContext = createContext<{
-  feed: OnlineFeed;
+const quiet = { list: null, latest: null, reload: async () => {}, setList: () => {} };
+interface FeedContext<F> {
+  feed: F;
   open: () => void;
   showing: boolean;
-}>({
-  feed: { list: null, latest: null, reload: async () => {}, setList: () => {} },
+}
+export const OnlineContext = createContext<FeedContext<OnlineFeed>>({
+  feed: quiet,
   open: () => {},
   showing: false,
 });
 export const useOnlineOrders = () => useContext(OnlineContext);
+export const TableContext = createContext<FeedContext<TableFeed>>({
+  feed: quiet,
+  open: () => {},
+  showing: false,
+});
+export const useTableOrders = () => useContext(TableContext);
 
 /**
- * Online orders for the signed-in terminal: polled every 5 s, a chime for each new order and again every 30 s while
- * one waits. A location without online orders (or a server that does not serve them) answers nothing and stays quiet.
+ * What guests sent, for the signed-in terminal: polled every 5 s, a chime for each new one and again every 30 s while one
+ * waits. A location without them (or a person who may not answer them) gets nothing and stays quiet.
  */
-export function useOnlineFeed(locationId: string | null, enabled: boolean): OnlineFeed {
-  const [list, setList] = useState<OnlineOrdersList | null>(null);
-  const [latest, setLatest] = useState<OnlineOrder | null>(null);
+function useFeed<L, I extends Waits>(
+  locationId: string | null,
+  enabled: boolean,
+  load: (locationId: string) => Promise<L>,
+  itemsOf: (list: L) => readonly I[],
+): Feed<L, I> {
+  const [list, setList] = useState<L | null>(null);
+  const [latest, setLatest] = useState<I | null>(null);
   const seen = useRef(new Set<string>());
   const hasWaiting = useRef(false);
 
   const reload = useCallback(async () => {
     if (!locationId || !enabled) return;
     try {
-      const next = await api.onlineOrders(locationId);
-      const fresh = arrivals(seen.current, next.orders);
-      for (const o of next.orders) seen.current.add(o.id);
+      const next = await load(locationId);
+      const items = itemsOf(next);
+      const fresh = arrivals(seen.current, items);
+      for (const o of items) seen.current.add(o.id);
       if (fresh.length > 0) {
         setLatest(fresh.at(-1)!);
         chime();
       }
-      hasWaiting.current = next.orders.some((o) => o.status === 'pending');
+      hasWaiting.current = items.some((o) => o.status === 'pending');
       setList(next);
     } catch (e) {
-      // 403 / 404: not on this location (or not on this server yet); a network error: next time
-      if (e instanceof ApiError && (e.status === 403 || e.status === 404)) setList(null);
+      // 403 / 404: not for this person or location (or not on this server yet); a network error: next time
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
+        hasWaiting.current = false;
+        setList(null);
+      }
     }
-  }, [locationId, enabled]);
+  }, [locationId, enabled, load, itemsOf]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -119,3 +144,15 @@ export function useOnlineFeed(locationId: string | null, enabled: boolean): Onli
 
   return { list: enabled ? list : null, latest, reload, setList };
 }
+
+const loadOnline = (locationId: string) => api.onlineOrders(locationId);
+const ordersOf = (l: OnlineOrdersList) => l.orders;
+/** Pickup orders (pay at pickup). */
+export const useOnlineFeed = (locationId: string | null, enabled: boolean): OnlineFeed =>
+  useFeed(locationId, enabled, loadOnline, ordersOf);
+
+const loadTables = (locationId: string) => api.tableRequests(locationId);
+const requestsOf = (l: TableRequestsList) => l.requests;
+/** Orders guests sent from their tables. */
+export const useTableFeed = (locationId: string | null, enabled: boolean): TableFeed =>
+  useFeed(locationId, enabled, loadTables, requestsOf);

@@ -36,6 +36,7 @@ export const WEEKDAY_NAMES = [
 /** What a role needs to see a report (the finance ones also need the whole business). */
 export function reportPermission(key: ReportKey): Permission {
   const { section } = REPORTS.find((r) => r.key === key)!;
+  if (key === 'table-orders') return 'reports:table_orders';
   if (section === 'finance') return 'finance:view';
   return section === 'inventory' ? 'inventory:view' : 'reports:read';
 }

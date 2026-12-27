@@ -12,7 +12,7 @@ built because of this list; it is for choosing what comes next.
 | Module               | Pages   | Built  | Partly built | Missing | Not needed |
 | -------------------- | ------- | ------ | ------------ | ------- | ---------- |
 | Overview             | 3       | 2      | 0            | 1       | 0          |
-| Restaurant           | 30      | 19     | 5            | 5       | 1          |
+| Restaurant           | 30      | 20     | 5            | 4       | 1          |
 | Storefront           | 3       | 0      | 2            | 1       | 0          |
 | Inventory            | 11      | 10     | 0            | 0       | 1          |
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
@@ -22,7 +22,7 @@ built because of this list; it is for choosing what comes next.
 | Human Resources      | 8       | 8      | 0            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 8      | 1            | 2       | 3          |
-| **Total**            | **119** | **68** | **13**       | **14**  | **24**     |
+| **Total**            | **119** | **69** | **13**       | **13**  | **24**     |
 
 ## Overview
 
@@ -49,7 +49,7 @@ built because of this list; it is for choosing what comes next.
 | Menu Bulk Edit                       | `restaurant/menus/bulk`              | Built        | `/menu/bulk`                        | Prices, tax, stations and what is on sale, with a preview                                              |
 | Item Availability                    | `restaurant/item-availability`       | Built        | `/menu/availability`                | Per location; the kitchen display can do it too                                                        |
 | Recipe Changes                       | `restaurant/recipe-changes`          | Built        | `/recipes/changes`                  |                                                                                                        |
-| QR Codes                             | `restaurant/marketing/qr-codes`      | Built        | `/qr-codes`                         | One per location and table, opening the online menu; no ordering from the table yet                    |
+| QR Codes                             | `restaurant/marketing/qr-codes`      | Built        | `/qr-codes`                         | One per location and table; a table's takes orders while Table orders is on                            |
 | Kitchen › Kitchen Display            | `restaurant/kds`                     | Built        | Kitchen display app (`/kds/`)       | A paired screen, not an HQ page                                                                        |
 | Kitchen › Kitchen Management         | `restaurant/settings/kitchens`       | Built        | `/menu/setup`                       | Stations and courses                                                                                   |
 | Settings › General                   | `restaurant/settings/general`        | Partly built | `/locations`, `/settings`           | Names, time zone and day rollover; no POS options                                                      |
@@ -63,7 +63,7 @@ built because of this list; it is for choosing what comes next.
 | Modifier Sales                       | `reports/restaurant/modifier-sales`  | Built        | `/reports/sales/modifiers`          |                                                                                                        |
 | Timed Usage                          | `reports/restaurant/timed-usage`     | Not needed   | —                                   | Read as tables charged by the hour, which Tably does not sell. Check if that is wrong                  |
 | Sold-Out Items                       | `reports/restaurant/sold-out`        | Missing      | —                                   |                                                                                                        |
-| Table Order Requests                 | `reports/restaurant/table-orders`    | Missing      | —                                   | Needs ordering from the table (QR Codes)                                                               |
+| Table Order Requests                 | `reports/restaurant/table-orders`    | Built        | `/reports/operations/table-orders`  | Who answered, the result and how fast; answered on the terminal                                        |
 | Payments                             | `reports/restaurant/payments`        | Built        | `/reports/payments`                 |                                                                                                        |
 | Complimentary                        | `reports/restaurant/complimentary`   | Built        | `/reports/operations/complimentary` | By item, reason and staff member; given on the terminal                                                |
 

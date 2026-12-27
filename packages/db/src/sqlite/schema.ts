@@ -342,6 +342,33 @@ export const liveOnlineOrders = sqliteTable(
 );
 
 /**
+ * Orders from the table this Relay accepted (docs/phase-8-plan.md §10). As with online orders the row is written before the
+ * cloud is asked, and a lost answer or a restart sends the same `claim_id` again, so a request's items go on a bill once.
+ * `order_id` = that bill, once they are on it; `data` = the cloud's answer. A claim the cloud refuses is deleted.
+ */
+export const liveTableRequests = sqliteTable(
+  'live_table_requests',
+  {
+    id: text('id').primaryKey(),
+    claimId: text('claim_id').notNull(),
+    /** Guests at the table, for a bill it opens. */
+    covers: integer('covers').notNull(),
+    status: text('status', { enum: ['claiming', 'accepted'] }).notNull(),
+    orderId: text('order_id'),
+    claimedByMembershipId: text('claimed_by_membership_id').notNull(),
+    claimedByName: text('claimed_by_name').notNull(),
+    claimedByDeviceId: text('claimed_by_device_id').notNull(),
+    data: text('data', { mode: 'json' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('live_table_requests_claim_idx').on(t.claimId),
+    index('live_table_requests_status_idx').on(t.status),
+  ],
+);
+
+/**
  * Manager PINs given on a tablet while it was cut off that this Relay refused, by the change's command id: a repeat gets
  * the same answer without its PIN being checked again, and every terminal shows it until a manager has seen it. `data` is
  * the alert (`@tably/domain` `ApprovalAlert`); the PIN itself is kept nowhere.

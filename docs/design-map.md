@@ -558,6 +558,17 @@ Slice 6, built 2026-12-28. The link to Daily closing is under the venues, once; 
 | `inventory-method` | hq  | `/settings/inventory-method`           |
 | `method-change`    | hq  | its Change the inventory method dialog |
 
+Slice 7, built 2026-12-28. On a phone a bar at the bottom leads to "Your order"; HQ names an old Relay and a missing check against robots
+(not drawn):
+
+| Image                   | App        | Route / screen                                                             |
+| ----------------------- | ---------- | -------------------------------------------------------------------------- |
+| `table-order`           | storefront | `/:slug/t/:code`                                                           |
+| `terminal-table-orders` | terminal   | Table orders (floor), and the alert on every screen                        |
+| `storefront-switches`   | hq         | `/locations/:id/storefront`: What guests can order                         |
+| `table-codes`           | hq         | `/qr-codes` while Table orders is on; as before (menu only) when it is off |
+| `report-table-orders`   | hq         | `/reports/operations/table-orders`                                         |
+
 Built without a mockup: on the kitchen display, a bar under the top bar, only on a screen set to one kitchen, saying how many tickets
 without a station wait (Show opens them).
 

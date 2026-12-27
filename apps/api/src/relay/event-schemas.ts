@@ -152,6 +152,8 @@ export const orderEventSchema = z.object({
   notCollected: z
     .object({ onlineOrderId: uuidSchema, reason: z.string().min(1).max(200) })
     .optional(),
+  /** `order.sent` with an accepted order from the table (phase 8 slice 7). */
+  tableRequestId: uuidSchema.optional(),
 });
 
 export type OrderEventPayload = z.infer<typeof orderEventSchema>;

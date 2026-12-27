@@ -4321,6 +4321,11 @@ export const storefronts = pgTable(
     contactPhone: text('contact_phone'),
     /** Online orders paused until then (the pause switch; slice 6). */
     pausedUntil: timestamp('paused_until', { withTimezone: true }),
+    /** What guests can order (docs/phase-8-plan.md §10): both off until somebody turns them on (`storefront_changes`). */
+    pickupOrders: boolean('pickup_orders').notNull().default(false),
+    tableOrders: boolean('table_orders').notNull().default(false),
+    /** Orders from the table paused until then. */
+    tablePausedUntil: timestamp('table_paused_until', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -4336,6 +4341,73 @@ export const storefronts = pgTable(
     ),
     check('storefronts_lead_check', sql`${t.pickupLeadMinutes} between 5 and 180`),
     check('storefronts_capacity_check', sql`${t.slotCapacity} between 1 and 100`),
+  ],
+);
+
+/** Who turned pickup or table orders on or off, and when. Insert-only. */
+export const storefrontChanges = pgTable(
+  'storefront_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    storefrontId: uuid('storefront_id').notNull(),
+    kind: text('kind').notNull(),
+    turnedOn: boolean('turned_on').notNull(),
+    byMembershipId: uuid('by_membership_id').notNull(),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('storefront_changes_storefront_idx').on(t.storefrontId, t.createdAt),
+    foreignKey({
+      name: 'storefront_changes_storefront_fk',
+      columns: [t.storefrontId, t.orgId],
+      foreignColumns: [storefronts.id, storefronts.orgId],
+    }),
+    foreignKey({
+      name: 'storefront_changes_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('storefront_changes_kind_check', sql`${t.kind} in ('pickup_orders', 'table_orders')`),
+  ],
+);
+
+/**
+ * The secret in a table's QR address (`/<slug>/t/<code>`): one in use per table. Renewing replaces it once (who and when are
+ * kept) and the old address stops at once. Never deleted.
+ */
+export const tableCodes = pgTable(
+  'table_codes',
+  {
+    id: id(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    tableId: uuid('table_id').notNull(),
+    /** 128 random bits, base64url. Kept readable: HQ prints it. */
+    code: text('code').notNull(),
+    madeByName: text('made_by_name').notNull(),
+    createdAt: createdAt(),
+    replacedAt: timestamp('replaced_at', { withTimezone: true }),
+    replacedByName: text('replaced_by_name'),
+  },
+  (t) => [
+    uniqueIndex('table_codes_code_unique').on(t.code),
+    uniqueIndex('table_codes_current_unique')
+      .on(t.tableId)
+      .where(sql`${t.replacedAt} is null`),
+    index('table_codes_location_idx').on(t.locationId),
+    locationFk('table_codes_location_fk', t),
+    foreignKey({
+      name: 'table_codes_table_fk',
+      columns: [t.tableId, t.orgId],
+      foreignColumns: [diningTables.id, diningTables.orgId],
+    }),
+    check('table_codes_code_check', sql`${t.code} ~ '^[A-Za-z0-9_-]{22}$'`),
+    check(
+      'table_codes_replaced_check',
+      sql`(${t.replacedAt} is null) = (${t.replacedByName} is null)`,
+    ),
   ],
 );
 
@@ -4532,6 +4604,99 @@ export const onlineOrderMails = pgTable(
   ],
 );
 
+/** A line a guest asked for at the table, as priced then; `alcohol` as the menu said. */
+export interface TableRequestLineSnapshot extends OnlineOrderLineSnapshot {
+  alcohol: boolean;
+}
+
+/**
+ * Orders from the table by QR (docs/phase-8-plan.md §10): a request, nothing more, until a waiter accepts it. Its items then go
+ * on the table's bill (`order_id`; several requests may name one bill). Lines and totals never change, the status moves once
+ * from pending (trigger), and a table has at most one waiting. There is nothing of the guest to keep.
+ */
+export const tableRequests = pgTable(
+  'table_requests',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    storefrontId: uuid('storefront_id').notNull(),
+    tableId: uuid('table_id').notNull(),
+    /** As the table was called then. */
+    tableName: text('table_name').notNull(),
+    status: text('status').notNull().default('pending'),
+    /** The browser's key for one request: a retry or double tap gives the same one. */
+    idempotencyKey: uuid('idempotency_key').notNull(),
+    requestHash: text('request_hash').notNull(),
+    /** SHA-256 of the phone's token to its request (the token is never stored). */
+    statusTokenHash: text('status_token_hash').notNull(),
+    lines: jsonb('lines').$type<TableRequestLineSnapshot[]>().notNull(),
+    subtotalMinor: minor('subtotal_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    /** The bill the items went on. At a Relay location: filled when the Relay's change reaches the cloud. */
+    orderId: uuid('order_id'),
+    /** At a Relay location: the Relay's id for its answer, so asking twice is one answer. */
+    relayClaimId: uuid('relay_claim_id'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decidedByMembershipId: uuid('decided_by_membership_id'),
+    decidedByName: text('decided_by_name'),
+    rejectReason: text('reject_reason'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('table_requests_idempotency_unique').on(t.storefrontId, t.idempotencyKey),
+    uniqueIndex('table_requests_token_unique').on(t.statusTokenHash),
+    uniqueIndex('table_requests_claim_unique').on(t.relayClaimId),
+    uniqueIndex('table_requests_waiting_unique')
+      .on(t.tableId)
+      .where(sql`${t.status} = 'pending'`),
+    index('table_requests_location_idx').on(t.locationId, t.createdAt),
+    index('table_requests_table_idx').on(t.tableId, t.createdAt),
+    index('table_requests_order_idx').on(t.orderId),
+    locationFk('table_requests_location_fk', t),
+    businessFk('table_requests_business_fk', t),
+    foreignKey({
+      name: 'table_requests_storefront_fk',
+      columns: [t.storefrontId, t.orgId],
+      foreignColumns: [storefronts.id, storefronts.orgId],
+    }),
+    foreignKey({
+      name: 'table_requests_table_fk',
+      columns: [t.tableId, t.orgId],
+      foreignColumns: [diningTables.id, diningTables.orgId],
+    }),
+    foreignKey({
+      name: 'table_requests_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'table_requests_decided_by_fk',
+      columns: [t.decidedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'table_requests_status_check',
+      sql`${t.status} in ('pending', 'accepted', 'rejected', 'expired')`,
+    ),
+    check(
+      'table_requests_shape',
+      sql`(${t.status} = 'accepted') = (${t.orderId} is not null or ${t.relayClaimId} is not null)
+        and (${t.status} = 'rejected') = (${t.rejectReason} is not null)
+        and (${t.status} = 'pending') = (${t.decidedAt} is null)
+        and (${t.status} in ('accepted', 'rejected')) = (${t.decidedByName} is not null)`,
+    ),
+    check(
+      'table_requests_totals_check',
+      sql`${t.subtotalMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} = ${t.subtotalMinor} + ${t.taxMinor}`,
+    ),
+  ],
+);
+
 export const TENANT_TABLES = [
   'inventory_method_changes',
   'inventory_method_change_venues',
@@ -4641,6 +4806,9 @@ export const TENANT_TABLES = [
   'storefronts',
   'storefront_hours',
   'online_orders',
+  'storefront_changes',
+  'table_codes',
+  'table_requests',
   'subscription_changes',
   'online_order_mails',
   'expenses',

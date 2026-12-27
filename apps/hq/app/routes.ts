@@ -92,6 +92,7 @@ export default [
       route('reports/operations/kitchen', 'routes/reports-operations-kitchen.tsx'),
       route('reports/operations/voids', 'routes/reports-operations-voids.tsx'),
       route('reports/operations/discounts', 'routes/reports-operations-discounts.tsx'),
+      route('reports/operations/table-orders', 'routes/reports-operations-table-orders.tsx'),
       route('reports/operations/complimentary', 'routes/reports-operations-complimentary.tsx'),
       route('reports/operations/export/:report', 'routes/reports-operations-export.ts'),
       route('reports/labour', 'routes/reports-labour.tsx'),

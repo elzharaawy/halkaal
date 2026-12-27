@@ -5,5 +5,7 @@ export default [
   route(':slug', 'routes/store.tsx'),
   route(':slug/menu', 'routes/live-menu.ts'),
   route(':slug/photos/:id', 'routes/photo.ts'),
+  route(':slug/t/:code', 'routes/table.tsx'),
+  route(':slug/table-status', 'routes/table-status.ts'),
   route(':slug/orders/:token', 'routes/order-status.tsx'),
 ] satisfies RouteConfig;

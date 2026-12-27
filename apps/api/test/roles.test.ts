@@ -197,7 +197,7 @@ describe('making roles', () => {
 describe('giving roles', () => {
   it('never gives, or touches somebody with, more access than one has', async () => {
     const hiring = await ok(
-      make('Hiring', 'manager', ['staff:manage', 'pos:use', 'payments:take']),
+      make('Hiring', 'manager', ['staff:manage', 'pos:use', 'tables:answer', 'payments:take']),
       201,
     );
     const hugo = await person('Hugo', hiring.key);

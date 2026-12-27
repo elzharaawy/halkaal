@@ -7,10 +7,10 @@ One short report per slice of `docs/phase-8-plan.md`. If work stops, continue fr
 | 1     | Accounting fixes              | Done (`f3f0487`) |
 | 2     | Stock categories              | Done (`b3b79cf`) |
 | 3     | Storage places inside a venue | Done (`2c0e7a6`) |
-| 4     | Inventory dashboard           | Done             |
-| 5     | Daily inventory closing       | Done             |
-| 6     | Stock accounting method       | Done             |
-| 7     | Ordering from the table       | Next             |
+| 4     | Inventory dashboard           | Done (`291c6c4`) |
+| 5     | Daily inventory closing       | Done (`8724104`) |
+| 6     | Stock accounting method       | Done (`0f4af97`) |
+| 7     | Ordering from the table       | Done             |
 
 ## Slice 2: stock categories
 
@@ -144,3 +144,43 @@ row there is), `0146_inventory_method_rules` (row security, history that cannot 
 - After 7 days without all closings the change is given up, the old method goes on, and the page says so.
 - Deductions cannot be run again, and days cannot be closed, before the last change.
 - Simple needs deliveries to arrive in a store and sales to take from kitchens; a place that holds stock then keeps its kind.
+
+## Slice 7: orders from the table by QR
+
+**What works.** A guest scans the code on their table, chooses from the menu and sends it to the waiter. The till rings and shows it on every
+screen. Accept puts the items on the table's bill (or opens one) and sends them to the kitchen; reject tells the guest why. Unanswered requests end
+after 10 minutes and the guest is told to call a waiter. Nothing is on a bill, in the kitchen, in stock or in the books before a waiter accepts. It works
+the same at a venue with a Relay.
+
+**Off by default.** Each venue has two switches, Pickup orders and Table orders. Both are off for every venue, also those with a page today, until
+somebody turns them on. No Turnstile keys were set, so in production neither can take an order yet.
+
+**Where.** HQ › Locations › Storefront ("What guests can order"); HQ › QR codes (print, renew one or all); the till › Table orders; HQ › Reports ›
+Operations › Table orders (who answered, the result, the time to accept; export, print, e-mail).
+
+**Permissions.** `tables:answer` (owners, managers, staff), `reports:table_orders` (owners, managers). Switches and codes: `storefront:manage`.
+
+**Migrations.** `0147_table_orders` (two switches and a pause on `storefronts`, all off; `storefront_changes`, `table_codes`,
+`table_requests`), `0148_table_orders_rules` (row security, rows that cannot change, the permissions). On the Relay: SQLite `0012_table_requests`. No existing bill,
+stock or entry changes.
+
+**Relay.** 0.1.9 is prepared, not released. A venue with an older one cannot turn table orders on.
+
+**Tests.** API 738/738 (25 of them new: orders from the table, four of those with a real Relay and the line cut), all unit tests, types and lint, 77 browser tests
+on fresh databases. The migrations were rehearsed on the local copy of the backup: only `roles` changed, the same quantities, values and journal totals.
+
+**Decisions**
+
+- Pickup orders got a switch too, off for everyone: the Turnstile keys that table orders need would have opened pickup by themselves.
+- The code is in the address and hidden in the logs. A photo of it works from home until it is renewed; the waiter's answer is the real protection.
+- Limits: one waiting request per table, 12 an hour per table, 60 in 10 minutes per address, 30 lines, 20 of each.
+- The storefront's opening hours apply to the tables too.
+- Accepting opens a bill for 1 guest unless the waiter changes it, and never sends what the waiter typed and did not send yet.
+- The bill gets the prices the guest saw, also when the menu changed in between.
+- Alcohol shows "Check age" to the waiter.
+- A phone shows its own requests for 12 hours, never the table's bill.
+- Requests are answered on the till only, not in HQ. Table orders count as sales in the venue, not online.
+- Roles made by the owner do not get the two permissions by themselves, except one that hires staff and uses the tablets: it gets `tables:answer`.
+  Nobody may give a role that can do more than their own, so without it that person could not hire waiters any more. For the same reason a
+  copy of the Manager role needs the new permissions of slices 2 to 7 ticked before it can give Manager again.
+- Turning orders off works without the plan; turning them on needs it.

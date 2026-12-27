@@ -22,6 +22,7 @@ export const PERMISSION_GROUPS: readonly {
     label: 'On the tablets',
     items: [
       { key: 'pos:use', label: 'Use the tablets', hint: 'Orders, tables, the open drawer' },
+      { key: 'tables:answer', label: 'Accept and reject orders from the table' },
       { key: 'payments:take', label: 'Take payments' },
       { key: 'orders:void', label: 'Void items and give them free' },
       { key: 'orders:discount', label: 'Give discounts above the staff limit' },
@@ -65,6 +66,7 @@ export const PERMISSION_GROUPS: readonly {
     label: 'Reports and finance',
     items: [
       { key: 'reports:read', label: 'See sales and staff reports' },
+      { key: 'reports:table_orders', label: 'See who answered orders from the table' },
       { key: 'finance:view', label: 'See the books', hint: 'Whole business only' },
       { key: 'finance:manage', label: 'Record expenses, banking and journal entries' },
       { key: 'finance:approve', label: 'Approve journal entries' },
@@ -111,6 +113,8 @@ export const permissionLabel = (key: string): string =>
 /** What a permission is of no use without. */
 export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'payments:take': 'pos:use',
+  'tables:answer': 'pos:use',
+  'reports:table_orders': 'reports:read',
   'customers:write_off': 'customers:manage',
   'inventory:receive': 'inventory:view',
   'inventory:count': 'inventory:view',

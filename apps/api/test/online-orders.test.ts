@@ -104,6 +104,11 @@ beforeEach(async () => {
     (await api('POST', `/locations/${loc}/storefront/publish`, owner, { published: true }))
       .statusCode,
   ).toBe(200);
+  // Pickup is off until somebody turns it on.
+  const on = await api('PUT', `/locations/${loc}/storefront/switches`, owner, {
+    pickupOrders: true,
+  });
+  expect(on.statusCode, on.body).toBe(200);
   const menu = (await api('GET', `/public/storefronts/${SLUG}/menu`, null)).json();
   const items: MenuItem[] = menu.categories.flatMap((c: { items: MenuItem[] }) => c.items);
   const plains = items.filter((i) => i.modifierGroups.length === 0);
@@ -1014,6 +1019,35 @@ describe('headers and caching on every public route (slice 9)', () => {
       photo: picture.toString('base64'),
     });
     expect(photo.statusCode, photo.body).toBe(200);
+    // Orders from the table have routes of their own, open only when they are switched on.
+    expect(
+      (
+        await api('PUT', `/locations/${loc}/storefront/switches`, owner, {
+          pickupOrders: true,
+          tableOrders: true,
+        })
+      ).statusCode,
+    ).toBe(200);
+    await owners.db.insert(schema.diningTables).values({
+      orgId: ORG_A.ids.org,
+      locationId: loc,
+      businessId: ORG_A.ids.business,
+      name: 'QR 1',
+      area: 'Main',
+      seats: 2,
+    });
+    const code = (await api('GET', `/locations/${loc}/table-codes`, owner))
+      .json()
+      .codes.at(-1).code;
+    const atTable = (path: string, body: object) =>
+      api('POST', `/public/storefronts/${SLUG}/table${path}`, null, body);
+    const ask = {
+      code,
+      idempotencyKey: newId(),
+      lines: quote.lines,
+      humanToken: FAKE_HUMAN_TOKEN,
+    };
+    const asked = await atTable('/requests', ask);
     const photoRoute = '/public/storefronts/{slug}/photos/{id}';
     const photoAt = (id: string) => api('GET', `/public/storefronts/${SLUG}/photos/${id}`, null);
     const cases: [string, string, Promise<Awaited<ReturnType<typeof api>>>, number, string][] = [
@@ -1073,6 +1107,35 @@ describe('headers and caching on every public route (slice 9)', () => {
         'no-store',
       ],
       ['GET', '/public/online-orders/{token}', status('A'.repeat(43)), 404, 'no-store'],
+      ['POST', '/public/storefronts/{slug}/table', atTable('', { code }), 200, 'no-store'],
+      [
+        'POST',
+        '/public/storefronts/{slug}/table/quotes',
+        atTable('/quotes', { code, lines: quote.lines }),
+        200,
+        'no-store',
+      ],
+      [
+        'POST',
+        '/public/storefronts/{slug}/table/requests',
+        Promise.resolve(asked),
+        201,
+        'no-store',
+      ],
+      [
+        'POST',
+        '/public/storefronts/{slug}/table/requests',
+        atTable('/requests', ask),
+        200,
+        'no-store',
+      ],
+      [
+        'POST',
+        '/public/storefronts/{slug}/table/status',
+        atTable('/status', { tokens: [asked.json().token] }),
+        200,
+        'no-store',
+      ],
     ];
     const covered = new Set<string>();
     for (const [method, route, pending, code, cache] of cases) {

@@ -792,7 +792,20 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - **An open menu page** reads `/:slug/menu` every 30 s while in view (`useLiveMenu`), through `sharedStorefront` (one API read per storefront per
   10 s: the API's read limit counts the storefront's server as one guest). A failed read changes nothing on the page.
 - **QR codes** (HQ `/qr-codes`, `lib/qr.ts`, `QrCode` in `@tably/ui`): the location's opens `/<slug>`, a table's
-  `/<slug>?table=<table id>`, which shows the menu without a basket (no ordering from the table yet).
+  `/<slug>?table=<table id>`, which shows the menu without a basket; while **Table orders** is on it is `/<slug>/t/<secret code>`.
+- **What guests can order** (phase 8 slice 7, `PUT /locations/:id/storefront/switches`): `storefronts.pickup_orders` and `.table_orders`, both false until
+  somebody turns them on (`storefront_changes`, insert-only, who and when). Pickup off = `closedReason: 'off'` (409 `PICKUP_OFF`), the page is a menu. A test or
+  script that places online orders turns pickup on first. Turning off never needs the plan.
+- **Orders from the table** (`docs/phase-8-plan.md` §10; `online/table-requests.ts`, `routes/public-table.ts`, `table-requests.ts`, `relay-table.ts`, `@tably/domain`
+  `table-orders.ts`): a guest sends a **request** (`table_requests`; lines and totals never change, one waiting per table, answered once); nothing is on a bill, in the
+  kitchen, in stock or in the books until a waiter accepts (`tables:answer`, the till only). `putOnBill` adds the lines at the prices of the request to the table's
+  open bill, or opens one, and sends only those lines. **Lock order: request, table (`for no key update`, never `for update`: a payment of the table's bill checks the
+  table), order.** Requests expire on read after 10 minutes, no job. `table_codes`: one in use per table, replaced once, never deleted; code and tokens go in
+  a body, never in an address the API logs, and `redactStatusLinks` hides `/t/<code>`. No answer to a guest names the bill, another table or another venue.
+  `tableClosedReason` says why a page takes none (`off`, `unavailable` = no human check, `offline`, `paused`, `closed`). At a Relay location the Relay claims
+  a request in the cloud and puts it on the bill itself (`apps/relay/src/table-routes.ts`, SQLite `live_table_requests`, `recover()`; `tableRequestId` on the order
+  event links the bill): Relay 0.1.9 (`TABLE_ORDERS_RELAY_VERSION`, 409 `RELAY_TOO_OLD`). Report `GET /businesses/:id/table-orders-report` (`reports:table_orders`), HQ
+  `/reports/operations/table-orders`. They count as `venue` sales.
 - Slice 4 (`@tably/pos-core` `quote.ts`, `@tably/domain` `storefront-quote.ts`): `quoteOnlineOrder` prices a basket from the
   online menu (`priceLine`, tax per line with `computeTax`, totals = sum of lines; fast-check properties), lists lines whose
   item is gone or whose options no longer fit as `problems` (never naming another business's item), and `pickupSlots`:

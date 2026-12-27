@@ -86,14 +86,31 @@ async function leftOpenDropsSoldOut(page: Page) {
   await expect(guest.getByTestId('total')).toHaveText(/^\$\d+\.\d{2}$/);
   await setOnSale(false);
   try {
-    await guest.clock.runFor(31_000);
-    await expect(shown).toHaveCount(0);
+    // The page asks every 30 s (its clock is run ahead here), and the site shares one answer for 10 real seconds: an ask
+    // that got the shared one from before is followed by the next, never by a reload.
+    await expect(async () => {
+      await guest.clock.runFor(31_000);
+      await expect(shown).toHaveCount(0, { timeout: 2_000 });
+    }).toPass({ timeout: 25_000 });
     await expect(guest.getByRole('button', { name: 'Checkout' })).toBeDisabled();
   } finally {
     await setOnSale(true);
   }
   await guest.getByRole('button', { name: /^One fewer/ }).click();
   await guest.close();
+}
+
+/** Turns pickup or table orders on or off on HQ's Storefront page. */
+async function setSwitch(page: Page, name: 'Pickup orders' | 'Table orders', on: boolean) {
+  const toggle = page
+    .getByRole('region', { name: 'What guests can order' })
+    .getByRole('switch', { name });
+  await expect(toggle).toBeEnabled();
+  if ((await toggle.isChecked()) !== on) await toggle.click();
+  await expect(
+    page.getByTestId(name === 'Pickup orders' ? 'switched-pickupOrders' : 'switched-tableOrders'),
+  ).toContainText(on ? 'Turned on by' : 'Turned off by');
+  await expect(toggle).toBeChecked({ checked: on });
 }
 
 /** One item into the basket and through checkout (pay at pickup); answers the status page's address. */
@@ -203,6 +220,18 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   const publish = page.getByRole('button', { name: 'Publish', exact: true });
   if (await publish.isVisible()) await publish.click();
   await expect(page.getByText(`Published at ${STOREFRONT}/${SLUG}`)).toBeVisible();
+
+  // A page starts as a menu only: pickup is off until somebody turns it on. (Left on by a run that failed: off first.)
+  const pickup = page.getByRole('switch', { name: 'Pickup orders' });
+  if (await pickup.isChecked()) await setSwitch(page, 'Pickup orders', false);
+  await page.goto(`${STOREFRONT}/${SLUG}?pickup=off`);
+  await page.getByTestId('menu-item').first().getByRole('button').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('button', { name: /Add to order/ })).toHaveCount(
+    0,
+  );
+  await page.goBack();
+  await setSwitch(page, 'Pickup orders', true);
 
   // The guest page: its own site, the menu by category, no HQ data, strict headers.
   const csp: string[] = [];
@@ -396,13 +425,14 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
     /^Order #\d+ was not collected, so the restaurant closed it\.$/,
   );
 
-  // Unpublished again: the guest page is gone, like an unknown address.
+  // Pickup off and unpublished again: the guest page is gone, like an unknown address.
   await page.goto('/locations');
   await page
     .getByRole('row', { name: /Camden High St/ })
     .first()
     .getByRole('link', { name: 'Storefront' })
     .click();
+  await setSwitch(page, 'Pickup orders', false);
   await page.getByRole('button', { name: 'Unpublish' }).click();
   await expect(page.getByText(/Not published/)).toBeVisible();
   // Browsers may keep the published page for its 15 s (Cache-Control); a new URL asks the site again.
@@ -429,4 +459,181 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   expect(file.headers()['x-content-type-options']).toBe('nosniff');
   expect(file.headers()['x-frame-options']).toBe('DENY');
   expect(file.headers()['cache-control']).toContain('immutable');
+});
+
+// Phase 8 slice 7: a guest scans the code on the table and sends an order; the waiter accepts it onto the table's bill at
+// the till, or says why not; a renewed code stops the printed one; the report shows who answered.
+test('table orders: scan, send, answer at the till, renew the code', async ({ page, browser }) => {
+  const signIn = await (await page.request.post(`${API}/auth/login`, { data: OWNER })).json();
+  const headers = { authorization: `Bearer ${signIn.accessToken}` };
+  const call = async <T>(method: 'get' | 'post' | 'put' | 'patch', url: string, body?: unknown) => {
+    const res = await page.request[method](`${API}${url}`, {
+      headers,
+      ...(body === undefined ? {} : { data: body }),
+    });
+    expect(res.ok(), `${method} ${url}: ${await res.text()}`).toBe(true);
+    return (await res.json()) as T;
+  };
+  const { locations } = await call<{ locations: { id: string; name: string }[] }>(
+    'get',
+    '/locations',
+  );
+  const venue = locations.find((l) => l.name === 'Camden High St')!.id;
+  await call('put', `/locations/${venue}/storefront`, {
+    slug: SLUG,
+    displayName: "Nonna's Kitchen",
+  });
+  await call('put', `/locations/${venue}/storefront/hours`, {
+    weekly: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
+      weekday,
+      opensMinute: 0,
+      closesMinute: 1440,
+    })),
+    closedDays: [],
+  });
+  await call('post', `/locations/${venue}/storefront/publish`, { published: true });
+  const seat = `Q${String(Date.now() % 100_000)}`;
+  const { id: tableId } = await call<{ id: string }>('post', `/locations/${venue}/tables`, {
+    name: seat,
+    area: 'E2E QR',
+    seats: 2,
+  });
+  const billNow = async () => {
+    const floor = await call<{
+      tables: { id: string; order: { id: string; covers: number; totalMinor: number } | null }[];
+    }>('get', `/locations/${venue}/floor`);
+    return floor.tables.find((t) => t.id === tableId)!.order;
+  };
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto('/login');
+    await page.getByLabel('Email').fill(OWNER.email);
+    await page.getByLabel('Password').fill(OWNER.password);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+    await page.goto(`/locations/${venue}/storefront`);
+    await setSwitch(page, 'Table orders', true);
+    await expect(page.getByText(/old ones open the menu only/)).toBeVisible();
+
+    const card = page
+      .getByRole('list', { name: 'QR codes' })
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('heading', { name: `Table ${seat}`, exact: true }) });
+    await page.goto('/qr-codes');
+    await expect(card).toContainText('Scan to order');
+    const address = (await card.getByRole('link').getAttribute('href'))!;
+    expect(address).toMatch(new RegExp(`/${SLUG}/t/[A-Za-z0-9_-]{22}$`));
+
+    const guest = await phone.newPage();
+    const csp: string[] = [];
+    guest.on('console', (m) => {
+      if (/Content Security Policy/i.test(m.text())) csp.push(m.text());
+    });
+    watch(guest);
+    const scanned = (await guest.goto(address))!;
+    // The address is a secret: kept by nobody, passed on to nobody, in no search engine.
+    expect(scanned.headers()['cache-control']).toBe('no-store');
+    expect(scanned.headers()['referrer-policy']).toBe('no-referrer');
+    expect(scanned.headers()['x-robots-tag']).toBe('noindex');
+    await expect(guest.getByRole('note')).toContainText(`You are at Table ${seat}`);
+    const order = async () => {
+      await guest.getByTestId('menu-item').first().getByRole('button').click();
+      await guest
+        .getByRole('dialog')
+        .getByRole('button', { name: /^Add to order/ })
+        .click();
+      const send = guest.getByRole('button', { name: /^Send to the waiter · \$\d+\.\d{2}$/ });
+      await explained(guest, () => expect(send).toBeEnabled());
+      await send.dblclick();
+      await expect(guest.getByText('Sent. Choose more whenever you like.')).toBeVisible();
+    };
+    const sent = guest.getByTestId('sent');
+    await order();
+    await expect(sent).toHaveCount(1);
+    await expect(sent.first()).toContainText('Waiting for the waiter');
+
+    const till = await page.context().newPage();
+    await till.goto(TERMINAL);
+    await till.getByRole('button', { name: /Marco Rossi/ }).click();
+    await till.getByRole('group', { name: 'Enter your PIN' }).focus();
+    await till.keyboard.type('1234');
+    await till.keyboard.press('Enter');
+    const alert = till.getByRole('alert').filter({ hasText: `Table ${seat}` });
+    await alert.getByRole('button', { name: 'Answer' }).click();
+    const waiting = till.getByTestId('table-waiting').filter({ hasText: `Table ${seat}` });
+    await expect(waiting).toContainText('Opens a new bill');
+    if (process.env.SIDEBAR_SHOTS) {
+      await till.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'till-table.png') });
+      await guest.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'guest-table.png') });
+    }
+    await waiting.getByRole('button', { name: `More guests at table ${seat}` }).click();
+    await waiting.getByRole('button', { name: `Accept table ${seat}'s order` }).click();
+    await expect(till.getByRole('status').filter({ hasText: 'with the kitchen' })).toBeVisible();
+    await expect(sent.first()).toContainText('Accepted', { timeout: 20_000 });
+    const bill = await billNow();
+    expect(bill!.covers).toBe(2);
+
+    // The next one is not accepted: the guest reads why, and the bill stays as it was.
+    await order();
+    await expect(sent).toHaveCount(2);
+    await expect(waiting).toContainText('Goes on bill');
+    await waiting.getByRole('button', { name: `Reject table ${seat}'s order` }).click();
+    const reject = till.getByRole('dialog');
+    await reject.getByRole('radio', { name: 'Sold out tonight' }).click();
+    await reject.getByRole('button', { name: 'Reject order' }).click();
+    await expect(reject).toBeHidden();
+    await expect(sent.filter({ hasText: 'Not accepted' })).toContainText('“Sold out tonight”', {
+      timeout: 20_000,
+    });
+    expect(await billNow()).toMatchObject({ id: bill!.id, totalMinor: bill!.totalMinor });
+    await till.close();
+
+    // Renewed in HQ: the printed code shows the menu and takes nothing; the new one works.
+    await card.getByRole('button', { name: `Renew the code of Table ${seat}` }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Renew code' }).click();
+    await expect(card).toContainText('Renewed');
+    const renewed = (await card.getByRole('link').getAttribute('href'))!;
+    expect(renewed).not.toBe(address);
+    await guest.goto(address);
+    await expect(guest.getByRole('note')).toContainText('This code no longer takes orders');
+    await expect(guest.getByTestId('menu-item').first()).toBeVisible();
+    await expect(guest.getByRole('button', { name: /Send to the waiter/ })).toHaveCount(0);
+    await guest.goto(renewed);
+    await expect(guest.getByRole('note')).toContainText(`You are at Table ${seat}`);
+    expect(csp).toEqual([]);
+
+    await page.goto('/reports/operations/table-orders');
+    const rows = page
+      .getByRole('region', { name: 'Requests' })
+      .getByRole('row')
+      .filter({ hasText: `Table ${seat}` });
+    await expect(rows).toHaveCount(2);
+    await expect(rows.filter({ hasText: 'Rejected' })).toContainText('Marco Rossi');
+    await expect(rows.filter({ hasText: 'Accepted' }).getByRole('link')).toHaveText(/^#\d+$/);
+    if (process.env.SIDEBAR_SHOTS) {
+      await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'report-table.png') });
+      await page.goto('/qr-codes');
+      await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'codes-table.png') });
+    }
+
+    await page.goto(`/locations/${venue}/storefront`);
+    await setSwitch(page, 'Table orders', false);
+    if (process.env.SIDEBAR_SHOTS)
+      await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'switches.png') });
+    await guest.goto(`${renewed}?off=1`);
+    await expect(guest.getByRole('note')).toContainText('To order, ask your waiter.');
+  } finally {
+    // Left as it was: the bill paid, the table gone, the page unpublished with both switches off.
+    await phone.close();
+    await call('put', `/locations/${venue}/storefront/switches`, { tableOrders: false });
+    await call('post', `/locations/${venue}/storefront/publish`, { published: false });
+    const open = await billNow();
+    if (open)
+      await call('post', `/orders/${open.id}/payments`, {
+        method: 'card',
+        amountMinor: open.totalMinor,
+        reference: 'E2E2',
+      });
+    await call('patch', `/tables/${tableId}`, { isActive: false });
+  }
 });

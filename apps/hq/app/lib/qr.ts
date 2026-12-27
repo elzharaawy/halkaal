@@ -1,4 +1,4 @@
-import type { StorefrontSettings, TablePlan } from '@tably/domain';
+import type { StorefrontSettings, TableCodes, TablePlan } from '@tably/domain';
 
 export interface CodeCard {
   key: string;
@@ -8,27 +8,35 @@ export interface CodeCard {
   url: string;
 }
 
-type Place = Pick<StorefrontSettings, 'locationName'> & { slug: string };
+type Place = Pick<StorefrontSettings, 'locationName'> & { slug: string; pickupOrders: boolean };
 type Seat = Pick<TablePlan['tables'][number], 'id' | 'name' | 'area'>;
 
 /**
- * One code for the location and one per table. A table's carries the table's id, not its name: renaming the table
- * keeps the printed code right, and ordering from the table can use the same codes later.
+ * One code for the location and one per table. While the venue takes table orders, a table's holds its secret code, which
+ * HQ can renew. Otherwise it holds the table's id and opens the menu only. Never the name: renaming a table keeps its code.
  */
-export function codeCards(site: string, place: Place, tables: readonly Seat[]): CodeCard[] {
+export function codeCards(
+  site: string,
+  place: Place,
+  tables: readonly Seat[],
+  table: TableCodes,
+): CodeCard[] {
   const page = `${site}/${encodeURIComponent(place.slug)}`;
   return [
     {
       key: 'location',
       title: place.locationName,
-      hint: 'Scan for our menu and pickup orders',
+      hint: place.pickupOrders ? 'Scan for our menu and pickup orders' : 'Scan for our menu',
       url: page,
     },
-    ...tables.map((t) => ({
-      key: t.id,
-      title: `Table ${t.name}`,
-      hint: 'Scan to see our menu',
-      url: `${page}?table=${t.id}`,
-    })),
+    ...tables.map((t) => {
+      const code = table.on ? table.codes.find((c) => c.tableId === t.id) : undefined;
+      return {
+        key: t.id,
+        title: `Table ${t.name}`,
+        hint: code ? 'Scan to order' : 'Scan to see our menu',
+        url: code ? `${page}/t/${code.code}` : `${page}?table=${t.id}`,
+      };
+    }),
   ];
 }

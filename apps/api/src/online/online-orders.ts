@@ -7,6 +7,7 @@ import {
   ONLINE_ORDER_ACCEPT_MINUTES,
   phoneLabel,
   tradingDay,
+  type CartLine,
   type OnlineCheckout,
   type OnlineOrder,
   type PosMenu,
@@ -197,7 +198,7 @@ export function assertPhoneDaily(placed: number) {
 export async function snapshotLines(
   tx: Tx,
   menu: PosMenu,
-  lines: OnlineCheckout['lines'],
+  lines: readonly CartLine[],
 ): Promise<OnlineOrderLineSnapshot[]> {
   const rates = new Map(menu.taxCategories.map((t) => [t.id, t.ratePpm]));
   const ids = [...new Set(lines.map((l) => l.menuItemId))];
@@ -328,6 +329,68 @@ export async function publicView(tx: Tx, r: OnlineRow): Promise<PublicOnlineOrde
   };
 }
 
+/** The next order number of a location's trading day. */
+export async function takeOrderNumber(
+  tx: Tx,
+  at: { orgId: string; locationId: string },
+  day: string,
+): Promise<number> {
+  const [counter] = await tx
+    .insert(orderCounters)
+    .values({ orgId: at.orgId, locationId: at.locationId, tradingDay: day, lastNumber: 1 })
+    .onConflictDoUpdate({
+      target: [orderCounters.locationId, orderCounters.tradingDay],
+      set: { lastNumber: sql`${orderCounters.lastNumber} + 1` },
+    })
+    .returning({ n: orderCounters.lastNumber });
+  return counter!.n;
+}
+
+/** Lines a guest ordered online or at the table, put on a POS order as priced then and sent to the kitchen at once. */
+export async function sendNewLines(
+  tx: Tx,
+  to: { orgId: string; locationId: string; orderId: string },
+  added: readonly (OnlineOrderLineSnapshot & { alcohol: boolean })[],
+  now: Date,
+) {
+  const lines = await tx
+    .insert(orderLines)
+    .values(
+      added.map((l) => ({
+        orgId: to.orgId,
+        orderId: to.orderId,
+        menuItemId: l.menuItemId,
+        name: l.name,
+        quantity: l.quantity,
+        unitPriceMinor: l.unitPriceMinor,
+        taxRatePpm: l.taxRatePpm,
+        revenueAccountId: l.revenueAccountId,
+        alcohol: l.alcohol,
+        course: 1,
+        note: l.note,
+        modifiers: l.modifiers,
+        stationId: l.stationId,
+      })),
+    )
+    .returning({ id: orderLines.id, status: orderLines.status, stationId: orderLines.stationId });
+  for (const { stationId, lineIds } of ticketsToSend(lines)) {
+    const [ticket] = await tx
+      .insert(kitchenTickets)
+      .values({
+        orgId: to.orgId,
+        locationId: to.locationId,
+        orderId: to.orderId,
+        stationId,
+        sentAt: now,
+      })
+      .returning({ id: kitchenTickets.id });
+    await tx
+      .update(orderLines)
+      .set({ status: 'sent', sentAt: now, ticketId: ticket!.id })
+      .where(inArray(orderLines.id, lineIds));
+  }
+}
+
 /**
  * Accepting an online order: a takeaway POS order with the lines as priced at checkout, sent to the kitchen at once
  * (one ticket per station). Payment is taken at the till later, like any order, so the sale posts then.
@@ -349,14 +412,7 @@ export async function makePosOrder(
     .innerJoin(businesses, eq(businesses.id, locations.businessId))
     .where(eq(locations.id, online.locationId));
   const day = tradingDay(now, loc!.timezone, loc!.dayRolloverHour);
-  const [counter] = await tx
-    .insert(orderCounters)
-    .values({ orgId: online.orgId, locationId: online.locationId, tradingDay: day, lastNumber: 1 })
-    .onConflictDoUpdate({
-      target: [orderCounters.locationId, orderCounters.tradingDay],
-      set: { lastNumber: sql`${orderCounters.lastNumber} + 1` },
-    })
-    .returning({ n: orderCounters.lastNumber });
+  const orderNumber = await takeOrderNumber(tx, online, day);
   const pickup = localTime(online.pickupAt, loc!.timezone);
   const note = [
     `Online pickup ${minuteLabel(pickup.minute)}`,
@@ -371,7 +427,7 @@ export async function makePosOrder(
       orgId: online.orgId,
       businessId: online.businessId,
       locationId: online.locationId,
-      orderNumber: counter!.n,
+      orderNumber,
       tradingDay: day,
       type: 'takeaway',
       tableId: null,
@@ -393,42 +449,15 @@ export async function makePosOrder(
       : []
     ).map((i) => i.id),
   );
-  const lines = await tx
-    .insert(orderLines)
-    .values(
-      online.lines.map((l) => ({
-        orgId: online.orgId,
-        orderId: order!.id,
-        menuItemId: l.menuItemId,
-        name: l.name,
-        quantity: l.quantity,
-        unitPriceMinor: l.unitPriceMinor,
-        taxRatePpm: l.taxRatePpm,
-        revenueAccountId: l.revenueAccountId,
-        alcohol: l.menuItemId !== null && alcohol.has(l.menuItemId),
-        course: 1,
-        note: l.note,
-        modifiers: l.modifiers,
-        stationId: l.stationId,
-      })),
-    )
-    .returning({ id: orderLines.id, status: orderLines.status, stationId: orderLines.stationId });
-  for (const { stationId, lineIds } of ticketsToSend(lines)) {
-    const [ticket] = await tx
-      .insert(kitchenTickets)
-      .values({
-        orgId: online.orgId,
-        locationId: online.locationId,
-        orderId: order!.id,
-        stationId,
-        sentAt: now,
-      })
-      .returning({ id: kitchenTickets.id });
-    await tx
-      .update(orderLines)
-      .set({ status: 'sent', sentAt: now, ticketId: ticket!.id })
-      .where(inArray(orderLines.id, lineIds));
-  }
+  await sendNewLines(
+    tx,
+    { orgId: online.orgId, locationId: online.locationId, orderId: order!.id },
+    online.lines.map((l) => ({
+      ...l,
+      alcohol: l.menuItemId !== null && alcohol.has(l.menuItemId),
+    })),
+    now,
+  );
   return order!.id;
 }
 

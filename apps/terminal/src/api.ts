@@ -15,6 +15,8 @@ import type {
   DrawerExpenseCategory,
   RefundRequest,
   StaffToken,
+  TableRequest,
+  TableRequestsList,
   TakePayment,
   TillCustomer,
   TillCustomerInput,
@@ -314,6 +316,20 @@ export const api = {
     request<{ seen: boolean }>(`/approval-alerts/${id}/seen`, {
       method: 'POST',
       body: { approval },
+    }),
+  tableRequests: (locationId: string) =>
+    request<TableRequestsList>(`/locations/${locationId}/table-requests`),
+  acceptTable: (id: string, covers: number) =>
+    request<{ request: TableRequest; order: Order }>(`/table-requests/${id}/accept`, {
+      method: 'POST',
+      body: { covers },
+    }),
+  rejectTable: (id: string, reason: string) =>
+    request<TableRequest>(`/table-requests/${id}/reject`, { method: 'POST', body: { reason } }),
+  pauseTables: (locationId: string, minutes: 0 | 15 | 30 | 60) =>
+    request<TableRequestsList>(`/locations/${locationId}/table-pause`, {
+      method: 'POST',
+      body: { minutes },
     }),
   onlineOrders: (locationId: string, signal?: AbortSignal) =>
     request<OnlineOrdersList>(`/locations/${locationId}/online-orders`, { signal }),

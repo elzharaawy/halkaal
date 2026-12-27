@@ -65,7 +65,12 @@ async function publish(token: string, locationId: string, slug: string, name: st
     published: true,
   });
   expect(res.statusCode, res.body).toBe(200);
-  return res.json();
+  // Pickup is off until somebody turns it on.
+  const on = await api('PUT', `/locations/${locationId}/storefront/switches`, token, {
+    pickupOrders: true,
+  });
+  expect(on.statusCode, on.body).toBe(200);
+  return on.json();
 }
 
 /** A menu item only Bravo sells, with a modifier, so isolation has something distinctive to look for. */

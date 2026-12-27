@@ -38,6 +38,7 @@ import { labourReportRoutes } from './routes/labour-report';
 import { billingRoutes } from './routes/billing';
 import { storefrontRoutes } from './routes/storefront';
 import { publicRoutes } from './routes/public';
+import { tableRequestRoutes } from './routes/table-requests';
 import { onlineOrderRoutes } from './routes/online-orders';
 import { assertPricesSet } from './billing/plans';
 import { FakeProcessor } from './billing/fake';
@@ -325,12 +326,14 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(terminalLeaveRoutes, { db });
       await api.register(payrollRoutes, { db, ledger });
       await api.register(labourReportRoutes, { db });
-      await api.register(storefrontRoutes, { db });
+      const human = options.human ?? createHumanCheck(config);
+      await api.register(storefrontRoutes, { db, guestsCannotOrder: human.check === null });
+      await api.register(tableRequestRoutes, { db });
       await api.register(onlineOrderRoutes, { db, ledger, auth, guestMail });
       await api.register(publicRoutes, {
         db,
         statusKeys: config.STATUS_LINK_KEYS,
-        human: options.human ?? createHumanCheck(config),
+        human,
       });
       await api.register(billingRoutes, {
         db,

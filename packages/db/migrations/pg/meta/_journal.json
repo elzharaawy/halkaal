@@ -1030,6 +1030,20 @@
       "when": 1798407615768,
       "tag": "0146_inventory_method_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1798410243154,
+      "tag": "0147_table_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1798410247065,
+      "tag": "0148_table_orders_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -54,6 +54,7 @@ export * from './storefront';
 export * from './privacy';
 export * from './storefront-quote';
 export * from './online-orders';
+export * from './table-orders';
 export * from './hq-pages';
 export * from './approval-alerts';
 export * from './dashboard';

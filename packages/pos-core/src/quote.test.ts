@@ -1,7 +1,14 @@
 import { computeTax, MAX_PICKUP_SLOTS, type PosMenu } from '@tably/domain';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { pickupSlots, quoteOnlineOrder, zonedInstant, type PickupRules } from './quote';
+import {
+  isOpenAt,
+  pickupSlots,
+  priceBasket,
+  quoteOnlineOrder,
+  zonedInstant,
+  type PickupRules,
+} from './quote';
 
 const uuid = (n: number) => `019b2a00-0000-7000-8000-${String(n).padStart(12, '0')}`;
 const TAX = uuid(900);
@@ -265,6 +272,64 @@ describe('pickup slots', () => {
     );
     expect(zonedInstant('2026-11-01', 23 * 60, 'America/Los_Angeles').toISOString()).toBe(
       '2026-11-02T07:00:00.000Z',
+    );
+  });
+});
+
+describe('open now', () => {
+  const at = (iso: string) => new Date(iso);
+  // Monday 2026-12-21 in New York (UTC-5): 11:30 to 15:00, and 18:00 to 02:00 the next day.
+  const rules = {
+    timezone: 'America/New_York',
+    closedDays: [] as string[],
+    weekly: [
+      { weekday: 1, opensMinute: 690, closesMinute: 900 },
+      { weekday: 1, opensMinute: 1080, closesMinute: 1560 },
+    ],
+  };
+
+  it('follows the periods, past midnight too, and closed days', () => {
+    expect(isOpenAt(rules, at('2026-12-21T16:29:00Z'))).toBe(false);
+    expect(isOpenAt(rules, at('2026-12-21T16:30:00Z'))).toBe(true);
+    expect(isOpenAt(rules, at('2026-12-21T20:00:00Z'))).toBe(false);
+    expect(isOpenAt(rules, at('2026-12-22T06:59:00Z'))).toBe(true);
+    expect(isOpenAt(rules, at('2026-12-22T07:00:00Z'))).toBe(false);
+    // Closed on the Monday: its late period past midnight too. Closed on the Tuesday changes nothing for Monday night.
+    expect(isOpenAt({ ...rules, closedDays: ['2026-12-21'] }, at('2026-12-22T06:00:00Z'))).toBe(
+      false,
+    );
+    expect(isOpenAt({ ...rules, closedDays: ['2026-12-22'] }, at('2026-12-22T06:00:00Z'))).toBe(
+      true,
+    );
+  });
+});
+
+describe('a basket priced without a pickup time', () => {
+  it('is the same as the pickup quote, to the cent', () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            price: fc.integer({ min: 1, max: 50_000 }),
+            quantity: fc.integer({ min: 1, max: 20 }),
+            ratePpm: fc.integer({ min: 0, max: 200_000 }),
+          }),
+          { minLength: 1, maxLength: 8 },
+        ),
+        (items) => {
+          const menu = menuOf(items);
+          const lines = items.map((it, i) => ({
+            menuItemId: uuid(100 + i),
+            quantity: it.quantity,
+            modifierOptionIds: [],
+          }));
+          const basket = priceBasket({ menu, lines });
+          expect(quoteOnlineOrder({ menu, lines, pickup: rules(), now: new Date() })).toMatchObject(
+            basket,
+          );
+          expect(basket.totalMinor).toBe(basket.lines.reduce((s, l) => s + l.grossMinor, 0));
+        },
+      ),
     );
   });
 });

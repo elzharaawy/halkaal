@@ -2,16 +2,21 @@ import { schema } from '@tably/db/pg';
 import {
   entitled,
   errorResponseSchema,
+  renewTableCodesSchema,
   storefrontHoursInputSchema,
   storefrontInputSchema,
   storefrontSettingsSchema,
+  storefrontSwitchesSchema,
+  TABLE_ORDERS_RELAY_VERSION,
+  tableCodesSchema,
   uuidSchema,
   type StorefrontSettings,
   overlappingPeriods,
   periodLabel,
   WEEKDAY_NAMES,
 } from '@tably/domain';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
+import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AccessClaims } from '../auth/claims';
@@ -20,8 +25,9 @@ import { loadSubscription, requireFeature } from '../billing/plans';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
 import { assertVenue } from '../head-office';
+import { currentCodes, makeMissingCodes, oldRelayOf, renewCodes } from '../online/table-requests';
 
-const { storefronts, storefrontHours, locations } = schema;
+const { storefronts, storefrontChanges, storefrontHours, locations, memberships, users } = schema;
 const bearer = [{ bearerAuth: [] }];
 const errors = {
   400: errorResponseSchema,
@@ -45,6 +51,8 @@ export async function storefrontSettings(
   tx: Tx,
   orgId: string,
   loc: { id: string; name: string },
+  /** Tably's check for people is not set up here: no guest can order (`createHumanCheck`). */
+  guestsCannotOrder: boolean,
 ): Promise<StorefrontSettings> {
   const [sf] = await tx.select().from(storefronts).where(eq(storefronts.locationId, loc.id));
   const hours = sf
@@ -59,6 +67,16 @@ export async function storefrontSettings(
         )
     : [];
   const { state, plan } = await loadSubscription(tx, orgId);
+  const lastChange = async (kind: 'pickup_orders' | 'table_orders') => {
+    if (!sf) return null;
+    const [c] = await tx
+      .select({ byName: storefrontChanges.byName, at: storefrontChanges.createdAt })
+      .from(storefrontChanges)
+      .where(and(eq(storefrontChanges.storefrontId, sf.id), eq(storefrontChanges.kind, kind)))
+      .orderBy(desc(storefrontChanges.createdAt), desc(storefrontChanges.id))
+      .limit(1);
+    return c ? { byName: c.byName, at: c.at.toISOString() } : null;
+  };
   return {
     locationId: loc.id,
     locationName: loc.name,
@@ -73,6 +91,8 @@ export async function storefrontSettings(
           slotCapacity: sf.slotCapacity,
           tipsEnabled: sf.tipsEnabled,
           contactPhone: sf.contactPhone,
+          pickupOrders: sf.pickupOrders,
+          tableOrders: sf.tableOrders,
         }
       : null,
     hours: {
@@ -86,12 +106,41 @@ export async function storefrontSettings(
       closedDays: hours.filter((h) => h.closedOn !== null).map((h) => h.closedOn!),
     },
     entitled: entitled(state, plan, 'storefront', new Date()),
+    switched: {
+      pickupOrders: await lastChange('pickup_orders'),
+      tableOrders: await lastChange('table_orders'),
+    },
+    oldRelay: await oldRelayOf(tx, loc.id),
+    guestsCannotOrder,
   };
 }
 
 /** HQ's storefront settings for a location (phase 7 slice 3): `storefront:manage`, business-wide. */
-export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const storefrontRoutes: FastifyPluginAsyncZod<{
+  db: Db;
+  guestsCannotOrder: boolean;
+}> = async (app, { db, guestsCannotOrder }) => {
   const manage = app.requirePermission('storefront:manage');
+  const settingsOf = (tx: Tx, req: FastifyRequest, loc: { id: string; name: string }) =>
+    storefrontSettings(tx, req.user.org, loc, guestsCannotOrder);
+  const nameOf = async (tx: Tx, membershipId: string) => {
+    const [row] = await tx
+      .select({ name: users.displayName })
+      .from(memberships)
+      .innerJoin(users, eq(users.id, memberships.userId))
+      .where(eq(memberships.id, membershipId));
+    return row?.name ?? 'Staff';
+  };
+  /** The venue's storefront, held until the end: switches and codes change one at a time. */
+  const lockedStorefront = async (tx: Tx, locationId: string) => {
+    const [sf] = await tx
+      .select()
+      .from(storefronts)
+      .where(eq(storefronts.locationId, locationId))
+      .for('update');
+    if (!sf) throw conflict('Set up the storefront first', 'NO_STOREFRONT');
+    return sf;
+  };
 
   app.get(
     '/locations/:locationId/storefront',
@@ -109,7 +158,7 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
         const loc = await venueFor(tx, req.user, req.params.locationId);
-        return storefrontSettings(tx, req.user.org, loc);
+        return settingsOf(tx, req, loc);
       }),
   );
 
@@ -159,7 +208,7 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
             throw conflict('That web address is taken: choose another', 'SLUG_TAKEN');
           throw error;
         }
-        return storefrontSettings(tx, req.user.org, loc);
+        return settingsOf(tx, req, loc);
       }),
   );
 
@@ -203,7 +252,7 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
           await tx
             .insert(storefrontHours)
             .values(rows.map((r) => ({ ...r, orgId: req.user.org, storefrontId: sf.id })));
-        return storefrontSettings(tx, req.user.org, loc);
+        return settingsOf(tx, req, loc);
       }),
   );
 
@@ -227,7 +276,7 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
         if (!sf) throw conflict('Set up the storefront first', 'NO_STOREFRONT');
         if (req.body.published) {
           await requireFeature(tx, req.user.org, 'storefront');
-          const settings = await storefrontSettings(tx, req.user.org, loc);
+          const settings = await settingsOf(tx, req, loc);
           if (settings.hours.weekly.length === 0)
             throw conflict('Add pickup hours before publishing', 'NO_HOURS');
         }
@@ -235,7 +284,114 @@ export const storefrontRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
           .update(storefronts)
           .set({ published: req.body.published, updatedAt: new Date() })
           .where(eq(storefronts.id, sf.id));
-        return storefrontSettings(tx, req.user.org, loc);
+        return settingsOf(tx, req, loc);
+      }),
+  );
+
+  app.put(
+    '/locations/:locationId/storefront/switches',
+    {
+      preHandler: manage,
+      // A feature check would keep somebody after a downgrade from turning orders off: turning on is checked below.
+      schema: {
+        tags: ['storefront'],
+        summary: 'Turn pickup orders and orders from the table on or off',
+        security: bearer,
+        params,
+        body: storefrontSwitchesSchema,
+        response: { 200: storefrontSettingsSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const loc = await venueFor(tx, req.user, req.params.locationId);
+        const sf = await lockedStorefront(tx, loc.id);
+        const { pickupOrders, tableOrders } = req.body;
+        if (pickupOrders || tableOrders) await requireFeature(tx, req.user.org, 'storefront');
+        const by = await nameOf(tx, req.user.mid);
+        const changes = [
+          { kind: 'pickup_orders', from: sf.pickupOrders, to: pickupOrders },
+          { kind: 'table_orders', from: sf.tableOrders, to: tableOrders },
+        ].filter((c) => c.to !== undefined && c.to !== c.from);
+        if (tableOrders && !sf.tableOrders) {
+          const old = await oldRelayOf(tx, loc.id);
+          if (old)
+            throw conflict(
+              `The Relay here is too old for orders from the table (${old}): update it to ${TABLE_ORDERS_RELAY_VERSION} first`,
+              'RELAY_TOO_OLD',
+            );
+          await makeMissingCodes(tx, loc, by);
+        }
+        if (changes.length > 0) {
+          await tx
+            .update(storefronts)
+            .set({
+              pickupOrders: pickupOrders ?? sf.pickupOrders,
+              tableOrders: tableOrders ?? sf.tableOrders,
+              updatedAt: new Date(),
+            })
+            .where(eq(storefronts.id, sf.id));
+          await tx.insert(storefrontChanges).values(
+            changes.map((c) => ({
+              orgId: req.user.org,
+              storefrontId: sf.id,
+              kind: c.kind,
+              turnedOn: c.to!,
+              byMembershipId: req.user.mid,
+              byName: by,
+            })),
+          );
+        }
+        return settingsOf(tx, req, loc);
+      }),
+  );
+
+  app.get(
+    '/locations/:locationId/table-codes',
+    {
+      preHandler: manage,
+      config: { feature: 'storefront' },
+      schema: {
+        tags: ['storefront'],
+        summary: "The secret part of each table's QR address, while the venue takes table orders",
+        security: bearer,
+        params,
+        response: { 200: tableCodesSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const loc = await venueFor(tx, req.user, req.params.locationId);
+        const [sf] = await tx.select().from(storefronts).where(eq(storefronts.locationId, loc.id));
+        if (!sf?.tableOrders) return { on: false, codes: [] };
+        // A table added since has none yet.
+        await makeMissingCodes(tx, loc, await nameOf(tx, req.user.mid));
+        return { on: true, codes: await currentCodes(tx, loc.id) };
+      }),
+  );
+
+  app.post(
+    '/locations/:locationId/table-codes/renew',
+    {
+      preHandler: manage,
+      config: { feature: 'storefront' },
+      schema: {
+        tags: ['storefront'],
+        summary: "Replace one table's code, or all of them: the printed ones stop working at once",
+        security: bearer,
+        params,
+        body: renewTableCodesSchema,
+        response: { 200: tableCodesSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const loc = await venueFor(tx, req.user, req.params.locationId);
+        const sf = await lockedStorefront(tx, loc.id);
+        if (!sf.tableOrders)
+          throw conflict('Turn orders from the table on first', 'TABLE_ORDERS_OFF');
+        await renewCodes(tx, loc, await nameOf(tx, req.user.mid), req.body.tableId);
+        return { on: true, codes: await currentCodes(tx, loc.id) };
       }),
   );
 };

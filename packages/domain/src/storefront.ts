@@ -106,8 +106,20 @@ export const storefrontSettingsSchema = z.object({
       slotCapacity: z.number().int(),
       tipsEnabled: z.boolean(),
       contactPhone: z.string().nullable(),
+      /** What guests can order; both off until somebody turns them on. */
+      pickupOrders: z.boolean(),
+      tableOrders: z.boolean(),
     })
     .nullable(),
+  /** Who last turned each switch, and when (null: never touched). */
+  switched: z.object({
+    pickupOrders: z.object({ byName: z.string(), at: z.string() }).nullable(),
+    tableOrders: z.object({ byName: z.string(), at: z.string() }).nullable(),
+  }),
+  /** The venue's Relay cannot take table orders: its version ("unknown" before it reported one). */
+  oldRelay: z.string().nullable(),
+  /** Tably's check for people is not set up, so no guest can order whatever the switches say. */
+  guestsCannotOrder: z.boolean(),
   hours: storefrontHoursInputSchema,
   /** Whether the plan includes the storefront (it can be set up, not published, without). */
   entitled: z.boolean(),
@@ -130,8 +142,8 @@ export const publicStorefrontSchema = z
     tipsEnabled: z.boolean(),
     /** False while ordering is paused or a Relay location's Relay is out of reach (§9): quotes are refused then. */
     orderingOpen: z.boolean(),
-    /** Why ordering is closed, for the guest: `paused` (by staff) or `offline` (the restaurant's system is out of reach). */
-    closedReason: z.enum(['paused', 'offline', 'unavailable']).nullable(),
+    /** Why pickup ordering is closed: `off` (the venue takes none: the page is a menu), `paused` (by staff) or `offline` (the restaurant's system is out of reach). */
+    closedReason: z.enum(['off', 'paused', 'offline', 'unavailable']).nullable(),
     weekly: z.array(
       z.strictObject({
         weekday: z.number().int(),

@@ -14,7 +14,8 @@ export const operationsQuerySchema = z.object({
   locationId: uuidSchema.optional(),
 });
 
-const header = {
+/** What every report by days carries: whose, where and which days. */
+export const reportHeader = {
   businessId: uuidSchema,
   locations: z.array(z.object({ id: uuidSchema, name: z.string() })),
   from: z.string(),
@@ -33,7 +34,7 @@ const ticketStatsSchema = z.object({
 export type TicketStats = z.infer<typeof ticketStatsSchema>;
 
 export const kitchenReportSchema = z.object({
-  ...header,
+  ...reportHeader,
   warnMinutes: z.number().int(),
   lateMinutes: z.number().int(),
   all: ticketStatsSchema,
@@ -141,7 +142,7 @@ export function kitchenSummary(tickets: readonly ReportTicket[]) {
 }
 
 export const coversReportSchema = z.object({
-  ...header,
+  ...reportHeader,
   /** Paid bills of the period. */
   orders: z.number().int(),
   covers: z.number().int(),
@@ -218,7 +219,7 @@ export function coversSummary(
 }
 
 export const voidsRefundsReportSchema = z.object({
-  ...header,
+  ...reportHeader,
   voids: z.object({ count: z.number().int(), amountMinor: z.number().int() }),
   /** Given back, tips included. */
   refunds: z.object({ count: z.number().int(), amountMinor: z.number().int() }),
@@ -252,7 +253,7 @@ const compTotal = z.object({
 
 /** What was given free on the bills that closed on the days (neither voids nor discounts). */
 export const complimentaryReportSchema = z.object({
-  ...header,
+  ...reportHeader,
   quantity: z.number().int(),
   bills: z.number().int(),
   /** At menu price before tax: what the guests would have paid. It is in no sales figure. */
@@ -290,7 +291,7 @@ const discountTotal = z.object({
 
 /** Discounts on the bills whose sale is dated on the days, and what refunds of those days took back. */
 export const discountsReportSchema = z.object({
-  ...header,
+  ...reportHeader,
   /** Given on these days' bills, before tax. */
   givenMinor: z.number().int(),
   /** The part of refunded items that had been off anyway: the discount goes back with them. */
