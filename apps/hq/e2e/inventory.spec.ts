@@ -424,3 +424,102 @@ test('recipes: a prepared item made from flour, costed at the supplier price', a
     await purgeCatalogue({ items: [flour, dough], suppliers: [supplier] });
   }
 });
+
+// A bill typed by hand, line by line: the plan's example to the cent (docs/phase-8-plan.md §4.2).
+test('a supplier bill in lines: it must match the invoice, then a credit note on one line', async ({
+  page,
+}) => {
+  const name = unique('E2E Bill');
+  const supplier = unique('E2E Cleaners');
+  const { headers, businessId } = await ownerApi();
+  let locationId: string | null = null;
+  const post = async (path: string, body: unknown) => {
+    const res = await fetch(`${API}/api/v1${path}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    expect(res.status, path).toBe(201);
+    return (await res.json()) as { id: string };
+  };
+  try {
+    locationId = (await post('/locations', { businessId, name, timezone: 'America/New_York' })).id;
+    await post(`/businesses/${businessId}/suppliers`, {
+      name: supplier,
+      paymentTermsDays: 30,
+      expenseOnly: true,
+    });
+    await signIn(page);
+    await page.getByRole('combobox', { name: 'Location' }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+      page.getByRole('option', { name, exact: true }).click(),
+    ]);
+    await openPage(page, 'Purchasing', 'Bills');
+    const main = page.getByRole('main');
+    await main.getByRole('link', { name: 'New bill' }).click();
+    await page.getByLabel('Supplier', { exact: true }).selectOption({ label: supplier });
+    await page.getByLabel('Invoice number').fill('C-2291');
+    await page.getByLabel('Bill date').fill('2026-12-27');
+    await expect(page.getByText(/^Due .*30 days/)).toContainText('26');
+    await page.getByLabel('Total on the invoice').fill('168.98');
+
+    const line = (n: number) => main.getByRole('row').nth(n);
+    const pick = (n: number, code: string) =>
+      line(n)
+        .getByLabel('Account')
+        .locator('option', { hasText: code })
+        .getAttribute('value')
+        .then((v) => line(n).getByLabel('Account').selectOption(v));
+    await line(1).getByLabel('Description').fill('Gloves, box of 100');
+    await pick(1, '6300');
+    await line(1).getByLabel('Quantity').fill('4');
+    await line(1).getByLabel('Unit price').fill('12.50');
+    await line(1).getByLabel('Discount').fill('10%');
+    await line(1).getByLabel('Tax %').fill('8.875');
+    await expect(line(1).getByLabel('Tax', { exact: true })).toHaveValue('3.99');
+    await expect(line(1)).toContainText('$48.99');
+    await main.getByRole('button', { name: 'Add a line' }).click();
+    await line(2).getByLabel('Description').fill('Fridge repair');
+    await pick(2, '6520');
+    await line(2).getByLabel('Unit price').fill('120');
+    await line(2).getByLabel('Tax %').fill('0');
+
+    // a cent away from the invoice: it cannot be saved
+    await expect(main.getByText('More than the invoice')).toBeVisible();
+    await expect(main.getByRole('button', { name: 'Save bill' })).toBeDisabled();
+    await page.getByLabel('Total on the invoice').fill('168.99');
+    await expect(main.getByText('Matches the invoice')).toBeVisible();
+    await main.getByRole('button', { name: 'Save bill for $168.99' }).click();
+
+    await expect(page).toHaveURL(/\/purchasing\/bills\/[0-9a-f-]{36}$/);
+    await expect(page.getByRole('heading', { name: `${supplier} · C-2291` })).toBeVisible();
+    await expect(main.getByRole('row', { name: /Gloves/ })).toContainText('6300');
+    await expect(main.getByRole('row', { name: /Gloves/ })).toContainText('8.875%');
+    await expect(main.getByText('In the books')).toBeVisible();
+    await expect(main.getByRole('listitem').filter({ hasText: '2300' })).toContainText('$168.99');
+
+    await main.getByRole('button', { name: 'Credit note' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Line').selectOption({ index: 0 });
+    await expect(dialog.getByText('Up to $48.99')).toBeVisible();
+    await dialog.getByLabel('Amount').fill('12.25');
+    await dialog.getByLabel('Reason').fill('One box damaged');
+    await dialog.getByRole('button', { name: 'Record credit note' }).click();
+    await expect(main.getByRole('row', { name: /Credit note/ })).toContainText('Line 1');
+    await main.getByRole('button', { name: 'Pay', exact: true }).click();
+    await expect(dialog.getByLabel('Amount')).toHaveValue('156.74');
+    await dialog.getByRole('button', { name: 'Record payment' }).click();
+    await expect(main.getByText('Paid from the bank')).toBeVisible();
+    await expect(main.getByRole('row', { name: /Paid from the bank/ })).toContainText('JE-');
+
+    // the list still opens it
+    await openPage(page, 'Purchasing', 'Bills');
+    await main.getByRole('button', { name: 'Paid', exact: true }).click();
+    await main.getByRole('link', { name: supplier }).click();
+    await expect(main.getByText('What was bought')).toBeVisible();
+  } finally {
+    if (locationId) await purgeLocations([locationId]);
+    await purgeCatalogue({ items: [], suppliers: [supplier] });
+  }
+});

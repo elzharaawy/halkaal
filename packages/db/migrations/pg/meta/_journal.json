@@ -953,6 +953,20 @@
       "when": 1798302418327,
       "tag": "0135_cancel_manual_entries_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1798371304577,
+      "tag": "0136_supplier_bill_lines",
+      "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1798371310920,
+      "tag": "0137_supplier_bill_lines_rules",
+      "breakpoints": true
     }
   ]
 }

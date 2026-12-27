@@ -1,10 +1,14 @@
 import { schema } from '@tably/db/pg';
 import {
+  billAccountsSchema,
   errorResponseSchema,
   expenseBillInputSchema,
+  formatMinor,
   COST_OF_SALES_ACCOUNT,
   INVENTORY_ACCOUNT,
+  isDrawerExpenseAccount,
   isPriceJump,
+  journalRef,
   lineTotalMinor,
   payBillInputSchema,
   priceChangePpm,
@@ -16,11 +20,14 @@ import {
   receiveGoodsResultSchema,
   spreadExtra,
   supplierBalancesSchema,
+  supplierBillDetailSchema,
   supplierBillSchema,
   supplierCreditInputSchema,
   supplierBillsSchema,
   tradingDay,
   uuidSchema,
+  workOutBillLine,
+  type BillLineInput,
   type CurrencyCode,
   type GoodsReceiptSummary,
   type PriceJump,
@@ -32,6 +39,7 @@ import {
   type ReceiveGoodsInput,
   type StockCategory,
   type SupplierBill,
+  type SupplierBillLine,
 } from '@tably/domain';
 import {
   goodsReceiptEntry,
@@ -69,6 +77,7 @@ const {
   goodsReceipts,
   goodsReceiptLines,
   supplierBills,
+  supplierBillLines,
   supplierPayments,
   supplierCredits,
   journalEntries,
@@ -904,10 +913,169 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
 
   // ─── bills and payments ────────────────────────────────────────────────────
 
+  type BillRow = typeof supplierBills.$inferSelect;
+  /** What makes two lines the same when a form is sent twice. */
+  type LineTyped = Omit<
+    SupplierBillLine,
+    | 'id'
+    | 'stockItemId'
+    | 'accountCode'
+    | 'accountName'
+    | 'unitName'
+    | 'totalMinor'
+    | 'creditedMinor'
+  >;
+  const accountCols = { id: accounts.id, code: accounts.code, name: accounts.name };
+
+  /** The account a bill from before there were lines was entered against: the debit of its entry. */
+  async function accountsOfOldBills(tx: Tx, billIds: string[]) {
+    if (billIds.length === 0) return new Map<string, { id: string; code: string; name: string }>();
+    const rows = await tx
+      .select({ billId: journalEntries.sourceId, account: accountCols })
+      .from(journalLines)
+      .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+      .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+      .where(
+        and(
+          eq(journalEntries.sourceType, 'supplier_bill'),
+          inArray(journalEntries.sourceId, billIds),
+          sql`${journalLines.debitMinor} > 0`,
+        ),
+      );
+    return new Map(rows.map((r) => [r.billId!, r.account]));
+  }
+
+  /**
+   * What each bill bought. A typed bill's own lines; for goods the lines of the delivery; for a bill from before there
+   * were lines one, made of its description, account and total. Old records are only read, never filled in.
+   */
+  async function linesOfBills(
+    tx: Tx,
+    bills: BillRow[],
+    credits: (typeof supplierCredits.$inferSelect)[],
+  ): Promise<Map<string, SupplierBillLine[]>> {
+    const out = new Map<string, SupplierBillLine[]>(bills.map((b) => [b.id, []]));
+    const typed = bills.filter((b) => b.lineCount > 0);
+    const old = bills.filter((b) => b.lineCount === 0 && !b.receiptId);
+    const goods = new Map(bills.flatMap((b) => (b.receiptId ? [[b.receiptId, b]] : [])));
+    const creditedOn = (billId: string, of: (c: (typeof credits)[number]) => boolean) =>
+      credits.reduce((n, c) => (c.billId === billId && of(c) ? n + c.amountMinor : n), 0);
+
+    if (typed.length) {
+      const rows = await tx
+        .select({ line: supplierBillLines, account: accountCols })
+        .from(supplierBillLines)
+        .innerJoin(accounts, eq(accounts.id, supplierBillLines.accountId))
+        .where(
+          inArray(
+            supplierBillLines.billId,
+            typed.map((b) => b.id),
+          ),
+        )
+        .orderBy(asc(supplierBillLines.lineNo));
+      for (const { line: l, account } of rows)
+        out.get(l.billId)!.push({
+          id: l.id,
+          lineNo: l.lineNo,
+          description: l.description,
+          stockItemId: null,
+          accountId: account.id,
+          accountCode: account.code,
+          accountName: account.name,
+          qtyMilli: l.qtyMilli,
+          unitName: null,
+          unitPriceMinor: l.unitPriceMinor,
+          discountPpm: l.discountPpm,
+          discountMinor: l.discountMinor,
+          taxRatePpm: l.taxRatePpm,
+          taxMinor: l.taxMinor,
+          totalMinor: l.totalMinor,
+          creditedMinor: creditedOn(l.billId, (c) => c.billLineId === l.id),
+        });
+    }
+    const oldAccounts = await accountsOfOldBills(
+      tx,
+      old.map((b) => b.id),
+    );
+    for (const b of old) {
+      const account = oldAccounts.get(b.id);
+      out.get(b.id)!.push({
+        id: null,
+        lineNo: 1,
+        description: b.description ?? 'Bill',
+        stockItemId: null,
+        accountId: account?.id ?? null,
+        accountCode: account?.code ?? '',
+        accountName: account?.name ?? '',
+        qtyMilli: 1_000,
+        unitName: null,
+        unitPriceMinor: b.totalMinor,
+        discountPpm: null,
+        discountMinor: 0,
+        taxRatePpm: null,
+        taxMinor: 0,
+        totalMinor: b.totalMinor,
+        creditedMinor: creditedOn(b.id, () => true),
+      });
+    }
+    if (goods.size) {
+      const rows = await tx
+        .select({
+          line: goodsReceiptLines,
+          itemName: stockItems.name,
+          category: stockItems.category,
+          unitName: stockItemUnits.name,
+        })
+        .from(goodsReceiptLines)
+        .innerJoin(purchaseOrderLines, eq(purchaseOrderLines.id, goodsReceiptLines.orderLineId))
+        .innerJoin(stockItems, eq(stockItems.id, goodsReceiptLines.stockItemId))
+        .innerJoin(stockItemUnits, eq(stockItemUnits.id, goodsReceiptLines.unitId))
+        .where(inArray(goodsReceiptLines.receiptId, [...goods.keys()]))
+        .orderBy(asc(purchaseOrderLines.position));
+      const inventory = await tx
+        .select({ ...accountCols, businessId: accounts.businessId })
+        .from(accounts)
+        .where(inArray(accounts.code, Object.values(INVENTORY_ACCOUNT)));
+      const seen = new Set<string>();
+      for (const { line: l, ...item } of rows) {
+        const bill = goods.get(l.receiptId)!;
+        const lines = out.get(bill.id)!;
+        const code = INVENTORY_ACCOUNT[item.category as StockCategory];
+        const account = inventory.find((a) => a.businessId === bill.businessId && a.code === code);
+        // A credit note on goods names the item, not the line: it shows on the item's first one.
+        const key = `${bill.id} ${l.stockItemId}`;
+        lines.push({
+          id: null,
+          lineNo: lines.length + 1,
+          description: item.itemName,
+          stockItemId: l.stockItemId,
+          accountId: account?.id ?? null,
+          accountCode: code,
+          accountName: account?.name ?? '',
+          qtyMilli: l.receivedMilli,
+          unitName: item.unitName,
+          unitPriceMinor: l.unitPriceMinor,
+          discountPpm: null,
+          discountMinor: 0,
+          taxRatePpm: null,
+          taxMinor: l.valueMinor - l.goodsMinor,
+          totalMinor: l.valueMinor,
+          creditedMinor: seen.has(key)
+            ? 0
+            : creditedOn(bill.id, (c) => c.stockItemId === l.stockItemId),
+        });
+        seen.add(key);
+      }
+    }
+    return out;
+  }
+
   async function loadBills(
     tx: Tx,
     where: ReturnType<typeof and>,
     today: (locationId: string) => string,
+    /** What was bought is left out where only the sums count. */
+    withLines = true,
   ): Promise<SupplierBill[]> {
     const bills = await tx
       .select({
@@ -953,6 +1121,13 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         ),
       )
       .orderBy(asc(supplierCredits.createdAt));
+    const lines = withLines
+      ? await linesOfBills(
+          tx,
+          bills.map((b) => b.bill),
+          credits,
+        )
+      : null;
     return bills.map((b) => {
       const mine = pays.filter((p) => p.billId === b.bill.id);
       const paid = mine.reduce((s, p) => s + p.amountMinor, 0);
@@ -986,6 +1161,9 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           byName: p.byName,
         })),
         creditedMinor: credited,
+        createdByName: b.bill.createdByName,
+        createdAt: b.bill.createdAt.toISOString(),
+        lines: lines?.get(b.bill.id) ?? [],
         stockItemIds: receiptItems
           .filter((r) => r.receiptId === b.bill.receiptId)
           .map((r) => r.stockItemId),
@@ -997,6 +1175,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           creditNumber: c.creditNumber,
           stockItemId: c.stockItemId,
           qtyMilli: c.qtyMilli,
+          billLineId: c.billLineId,
           createdByName: c.createdByName,
           createdAt: c.createdAt.toISOString(),
         })),
@@ -1017,29 +1196,88 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     return bill.totalMinor - Number(paidRow?.paid ?? 0) - Number(creditRow?.credited ?? 0);
   }
 
-  /** The account a bill typed by hand was entered against: the debit of its entry. */
-  async function billAccountId(tx: Tx, billId: string): Promise<string | undefined> {
-    const [line] = await tx
-      .select({ accountId: journalLines.accountId })
-      .from(journalLines)
-      .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
-      .where(
-        and(
-          eq(journalEntries.sourceType, 'supplier_bill'),
-          eq(journalEntries.sourceId, billId),
-          sql`${journalLines.debitMinor} > 0`,
-        ),
-      )
-      .limit(1);
-    return line?.accountId;
-  }
-
   /**
    * Requests about one record queue here until the first has committed. The runtime role cannot lock an insert-only
    * row, and a form sent twice at once has no row to lock yet.
    */
   const queueOn = (tx: Tx, id: string) =>
     tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${id}, 0))`);
+
+  /** The books are the whole business's, so only somebody with all its locations sees them. */
+  const isWide = (req: FastifyRequest) => req.user.lid === null;
+
+  /** The entries behind a bill, its payments and its credit notes. */
+  async function booksOf(tx: Tx, row: BillRow, bill: SupplierBill) {
+    const settled = [...bill.payments.map((p) => p.id), ...bill.credits.map((c) => c.id)];
+    const entries = await tx
+      .select()
+      .from(journalEntries)
+      .where(
+        and(
+          eq(journalEntries.businessId, row.businessId),
+          inArray(journalEntries.sourceType, [
+            row.receiptId ? 'goods_receipt' : 'supplier_bill',
+            'supplier_payment',
+            'supplier_credit',
+          ]),
+          inArray(journalEntries.sourceId, [row.receiptId ?? row.id, ...settled]),
+        ),
+      );
+    const named = (e: (typeof entries)[number]) => ({ id: e.id, ref: journalRef(e.entryNo ?? 0) });
+    const own = entries.find((e) => e.sourceId === (row.receiptId ?? row.id));
+    const lines = own
+      ? await tx
+          .select({
+            accountId: accounts.id,
+            code: accounts.code,
+            name: accounts.name,
+            debitMinor: journalLines.debitMinor,
+            creditMinor: journalLines.creditMinor,
+          })
+          .from(journalLines)
+          .innerJoin(accounts, eq(accounts.id, journalLines.accountId))
+          .where(eq(journalLines.entryId, own.id))
+          .orderBy(desc(sql`${journalLines.debitMinor} > 0`), asc(accounts.code))
+      : [];
+    return {
+      entry: own ? { ...named(own), lines } : null,
+      settled: Object.fromEntries(
+        entries.filter((e) => e !== own).map((e) => [e.sourceId!, named(e)]),
+      ),
+    };
+  }
+
+  /** The accounts a line of a typed bill can go to: what cash from the drawer may be spent on. */
+  async function billAccounts(tx: Tx, businessId: string) {
+    const rows = await tx
+      .select()
+      .from(accounts)
+      .where(eq(accounts.businessId, businessId))
+      .orderBy(asc(accounts.code));
+    return rows
+      .filter(isDrawerExpenseAccount)
+      .map((a) => ({ id: a.id, code: a.code, name: a.name }));
+  }
+
+  app.get(
+    '/locations/:locationId/bill-accounts',
+    {
+      preHandler: manage,
+      config: { feature: 'inventory' },
+      schema: {
+        tags: ['purchasing'],
+        summary: 'The expense accounts a line of a typed bill can go to: names only, no balances',
+        security: bearer,
+        params: locationParam,
+        response: { 200: billAccountsSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const place = await placeOf(tx, req, req.params.locationId);
+        return { accounts: await billAccounts(tx, place.location.businessId) };
+      }),
+  );
 
   app.get(
     '/locations/:locationId/supplier-bills',
@@ -1072,10 +1310,11 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
-        summary: 'One bill with its payments',
+        summary:
+          'One bill: what was bought, its payments and credit notes, and their journal entries for people who may see the books',
         security: bearer,
         params: idParam,
-        response: { 200: supplierBillSchema, ...errors },
+        response: { 200: supplierBillDetailSchema, ...errors },
       },
     },
     async (req) =>
@@ -1087,7 +1326,8 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         if (!row) throw notFound('Bill not found');
         const place = await placeOf(tx, req, row.locationId);
         const [bill] = await loadBills(tx, eq(supplierBills.id, row.id), () => place.today());
-        return bill!;
+        const seesBooks = req.user.perms.includes('finance:view') && isWide(req);
+        return { bill: bill!, books: seesBooks ? await booksOf(tx, row, bill!) : null };
       }),
   );
 
@@ -1099,7 +1339,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       schema: {
         tags: ['purchasing'],
         summary:
-          'Enter a bill for something that is not stock (cleaning supplies, repairs): it goes to an expense account',
+          'Enter a bill for things that are not stock (cleaning supplies, repairs), in lines: each goes to an expense account',
         security: bearer,
         params: locationParam,
         body: expenseBillInputSchema,
@@ -1120,37 +1360,86 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           );
         if (!supplier)
           throw new AppError(400, 'INVALID_REFERENCE', 'Unknown supplier for this business');
-        const [expense] = await tx
-          .select()
-          .from(accounts)
-          .where(
-            and(
-              eq(accounts.businessId, place.location.businessId),
-              eq(accounts.code, req.body.accountCode),
-            ),
+        const allowed = await billAccounts(tx, place.location.businessId);
+        const { id, invoiceTotalMinor } = req.body;
+        // Before phase 8 HQ sent one description, amount and account code: that is a bill of one line.
+        const typed: BillLineInput[] = req.body.lines ?? [
+          {
+            description: req.body.description!,
+            accountId: allowed.find((a) => a.code === req.body.accountCode)?.id ?? '',
+            qtyMilli: 1_000,
+            unitPriceMinor: req.body.amountMinor!,
+            taxRatePpm: 0,
+          },
+        ];
+        if (typed.some((l) => !allowed.some((a) => a.id === l.accountId)))
+          throw new AppError(
+            400,
+            'NOT_AN_EXPENSE_ACCOUNT',
+            'Choose an expense account for each line. Goods you keep in stock come in through a purchase order',
           );
-        if (!expense || expense.type !== 'expense')
-          throw new AppError(400, 'NOT_AN_EXPENSE_ACCOUNT', 'Choose an expense account');
+        const lines = typed.map((l, i) => {
+          const { discountMinor, taxMinor, totalMinor } = workOutBillLine(l);
+          return {
+            lineNo: i + 1,
+            description: l.description,
+            accountId: l.accountId,
+            qtyMilli: l.qtyMilli,
+            unitPriceMinor: l.unitPriceMinor,
+            discountPpm: l.discountPpm ?? null,
+            discountMinor,
+            taxRatePpm: l.taxRatePpm,
+            taxMinor,
+            totalMinor,
+          };
+        });
+        const total = lines.reduce((n, l) => n + l.totalMinor, 0);
+        if (invoiceTotalMinor !== undefined && invoiceTotalMinor !== total)
+          throw new AppError(
+            400,
+            'TOTAL_MISMATCH',
+            `The lines add up to ${formatMinor(total)}, the invoice says ${formatMinor(invoiceTotalMinor)}`,
+          );
+        if (total === 0)
+          throw new AppError(
+            400,
+            'NOTHING_OWED',
+            'A bill of $0.00 owes nothing: there is no bill to save',
+          );
         const billDate = req.body.billDate ?? place.today();
-        const { id } = req.body;
         if (id) {
           await queueOn(tx, id);
           const [before] = await tx.select().from(supplierBills).where(eq(supplierBills.id, id));
           if (before) {
+            const [out] = await loadBills(tx, eq(supplierBills.id, id), () => place.today());
+            const text = (l: LineTyped) =>
+              JSON.stringify([
+                l.lineNo,
+                l.description,
+                l.accountId,
+                l.qtyMilli,
+                l.unitPriceMinor,
+                l.discountPpm,
+                l.discountMinor,
+                l.taxRatePpm ?? 0,
+                l.taxMinor,
+              ]);
             const same =
               before.locationId === place.location.id &&
               before.supplierId === supplier.id &&
-              before.description === req.body.description &&
-              before.totalMinor === req.body.amountMinor &&
               before.invoiceNumber === (req.body.invoiceNumber || null) &&
               // no day given = the day it was first sent, so a repeat after midnight is still the same bill
               (!req.body.billDate || before.billDate === req.body.billDate) &&
-              (await billAccountId(tx, before.id)) === expense.id;
+              out!.lines.map(text).join() === lines.map(text).join();
             if (!same) throw conflict('This form was already used for another bill', 'BILL_EXISTS');
-            const [out] = await loadBills(tx, eq(supplierBills.id, id), () => place.today());
             return { bill: out!, isNew: false };
           }
         }
+        // What the lists and the entry call it: its first line, and how many more there are.
+        const description =
+          lines.length === 1
+            ? lines[0]!.description
+            : `${lines[0]!.description} and ${lines.length - 1} more`;
         const [bill] = await tx
           .insert(supplierBills)
           .values({
@@ -1161,13 +1450,18 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             supplierId: supplier.id,
             kind: 'expense',
             invoiceNumber: req.body.invoiceNumber || null,
-            description: req.body.description,
+            description,
             billDate,
             dueDate: addDays(billDate, supplier.paymentTermsDays),
-            totalMinor: req.body.amountMinor,
+            totalMinor: total,
+            lineCount: lines.length,
             createdByName: await whoAmI(tx, req.user.mid),
+            createdByMembershipId: req.user.mid,
           })
           .returning();
+        await tx
+          .insert(supplierBillLines)
+          .values(lines.map((l) => ({ ...l, orgId: req.user.org, billId: bill!.id })));
         const account = await ledger.accountsByCode(tx, place.location.businessId);
         await ledger.postInTx(
           tx,
@@ -1179,9 +1473,8 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             currency: place.currency,
             billId: bill!.id,
             supplierName: supplier.name,
-            description: req.body.description,
-            amountMinor: req.body.amountMinor,
-            expenseAccountId: expense.id,
+            description,
+            lines: lines.map((l) => ({ accountId: l.accountId, amountMinor: l.totalMinor })),
             payableAccountId: account('2300'),
           }),
         );
@@ -1267,6 +1560,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             reference: req.body.reference || null,
             entryDate,
             byName: who,
+            byMembershipId: req.user.mid,
             cashMovementId,
           })
           .returning();
@@ -1302,7 +1596,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       schema: {
         tags: ['purchasing'],
         summary:
-          "Record a supplier's credit note against a bill: it owes less, and the value comes off the stock item (goods sent back, or a price allowance) or the bill's expense account",
+          "Record a supplier's credit note against a bill: it owes less, and the value comes off the stock item (goods sent back, or a price allowance) or the account of the bill's line",
         security: bearer,
         params: idParam,
         body: supplierCreditInputSchema,
@@ -1331,6 +1625,8 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             before.amountMinor === amount &&
             before.reason === req.body.reason &&
             before.creditNumber === (req.body.creditNumber || null) &&
+            // without a line: the only one the bill has
+            (!req.body.billLineId || before.billLineId === req.body.billLineId) &&
             before.stockItemId === (isGoods ? (req.body.stockItemId ?? null) : null) &&
             before.qtyMilli === (isGoods ? req.body.qtyMilli : 0);
           if (!same)
@@ -1357,6 +1653,29 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           | { inventoryAccountId: string; inventoryMinor: number; costOfSalesAccountId: string }
           | undefined;
         let expenseAccountId: string | undefined;
+        let billLineId: string | null = null;
+        if (!isGoods && bill.lineCount > 0) {
+          const [mine] = await loadBills(tx, eq(supplierBills.id, bill.id), () => place.today());
+          const line = req.body.billLineId
+            ? mine!.lines.find((l) => l.id === req.body.billLineId)
+            : mine!.lines.length === 1
+              ? mine!.lines[0]
+              : null;
+          if (line === null)
+            throw new AppError(400, 'LINE_REQUIRED', 'Say which line the credit note is for');
+          if (!line) throw new AppError(400, 'NOT_ON_BILL', 'That line is not on this bill');
+          const left = line.totalMinor - line.creditedMinor;
+          if (amount > left)
+            throw conflict(
+              left === 0
+                ? 'All of that line has been credited already'
+                : `Only ${formatMinor(left)} of that line is left to credit`,
+              'MORE_THAN_LINE',
+            );
+          billLineId = line.id;
+          expenseAccountId = line.accountId!;
+        } else if (req.body.billLineId)
+          throw new AppError(400, 'NOT_ON_BILL', 'That line is not on this bill');
 
         const [credit] = await tx
           .insert(supplierCredits)
@@ -1371,7 +1690,9 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             creditNumber: req.body.creditNumber || null,
             stockItemId: isGoods ? (req.body.stockItemId ?? null) : null,
             qtyMilli: isGoods ? qty : 0,
+            billLineId,
             createdByName: who,
+            byMembershipId: req.user.mid,
           })
           .returning();
 
@@ -1437,7 +1758,9 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             costOfSalesAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
           };
         } else {
-          expenseAccountId = (await billAccountId(tx, bill.id)) ?? account('6300');
+          // a bill from before there were lines: the one account it was entered against
+          expenseAccountId ??=
+            (await accountsOfOldBills(tx, [bill.id])).get(bill.id)?.id ?? account('6300');
         }
 
         await ledger.postInTx(
@@ -1493,8 +1816,11 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           .where(eq(locations.businessId, biz.id));
         const now = new Date();
         const today = new Map(places.map((p) => [p.id, tradingDay(now, p.tz, p.rollover)]));
-        const bills = await loadBills(tx, eq(supplierBills.businessId, biz.id), (locationId) =>
-          today.get(locationId)!,
+        const bills = await loadBills(
+          tx,
+          eq(supplierBills.businessId, biz.id),
+          (locationId) => today.get(locationId)!,
+          false,
         );
         const map = new Map<string, { owed: number; open: number; overdue: number }>();
         for (const b of bills) {

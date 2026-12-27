@@ -19,6 +19,7 @@ export * from './photos';
 export * from './relay-schemas';
 export * from './quantity';
 export * from './stock-schemas';
+export * from './bill-lines';
 export * from './purchasing';
 export * from './recipe-schemas';
 export * from './stock-reports';

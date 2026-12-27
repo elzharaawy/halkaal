@@ -59,13 +59,22 @@ export interface SupplierBillInput extends PurchasingBase {
   readonly billId: string;
   readonly supplierName: string;
   readonly description: string;
-  readonly amountMinor: number;
-  readonly expenseAccountId: string;
+  /** Its lines, tax included: what each puts on its expense account. */
+  readonly lines: readonly { readonly accountId: string; readonly amountMinor: number }[];
 }
 
-/** A bill for something that is not stock: debit the expense account, credit accounts payable. */
+/**
+ * A bill for things that are not stock: one debit per expense account, in the order the lines name them, and one credit
+ * to accounts payable. A line given free posts nothing.
+ */
 export function supplierBillEntry(input: SupplierBillInput): JournalEntryDraft {
-  const amount = positive(input.amountMinor);
+  const sums = new Map<string, number>();
+  for (const l of input.lines) {
+    if (!Number.isSafeInteger(l.amountMinor) || l.amountMinor < 0)
+      throw new LedgerError('INVALID_AMOUNT', 'Bill lines are whole cents of zero or more');
+    if (l.amountMinor > 0) sums.set(l.accountId, (sums.get(l.accountId) ?? 0) + l.amountMinor);
+  }
+  const total = positive([...sums.values()].reduce((s, v) => s + v, 0));
   return {
     orgId: input.orgId,
     businessId: input.businessId,
@@ -76,8 +85,8 @@ export function supplierBillEntry(input: SupplierBillInput): JournalEntryDraft {
     sourceType: 'supplier_bill',
     sourceId: input.billId,
     lines: [
-      { accountId: input.expenseAccountId, debitMinor: amount },
-      { accountId: input.payableAccountId, creditMinor: amount },
+      ...[...sums].map(([accountId, debitMinor]) => ({ accountId, debitMinor })),
+      { accountId: input.payableAccountId, creditMinor: total },
     ],
   };
 }

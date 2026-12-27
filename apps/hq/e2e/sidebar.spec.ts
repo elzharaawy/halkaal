@@ -261,7 +261,7 @@ test('live counts, locks outside the plan, and the menu on a phone', async ({ pa
     const bill = page.getByRole('row').filter({ hasText: 'E2E sidebar supplier' });
     await expect(bill.getByRole('button', { name: 'Pay' })).toBeVisible();
     await expect(content.getByRole('button', { name: 'Credit note' })).toHaveCount(0);
-    await expect(content.getByRole('button', { name: 'Bill for supplies' })).toHaveCount(0);
+    await expect(content.getByRole('link', { name: 'New bill' })).toHaveCount(0);
 
     // Nothing there from before: the upgrade page, with the sidebar around it, on every page of the feature.
     const { rows: kept } = await asOwner((q) =>

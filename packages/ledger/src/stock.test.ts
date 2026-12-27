@@ -165,14 +165,45 @@ describe('purchasing entries', () => {
     ).toBeNull();
   });
 
+  it('a bill in lines debits each account once and balances, whatever the lines', () => {
+    const bill = (lines: { accountId: string; amountMinor: number }[]) =>
+      supplierBillEntry({ ...base, billId: 'b', supplierName: 'C', description: 'D', lines });
+    expect(
+      bill([
+        { accountId: '6300', amountMinor: 4_899 },
+        { accountId: '6520', amountMinor: 12_000 },
+        { accountId: '6300', amountMinor: 1 },
+        { accountId: '6540', amountMinor: 0 },
+      ]).lines,
+    ).toEqual([
+      { accountId: '6300', debitMinor: 4_900 },
+      { accountId: '6520', debitMinor: 12_000 },
+      { accountId: 'ap', creditMinor: 16_900 },
+    ]);
+    expect(() => bill([{ accountId: '6300', amountMinor: 0 }])).toThrow();
+    expect(() => bill([{ accountId: '6300', amountMinor: -1 }])).toThrow();
+    const line = fc.record({
+      accountId: fc.constantFrom('a', 'b', 'c'),
+      amountMinor: fc.integer({ min: 1, max: 1_000_000_000 }),
+    });
+    fc.assert(
+      fc.property(fc.array(line, { minLength: 1, maxLength: 100 }), (lines) => {
+        const e = bill(lines);
+        const credit = e.lines.reduce((n, l) => n + (l.creditMinor ?? 0), 0);
+        expect(credit).toBe(lines.reduce((n, l) => n + l.amountMinor, 0));
+        expect(e.lines.reduce((n, l) => n + (l.debitMinor ?? 0), 0)).toBe(credit);
+        expect(new Set(e.lines.map((l) => l.accountId)).size).toBe(e.lines.length);
+      }),
+    );
+  });
+
   it('bills and payments balance', () => {
     const bill = supplierBillEntry({
       ...base,
       billId: 'b1',
       supplierName: 'CleanCo',
       description: 'Sanitiser',
-      amountMinor: 4_500,
-      expenseAccountId: 'exp',
+      lines: [{ accountId: 'exp', amountMinor: 4_500 }],
     });
     expect(bill.lines).toEqual([
       { accountId: 'exp', debitMinor: 4_500 },

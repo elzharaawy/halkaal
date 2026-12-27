@@ -469,7 +469,7 @@ export type StockReturn = z.infer<typeof stockReturnSchema>;
 
 /**
  * A supplier's credit note against one bill. Goods bills name the stock item it is for: `qtyMilli` > 0 when goods
- * went back to the supplier, 0 for a price allowance. Expense bills credit the bill's expense account.
+ * went back to the supplier, 0 for a price allowance. Typed bills name the line and credit its account.
  */
 export const supplierCreditInputSchema = z.object({
   /** Made by the form, so a credit note sent twice is booked once. Without one (an older HQ) every request is a new one. */
@@ -479,6 +479,8 @@ export const supplierCreditInputSchema = z.object({
   creditNumber: z.string().trim().max(40).nullish(),
   stockItemId: uuidSchema.nullish(),
   qtyMilli: z.number().int().min(0).default(0),
+  /** A typed bill: the line it is for (not needed when the bill has one). */
+  billLineId: uuidSchema.nullish(),
 });
 export type SupplierCreditInput = z.infer<typeof supplierCreditInputSchema>;
 export const supplierCreditSchema = z.object({
@@ -489,6 +491,7 @@ export const supplierCreditSchema = z.object({
   creditNumber: z.string().nullable(),
   stockItemId: uuidSchema.nullable(),
   qtyMilli: z.number().int(),
+  billLineId: uuidSchema.nullable(),
   createdByName: z.string().nullable(),
   createdAt: z.string(),
 });

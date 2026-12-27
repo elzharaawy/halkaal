@@ -864,6 +864,384 @@ describe('a delivery sent twice (phase 8 slice 1)', () => {
   });
 });
 
+describe('bills in lines (phase 8 slice 1)', () => {
+  const url = `/locations/${loc}/supplier-bills`;
+  const code = (res: Awaited<ReturnType<typeof api>>) => [res.statusCode, res.json().error?.code];
+  const ids = async (...codes: string[]) => {
+    const { accounts } = await ok(await api('GET', `/locations/${loc}/bill-accounts`, owner));
+    return codes.map((c) => accounts.find((a: { code: string }) => a.code === c).id as string);
+  };
+  /** The plan's example: gloves with a discount and tax, and a repair without either (§4.2). */
+  async function example() {
+    const [gloves, repair] = await ids('6300', '6520');
+    const s = await makeSupplier('CleanCo', { expenseOnly: true });
+    return {
+      id: newId(),
+      supplierId: s.id,
+      invoiceNumber: 'CC-1',
+      invoiceTotalMinor: 16_899,
+      lines: [
+        {
+          description: 'Gloves',
+          accountId: gloves,
+          qtyMilli: 10_000,
+          unitPriceMinor: 500,
+          discountPpm: 100_000,
+          taxRatePpm: 88_750,
+        },
+        {
+          description: 'Dishwasher repair',
+          accountId: repair,
+          qtyMilli: 1_000,
+          unitPriceMinor: 12_000,
+          taxRatePpm: 0,
+        },
+      ],
+    };
+  }
+
+  it('books each line to its account and owes the total on the invoice, to the cent', async () => {
+    const form = await example();
+    const bill = await ok(await api('POST', url, owner, form), 201);
+    expect(bill).toMatchObject({
+      id: form.id,
+      totalMinor: 16_899,
+      balanceMinor: 16_899,
+      description: 'Gloves and 1 more',
+      createdByName: expect.any(String),
+      lines: [
+        {
+          lineNo: 1,
+          accountCode: '6300',
+          discountMinor: 500,
+          taxMinor: 399,
+          totalMinor: 4_899,
+          creditedMinor: 0,
+        },
+        { lineNo: 2, accountCode: '6520', discountMinor: 0, taxMinor: 0, totalMinor: 12_000 },
+      ],
+    });
+    expect(await balances()).toEqual({ '6300': 4_899, '6520': 12_000, '2300': -16_899 });
+    // The page of the bill, with its entry for somebody who may see the books.
+    const page = await ok(await api('GET', `/supplier-bills/${bill.id}`, owner));
+    expect(page.bill).toEqual(bill);
+    expect(page.books.entry.ref).toMatch(/^JE-\d{6}$/);
+    expect(
+      page.books.entry.lines.map((l: { code: string; debitMinor: number; creditMinor: number }) => [
+        l.code,
+        l.debitMinor,
+        l.creditMinor,
+      ]),
+    ).toEqual([
+      ['6300', 4_899, 0],
+      ['6520', 12_000, 0],
+      ['2300', 0, 16_899],
+    ]);
+    const [row] = await owned.db.select().from(schema.supplierBills);
+    expect(row).toMatchObject({ lineCount: 2, createdByMembershipId: expect.any(String) });
+  });
+
+  it('takes the tax the supplier printed, and two lines of one account as one posting', async () => {
+    const form = await example();
+    const [gloves] = await ids('6300');
+    const lines = [
+      { ...form.lines[0]!, taxMinor: 401 },
+      { ...form.lines[1]!, accountId: gloves, discountMinor: 1_000 },
+    ];
+    const bill = await ok(
+      await api('POST', url, owner, { ...form, lines, invoiceTotalMinor: 15_901 }),
+      201,
+    );
+    expect(await balances()).toEqual({ '6300': 15_901, '2300': -15_901 });
+    const page = await ok(await api('GET', `/supplier-bills/${bill.id}`, owner));
+    expect(page.books.entry.lines).toHaveLength(2);
+    const far = [{ ...form.lines[0]!, taxMinor: 405 }];
+    expect(
+      (
+        await api('POST', url, owner, {
+          ...form,
+          id: newId(),
+          lines: far,
+          invoiceTotalMinor: 4_905,
+        })
+      ).statusCode,
+    ).toBe(400);
+  });
+
+  it('refuses lines that do not add up, or an account that is not for expenses', async () => {
+    const form = await example();
+    const post = (change: object) => api('POST', url, owner, { ...form, id: newId(), ...change });
+    for (const invoiceTotalMinor of [16_898, 16_900])
+      expect(code(await post({ invoiceTotalMinor }))).toEqual([400, 'TOTAL_MISMATCH']);
+    expect((await post({ invoiceTotalMinor: undefined })).statusCode).toBe(400);
+    expect((await post({ lines: [] })).statusCode).toBe(400);
+
+    const all = await owned.db.select().from(schema.accounts);
+    const mine = (c: string) => all.find((a) => a.businessId === biz && a.code === c)!.id;
+    const foreign = all.find((a) => a.businessId !== biz && a.code === '6300')!.id;
+    await owned.db
+      .update(schema.accounts)
+      .set({ isActive: false })
+      .where(eq(schema.accounts.id, mine('6540')));
+    const refused = [mine('1200'), mine('2300'), mine('1000'), mine('5000'), mine('6100')];
+    for (const accountId of [...refused, mine('6540'), foreign, newId()])
+      expect(code(await post({ lines: [form.lines[0], { ...form.lines[1], accountId }] }))).toEqual(
+        [400, 'NOT_AN_EXPENSE_ACCOUNT'],
+      );
+    expect(await balances()).toEqual({});
+    expect(await owned.db.select().from(schema.supplierBills)).toEqual([]);
+  });
+
+  it('enters it once from five that arrive at once, and refuses the form with other lines', async () => {
+    const form = await example();
+    const all = await Promise.all(Array.from({ length: 5 }, () => api('POST', url, owner, form)));
+    expect(all.map((r) => r.statusCode).sort()).toEqual([200, 200, 200, 200, 201]);
+    const [a, b] = form.lines;
+    for (const lines of [
+      [b, a],
+      [{ ...a, description: 'Mops' }, b],
+      [{ ...a, qtyMilli: 5_000, unitPriceMinor: 1_000 }, b],
+      [{ ...a, accountId: b!.accountId }, b],
+      [{ ...a, discountPpm: null, discountMinor: 500 }, b],
+    ])
+      expect(code(await api('POST', url, owner, { ...form, lines }))).toEqual([409, 'BILL_EXISTS']);
+    expect((await balances())['2300']).toBe(-16_899);
+    expect(await owned.db.select().from(schema.supplierBillLines)).toHaveLength(2);
+  });
+
+  it('takes a credit note off the account of its line, and never more than the line', async () => {
+    const form = await example();
+    const bill = await ok(await api('POST', url, owner, form), 201);
+    const [gloves, repair] = bill.lines as { id: string }[];
+    const credit = (body: object) =>
+      api('POST', `/supplier-bills/${bill.id}/credits`, owner, { reason: 'Wrong price', ...body });
+    expect(code(await credit({ amountMinor: 100 }))).toEqual([400, 'LINE_REQUIRED']);
+    expect(code(await credit({ amountMinor: 100, billLineId: newId() }))).toEqual([
+      400,
+      'NOT_ON_BILL',
+    ]);
+    expect(code(await credit({ amountMinor: 4_900, billLineId: gloves!.id }))).toEqual([
+      409,
+      'MORE_THAN_LINE',
+    ]);
+    const one = { id: newId(), amountMinor: 2_000, billLineId: repair!.id };
+    const all = await Promise.all(Array.from({ length: 5 }, () => credit(one)));
+    expect(all.map((r) => r.statusCode).sort()).toEqual([200, 200, 200, 200, 201]);
+    expect(code(await credit({ ...one, billLineId: gloves!.id }))).toEqual([409, 'CREDIT_EXISTS']);
+    const after = await ok(await credit({ amountMinor: 4_899, billLineId: gloves!.id }), 201);
+    expect(after.lines.map((l: { creditedMinor: number }) => l.creditedMinor)).toEqual([
+      4_899, 2_000,
+    ]);
+    expect(code(await credit({ amountMinor: 1, billLineId: gloves!.id }))).toEqual([
+      409,
+      'MORE_THAN_LINE',
+    ]);
+    expect(await balances()).toEqual({ '6300': 0, '6520': 10_000, '2300': -10_000 });
+    const page = await ok(await api('GET', `/supplier-bills/${bill.id}`, owner));
+    expect(Object.keys(page.books.settled).sort()).toEqual(
+      after.credits.map((c: { id: string }) => c.id).sort(),
+    );
+  });
+
+  it('keeps out of a locked month', async () => {
+    const form = await example();
+    await ok(
+      await api('POST', `/businesses/${biz}/period-locks`, owner, { month: '2026-01' }),
+      201,
+    );
+    expect(code(await api('POST', url, owner, { ...form, billDate: '2026-01-20' }))).toEqual([
+      409,
+      'PERIOD_LOCKED',
+    ]);
+    expect(await owned.db.select().from(schema.supplierBillLines)).toEqual([]);
+  });
+
+  /** A bill as it was saved before there were lines: no rows of its own, only the total. */
+  const makeOld = (id: string) =>
+    owned.db.transaction(async (tx) => {
+      await tx.execute(sql`set local session_replication_role = replica`);
+      await tx.execute(sql`update supplier_credits set bill_line_id = null where bill_id = ${id}`);
+      await tx.execute(sql`delete from supplier_bill_lines where bill_id = ${id}`);
+      await tx.execute(
+        sql`update supplier_bills set line_count = 0, created_by_membership_id = null where id = ${id}`,
+      );
+    });
+
+  it('opens an old bill as one line, with the balance it had, and it can be paid and credited', async () => {
+    const s = await makeSupplier('FixIt', { expenseOnly: true });
+    const form = {
+      id: newId(),
+      supplierId: s.id,
+      description: 'Oven repair',
+      amountMinor: 30_000,
+      accountCode: '6520',
+    };
+    await ok(await api('POST', url, owner, form), 201);
+    await ok(
+      await api('POST', `/supplier-bills/${form.id}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 10_000,
+      }),
+      201,
+    );
+    const credit = (body: object) =>
+      api('POST', `/supplier-bills/${form.id}/credits`, owner, { reason: 'Allowance', ...body });
+    const before = await ok(await credit({ amountMinor: 2_500 }), 201);
+    const books = await balances();
+    await makeOld(form.id);
+
+    const { bill, books: seen } = await ok(await api('GET', `/supplier-bills/${form.id}`, owner));
+    expect(bill).toMatchObject({
+      balanceMinor: 17_500,
+      paidMinor: 10_000,
+      creditedMinor: 2_500,
+      status: before.status,
+      lines: [
+        {
+          id: null,
+          description: 'Oven repair',
+          accountCode: '6520',
+          qtyMilli: 1_000,
+          unitPriceMinor: 30_000,
+          taxRatePpm: null,
+          totalMinor: 30_000,
+          creditedMinor: 2_500,
+        },
+      ],
+    });
+    expect(seen.entry.lines).toHaveLength(2);
+    expect(await balances()).toEqual(books);
+    // The same form sent again by the HQ of then is still the same bill.
+    expect((await api('POST', url, owner, form)).statusCode).toBe(200);
+    expect(code(await credit({ amountMinor: 1, billLineId: newId() }))).toEqual([
+      400,
+      'NOT_ON_BILL',
+    ]);
+    await ok(await credit({ amountMinor: 500 }), 201);
+    const paid = await ok(
+      await api('POST', `/supplier-bills/${form.id}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 17_000,
+      }),
+      201,
+    );
+    expect(paid.status).toBe('paid');
+    expect(await balances()).toMatchObject({ '2300': 0, '6520': 27_000 });
+  });
+
+  it('shows what a delivery billed, tax and delivery with it', async () => {
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const boxes = await makeItem('Boxes', 'packaging', 'each', 100_000);
+    const s = await makeSupplier('Molino');
+    const order = await draft(
+      s.id,
+      [flour, boxes].map((i) => ({
+        stockItemId: i.id,
+        unitId: i.units[0]!.id,
+        orderedMilli: 2_000,
+        unitPriceMinor: 1_000,
+      })),
+    );
+    await ok(await sendIt(order.id));
+    const { receipt } = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: order.lines.map((l: { id: string }) => ({
+          poLineId: l.id,
+          receivedMilli: 2_000,
+          unitPriceMinor: 1_000,
+        })),
+        extraMinor: 301,
+      }),
+      201,
+    );
+    const { bill, books } = await ok(await api('GET', `/supplier-bills/${receipt.billId}`, owner));
+    expect(bill.lines).toMatchObject([
+      { description: 'Flour', accountCode: '1200', unitName: 'Pack of Flour', qtyMilli: 2_000 },
+      { description: 'Boxes', accountCode: '1220', unitPriceMinor: 1_000 },
+    ]);
+    const sum = (key: string) =>
+      bill.lines.reduce((n: number, l: Record<string, number>) => n + l[key]!, 0);
+    expect([sum('taxMinor'), sum('totalMinor'), bill.totalMinor]).toEqual([301, 4_301, 4_301]);
+    expect(books.entry.lines).toHaveLength(3);
+  });
+
+  it('is watched by the database: lines that do not add up, change or cross businesses are refused', async () => {
+    const form = await example();
+    const bill = await ok(await api('POST', url, owner, form), 201);
+    const line = (change: object) => ({
+      orgId: ORG_A.ids.org,
+      billId: bill.id as string,
+      lineNo: 3,
+      description: 'More',
+      accountId: form.lines[0]!.accountId!,
+      qtyMilli: 1_000,
+      unitPriceMinor: 0,
+      discountMinor: 0,
+      taxRatePpm: 0,
+      taxMinor: 0,
+      totalMinor: 0,
+      ...change,
+    });
+    const { supplierBillLines, supplierBills } = schema;
+    await expectPgError(owned.db.insert(supplierBillLines).values(line({})), /3 lines, not 2/);
+    const [old] = await owned.db.select().from(supplierBills);
+    const fresh = { ...old!, id: newId(), entryNo: undefined };
+    await expectPgError(
+      owned.db.transaction(async (tx) => {
+        await tx.insert(supplierBills).values({ ...fresh, lineCount: 1, totalMinor: 500 });
+        await tx
+          .insert(supplierBillLines)
+          .values(line({ billId: fresh.id, unitPriceMinor: 499, totalMinor: 499 }));
+      }),
+      /add up to 499, not 500/,
+    );
+    await expectPgError(
+      owned.db.insert(supplierBills).values({ ...fresh, lineCount: 1 }),
+      /0 lines, not 1/,
+    );
+    for (const stmt of [
+      sql`update supplier_bill_lines set total_minor = 1`,
+      sql`delete from supplier_bill_lines`,
+    ]) {
+      await expectPgError(owned.db.execute(stmt), /cannot be changed|immutable/i);
+      await expectPgError(
+        withTenant(db, ORG_A.ids.org, (tx) => tx.execute(stmt)),
+        /permission denied/i,
+      );
+    }
+    expect(
+      await withTenant(db, ORG_B.ids.org, (tx) => tx.select().from(supplierBillLines)),
+    ).toEqual([]);
+  });
+
+  it('shows the entry to nobody without the books, and the accounts only by name', async () => {
+    const bill = await ok(await api('POST', url, owner, await example()), 201);
+    const login = { email: 'mgr@alpha.test', password: 'member-password-1' };
+    await ok(
+      await api('POST', '/staff', owner, {
+        displayName: 'Manager',
+        roleKey: 'manager',
+        locationId: loc,
+        ...login,
+      }),
+      201,
+    );
+    const manager = await loginAs(ctx.app, login.email, login.password);
+    const page = await ok(await api('GET', `/supplier-bills/${bill.id}`, manager));
+    expect(page.books).toBeNull();
+    expect(page.bill.lines).toHaveLength(2);
+    const { accounts } = await ok(await api('GET', `/locations/${loc}/bill-accounts`, manager));
+    expect(accounts.length).toBeGreaterThan(3);
+    for (const a of accounts) {
+      expect(Object.keys(a).sort()).toEqual(['code', 'id', 'name']);
+      expect(a.code).toMatch(/^6/);
+    }
+    const other = await loginAs(ctx.app, ORG_B.ownerEmail);
+    expect((await api('GET', `/supplier-bills/${bill.id}`, other)).statusCode).toBe(404);
+    expect((await api('GET', `/locations/${loc}/bill-accounts`, other)).statusCode).toBe(404);
+  });
+});
+
 describe('supplier balances', () => {
   afterEach(() => {
     vi.useRealTimers();

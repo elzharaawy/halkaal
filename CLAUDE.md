@@ -468,6 +468,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   same again answers the first result (200), other content is 409 `DELIVERY_EXISTS` / `BILL_EXISTS` / `PAYMENT_EXISTS` / `CREDIT_EXISTS`. HQ: `/purchasing` (orders, filters, stat tiles), `/purchasing/new`, `/purchasing/:id` (print, copy
   text, send, cancel, close), `/purchasing/:id/edit`, `/purchasing/:id/receive` (steppers, price warning), `/purchasing/bills` (pay,
   bill for supplies). Ledger: `goodsReceiptEntry`, `supplierBillEntry`, `supplierPaymentEntry`.
+- **Supplier bills in lines** (phase 8 slice 1, `docs/phase-8-plan.md` §4.2; maths in `@tably/domain` `bill-lines.ts`): a bill typed by hand has
+  `supplier_bill_lines` (insert-only; description, account, quantity, unit price, discount % or $, tax %, total). `workOutBillLine` is the one place a line
+  is worked out (form and API); the tax may be typed over by 5 cents. The lines must equal `invoiceTotalMinor` (400 `TOTAL_MISMATCH`), and a deferred trigger
+  checks `line_count` and the sum. Accounts: only `isDrawerExpenseAccount` ones (400 `NOT_AN_EXPENSE_ACCOUNT`; `GET /locations/:id/bill-accounts`):
+  **stock comes in through purchase orders only**. A credit note names its line (`billLineId`, 400 `LINE_REQUIRED`, 409 `MORE_THAN_LINE`) and goes to that
+  line's account. **`line_count` 0** = goods (lines read from `goods_receipt_lines`) or a bill from before (one line, made on read, `id: null`): nothing is
+  written into old bills. The one-line request of the old HQ is still taken for one release. `GET /supplier-bills/:id` = `{ bill, books }`, `books` only with
+  `finance:view` for all locations. HQ `/purchasing/bills/new`, `/purchasing/bills/:id`.
 - **Recipes** (slice 4, `routes/recipes.ts`, tenant tables at business level, **insert-only versions**): `recipes` (exactly one of
   `menu_item_id` / `modifier_option_id` / `stock_item_id` = a prepared item's sub-recipe; `valid_from` timestamp, default now;
   `yield_milli`: portions in milli for menu items and options, base units for a prepared item) + `recipe_lines` (stock item,

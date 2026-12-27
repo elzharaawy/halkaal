@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  BILL_LINE_PROBLEM,
+  MAX_BILL_LINES,
+  MAX_BILL_UNIT_PRICE_MINOR,
+  workOutBillLine,
+} from './bill-lines';
 import { allocate, money } from './money';
 import { divRoundHalfEven, MAX_QTY_MILLI } from './quantity';
 import { uuidSchema } from './schemas';
@@ -190,6 +196,31 @@ export const supplierPaymentSchema = z.object({
 });
 export type SupplierPayment = z.infer<typeof supplierPaymentSchema>;
 
+export const supplierBillLineSchema = z.object({
+  /** What a credit note names; null for goods (it names the stock item) and for a bill from before there were lines. */
+  id: uuidSchema.nullable(),
+  lineNo: z.number().int(),
+  description: z.string(),
+  stockItemId: uuidSchema.nullable(),
+  /** Null when the books do not say (it never happens for a posted bill). */
+  accountId: uuidSchema.nullable(),
+  accountCode: z.string(),
+  accountName: z.string(),
+  qtyMilli: z.number().int(),
+  /** Goods: the purchase unit ("Bag 25 kg"). */
+  unitName: z.string().nullable(),
+  unitPriceMinor: z.number().int(),
+  /** Null: typed as an amount, or no discount. */
+  discountPpm: z.number().int().nullable(),
+  discountMinor: z.number().int(),
+  taxRatePpm: z.number().int().nullable(),
+  /** Goods: the line's share of the delivery's tax and delivery costs. */
+  taxMinor: z.number().int(),
+  totalMinor: z.number().int(),
+  creditedMinor: z.number().int(),
+});
+export type SupplierBillLine = z.infer<typeof supplierBillLineSchema>;
+
 export const BILL_STATUSES = ['open', 'overdue', 'paid'] as const;
 export const supplierBillSchema = z.object({
   id: uuidSchema,
@@ -213,27 +244,92 @@ export const supplierBillSchema = z.object({
   credits: z.array(supplierCreditSchema),
   /** Goods bill: the stock items it was for (what a credit note can be against). */
   stockItemIds: z.array(uuidSchema),
+  createdByName: z.string().nullable(),
+  createdAt: z.string(),
+  /** What was bought: a typed bill's own lines, the delivery's for goods, one for a bill from before there were lines. */
+  lines: z.array(supplierBillLineSchema),
 });
 export type SupplierBill = z.infer<typeof supplierBillSchema>;
+
+const billEntrySchema = z.object({ id: uuidSchema, ref: z.string() });
+/** One bill with its journal entries, which only somebody who may see the books gets (null for anybody else). */
+export const supplierBillDetailSchema = z.object({
+  bill: supplierBillSchema,
+  books: z
+    .object({
+      entry: billEntrySchema
+        .extend({
+          lines: z.array(
+            z.object({
+              accountId: uuidSchema,
+              code: z.string(),
+              name: z.string(),
+              debitMinor: z.number().int(),
+              creditMinor: z.number().int(),
+            }),
+          ),
+        })
+        .nullable(),
+      /** The entry of each payment and credit note, by its id. */
+      settled: z.record(z.string(), billEntrySchema),
+    })
+    .nullable(),
+});
+export type SupplierBillDetail = z.infer<typeof supplierBillDetailSchema>;
 
 export const supplierBillsSchema = z.object({ bills: z.array(supplierBillSchema) });
 export type SupplierBills = z.infer<typeof supplierBillsSchema>;
 
-/** A bill for something that is not stock (cleaning supplies, repairs): straight to an expense account. */
-export const expenseBillInputSchema = z.object({
-  /** Made by the form, so a bill sent twice is booked once. Without one (an older HQ) every request is a new one. */
-  id: uuidSchema.optional(),
-  supplierId: uuidSchema,
-  description: z.string().trim().min(1).max(200),
-  amountMinor: z.number().int().min(1).max(1_000_000_000_00),
-  invoiceNumber: z.string().trim().max(60).nullish(),
-  billDate: dateSchema.optional(),
-  /** Expense account code of the business's chart; default 6300 Cleaning and supplies. */
-  accountCode: z
-    .string()
-    .regex(/^\d{4}$/)
-    .default('6300'),
-});
+export const billLineInputSchema = z
+  .object({
+    description: z.string().trim().min(1).max(200),
+    accountId: uuidSchema,
+    qtyMilli: unitsMilliSchema,
+    unitPriceMinor: z.number().int().min(0).max(MAX_BILL_UNIT_PRICE_MINOR),
+    /** A share or an amount, never both. */
+    discountPpm: z.number().int().min(0).max(1_000_000).nullish(),
+    discountMinor: z.number().int().min(0).nullish(),
+    taxRatePpm: z.number().int().min(0).max(1_000_000).default(0),
+    /** As the supplier printed it, when it is not what the rate gives: at most 5 cents away. */
+    taxMinor: z.number().int().min(0).nullish(),
+  })
+  .superRefine((l, ctx) => {
+    if (l.discountPpm != null && l.discountMinor != null)
+      ctx.addIssue({ code: 'custom', message: 'A discount is a % or an amount, not both' });
+    const { problem } = workOutBillLine(l);
+    if (problem) ctx.addIssue({ code: 'custom', message: BILL_LINE_PROBLEM[problem] });
+  });
+export type BillLineInput = z.infer<typeof billLineInputSchema>;
+
+/**
+ * A bill for things that are not stock (cleaning supplies, repairs): each line goes to an expense account. The lines
+ * must add up to the total the supplier printed. One release long the API also takes what HQ sent before there were
+ * lines: one description, amount and account code.
+ */
+export const expenseBillInputSchema = z
+  .object({
+    /** Made by the form, so a bill sent twice is booked once. Without one (an older HQ) every request is a new one. */
+    id: uuidSchema.optional(),
+    supplierId: uuidSchema,
+    invoiceNumber: z.string().trim().max(60).nullish(),
+    billDate: dateSchema.optional(),
+    lines: z.array(billLineInputSchema).min(1).max(MAX_BILL_LINES).optional(),
+    invoiceTotalMinor: z.number().int().min(1).max(1_000_000_000_00).optional(),
+    /** Before there were lines. */
+    description: z.string().trim().min(1).max(200).optional(),
+    amountMinor: z.number().int().min(1).max(1_000_000_000_00).optional(),
+    accountCode: z
+      .string()
+      .regex(/^\d{4}$/)
+      .default('6300'),
+  })
+  .superRefine((b, ctx) => {
+    if (b.lines ? b.invoiceTotalMinor === undefined : !b.description || !b.amountMinor)
+      ctx.addIssue({
+        code: 'custom',
+        message: b.lines ? 'Give the total on the invoice' : 'Give the lines of the bill',
+      });
+  });
 export type ExpenseBillInput = z.infer<typeof expenseBillInputSchema>;
 
 export const payBillInputSchema = z.object({
@@ -244,6 +340,17 @@ export const payBillInputSchema = z.object({
   reference: z.string().trim().max(60).nullish(),
 });
 export type PayBillInput = z.infer<typeof payBillInputSchema>;
+
+/** An account by name, for people who cannot open the chart of accounts. */
+export const namedAccountSchema = z.object({
+  id: uuidSchema,
+  code: z.string(),
+  name: z.string(),
+});
+export type NamedAccount = z.infer<typeof namedAccountSchema>;
+/** The accounts a line of a typed bill can go to. */
+export const billAccountsSchema = z.object({ accounts: z.array(namedAccountSchema) });
+export type BillAccounts = z.infer<typeof billAccountsSchema>;
 
 export const supplierBalancesSchema = z.object({
   balances: z.array(

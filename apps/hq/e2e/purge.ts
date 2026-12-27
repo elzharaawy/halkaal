@@ -78,6 +78,10 @@ async function deleteLocation(q: Query, locationId: string) {
     ids,
   );
   await q(
+    `delete from supplier_bill_lines where bill_id in (select id from supplier_bills where location_id = $1)`,
+    ids,
+  );
+  await q(
     `delete from supplier_payments where bill_id in (select id from supplier_bills where location_id = $1)`,
     ids,
   );

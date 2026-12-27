@@ -2237,10 +2237,20 @@ export const supplierBills = pgTable(
     billDate: date('bill_date', { mode: 'string' }).notNull(),
     dueDate: date('due_date', { mode: 'string' }).notNull(),
     totalMinor: minor('total_minor').notNull(),
+    /** Rows in `supplier_bill_lines`, checked at commit. 0: a bill for goods, or one from before there were lines. */
+    lineCount: integer('line_count').notNull().default(0),
     createdByName: text('created_by_name'),
+    /** Null on bills from before phase 8. */
+    createdByMembershipId: uuid('created_by_membership_id'),
     createdAt: createdAt(),
   },
   (t) => [
+    foreignKey({
+      name: 'supplier_bills_created_by_fk',
+      columns: [t.createdByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check('supplier_bills_line_count_check', sql`${t.lineCount} between 0 and 100`),
     unique('supplier_bills_id_org_unique').on(t.id, t.orgId),
     unique('supplier_bills_receipt_unique').on(t.receiptId),
     businessFk('supplier_bills_business_fk', t),
@@ -2262,6 +2272,58 @@ export const supplierBills = pgTable(
   ],
 );
 
+/**
+ * What a bill typed by hand is made of (docs/phase-8-plan.md §4.2). Insert-only: a posted bill never changes. The lines
+ * add up to the bill's total (a trigger checks it at commit). Goods keep theirs in `goods_receipt_lines`.
+ */
+export const supplierBillLines = pgTable(
+  'supplier_bill_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    billId: uuid('bill_id').notNull(),
+    lineNo: integer('line_no').notNull(),
+    description: text('description').notNull(),
+    /** The expense account it went to. */
+    accountId: uuid('account_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    unitPriceMinor: minor('unit_price_minor').notNull(),
+    /** The discount as typed in %; null when typed as an amount, or none. */
+    discountPpm: integer('discount_ppm'),
+    discountMinor: minor('discount_minor').notNull(),
+    taxRatePpm: integer('tax_rate_ppm').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    /** Quantity x unit price - discount + tax. */
+    totalMinor: minor('total_minor').notNull(),
+  },
+  (t) => [
+    unique('supplier_bill_lines_no_unique').on(t.billId, t.lineNo),
+    // What a credit note points at: a line of its own bill.
+    unique('supplier_bill_lines_bill_unique').on(t.id, t.billId, t.orgId),
+    foreignKey({
+      name: 'supplier_bill_lines_bill_fk',
+      columns: [t.billId, t.orgId],
+      foreignColumns: [supplierBills.id, supplierBills.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_bill_lines_account_fk',
+      columns: [t.accountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+    check('supplier_bill_lines_no_check', sql`${t.lineNo} between 1 and 100`),
+    check('supplier_bill_lines_qty_check', sql`${t.qtyMilli} > 0`),
+    check(
+      'supplier_bill_lines_amounts_check',
+      sql`${t.unitPriceMinor} >= 0 and ${t.discountMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} >= 0`,
+    ),
+    check(
+      'supplier_bill_lines_rates_check',
+      sql`${t.taxRatePpm} between 0 and 1000000 and coalesce(${t.discountPpm}, 0) between 0 and 1000000`,
+    ),
+    index('supplier_bill_lines_account_idx').on(t.accountId),
+  ],
+);
+
 /** Money paid against a bill, from the bank or the drawer. Insert-only. */
 export const supplierPayments = pgTable(
   'supplier_payments',
@@ -2275,6 +2337,7 @@ export const supplierPayments = pgTable(
     paidAt: timestamp('paid_at', { withTimezone: true }).notNull().defaultNow(),
     entryDate: date('entry_date', { mode: 'string' }).notNull(),
     byName: text('by_name'),
+    byMembershipId: uuid('by_membership_id'),
     /** A payment from the drawer is also a paid-out in the open shift (the drawer's cash count sees it). */
     cashMovementId: uuid('cash_movement_id'),
   },
@@ -2288,6 +2351,11 @@ export const supplierPayments = pgTable(
       name: 'supplier_payments_cash_movement_fk',
       columns: [t.cashMovementId, t.orgId],
       foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_payments_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
     }),
     check('supplier_payments_method_check', sql`${t.method} in ('bank', 'cash')`),
     check('supplier_payments_amount_check', sql`${t.amountMinor} > 0`),
@@ -2560,10 +2628,23 @@ export const supplierCredits = pgTable(
     stockItemId: uuid('stock_item_id'),
     /** Goods sent back to the supplier (milli base units); 0 for a price allowance. */
     qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull().default(0),
+    /** A typed bill: the line it is for. Null for goods, and for a bill from before there were lines. */
+    billLineId: uuid('bill_line_id'),
     createdByName: text('created_by_name'),
+    byMembershipId: uuid('by_membership_id'),
     createdAt: createdAt(),
   },
   (t) => [
+    foreignKey({
+      name: 'supplier_credits_line_fk',
+      columns: [t.billLineId, t.billId, t.orgId],
+      foreignColumns: [supplierBillLines.id, supplierBillLines.billId, supplierBillLines.orgId],
+    }),
+    foreignKey({
+      name: 'supplier_credits_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
     businessFk('supplier_credits_business_fk', t),
     locationFk('supplier_credits_location_fk', t),
     foreignKey({
@@ -4130,6 +4211,7 @@ export const TENANT_TABLES = [
   'purchase_order_lines',
   'goods_receipts',
   'goods_receipt_lines',
+  'supplier_bill_lines',
   'supplier_bills',
   'supplier_payments',
   'recipes',

@@ -61,6 +61,8 @@ export default [
       route('purchasing', 'routes/purchasing.tsx'),
       route('purchasing/new', 'routes/purchasing-new.tsx'),
       route('purchasing/bills', 'routes/purchasing-bills.tsx'),
+      route('purchasing/bills/new', 'routes/purchasing-bill-new.tsx'),
+      route('purchasing/bills/:id', 'routes/purchasing-bill.tsx'),
       route('purchasing/suppliers', 'routes/purchasing-suppliers.tsx'),
       route('purchasing/:id', 'routes/purchasing-order.tsx'),
       route('purchasing/:id/edit', 'routes/purchasing-edit.tsx'),

@@ -1,5 +1,13 @@
 import { schema } from '@tably/db/pg';
-import { newId, type GuestCredit, type Order, type SalesSummary, type Shift } from '@tably/domain';
+import {
+  billTotals,
+  newId,
+  type GuestCredit,
+  type Order,
+  type SalesSummary,
+  type Shift,
+  type SupplierBill,
+} from '@tably/domain';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, withTenant } from '../src/db';
@@ -15,8 +23,9 @@ import {
 } from './helpers';
 
 /*
- * Discounts, free items, split bills, part refunds, voids, debts paid and given up, in any order: after every step the
- * sales report, the ledger, the drawer and what each guest owes must say the same, to the cent.
+ * Discounts, free items, split bills, part refunds, voids, debts paid and given up, and bills from suppliers with their
+ * payments and credit notes, in any order: after every step the sales report, the ledger, the drawer, what each guest
+ * owes and what is owed to suppliers must say the same, to the cent.
  */
 
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
@@ -36,6 +45,8 @@ let manager: string;
 let shift: Shift;
 let items: string[];
 let guests: string[];
+let supplier: string;
+let billAccounts: string[];
 let today: string;
 
 const api = (method: 'GET' | 'POST' | 'PUT', url: string, token: string, body?: unknown) =>
@@ -87,6 +98,10 @@ beforeEach(async () => {
         basePriceMinor,
       }),
     );
+  supplier = await id(`/businesses/${biz}/suppliers`, { name: 'CleanCo', expenseOnly: true });
+  billAccounts = (await ok(api('GET', `/locations/${loc}/bill-accounts`, owner))).accounts
+    .slice(0, 3)
+    .map((a: { id: string }) => a.id);
   guests = [];
   for (const name of ['Dana Whitfield', 'Lena Ortiz']) guests.push(await newGuest(name));
   const res = await ctx.app.inject({
@@ -118,7 +133,7 @@ const credit = () =>
 const range = () => `from=${today}&to=${today}`;
 
 async function everythingAgrees(step: string) {
-  const [books, owed, sales, discounts, paid, x] = [
+  const [books, owed, sales, discounts, paid, x, suppliers] = [
     await balances(),
     await credit(),
     await ok<SalesSummary & { matchesLedger: boolean }>(
@@ -127,6 +142,7 @@ async function everythingAgrees(step: string) {
     await ok(api('GET', `/businesses/${biz}/discounts-given?${range()}`, owner)),
     await ok(api('GET', `/businesses/${biz}/payments?${range()}`, owner)),
     await ok(api('GET', `/shifts/${shift.id}/report`, manager)),
+    await ok(api('GET', `/businesses/${biz}/supplier-balances`, owner)),
   ];
   expect(owed, step).toMatchObject({ matchesBooks: true, booksMinor: books('1050') });
   expect(
@@ -137,6 +153,10 @@ async function everythingAgrees(step: string) {
   expect(paid.matchesSales, step).toBe(true);
   expect(discounts.ledgerMinor, step).toBe(books('4900'));
   expect(discounts.amountMinor, step).toBe(books('4900'));
+  expect(
+    suppliers.balances.reduce((n: number, s: { owedMinor: number }) => n + s.owedMinor, 0),
+    step,
+  ).toBe(0 - books('2300'));
   const expected = x.shift.expectedMinor as number;
   // Cash of bills not closed yet is in the drawer, not in the books.
   const [open] = (
@@ -424,14 +444,19 @@ describe('any order of things', () => {
   /** What a step may answer when it asks for something the rules refuse. */
   const REFUSALS = [
     'ALREADY_REFUNDED',
+    'CREDIT_EXISTS',
+    'PAYMENT_EXISTS',
+    'ALREADY_PAID',
     'BELOW_PAID',
     'HAS_PAYMENTS',
     'MORE_THAN_CREDIT',
+    'MORE_THAN_LINE',
     'MORE_THAN_OWED',
     'NOTHING_LEFT',
     'NOTHING_TO_REFUND',
     'NOT_ENOUGH_CASH',
     'NOT_ON_ACCOUNT',
+    'OVERPAYMENT',
     'REFUND_TO_ACCOUNT',
     'REFUND_TO_MONEY',
   ];
@@ -441,6 +466,7 @@ describe('any order of things', () => {
       const { upTo, one } = dice(seed);
       const bills: string[] = [];
       const entries: string[] = [];
+      const owing: SupplierBill[] = [];
       const done: string[] = [];
       const attempt = async (res: ReturnType<typeof api>) => {
         const r = await res;
@@ -491,7 +517,9 @@ describe('any order of things', () => {
               o = await get(o.id);
             }
           }
-          if (o.status === 'open') o = await pay(o, 'card', o.balanceMinor);
+          // What was paid may be all that is left after a void: then the bill is only closed.
+          if (o.status === 'open' && o.balanceMinor === 0) await post(`/orders/${o.id}/close`, {});
+          else if (o.status === 'open') o = await pay(o, 'card', o.balanceMinor);
           bills.push(o.id);
         },
         refund: async () => {
@@ -572,6 +600,40 @@ describe('any order of things', () => {
           )
             entries.push(id);
         },
+        // A supplier's bill in lines, sent twice as often as not.
+        supplierBill: async () => {
+          const lines = Array.from({ length: 1 + upTo(4) }, (_, i) => ({
+            description: `Line ${i + 1}`,
+            accountId: one(billAccounts),
+            qtyMilli: 1 + upTo(20_000),
+            unitPriceMinor: 1 + upTo(3_000),
+            ...(upTo(2) ? { discountPpm: 1_000 * upTo(900) } : {}),
+            taxRatePpm: one([0, 88_750, 62_500]),
+          }));
+          const invoiceTotalMinor = billTotals(lines).totalMinor;
+          if (invoiceTotalMinor === 0) return;
+          const form = { id: newId(), supplierId: supplier, invoiceTotalMinor, lines };
+          for (let times = 1 + upTo(2); times > 0; times--)
+            owing.push(await post(`/locations/${loc}/supplier-bills`, form, owner));
+        },
+        settleBill: async () => {
+          if (!owing.length) return;
+          const bill = one(owing);
+          const form = { id: newId(), amountMinor: 1 + upTo(bill.totalMinor + 50) };
+          const line = one(bill.lines);
+          const url = `/supplier-bills/${bill.id}`;
+          for (let times = 1 + upTo(2); times > 0; times--)
+            await attempt(
+              upTo(2)
+                ? api('POST', `${url}/payments`, owner, { ...form, method: one(['bank', 'cash']) })
+                : api('POST', `${url}/credits`, owner, {
+                    ...form,
+                    amountMinor: 1 + upTo(line.totalMinor + 20),
+                    billLineId: line.id,
+                    reason: 'Short',
+                  }),
+            );
+        },
         // The guest was listed twice: either copy is kept, and the bills stay as they were written.
         merge: async () => {
           const guest = upTo(2);
@@ -591,7 +653,7 @@ describe('any order of things', () => {
             );
         },
       };
-      for (let i = 0; i < 24; i++) {
+      for (let i = 0; i < 30; i++) {
         const name = one([
           'sell',
           'sell',
@@ -603,6 +665,9 @@ describe('any order of things', () => {
           'payout',
           'merge',
           'undo',
+          'supplierBill',
+          'settleBill',
+          'settleBill',
         ]);
         done.push(name);
         await steps[name]!();
