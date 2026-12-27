@@ -22,6 +22,7 @@ import {
 import { AlertTriangle, Plus, Settings2 } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { Link, useFetcher, useNavigate, useSearchParams } from 'react-router';
+import { AccountName } from '../components/account-name';
 import {
   FormError,
   PageHeader,
@@ -215,7 +216,13 @@ export default function GuestCreditPage({ loaderData }: Route.ComponentProps) {
           label="Owed to you"
           value={formatMoney(tiles.owedMinor)}
           detail={`${count(tiles.accountsOwing, 'account')} with a balance`}
-        />
+        >
+          {list.owedOn ? (
+            <p className="text-body-sm text-muted-foreground">
+              On <AccountName account={list.owedOn} />
+            </p>
+          ) : null}
+        </StatTile>
         <StatTile
           label="Late"
           value={formatMoney(tiles.lateMinor)}

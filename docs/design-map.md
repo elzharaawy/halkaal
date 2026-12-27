@@ -503,7 +503,18 @@ and **Ask for leave** on the terminal (from the clock screen, two cards like it)
 **Waiting for approval, nothing is built.** Eight boards for `docs/loyalty-plan.md`: `loyalty`, `loyalty-settings`, `customer-points` (HQ);
 `terminal-loyalty-find`, `terminal-loyalty-reward`, `terminal-loyalty-split`, `terminal-loyalty-refund`, `receipt-loyalty` (terminal).
 
-## Phase 8 (`docs/phase-8-plan.md`)
+## Phase 8 (`docs/design/11 phase 8/`)
+
+Slice 1 of `docs/phase-8-plan.md`, approved and built 2026-12-27. Where a picture and the plan differ, the plan was followed:
+
+| Image              | App | Route / screen                                                                                           |
+| ------------------ | --- | -------------------------------------------------------------------------------------------------------- |
+| `bill-new`         | hq  | `/purchasing/bills/new`                                                                                  |
+| `bill-detail`      | hq  | `/purchasing/bills/:id`; goods and older bills too                                                       |
+| `supplier-account` | hq  | `/purchasing/suppliers`; no "See the $250.00" button: the account's name opens its ledger                |
+| `customer-account` | hq  | `/customers/:id`: the page keeps its layout and names the account; so does `/guest-credit` (not drawn)   |
+| `report-print`     | hq  | every page with Export: a Print button; a report over 10,000 rows is refused in the tab that Print opens |
+| `report-print-pdf` | hq  | the PDF that Print opens (the export's layout)                                                           |
 
 Built without a mockup: on the kitchen display, a bar under the top bar, only on a screen set to one kitchen, saying how many tickets
 without a station wait (Show opens them).

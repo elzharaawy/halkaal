@@ -1,7 +1,6 @@
 # Phase 8 plan: supplier bills in lines, stock by category and place, and orders from the table
 
-Status: **approved 2026-12-27**. Slice 1: the four small fixes of §2 are built (not published); its screens wait for a yes on their
-mockups. Slices 1 and 2 are written out in full; slices 3 to 7
+Status: **approved 2026-12-27**. Slice 1 is built (§4; not published). Slice 2 waits for a yes on its mockups. Slices 1 and 2 are written out in full; slices 3 to 7
 have their goal, main decisions, risks and size, and each is written out just before it is built.
 
 It answers the owner's report "System improvements and missing things" (2026-12-26), read in full on 2026-12-27 (§13). The

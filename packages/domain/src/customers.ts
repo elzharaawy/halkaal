@@ -1,3 +1,4 @@
+import { namedAccountSchema } from './purchasing';
 import { z } from 'zod';
 import { formatMinor } from './money';
 import {
@@ -375,6 +376,8 @@ const creditEntryViewSchema = z.object({
 export type CreditEntryView = z.infer<typeof creditEntryViewSchema>;
 
 export const customerDetailSchema = customerRowSchema.extend({
+  /** The account their debt is on (1050), under the business's own name for it. */
+  owedOn: namedAccountSchema.nullable(),
   businessId: uuidSchema,
   today: day,
   note: z.string().nullable(),
@@ -558,6 +561,8 @@ export const guestCreditSchema = z.object({
     chargedThisMonthMinor: minor,
     overLimit: z.number().int(),
   }),
+  /** The account the debts are on (1050), under the business's own name for it. */
+  owedOn: namedAccountSchema.nullable(),
   /** The balance of account 1050, and what is on bills not closed yet (in the books once they are). */
   booksMinor: minor,
   onOpenBillsMinor: minor,

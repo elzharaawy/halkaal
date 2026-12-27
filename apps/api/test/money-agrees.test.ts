@@ -11,6 +11,7 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, withTenant } from '../src/db';
+import { reconcileSuppliers } from '../src/finance/payables';
 import { reconcileGuestCredit, reconcileSales } from '../src/stock/reconcile-job';
 import {
   bearer,
@@ -157,6 +158,11 @@ async function everythingAgrees(step: string) {
     suppliers.balances.reduce((n: number, s: { owedMinor: number }) => n + s.owedMinor, 0),
     step,
   ).toBe(0 - books('2300'));
+  expect(suppliers.books, step).toMatchObject({
+    typedMinor: 0,
+    balanceMinor: 0 - books('2300'),
+    matches: true,
+  });
   const expected = x.shift.expectedMinor as number;
   // Cash of bills not closed yet is in the drawer, not in the books.
   const [open] = (
@@ -168,6 +174,7 @@ async function everythingAgrees(step: string) {
   await withTenant(owners.db, ORG_A.ids.org, async (tx) => {
     expect(await reconcileSales(tx, biz), step).toEqual([]);
     expect(await reconcileGuestCredit(tx, biz), step).toEqual([]);
+    expect(await reconcileSuppliers(tx, biz), step).toEqual([]);
   });
   return { books, owed };
 }

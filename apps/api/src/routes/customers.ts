@@ -85,6 +85,7 @@ import {
   takeBackFromDrawer,
 } from '../drawer';
 import { AppError, forbidden, notFound } from '../errors';
+import { namedAccount } from '../finance/payables';
 import { balanceOf, lockBank, nameOf } from '../finance/bank';
 import { assertVenue } from '../head-office';
 import type { LedgerService } from '../ledger/ledger-service';
@@ -573,6 +574,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
             ),
           );
         return {
+          owedOn: await namedAccount(tx, c.businessId, '1050'),
           ...rowDto(c, seen, account),
           businessId: c.businessId,
           today,
@@ -838,6 +840,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
             overLimit: list.filter((a) => a.overLimit).length,
           },
           ...books,
+          owedOn: await namedAccount(tx, businessId, '1050'),
           rows,
         };
       }),

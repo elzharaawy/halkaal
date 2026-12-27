@@ -77,7 +77,8 @@ export interface StockDiscrepancy {
     | 'value_vs_ledger'
     | 'sales_vs_ledger'
     | 'rollup_vs_fresh'
-    | 'guest_credit_vs_ledger';
+    | 'guest_credit_vs_ledger'
+    | 'supplier_debt_vs_ledger';
   detail: string;
 }
 

@@ -1,10 +1,11 @@
 import { schema } from '@tably/db/pg';
 import { newId } from '@tably/domain';
 import * as fc from 'fast-check';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, withTenant, type Db } from '../src/db';
 import { reconcileStock } from '../src/stock/levels';
+import { reconcileEveryBusiness, recordReconciliation } from '../src/stock/reconcile-job';
 import {
   bearer,
   createTestApp,
@@ -1272,6 +1273,107 @@ describe('supplier balances', () => {
     vi.setSystemTime(new Date('2026-12-10T14:00:00Z')); // the morning after, there too
     owner = await loginAs(ctx.app, ORG_A.ownerEmail);
     expect(await overdue()).toBe(1);
+  });
+});
+
+describe('suppliers against account 2300 (phase 8 slice 1)', () => {
+  const balancesOf = async (token = owner) =>
+    ok(await api('GET', `/businesses/${biz}/supplier-balances`, token));
+  const check = () =>
+    withTenant(db, ORG_A.ids.org, (tx) => recordReconciliation(tx, ORG_A.ids.org, biz, null));
+  const manual = async (reverseOn: string | null = null) => {
+    const { accounts } = await ok(await api('GET', `/businesses/${biz}/accounts`, owner));
+    const id = (c: string) => accounts.find((a: { code: string }) => a.code === c).id;
+    return ok(
+      await api('POST', `/businesses/${biz}/manual-entries`, owner, {
+        entryDate: '2026-01-10',
+        description: 'Old debt to Molino',
+        autoReverseOn: reverseOn,
+        lines: [
+          { accountId: id('3900'), debitMinor: 25_000, creditMinor: 0 },
+          { accountId: id('2300'), debitMinor: 0, creditMinor: 25_000 },
+        ],
+        submit: true,
+      }),
+      201,
+    );
+  };
+
+  it('shows bills, what was typed by hand and the account, and they add up', async () => {
+    const s = await makeSupplier('CleanCo', { expenseOnly: true });
+    const none = await balancesOf();
+    expect(none.books).toEqual({ billsMinor: 0, typedMinor: 0, balanceMinor: 0, matches: true });
+    const bill = await ok(
+      await api('POST', `/locations/${loc}/supplier-bills`, owner, {
+        supplierId: s.id,
+        description: 'Sanitiser',
+        amountMinor: 10_000,
+      }),
+      201,
+    );
+    await ok(
+      await api('POST', `/supplier-bills/${bill.id}/payments`, owner, {
+        method: 'bank',
+        amountMinor: 4_000,
+      }),
+      201,
+    );
+    await ok(
+      await api('POST', `/supplier-bills/${bill.id}/credits`, owner, {
+        amountMinor: 500,
+        reason: 'Short',
+      }),
+      201,
+    );
+    await manual();
+    const books = { billsMinor: 5_500, typedMinor: 25_000, balanceMinor: 30_500, matches: true };
+    expect(await balancesOf()).toMatchObject({
+      account: { code: '2300', name: 'Accounts payable' },
+      books,
+    });
+    expect((await check()).problems).toEqual([]);
+    // Typed with its own reversal: nothing is left of it, and both halves count as typed.
+    await manual('2026-01-11');
+    expect((await balancesOf()).books).toEqual(books);
+    // The business's own name for the account.
+    await owned.db
+      .update(schema.accounts)
+      .set({ name: 'Owed to suppliers' })
+      .where(and(eq(schema.accounts.code, '2300'), eq(schema.accounts.businessId, biz)));
+    expect((await balancesOf()).account.name).toBe('Owed to suppliers');
+  });
+
+  it('says so when they differ, here and in the hourly check, also without any stock', async () => {
+    const s = await makeSupplier('CleanCo', { expenseOnly: true });
+    await ok(
+      await api('POST', `/locations/${loc}/supplier-bills`, owner, {
+        supplierId: s.id,
+        description: 'Sanitiser',
+        amountMinor: 10_000,
+      }),
+      201,
+    );
+    expect(await reconcileEveryBusiness(db)).toEqual({ checked: 1, failed: 0 });
+    await owned.db.transaction(async (tx) => {
+      await tx.execute(sql`set local session_replication_role = replica`);
+      await tx.execute(sql`update supplier_bills set total_minor = 9999`);
+    });
+    expect((await balancesOf()).books.matches).toBe(false);
+    expect((await check()).problems).toEqual([
+      {
+        what: 'supplier_debt_vs_ledger',
+        detail: 'Suppliers: $99.99 owed on bills and $0.00 typed by hand, $100.00 on account 2300',
+      },
+    ]);
+    expect((await reconcileEveryBusiness(db)).failed).toBe(1);
+  });
+
+  it('keeps the figures of the books from people without them', async () => {
+    const login = { email: 'mgr@alpha.test', password: 'member-password-1' };
+    const staff = { displayName: 'Manager', roleKey: 'manager', locationId: null, ...login };
+    await ok(await api('POST', '/staff', owner, staff), 201);
+    const manager = await loginAs(ctx.app, login.email, login.password);
+    expect(await balancesOf(manager)).toMatchObject({ books: null, account: { code: '2300' } });
   });
 });
 

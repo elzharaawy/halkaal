@@ -56,6 +56,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertLocationAccess, conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import { namedAccount, suppliersAgainstBooks } from '../finance/payables';
 import { payFromDrawer } from '../drawer';
 import { assertVenue } from '../head-office';
 import { AppError, forbidden, notFound } from '../errors';
@@ -1793,7 +1794,8 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       config: { feature: 'inventory' },
       schema: {
         tags: ['purchasing'],
-        summary: 'What the business owes each supplier across its locations',
+        summary:
+          'What the business owes each supplier across its locations, and account 2300 beside it for people who may see the books',
         security: bearer,
         params: businessParam,
         response: { 200: supplierBalancesSchema, ...errors },
@@ -1831,7 +1833,10 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           if (b.status === 'overdue') cur.overdue += 1;
           map.set(b.supplierId, cur);
         }
+        const seesBooks = c.perms.includes('finance:view') && isWide(req);
         return {
+          account: await namedAccount(tx, biz.id, '2300'),
+          books: seesBooks ? await suppliersAgainstBooks(tx, biz.id) : null,
           balances: [...map].map(([supplierId, v]) => ({
             supplierId,
             owedMinor: v.owed,

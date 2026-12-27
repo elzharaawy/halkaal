@@ -476,6 +476,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   line's account. **`line_count` 0** = goods (lines read from `goods_receipt_lines`) or a bill from before (one line, made on read, `id: null`): nothing is
   written into old bills. The one-line request of the old HQ is still taken for one release. `GET /supplier-bills/:id` = `{ bill, books }`, `books` only with
   `finance:view` for all locations. HQ `/purchasing/bills/new`, `/purchasing/bills/:id`.
+- **Suppliers against 2300** (`finance/payables.ts` `suppliersAgainstBooks`): owed on bills + typed by hand (manual entries stay allowed there) = the
+  account; three figures on `/purchasing/suppliers` for people with the books, `supplier_debt_vs_ledger` in the hourly check. Debts name their account under the
+  business's own name (`namedAccount`, `AccountName`): 2300 on suppliers, 1050 on customers and guest credit.
 - **Recipes** (slice 4, `routes/recipes.ts`, tenant tables at business level, **insert-only versions**): `recipes` (exactly one of
   `menu_item_id` / `modifier_option_id` / `stock_item_id` = a prepared item's sub-recipe; `valid_from` timestamp, default now;
   `yield_milli`: portions in milli for menu items and options, base units for a prepared item) + `recipe_lines` (stock item,

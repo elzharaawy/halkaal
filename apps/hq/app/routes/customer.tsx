@@ -27,6 +27,7 @@ import {
 } from '@tably/ui';
 import { useCallback, type ReactNode } from 'react';
 import { Link, redirect, useNavigate, useSearchParams } from 'react-router';
+import { AccountName } from '../components/account-name';
 import { PageHeader, usePermissions, useViewer } from '../components/bits';
 import {
   AccountDialog,
@@ -443,6 +444,11 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                     />
                   </div>
                   <dl className="grid gap-1">
+                    {c.owedOn ? (
+                      <Fact label="Account">
+                        <AccountName account={c.owedOn} />
+                      </Fact>
+                    ) : null}
                     <Fact label={owed < 0 ? 'In credit' : 'Owes'}>
                       {formatMoney(Math.abs(owed))}
                     </Fact>

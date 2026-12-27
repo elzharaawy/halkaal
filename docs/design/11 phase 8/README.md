@@ -1,0 +1,30 @@
+# Tably phase 8: mockups
+
+**Approved and built (2026-12-27).** Slice 1 of `docs/phase-8-plan.md`, drawn like the other boards (same
+tokens and shell; the real sidebar says Customers where the boards say CRM). Every name and amount is made up.
+
+| PNG                | Screen                                                                                        |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| `bill-new`         | HQ › Purchasing › Bills › New bill: lines, totals, the difference from the invoice             |
+| `bill-detail`      | HQ: one bill with its lines, payments, credit notes and journal entry                         |
+| `supplier-account` | HQ › Purchasing › Suppliers: what is owed, on 2300 Accounts payable                           |
+| `customer-account` | HQ › Customers: what a customer owes, on 1050 Owed by guests                                  |
+| `report-print`     | HQ: Print beside Export on a report, and what it says when there are too many rows             |
+| `report-print-pdf` | What Print opens: the PDF, with the business, the days, the totals and the page numbers        |
+
+## What the pictures assume
+
+- The bar with the three figures of 2300 shows only to people who may open the books (`finance:view`) for all locations.
+- An account is a link for people with `finance:view`, plain text for others. Nobody chooses another one.
+- The blue and yellow notes on `customer-account` and `report-print` explain the picture; the yellow text shows only when it happens.
+
+## Built differently
+
+- `supplier-account`: no "See the $250.00" button. The name 2300 Accounts payable opens its ledger.
+- `customer-account`: the page keeps its layout and names the account on the Guest credit card. Guest credit names it too.
+- `report-print`: a report that is too long says so in the tab Print opened, with a link to export to Excel.
+
+## Files
+
+`screens/`: one PNG per board at 2x. `source/`: its static HTML, generated. `tools/`: change a board in `boards.mjs`, then run
+`node "docs/design/11 phase 8/tools/render.mjs"`.

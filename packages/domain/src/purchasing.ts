@@ -353,6 +353,19 @@ export const billAccountsSchema = z.object({ accounts: z.array(namedAccountSchem
 export type BillAccounts = z.infer<typeof billAccountsSchema>;
 
 export const supplierBalancesSchema = z.object({
+  /** The account the debts are on, under the business's own name for it. */
+  account: namedAccountSchema.nullable(),
+  /** That account beside the bills; only for somebody who may see the books of all locations. */
+  books: z
+    .object({
+      billsMinor: z.number().int(),
+      /** Manual journal entries on the account: allowed, and shown apart. */
+      typedMinor: z.number().int(),
+      balanceMinor: z.number().int(),
+      /** Bills + typed by hand = the balance. */
+      matches: z.boolean(),
+    })
+    .nullable(),
   balances: z.array(
     z.object({
       supplierId: uuidSchema,

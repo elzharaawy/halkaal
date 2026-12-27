@@ -518,6 +518,14 @@ test('a supplier bill in lines: it must match the invoice, then a credit note on
     await main.getByRole('button', { name: 'Paid', exact: true }).click();
     await main.getByRole('link', { name: supplier }).click();
     await expect(main.getByText('What was bought')).toBeVisible();
+
+    // Suppliers: what is owed, by the name of its account, beside the books
+    await openPage(page, 'Purchasing', 'Suppliers');
+    await main.getByRole('link', { name: supplier }).click();
+    await expect(main.getByRole('row', { name: new RegExp(supplier) })).toContainText('$0.00');
+    await expect(main.getByText('Balance of 2300')).toBeVisible();
+    await main.getByRole('link', { name: '2300 Accounts payable' }).last().click();
+    await expect(page).toHaveURL(/\/finance\/ledger\?account=/);
   } finally {
     if (locationId) await purgeLocations([locationId]);
     await purgeCatalogue({ items: [], suppliers: [supplier] });

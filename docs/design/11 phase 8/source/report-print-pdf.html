@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>What prints</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>:root{--background:#F8FAFC;--surface:#FFFFFF;--muted:#F1F5F9;--border:#E2E8F0;--text:#0F172A;--text-muted:#64748B;--primary:#0F766E;--primary-soft:#CCFBF1;--on-primary:#FFFFFF;--success:#15803D;--success-soft:#DCFCE7;--warning:#B45309;--warning-soft:#FEF3C7;--danger:#DC2626;--danger-soft:#FEE2E2;--info:#2563EB;--info-soft:#DBEAFE}
+*{box-sizing:border-box}body{margin:0}
+a{color:var(--primary);text-decoration:none}button{font:inherit;cursor:pointer}
+.num{font-variant-numeric:tabular-nums}
+.board{position:relative;background:var(--background);color:var(--text);font-family:Inter,"Segoe UI",system-ui,sans-serif;font-size:14px;line-height:1.4;display:flex;overflow:hidden}
+.nav{width:256px;flex:none;display:flex;flex-direction:column;gap:4px;padding:16px;background:var(--surface);border-right:1px solid var(--border)}
+.nav a{display:flex;align-items:center;gap:10px;height:38px;padding:0 12px;border-radius:8px;color:var(--text);font-weight:500}
+.nav a.on{background:var(--primary-soft);color:var(--primary);font-weight:600}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{height:64px;flex:none;display:flex;align-items:center;gap:12px;padding:0 24px;background:var(--surface);border-bottom:1px solid var(--border)}
+.crumb{font-size:12px;color:var(--text-muted)}.title{font-size:20px;font-weight:600;line-height:1.2}
+.search{display:flex;align-items:center;gap:8px;width:280px;height:36px;padding:0 12px;border:1px solid var(--border);border-radius:8px;color:var(--text-muted);background:var(--surface)}
+.chip{display:flex;align-items:center;gap:6px;height:36px;padding:0 12px;border-radius:999px;background:var(--success-soft);color:var(--success);font-weight:500}
+.iconbtn{width:36px;height:36px;border:1px solid var(--border);border-radius:8px;background:var(--surface);display:flex;align-items:center;justify-content:center}
+.avatar{width:36px;height:36px;border-radius:50%;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:13px}
+.content{flex:1;min-height:0;padding:24px;display:flex;flex-direction:column;gap:16px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px}.grow{flex:1;min-width:0}
+.muted{color:var(--text-muted)}.small{font-size:12px}.semi{font-weight:600}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px}
+.pad{padding:16px}.h2{font-size:16px;font-weight:600}
+.tiles{display:grid;gap:16px}
+.tile{padding:16px 20px;display:flex;flex-direction:column;gap:4px}
+.tile .v{font-size:28px;font-weight:600;line-height:1.15}
+.tile .l{color:var(--text-muted)}
+.btn{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-weight:500;white-space:nowrap}
+.btn.p{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.btn.d{background:var(--danger);border-color:var(--danger);color:#fff}
+.btn.lg{height:56px;padding:0 24px;font-size:16px;border-radius:10px}
+.btn.off{opacity:.5}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.pill:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.pill.success{background:var(--success-soft);color:var(--success)}.pill.warning{background:var(--warning-soft);color:var(--warning)}
+.pill.danger{background:var(--danger-soft);color:var(--danger)}.pill.info{background:var(--info-soft);color:var(--info)}
+.pill.muted{background:var(--muted);color:var(--text-muted)}
+.filter{display:flex;gap:8px}.filter span{white-space:nowrap;height:34px;padding:0 14px;display:flex;align-items:center;border-radius:999px;border:1px solid var(--border);background:var(--surface);font-weight:500}
+.filter span.on{background:var(--primary-soft);border-color:var(--primary);color:var(--primary)}
+.tabs{display:flex;gap:24px;border-bottom:1px solid var(--border)}
+.tabs span{padding:8px 0 10px;font-weight:500;color:var(--text-muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs span.on{color:var(--primary);border-color:var(--primary);font-weight:600}
+table{width:100%;border-collapse:collapse}
+th{font-size:12px;font-weight:500;color:var(--text-muted);text-align:left;padding:10px 16px;background:var(--background);border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:11px 16px;border-bottom:1px solid var(--border);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+th.r,td.r{text-align:right}
+.sub{font-size:12px;color:var(--text-muted)}
+.input{height:40px;padding:0 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);display:flex;align-items:center;gap:8px;min-width:0}
+.input.lg{height:56px;font-size:20px;border-radius:10px}
+.label{font-size:13px;font-weight:500;margin-bottom:6px}
+.note{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:10px;font-size:13px}
+.note.info{background:var(--info-soft);color:var(--text)}.note.warning{background:var(--warning-soft)}.note.danger{background:var(--danger-soft)}.note.success{background:var(--success-soft)}
+.bar{height:8px;border-radius:4px;background:var(--muted);overflow:hidden}.bar i{display:block;height:100%;background:var(--primary)}
+.sep{height:1px;background:var(--border)}
+.kv{display:grid;grid-template-columns:1fr auto;gap:8px 16px}
+.ann{position:absolute;max-width:260px;padding:8px 10px;border-radius:8px;background:var(--text);color:#fff;font-size:12px;line-height:1.35}
+</style>
+</head>
+<body>
+<div class="board" style="width:1440px;height:900px;flex-direction:column;background:#3f444b">
+<div style="height:56px;flex:none;background:#2b2f35;color:#fff;display:flex;align-items:center;gap:16px;padding:0 20px"><span class="semi">General ledger, Dec 1 to 27, 2026.pdf</span><span style="flex:1;text-align:center;opacity:.8">1 / 4</span><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg></div>
+<div style="flex:1;display:flex;justify-content:center;gap:32px;padding:36px 0;overflow:hidden">
+<div style="width:620px;height:760px;background:#fff;box-shadow:0 4px 18px rgba(15,23,42,.25);padding:36px 40px 28px;display:flex;flex-direction:column;font-size:11px"><div class="row" style="gap:12px"><span style="width:40px;height:40px;border-radius:8px;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700">NK</span><div><div style="font-size:15px;font-weight:700">Nonna's Kitchen</div><div class="muted">Camden High St</div></div></div>
+<div style="margin:18px 0 4px;font-size:18px;font-weight:700">General ledger</div><div class="muted" style="margin-bottom:14px">1100 Bank checking account · Dec 1 to Dec 27, 2026</div><table><thead><tr><th style="padding:6px 8px;font-size:10px" class="">Date</th><th style="padding:6px 8px;font-size:10px" class="">Entry</th><th style="padding:6px 8px;font-size:10px" class="">What</th><th style="padding:6px 8px;font-size:10px" class="r">Debit</th><th style="padding:6px 8px;font-size:10px" class="r">Credit</th><th style="padding:6px 8px;font-size:10px" class="r">Balance</th></tr></thead><tbody><tr><td style="padding:6px 8px" class=" ">Dec 1</td><td style="padding:6px 8px" class=" "></td><td style="padding:6px 8px" class=" ">Opening balance</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$18,420.10</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 1</td><td style="padding:6px 8px" class=" ">JE-002011</td><td style="padding:6px 8px" class=" ">Bank deposit · Camden High St</td><td style="padding:6px 8px" class="r num">$1,240.00</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$19,660.10</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 2</td><td style="padding:6px 8px" class=" ">JE-002024</td><td style="padding:6px 8px" class=" ">Supplier payment · Metro Dairy</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$226.40</td><td style="padding:6px 8px" class="r num">$19,433.70</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 2</td><td style="padding:6px 8px" class=" ">JE-002029</td><td style="padding:6px 8px" class=" ">Card payout</td><td style="padding:6px 8px" class="r num">$3,118.52</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$22,552.22</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 3</td><td style="padding:6px 8px" class=" ">JE-002041</td><td style="padding:6px 8px" class=" ">Expense · Fridge repair</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$180.00</td><td style="padding:6px 8px" class="r num">$22,372.22</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 4</td><td style="padding:6px 8px" class=" ">JE-002058</td><td style="padding:6px 8px" class=" ">Bank deposit · Camden High St</td><td style="padding:6px 8px" class="r num">$985.00</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$23,357.22</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 4</td><td style="padding:6px 8px" class=" ">JE-002063</td><td style="padding:6px 8px" class=" ">Supplier payment · Greco Foods</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$1,012.75</td><td style="padding:6px 8px" class="r num">$22,344.47</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 5</td><td style="padding:6px 8px" class=" ">JE-002070</td><td style="padding:6px 8px" class=" ">Card payout</td><td style="padding:6px 8px" class="r num">$2,874.10</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$25,218.57</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 6</td><td style="padding:6px 8px" class=" ">JE-002084</td><td style="padding:6px 8px" class=" ">Payroll</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$6,240.00</td><td style="padding:6px 8px" class="r num">$18,978.57</td></tr></tbody></table><div style="flex:1"></div><div class="row" style="justify-content:space-between;border-top:1px solid var(--border);padding-top:8px;color:var(--text-muted)"><span>Nonna's Kitchen · General ledger · Dec 1 to 27, 2026</span><span>Page 1 of 4</span></div></div>
+<div style="width:620px;height:760px;background:#fff;box-shadow:0 4px 18px rgba(15,23,42,.25);padding:36px 40px 28px;display:flex;flex-direction:column;font-size:11px"><table><thead><tr><th style="padding:6px 8px;font-size:10px" class="">Date</th><th style="padding:6px 8px;font-size:10px" class="">Entry</th><th style="padding:6px 8px;font-size:10px" class="">What</th><th style="padding:6px 8px;font-size:10px" class="r">Debit</th><th style="padding:6px 8px;font-size:10px" class="r">Credit</th><th style="padding:6px 8px;font-size:10px" class="r">Balance</th></tr></thead><tbody><tr><td style="padding:6px 8px" class=" ">Dec 24</td><td style="padding:6px 8px" class=" ">JE-002263</td><td style="padding:6px 8px" class=" ">Card payout</td><td style="padding:6px 8px" class="r num">$3,402.18</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$24,410.62</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 26</td><td style="padding:6px 8px" class=" ">JE-002290</td><td style="padding:6px 8px" class=" ">Bank deposit · Camden High St</td><td style="padding:6px 8px" class="r num">$1,105.00</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$25,515.62</td></tr><tr><td style="padding:6px 8px" class=" ">Dec 27</td><td style="padding:6px 8px" class=" ">JE-002301</td><td style="padding:6px 8px" class=" ">Expense · Rent</td><td style="padding:6px 8px" class="r num"></td><td style="padding:6px 8px" class="r num">$2,006.77</td><td style="padding:6px 8px" class="r num">$23,508.85</td></tr><tr><td style="padding:6px 8px" class=" "></td><td style="padding:6px 8px" class=" "></td><td style="padding:6px 8px" class=" "><b>Total</b></td><td style="padding:6px 8px" class="r num"><b>$41,206.77</b></td><td style="padding:6px 8px" class="r num"><b>$36,118.02</b></td><td style="padding:6px 8px" class="r num"><b>$23,508.85</b></td></tr></tbody></table><div class="muted" style="margin-top:16px">The table's head is on every page; the totals cover every row.</div><div style="flex:1"></div><div class="row" style="justify-content:space-between;border-top:1px solid var(--border);padding-top:8px;color:var(--text-muted)"><span>Nonna's Kitchen · General ledger · Dec 1 to 27, 2026</span><span>Page 4 of 4</span></div></div>
+</div></div>
+</body>
+</html>

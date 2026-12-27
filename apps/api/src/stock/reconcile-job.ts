@@ -5,6 +5,7 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { creditAgainstBooks, loadAccounts } from '../customers/accounts';
 import { withTenant, type Db, type Tx } from '../db';
 import { balanceOf } from '../finance/bank';
+import { reconcileSuppliers } from '../finance/payables';
 import { freshSalesSummary, ledgerSales, loadSalesSummary } from '../reports/sales';
 import { reconcileStock, type StockDiscrepancy } from './levels';
 
@@ -82,7 +83,7 @@ export const toReconciliation = (r: Row): StockReconciliation => ({
 
 /**
  * Check one business now (levels = movements, inventory accounts = stock value, sales report = sale and refund
- * entries, guests' balances = account 1050) and keep the result.
+ * entries, guests' balances = account 1050, suppliers' bills = account 2300) and keep the result.
  */
 export async function recordReconciliation(
   tx: Tx,
@@ -94,6 +95,7 @@ export async function recordReconciliation(
     ...(await reconcileStock(tx, businessId)),
     ...(await reconcileSales(tx, businessId)),
     ...(await reconcileGuestCredit(tx, businessId)),
+    ...(await reconcileSuppliers(tx, businessId)),
   ];
   const [row] = await tx
     .insert(stockReconciliations)
@@ -116,7 +118,7 @@ export async function latestReconciliation(
 }
 
 /**
- * The hourly job: every business that keeps stock, each in its own tenant transaction. The list comes from the
+ * The hourly job: every business that keeps stock or has supplier bills, each in its own tenant transaction. The list comes from the
  * SECURITY DEFINER `stock_reconcile_targets()` (ids only). Returns how many disagreed.
  */
 export async function reconcileEveryBusiness(db: Db): Promise<{ checked: number; failed: number }> {

@@ -17,7 +17,17 @@ const headline = (problems: StockReconciliation['problems']) => {
   const isSales = (what: string) => what === 'sales_vs_ledger' || what === 'rollup_vs_fresh';
   const sales = problems.some((p) => isSales(p.what));
   const credit = problems.some((p) => p.what === 'guest_credit_vs_ledger');
-  const stock = problems.some((p) => !isSales(p.what) && p.what !== 'guest_credit_vs_ledger');
+  const suppliers = problems.some((p) => p.what === 'supplier_debt_vs_ledger');
+  const stock = problems.some(
+    (p) =>
+      !isSales(p.what) &&
+      p.what !== 'guest_credit_vs_ledger' &&
+      p.what !== 'supplier_debt_vs_ledger',
+  );
+  if (suppliers)
+    return credit || sales || stock
+      ? 'What suppliers are owed and other figures disagree with the books'
+      : 'What suppliers are owed and the books disagree';
   if (credit)
     return sales || stock
       ? 'Guest credit and other figures disagree with the books'

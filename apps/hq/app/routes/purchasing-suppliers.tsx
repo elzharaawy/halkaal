@@ -1,4 +1,4 @@
-import type { StockItem, Supplier, SupplierBalances } from '@tably/domain';
+import type { NamedAccount, StockItem, Supplier, SupplierBalances } from '@tably/domain';
 import {
   Button,
   Card,
@@ -25,8 +25,9 @@ import {
   cn,
 } from '@tably/ui';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Link, useFetcher } from 'react-router';
+import { AccountName } from '../components/account-name';
 import {
   Field,
   FormError,
@@ -53,11 +54,11 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const wanted = new URL(request.url).searchParams.get('supplier');
   const selectedId =
     data.suppliers.find((s) => s.id === wanted)?.id ?? data.suppliers[0]?.id ?? null;
-  const { balances } = await apiOrThrow<SupplierBalances>(
+  const owed = await apiOrThrow<SupplierBalances>(
     context,
     `/businesses/${data.businessId}/supplier-balances`,
   );
-  return { ...data, selectedId, balances };
+  return { ...data, selectedId, owed };
 }
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
@@ -365,11 +366,65 @@ function AddItemForm({ supplier, items }: { supplier: Supplier; items: StockItem
   );
 }
 
+/** Bills + typed by hand = the account; shown to people who may see the books of all locations. */
+function OwedAgainstBooks({
+  books,
+  account,
+}: {
+  books: NonNullable<SupplierBalances['books']>;
+  account: NamedAccount;
+}) {
+  const figures = [
+    ['Owed on bills', books.billsMinor],
+    ['Typed by hand in the journal', books.typedMinor],
+    [`Balance of ${account.code}`, books.balanceMinor],
+  ] as const;
+  return (
+    <section
+      aria-label="Owed to suppliers, against the books"
+      className="grid gap-1.5 rounded-lg border bg-surface p-2"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <h2 className="text-body-lg font-semibold">
+          Owed to suppliers, against <AccountName account={account} />
+        </h2>
+        <StatusPill tone={books.matches ? 'success' : 'danger'}>
+          {books.matches ? 'Adds up' : 'Does not add up'}
+        </StatusPill>
+      </div>
+      <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
+        {figures.map(([label, minor], i) => (
+          <Fragment key={label}>
+            {i > 0 ? (
+              <span aria-hidden className="text-title text-muted-foreground">
+                {i === 1 ? '+' : books.matches ? '=' : '≠'}
+              </span>
+            ) : null}
+            <div>
+              <p className="text-body text-muted-foreground">{label}</p>
+              <p className="text-title font-semibold tabular-nums">{formatMoney(minor)}</p>
+            </div>
+          </Fragment>
+        ))}
+      </div>
+      {books.matches ? null : (
+        <p role="alert" className="text-body-sm text-danger">
+          The bills and the account are{' '}
+          {formatMoney(Math.abs(books.balanceMinor - books.billsMinor - books.typedMinor))} apart.
+          Nothing has been changed; tell support.
+        </p>
+      )}
+    </section>
+  );
+}
+
 export default function Suppliers({ loaderData }: Route.ComponentProps) {
-  const { businessId, suppliers, items, selectedId, balances } = loaderData;
+  const { businessId, suppliers, items, selectedId, owed } = loaderData;
   const canManage = usePermissions().includes('inventory:manage');
   const selected = suppliers.find((s) => s.id === selectedId);
   const itemById = new Map(items.map((i) => [i.id, i]));
+  const debts = new Map(owed.balances.map((b) => [b.supplierId, b]));
+  const debt = selected && debts.get(selected.id);
   return (
     <>
       <PageHeader
@@ -377,20 +432,22 @@ export default function Suppliers({ loaderData }: Route.ComponentProps) {
         actions={canManage ? <SupplierDialog businessId={businessId} /> : undefined}
       />
       <PurchasingTabs />
+      {owed.books && owed.account ? (
+        <OwedAgainstBooks books={owed.books} account={owed.account} />
+      ) : null}
       <div className="grid items-start gap-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Supplier</TableHead>
-              <TableHead className="text-right">Items</TableHead>
               <TableHead>Terms</TableHead>
-              <TableHead>Status</TableHead>
+              <TableHead className="text-right">We owe</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {suppliers.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={4} className="text-center text-muted-foreground">
+                <TableCell colSpan={3} className="text-center text-muted-foreground">
                   No suppliers yet.
                 </TableCell>
               </TableRow>
@@ -405,16 +462,17 @@ export default function Suppliers({ loaderData }: Route.ComponentProps) {
                     {s.expenseOnly ? 'Expense only · not stock' : (s.contactName ?? s.email ?? '')}
                   </div>
                 </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {s.expenseOnly ? '—' : s.items.length}
-                </TableCell>
-                <TableCell>Net {s.paymentTermsDays}</TableCell>
                 <TableCell>
-                  {s.isActive ? (
-                    <StatusPill tone="success">Active</StatusPill>
-                  ) : (
-                    <StatusPill>Archived</StatusPill>
+                  Net {s.paymentTermsDays}
+                  {s.isActive ? null : <StatusPill className="ml-1">Archived</StatusPill>}
+                </TableCell>
+                <TableCell
+                  className={cn(
+                    'text-right tabular-nums',
+                    !debts.get(s.id)?.owedMinor && 'text-muted-foreground',
                   )}
+                >
+                  {formatMoney(debts.get(s.id)?.owedMinor ?? 0)}
                 </TableCell>
               </TableRow>
             ))}
@@ -427,9 +485,6 @@ export default function Suppliers({ loaderData }: Route.ComponentProps) {
                 <CardTitle>{selected.name}</CardTitle>
                 <p className="text-body text-muted-foreground">
                   Net {selected.paymentTermsDays} days
-                  {(balances.find((b) => b.supplierId === selected.id)?.owedMinor ?? 0) > 0
-                    ? ` · we owe ${formatMoney(balances.find((b) => b.supplierId === selected.id)!.owedMinor)}`
-                    : ''}
                   {selected.expenseOnly ? ' · expense only' : ` · ${selected.items.length} items`}
                   {selected.phone ? ` · ${selected.phone}` : ''}
                   {selected.email ? ` · ${selected.email}` : ''}
@@ -440,6 +495,23 @@ export default function Suppliers({ loaderData }: Route.ComponentProps) {
               ) : null}
             </CardHeader>
             <CardContent className="grid gap-2">
+              <div className="grid gap-0.5 rounded-lg border p-2">
+                <p className="text-body text-muted-foreground">
+                  Owed on{' '}
+                  {owed.account ? <AccountName account={owed.account} /> : 'Accounts payable'}
+                </p>
+                <p className="text-title font-semibold tabular-nums">
+                  {formatMoney(debt?.owedMinor ?? 0)}
+                </p>
+                <p className="text-body-sm text-muted-foreground">
+                  {debt?.openBills ?? 0} open bill{debt?.openBills === 1 ? '' : 's'}
+                  {debt?.overdueBills ? `, ${debt.overdueBills} overdue` : ''}
+                </p>
+              </div>
+              <p className="text-body-sm text-muted-foreground">
+                Every bill of this supplier raises what is owed on this account; a payment or credit
+                note lowers it.
+              </p>
               {selected.notes ? <p className="text-body">{selected.notes}</p> : null}
               {selected.expenseOnly ? (
                 <p className="text-muted-foreground">
