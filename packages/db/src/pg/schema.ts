@@ -5,6 +5,7 @@ import {
   PRINTER_COMMAND_STATUSES,
   STOCK_BASE_UNITS,
   STOCK_CATEGORIES,
+  STOCK_CATEGORY_CHANGES,
   STOCK_COUNT_KINDS,
   STOCK_COUNT_STATUSES,
   STOCK_MOVEMENT_KINDS,
@@ -1755,6 +1756,71 @@ export const processorEvents = pgTable('processor_events', {
 
 const sqlList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '));
 
+/** The business's own groups of stock items ("Dry goods"). They post nothing. Never deleted: archived. */
+export const stockCategories = pgTable(
+  'stock_categories',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    name: text('name').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('stock_categories_name_unique').on(t.businessId, sql`lower(${t.name})`),
+    // What an item points at: a category of its own business.
+    unique('stock_categories_business_unique').on(t.id, t.businessId, t.orgId),
+    businessFk('stock_categories_business_fk', t),
+    check('stock_categories_name_check', sql`length(${t.name}) between 1 and 40`),
+  ],
+);
+
+/** Who changed the categories, and when. Insert-only. */
+export const stockCategoryChanges = pgTable(
+  'stock_category_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    categoryId: uuid('category_id').notNull(),
+    kind: text('kind').notNull(),
+    /** Its name before; for moved items the category they were in. */
+    before: text('before'),
+    /** Its name after; for moved items the category they went to (null = none). */
+    after: text('after'),
+    toCategoryId: uuid('to_category_id'),
+    items: integer('items').notNull().default(0),
+    byName: text('by_name').notNull(),
+    byMembershipId: uuid('by_membership_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('stock_category_changes_business_fk', t),
+    foreignKey({
+      name: 'stock_category_changes_category_fk',
+      columns: [t.categoryId, t.businessId, t.orgId],
+      foreignColumns: [stockCategories.id, stockCategories.businessId, stockCategories.orgId],
+    }),
+    foreignKey({
+      name: 'stock_category_changes_to_fk',
+      columns: [t.toCategoryId, t.businessId, t.orgId],
+      foreignColumns: [stockCategories.id, stockCategories.businessId, stockCategories.orgId],
+    }),
+    foreignKey({
+      name: 'stock_category_changes_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'stock_category_changes_kind_check',
+      sql`${t.kind} in (${sqlList(STOCK_CATEGORY_CHANGES)})`,
+    ),
+    index('stock_category_changes_business_idx').on(t.businessId, t.createdAt),
+  ],
+);
+
 /** Something bought and counted. Per business; stock levels per location arrive with the stock ledger. */
 export const stockItems = pgTable(
   'stock_items',
@@ -1772,7 +1838,9 @@ export const stockItems = pgTable(
     parMilli: bigint('par_milli', { mode: 'number' }),
     /** More than this on hand is "Over maximum", milli base units; null = no maximum. */
     maxMilli: bigint('max_milli', { mode: 'number' }),
-    /** The business's own grouping (Meats, Dry goods): free text like the area, posts nothing. */
+    /** The business's own grouping (Meats, Dry goods); null = none. Posts nothing. */
+    categoryId: uuid('category_id'),
+    /** Not read or written any more: the text categories were made from (migration 0139), kept so the API can go back. */
     ownCategory: text('own_category'),
     /** Where it is kept (Walk-in fridge, Dry store, Bar ...): groups the count sheet. */
     area: text('area'),
@@ -1793,7 +1861,13 @@ export const stockItems = pgTable(
       'stock_items_max_check',
       sql`${t.maxMilli} is null or (${t.maxMilli} > 0 and ${t.maxMilli} >= coalesce(${t.parMilli}, 0))`,
     ),
+    foreignKey({
+      name: 'stock_items_own_category_fk',
+      columns: [t.categoryId, t.businessId, t.orgId],
+      foreignColumns: [stockCategories.id, stockCategories.businessId, stockCategories.orgId],
+    }),
     index('stock_items_business_idx').on(t.businessId),
+    index('stock_items_own_category_idx').on(t.categoryId),
   ],
 );
 
@@ -4199,6 +4273,8 @@ export const TENANT_TABLES = [
   'sync_quarantine',
   'audit_log',
   'relay_rollouts',
+  'stock_categories',
+  'stock_category_changes',
   'stock_items',
   'stock_item_units',
   'suppliers',

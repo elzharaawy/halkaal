@@ -12,6 +12,15 @@ tokens and shell; the real sidebar says Customers where the boards say CRM). Eve
 | `report-print`     | HQ: Print beside Export on a report, and what it says when there are too many rows             |
 | `report-print-pdf` | What Print opens: the PDF, with the business, the days, the totals and the page numbers        |
 
+**Slice 2 (§5), approved and built 2026-12-28.**
+
+| PNG                      | Screen                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------- |
+| `stock-categories`       | HQ › Inventory › Categories: items, value and share of each, No category, the total, the history |
+| `stock-category-dialogs` | Rename (a name already taken) and Archive (its items move first)                                |
+| `stock-items-category`   | HQ › Inventory › Stock items with the category filter                                           |
+| `stock-value-category`   | HQ › Reports › Inventory › Stock value, by category                                             |
+
 ## What the pictures assume
 
 - The bar with the three figures of 2300 shows only to people who may open the books (`finance:view`) for all locations.
@@ -26,5 +35,5 @@ tokens and shell; the real sidebar says Customers where the boards say CRM). Eve
 
 ## Files
 
-`screens/`: one PNG per board at 2x. `source/`: its static HTML, generated. `tools/`: change a board in `boards.mjs`, then run
+`screens/`: one PNG per board at 2x. `source/`: its static HTML, generated. `tools/`: change a board in `boards.mjs` or `boards-slice-*.mjs`, then run
 `node "docs/design/11 phase 8/tools/render.mjs"`.

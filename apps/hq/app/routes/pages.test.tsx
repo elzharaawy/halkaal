@@ -185,6 +185,7 @@ describe('words', () => {
       locationId: 'l1',
       locationName: 'Los Angeles',
       bills: list,
+      categories: [],
       suppliers: [],
       items: [],
     });
@@ -306,6 +307,7 @@ describe('stock items', () => {
                   businessName: 'B',
                   locationId: 'l1',
                   locationName: 'L',
+                  categories: [],
                   suppliers: [],
                   levels: [],
                   counted,

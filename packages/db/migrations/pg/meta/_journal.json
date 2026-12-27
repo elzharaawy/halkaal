@@ -967,6 +967,20 @@
       "when": 1798371310920,
       "tag": "0137_supplier_bill_lines_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1798396727562,
+      "tag": "0138_stock_categories",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1798396736625,
+      "tag": "0139_stock_categories_rules",
+      "breakpoints": true
     }
   ]
 }

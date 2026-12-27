@@ -12,7 +12,7 @@ describe('the stock item form', () => {
     const read = (f: Record<string, string>) => readItemFields(form(f), 'g');
     expect(read({ name: 'Flour', category: 'food', par: '5', max: '20 kg' })).toMatchObject({
       ok: true,
-      value: { parMilli: 5_000_000, maxMilli: 20_000_000, ownCategory: null, area: null },
+      value: { parMilli: 5_000_000, maxMilli: 20_000_000, categoryId: null, area: null },
     });
     expect(read({ name: 'Flour', category: 'food' })).toMatchObject({
       value: { parMilli: null, maxMilli: null },

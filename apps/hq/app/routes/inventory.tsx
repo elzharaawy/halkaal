@@ -29,10 +29,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  cn,
 } from '@tably/ui';
 import { Plus } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useFetcher } from 'react-router';
+import { Link, useFetcher, useSearchParams } from 'react-router';
 import {
   Field,
   FormError,
@@ -46,12 +47,14 @@ import {
 } from '../components/bits';
 import {
   AccountField,
+  CategoryField,
   InventoryAccountField,
   NameListField,
   namesInUse,
   ReorderAndMaximum,
   TypeField,
 } from '../components/stock-fields';
+import { selectClass } from '../components/po-form';
 import { StockNotice } from '../components/stock-notice';
 import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext } from '../lib/inventory.server';
@@ -135,7 +138,7 @@ interface ItemFormProps {
   locationId: string;
   /** Where stock can be: the business's venues. */
   venues: { id: string; name: string }[];
-  categories: string[];
+  categories: { id: string; name: string; isActive: boolean }[];
   areas: string[];
 }
 
@@ -188,14 +191,10 @@ function ItemForm({
         onChange={setType}
         hint="Decides the accounts its stock and its cost post to."
       />
-      <NameListField
+      <CategoryField
         id="item-category"
-        name="ownCategory"
-        label="Category"
         hint="Optional, your own grouping (e.g. Meats, Dry goods)."
-        names={categories}
-        none="Uncategorized"
-        add="New category…"
+        categories={categories}
       />
       <NameListField
         id="item-area"
@@ -302,6 +301,7 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
     businessName,
     locationName,
     items,
+    categories,
     suppliers,
     levels,
     counted,
@@ -312,14 +312,22 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
   const canManage = usePermissions().includes('inventory:manage');
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
-  const active = items.filter((i) => i.isActive);
+  const [params, setParams] = useSearchParams();
+  // In the address, so the categories page can link to one: an id, `none`, or nothing for all.
+  const group = params.get('category') ?? '';
+  const inGroup = items.filter(
+    (i) => !group || (group === 'none' ? i.categoryId === null : i.categoryId === group),
+  );
+  const groupName = group === 'none' ? 'No category' : categories.find((c) => c.id === group)?.name;
+  const groupValue = inGroup.reduce((s, i) => s + (levelOf.get(i.id)?.valueMinor ?? 0), 0);
+  const active = inGroup.filter((i) => i.isActive);
   const count = (f: Filter) =>
     f === 'all'
       ? active.length
       : f === 'archived'
-        ? items.length - active.length
+        ? inGroup.length - active.length
         : active.filter((i) => i.category === f).length;
-  const shown = items
+  const shown = inGroup
     .filter((i) => (filter === 'archived' ? !i.isActive : i.isActive))
     .filter((i) => filter === 'all' || filter === 'archived' || i.category === filter)
     .filter((i) =>
@@ -341,7 +349,7 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
               businessId={businessId}
               locationId={loaderData.locationId}
               venues={loaderData.venues}
-              categories={namesInUse(items.map((i) => i.ownCategory))}
+              categories={categories}
               areas={namesInUse(items.map((i) => i.area))}
             />
           ) : undefined
@@ -363,19 +371,49 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
             </button>
           ))}
         </div>
-        <input
-          type="search"
-          aria-label="Search stock items"
-          placeholder="Search stock items"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="h-4.5 w-32 rounded-md border bg-surface px-1.5 text-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-        />
+        <div className="flex flex-wrap gap-1">
+          <select
+            aria-label="Category"
+            className={cn(selectClass, 'w-auto')}
+            value={group}
+            onChange={(e) => {
+              const next = new URLSearchParams(params);
+              if (e.target.value) next.set('category', e.target.value);
+              else next.delete('category');
+              setParams(next, { replace: true, preventScrollReset: true });
+            }}
+          >
+            <option value="">All categories</option>
+            {categories
+              .filter((c) => c.isActive || c.id === group)
+              .map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            <option value="none">No category</option>
+          </select>
+          <input
+            type="search"
+            aria-label="Search stock items"
+            placeholder="Search stock items"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="h-4.5 w-32 rounded-md border bg-surface px-1.5 text-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          />
+        </div>
       </div>
+      {groupName ? (
+        <p className="text-body text-muted-foreground">
+          {groupName}: {formatMoney(groupValue)}
+          {stockValue > 0 ? ` · ${((groupValue * 100) / stockValue).toFixed(1)}% of the stock` : ''}
+        </p>
+      ) : null}
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Stock item</TableHead>
+            <TableHead>Category</TableHead>
             <TableHead>Type</TableHead>
             <TableHead>Bought as</TableHead>
             <TableHead className="text-right">On hand</TableHead>
@@ -389,7 +427,7 @@ export default function Inventory({ loaderData }: Route.ComponentProps) {
         <TableBody>
           {shown.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={9} className="text-center text-muted-foreground">
+              <TableCell colSpan={10} className="text-center text-muted-foreground">
                 {items.length === 0 ? 'No stock items yet.' : 'Nothing matches.'}
               </TableCell>
             </TableRow>
@@ -426,12 +464,8 @@ function ItemRow({
         </Link>
         {i.sku ? <div className="text-xs font-normal text-muted-foreground">{i.sku}</div> : null}
       </TableCell>
-      <TableCell>
-        {CATEGORY_LABEL[i.category]}
-        {i.ownCategory ? (
-          <div className="text-xs text-muted-foreground">{i.ownCategory}</div>
-        ) : null}
-      </TableCell>
+      <TableCell>{i.ownCategory ?? <span className="text-muted-foreground">–</span>}</TableCell>
+      <TableCell>{CATEGORY_LABEL[i.category]}</TableCell>
       <TableCell>
         {unit ? unit.name : <span className="text-muted-foreground">Not bought</span>}
         {i.units.length > 1 ? (

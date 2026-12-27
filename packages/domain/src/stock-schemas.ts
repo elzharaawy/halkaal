@@ -52,7 +52,9 @@ export const stockItemSchema = z.object({
   parMilli: z.number().int().nullable(),
   /** More than this on hand is "Over maximum" (`isOverMaximum`); null = no maximum. */
   maxMilli: z.number().int().nullable(),
-  /** The business's own category (free text, like "Dry goods"); `category` is the type that decides the accounts. */
+  /** The business's own category (`stock_categories`, like "Dry goods"); `category` is the type that decides the accounts. */
+  categoryId: uuidSchema.nullable(),
+  /** Its name. */
   ownCategory: z.string().nullable(),
   /** Storage area (free text, like "Walk-in fridge"); null = not set. */
   area: z.string().nullable(),
@@ -82,6 +84,9 @@ export const stockItemInputSchema = z.object({
   baseUnit: stockBaseUnitSchema,
   parMilli: qtyMilliSchema.nullish(),
   maxMilli: qtyMilliSchema.min(1).nullish(),
+  /** One of the business's own categories; null = none. */
+  categoryId: uuidSchema.nullish(),
+  /** Or a name: the category called that, made with the item when there is none (needs `inventory:categories`). */
   ownCategory: optionalText(40),
   area: optionalText(40),
   isActive: z.boolean().optional(),
@@ -102,6 +107,8 @@ export const isOverMaximum = (qtyMilli: number, maxMilli: number | null): boolea
 export const stockCatalogueSchema = z.object({
   businessId: uuidSchema,
   items: z.array(stockItemSchema),
+  /** The business's own categories by name, archived ones too. */
+  categories: z.array(z.object({ id: uuidSchema, name: z.string(), isActive: z.boolean() })),
 });
 export type StockCatalogue = z.infer<typeof stockCatalogueSchema>;
 

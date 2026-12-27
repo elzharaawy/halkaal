@@ -35,6 +35,7 @@ export async function loadInventoryContext(request: Request, context: Ctx) {
     counted: levels.counted,
     timezone: location.timezone,
     items: catalogue.items,
+    categories: catalogue.categories,
     suppliers: suppliers.suppliers,
   };
 }

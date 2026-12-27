@@ -74,7 +74,14 @@ export const NAV: readonly Module[] = [
     key: 'inventory',
     label: 'Inventory',
     icon: Package,
-    items: ['stock-items', 'stock-counts', 'stock-waste', 'stock-transfers', 'stock-attention'],
+    items: [
+      'stock-items',
+      'stock-categories',
+      'stock-counts',
+      'stock-waste',
+      'stock-transfers',
+      'stock-attention',
+    ],
   },
   {
     key: 'purchasing',
@@ -164,6 +171,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'customer-segments': 'groups crm regulars vip lapsed marketing offers consent',
   'guest-credit': 'house account tab debt owes receivable pay later limit',
   'stock-items': 'ingredients low stock',
+  'stock-categories': 'groups dry goods meats rename merge',
   'stock-transfers': 'stock sent received between locations',
   'recipe-changes': 'history versions ingredients',
   'stock-counts': 'stocktake inventory count',

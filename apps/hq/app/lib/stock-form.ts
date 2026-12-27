@@ -25,7 +25,10 @@ export function readItemFields(form: FormData, base: StockBaseUnit) {
       name: text(form, 'name'),
       sku: text(form, 'sku') || null,
       category: text(form, 'category'),
-      ownCategory: text(form, 'ownCategory') || null,
+      // A new one is made with the item, by its name.
+      ...(text(form, 'newCategory')
+        ? { ownCategory: text(form, 'newCategory') }
+        : { categoryId: text(form, 'categoryId') || null }),
       parMilli: par ?? null,
       maxMilli: max ?? null,
       area: text(form, 'area') || null,

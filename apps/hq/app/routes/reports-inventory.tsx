@@ -1,6 +1,8 @@
 import {
+  INVENTORY_ACCOUNT,
   REPORT_RANGES,
   STOCK_CATEGORIES,
+  valueByOwnCategory,
   WASTE_REASON_LABEL,
   type InventoryReport,
   type ReportKey,
@@ -24,10 +26,12 @@ import {
   tabNavItemActiveClass,
   tabNavItemClass,
 } from '@tably/ui';
+import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { fail, PageHeader, type ActionResult } from '../components/bits';
 import { ExportMenu } from '../components/export-menu';
 import { StockNotice } from '../components/stock-notice';
+import { ValueShare } from '../components/value-share';
 import { api, apiOrThrow } from '../lib/api.server';
 import { clockOf } from '../lib/clock';
 import { formatMoney } from '../lib/money';
@@ -291,7 +295,58 @@ function WasteByReason({ report }: { report: InventoryReport }) {
   );
 }
 
+/** The value by the business's own category: the same rows as the exported and printed "By category". */
+function ByOwnCategory({ report, total }: { report: InventoryReport; total: number }) {
+  const groups = valueByOwnCategory(report.items);
+  return (
+    <Table aria-label="Value by category">
+      <TableHeader>
+        <TableRow>
+          <TableHead>Category</TableHead>
+          <TableHead className="text-right">Items</TableHead>
+          <TableHead className="text-right">Value</TableHead>
+          <TableHead className="text-right">Share</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {groups.length === 0 ? <Empty cols={4}>No stock here yet.</Empty> : null}
+        {groups.map((g) => (
+          <TableRow key={g.id ?? 'none'}>
+            <TableCell>
+              <span className="flex items-center gap-1">
+                <Link
+                  to={`/inventory?category=${g.id ?? 'none'}`}
+                  className="text-primary hover:underline"
+                >
+                  {g.name}
+                </Link>
+                {g.isActive ? null : <StatusPill>Archived</StatusPill>}
+              </span>
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{g.items}</TableCell>
+            <TableCell className="text-right tabular-nums">{money(g.valueMinor)}</TableCell>
+            <TableCell>
+              <ValueShare part={g.valueMinor} whole={total} />
+            </TableCell>
+          </TableRow>
+        ))}
+        {groups.length > 0 ? (
+          <TableRow className="font-semibold">
+            <TableCell>Total</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {groups.reduce((s, g) => s + g.items, 0)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{money(total)}</TableCell>
+            <TableCell className="text-right tabular-nums">{total > 0 ? '100%' : '–'}</TableCell>
+          </TableRow>
+        ) : null}
+      </TableBody>
+    </Table>
+  );
+}
+
 function StockValue({ report }: { report: InventoryReport }) {
+  const [by, setBy] = useState<'category' | 'item'>('category');
   const total = report.items.reduce((s, i) => s + i.valueMinor, 0);
   const low = report.items.filter(belowPar);
   return (
@@ -305,42 +360,61 @@ function StockValue({ report }: { report: InventoryReport }) {
             value={formatMoney(
               report.items.filter((i) => i.category === c).reduce((s, i) => s + i.valueMinor, 0),
             )}
+            detail={`Account ${INVENTORY_ACCOUNT[c]}`}
           />
         ))}
       </div>
-      <div className="grid gap-2 xl:grid-cols-[1fr_360px]">
+      <div role="group" aria-label="Show" className="flex gap-1">
+        {(['category', 'item'] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            aria-pressed={by === k}
+            onClick={() => setBy(k)}
+            className="h-4.5 rounded-full border bg-surface px-2 text-body transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:border-primary aria-pressed:bg-primary-soft aria-pressed:text-primary"
+          >
+            {k === 'category' ? 'By category' : 'By item'}
+          </button>
+        ))}
+      </div>
+      <div className="grid items-start gap-2 xl:grid-cols-[1fr_360px]">
         <Card className="overflow-hidden p-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Stock item</TableHead>
-                <TableHead className="text-right">On hand</TableHead>
-                <TableHead className="text-right">Average cost</TableHead>
-                <TableHead className="text-right">Value</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {report.items.length === 0 ? <Empty cols={4}>No stock here yet.</Empty> : null}
-              {report.items.map((i) => (
-                <TableRow key={i.stockItemId}>
-                  <TableCell>
-                    <div className="font-medium">{i.name}</div>
-                    <div className="text-body-sm text-muted-foreground">
-                      {CATEGORY_LABEL[i.category]}
-                      {i.area ? ` · ${i.area}` : ''}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    <span className={cn(i.onHandMilli < 0 && 'text-danger')}>
-                      {qty(i.onHandMilli, i)}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{avgCost(i)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{money(i.valueMinor)}</TableCell>
+          {by === 'category' ? (
+            <ByOwnCategory report={report} total={total} />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Stock item</TableHead>
+                  <TableHead className="text-right">On hand</TableHead>
+                  <TableHead className="text-right">Average cost</TableHead>
+                  <TableHead className="text-right">Value</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {report.items.length === 0 ? <Empty cols={4}>No stock here yet.</Empty> : null}
+                {report.items.map((i) => (
+                  <TableRow key={i.stockItemId}>
+                    <TableCell>
+                      <div className="font-medium">{i.name}</div>
+                      <div className="text-body-sm text-muted-foreground">
+                        {i.ownCategory ? `${i.ownCategory.name} · ` : ''}
+                        {CATEGORY_LABEL[i.category]}
+                        {i.area ? ` · ${i.area}` : ''}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <span className={cn(i.onHandMilli < 0 && 'text-danger')}>
+                        {qty(i.onHandMilli, i)}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{avgCost(i)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{money(i.valueMinor)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </Card>
         <Card>
           <CardHeader>

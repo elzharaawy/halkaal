@@ -516,6 +516,16 @@ Slice 1 of `docs/phase-8-plan.md`, approved and built 2026-12-27. Where a pictur
 | `report-print`     | hq  | every page with Export: a Print button; a report over 10,000 rows is refused in the tab that Print opens |
 | `report-print-pdf` | hq  | the PDF that Print opens (the export's layout)                                                           |
 
+Slice 2, approved and built 2026-12-28. The history is plain text (no bold), and archived categories without items or value wait
+behind "Show archived":
+
+| Image                    | App | Route / screen                                |
+| ------------------------ | --- | --------------------------------------------- |
+| `stock-categories`       | hq  | `/inventory/categories`                       |
+| `stock-category-dialogs` | hq  | its Rename and Archive dialogs                |
+| `stock-items-category`   | hq  | `/inventory`: the category filter             |
+| `stock-value-category`   | hq  | `/reports/inventory`: Stock value by category |
+
 Built without a mockup: on the kitchen display, a bar under the top bar, only on a screen set to one kitchen, saying how many tickets
 without a station wait (Show opens them).
 

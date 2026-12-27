@@ -32,7 +32,11 @@ import {
   type ReportTable,
   type ReportValue,
 } from './report-table';
-import type { InventoryReport, InventoryReportItem } from './stock-reports';
+import {
+  valueByOwnCategory,
+  type InventoryReport,
+  type InventoryReportItem,
+} from './stock-reports';
 import { WASTE_REASON_LABEL } from './stock-schemas';
 import { formatRate } from './pricing';
 
@@ -553,41 +557,62 @@ export function inventoryTables(report: InventoryReport, tab: InventoryReportTab
   const items = report.items;
   const value = sum(items, (i) => i.valueMinor);
   switch (tab) {
-    case 'value':
+    case 'value': {
+      const own = valueByOwnCategory(items);
+      const share = (v: number): ReportCell =>
+        value > 0
+          ? { type: 'percent', value: v / value, text: `${((v * 100) / value).toFixed(1)}%` }
+          : '';
+      const rows = (withOwn: boolean) =>
+        items.map((i) => {
+          const cost = averageCost(i);
+          return rowOf(
+            i.name,
+            ...(withOwn ? [i.ownCategory?.name ?? 'No category'] : []),
+            STOCK_CATEGORY_LABEL[i.category],
+            i.area ?? '',
+            quantityCell(i.onHandMilli, i),
+            cost ? moneyCell(cost.minor, averageCostLabel(i), cost.per) : '–',
+            shownMoney(i.valueMinor),
+            i.parMilli ? quantityCell(i.parMilli, i) : '',
+            belowPar(i) ? 'yes' : '',
+          );
+        });
+      const after = ['Area', 'On hand', 'Average cost', 'Value', 'Par', 'Below par'];
       return [
+        // The CSV keeps its columns, where "Category" is the type.
         {
           title: 'Stock value',
-          head: [
-            'Stock item',
-            'Category',
-            'Area',
-            'On hand',
-            'Average cost',
-            'Value',
-            'Par',
-            'Below par',
-          ],
-          rows: [
-            ...items.map((i) => {
-              const cost = averageCost(i);
-              return rowOf(
-                i.name,
-                STOCK_CATEGORY_LABEL[i.category],
-                i.area ?? '',
-                quantityCell(i.onHandMilli, i),
-                cost ? moneyCell(cost.minor, averageCostLabel(i), cost.per) : '–',
-                shownMoney(i.valueMinor),
-                i.parMilli ? quantityCell(i.parMilli, i) : '',
-                belowPar(i) ? 'yes' : '',
-              );
-            }),
-            filesTotal('Total', '', '', '', '', moneyCell(value), '', ''),
-          ],
+          only: 'csv',
+          head: ['Stock item', 'Category', ...after],
+          rows: rows(false),
         },
         {
           title: 'By category',
           only: 'files',
-          head: ['Category', 'Value'],
+          head: ['Category', 'Items', 'Value', 'Share'],
+          rows: [
+            ...own.map((g) =>
+              rowOf(
+                g.isActive ? g.name : `${g.name} (archived)`,
+                numberCell(g.items),
+                moneyCell(g.valueMinor),
+                share(g.valueMinor),
+              ),
+            ),
+            totalRow('Total', numberCell(sum(own, (g) => g.items)), moneyCell(value), share(value)),
+          ],
+        },
+        {
+          title: 'Stock value',
+          only: 'files',
+          head: ['Stock item', 'Category', 'Type', ...after],
+          rows: [...rows(true), totalRow('Total', '', '', '', '', '', moneyCell(value), '', '')],
+        },
+        {
+          title: 'By type',
+          only: 'files',
+          head: ['Type', 'Value'],
           rows: [
             ...STOCK_CATEGORIES.map((c) =>
               rowOf(
@@ -604,6 +629,7 @@ export function inventoryTables(report: InventoryReport, tab: InventoryReportTab
           ],
         },
       ];
+    }
     case 'usage':
       return [
         {

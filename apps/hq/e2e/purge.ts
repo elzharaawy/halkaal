@@ -120,11 +120,16 @@ export async function purgeLocations(locationIds: string[]) {
 }
 
 /** Delete stock items and suppliers the test created (by exact name), with their units and prices. */
-export async function purgeCatalogue(names: { items?: string[]; suppliers?: string[] }) {
+export async function purgeCatalogue(names: {
+  items?: string[];
+  suppliers?: string[];
+  categories?: string[];
+}) {
   const items = names.items ?? [];
   const suppliers = names.suppliers ?? [];
-  if (items.length === 0 && suppliers.length === 0) return;
-  if (![...items, ...suppliers].every((n) => n.startsWith('E2E ')))
+  const categories = names.categories ?? [];
+  if (items.length === 0 && suppliers.length === 0 && categories.length === 0) return;
+  if (![...items, ...suppliers, ...categories].every((n) => n.startsWith('E2E ')))
     throw new Error('Only records named E2E ... can be purged');
   await inOwnerTransaction(async (q) => {
     const item = `(select id from stock_items where name = any($1))`;
@@ -160,6 +165,12 @@ export async function purgeCatalogue(names: { items?: string[]; suppliers?: stri
     await q(`delete from stock_item_units where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_items where name = any($1)`, [items]);
     await q(`delete from suppliers where name = any($1)`, [suppliers]);
+    const category = `(select id from stock_categories where name = any($1))`;
+    await q(
+      `delete from stock_category_changes where category_id in ${category} or to_category_id in ${category}`,
+      [categories],
+    );
+    await q(`delete from stock_categories where name = any($1)`, [categories]);
   });
 }
 

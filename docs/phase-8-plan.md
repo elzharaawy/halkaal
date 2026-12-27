@@ -1,7 +1,8 @@
 # Phase 8 plan: supplier bills in lines, stock by category and place, and orders from the table
 
-Status: **approved 2026-12-27**. Slice 1 is built (§4; not published). Slice 2 waits for a yes on its mockups. Slices 1 and 2 are written out in full; slices 3 to 7
-have their goal, main decisions, risks and size, and each is written out just before it is built.
+Status: **approved 2026-12-27**. Slices 1 (§4) and 2 (§5) are built, not published. Slices 3 to 7
+are written out just before each is built (2026-12-28: the owner approved building 2 to 7 in one go, without a yes in between).
+Progress and results: `docs/phase-8-progress.md`.
 
 It answers the owner's report "System improvements and missing things" (2026-12-26), read in full on 2026-12-27 (§13). The
 report itself stays out of the repository, which is public. Same shape as the other phase plans. Terms and
@@ -226,8 +227,8 @@ categories' values add up to the total stock value.
 
 **Moving today's texts.** The migration makes one category per different `own_category` text (spaces trimmed, case ignored,
 the spelling most items use) and points the items to it. It then checks that every item with a text has a category, and
-fails as a whole if not. It touches no quantity, value or entry. The old column stays, unread, for one release so that the
-API can be rolled back, and goes in slice 3's migration. A second run finds nothing to do.
+fails as a whole if not. It touches no quantity, value or entry. The old column stays, unread, so that the
+API can be rolled back, and goes in a later release (not in slice 3: the slices may be published together). A second run finds nothing to do.
 
 **Journal entries.** None. A category moves no money, and a test checks that no entry or movement is written.
 
@@ -464,7 +465,7 @@ Needed before slice 5:
 
 ## 14. How each slice is built
 
-Mockups and the owner's yes; tests for the money and stock rules first; then the code; lint, typecheck, every test and
-`pnpm test:e2e:fresh`; the result shown, and a yes before the next slice. Commits only when asked. No push, deploy or change
-to a live database unless asked. `CLAUDE.md`, `docs/design-map.md` and `docs/sidebar-gap-list.md` are kept true in the same
+Mockups, checked against this plan (the owner's yes was given for all of slices 2 to 7 on 2026-12-28); tests for the money and stock rules first; then the code; lint, typecheck, every test and
+`pnpm test:e2e:fresh`; one commit per slice, pushed to `phase-1`, and the next slice only when
+GitHub's checks are green. No deploy and no change to a live database. `CLAUDE.md`, `docs/design-map.md` and `docs/sidebar-gap-list.md` are kept true in the same
 slice.

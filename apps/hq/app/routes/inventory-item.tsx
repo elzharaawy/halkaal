@@ -47,6 +47,7 @@ import {
   type ActionResult,
 } from '../components/bits';
 import {
+  CategoryField,
   InventoryAccountField,
   NameListField,
   namesInUse,
@@ -148,7 +149,7 @@ function EditCard({
   canManage,
 }: {
   item: StockItem;
-  categories: string[];
+  categories: { id: string; name: string; isActive: boolean }[];
   areas: string[];
   canManage: boolean;
 }) {
@@ -180,15 +181,11 @@ function EditCard({
             />
             <InventoryAccountField id="account" type={type} />
             <div className="grid grid-cols-2 gap-2">
-              <NameListField
+              <CategoryField
                 id="own-category"
-                name="ownCategory"
-                label="Category"
                 hint="Your own grouping (e.g. Meats, Dry goods)."
-                names={categories}
-                none="Uncategorized"
-                add="New category…"
-                defaultValue={item.ownCategory}
+                categories={categories}
+                current={item.categoryId}
               />
               <NameListField
                 id="area"
@@ -447,8 +444,17 @@ function TransferStock({
 }
 
 export default function InventoryItem({ loaderData }: Route.ComponentProps) {
-  const { item, items, suppliers, levels, movements, locationName, locationId, otherLocations } =
-    loaderData;
+  const {
+    item,
+    items,
+    categories,
+    suppliers,
+    levels,
+    movements,
+    locationName,
+    locationId,
+    otherLocations,
+  } = loaderData;
   const canReceive = usePermissions().includes('inventory:receive');
   const level = levels.find((l) => l.stockItemId === item.id);
   const avg = level ? unitCostOf(level.qtyMilli, level.valueMinor, item.baseUnit) : null;
@@ -513,9 +519,9 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
       <div className="grid items-start gap-2 lg:grid-cols-2">
         <EditCard
           // Saved names join the lists, so the fields start again from what was saved.
-          key={`${item.id}:${item.ownCategory}:${item.area}`}
+          key={`${item.id}:${item.categoryId}:${item.area}`}
           item={item}
-          categories={namesInUse(items.map((i) => i.ownCategory))}
+          categories={categories}
           areas={namesInUse(items.map((i) => i.area))}
           canManage={canManage}
         />

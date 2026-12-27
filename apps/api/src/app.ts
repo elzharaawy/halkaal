@@ -64,6 +64,7 @@ import { healthRoutes } from './routes/health';
 import { meRoutes } from './routes/me';
 import { menuRoutes } from './routes/menu';
 import { stockRoutes } from './routes/stock';
+import { stockCategoryRoutes } from './routes/stock-categories';
 import { purchasingRoutes } from './routes/purchasing';
 import { stockCountRoutes } from './routes/stock-counts';
 import { recipeRoutes } from './routes/recipes';
@@ -285,6 +286,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(photoRoutes, { db });
       await api.register(printerRoutes, { db });
       await api.register(stockRoutes, { db, ledger });
+      await api.register(stockCategoryRoutes, { db });
       await api.register(stockCountRoutes, { db, ledger, auth });
       await api.register(purchasingRoutes, { db, ledger });
       await api.register(recipeRoutes, { db });

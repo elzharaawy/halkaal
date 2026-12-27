@@ -175,18 +175,21 @@ export const usePermissions = (): readonly string[] => useViewer().permissions;
 
 /** Sub-navigation of the inventory screens (design: Stock items, Counts, Waste, Needs attention). */
 export function InventoryTabs() {
-  return (
-    <Tabs
-      label="Inventory sections"
-      tabs={[
-        { to: '/inventory', label: 'Stock items', end: true },
-        { to: '/inventory/counts', label: 'Counts' },
-        { to: '/inventory/waste', label: 'Waste' },
-        { to: '/inventory/transfers', label: 'Transfers' },
-        { to: '/inventory/attention', label: 'Needs attention' },
-      ]}
-    />
-  );
+  const viewer = useViewer();
+  const tabs = (
+    [
+      { page: 'stock-items', end: true },
+      { page: 'stock-categories' },
+      { page: 'stock-counts' },
+      { page: 'stock-waste' },
+      { page: 'stock-transfers' },
+      { page: 'stock-attention' },
+    ] as const
+  )
+    .map((t) => ({ ...t, ...hqPage(t.page) }))
+    .filter((t) => canOpenPage(t, viewer))
+    .map((t) => ({ to: t.path, label: t.label, end: 'end' in t }));
+  return <Tabs label="Inventory sections" tabs={tabs} />;
 }
 
 /** Sub-navigation of purchasing. */

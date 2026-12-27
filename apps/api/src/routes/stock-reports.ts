@@ -117,6 +117,10 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           name: string;
           category: StockCategory;
           base_unit: StockBaseUnit;
+          own_id: string | null;
+          own_name: string | null;
+          own_active: boolean | null;
+          is_active: boolean;
           area: string | null;
           par_milli: string | null;
           on_hand: string | null;
@@ -125,9 +129,11 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           qty: string | null;
           val: string | null;
         }>(sql`
-          select i.id, i.name, i.category, i.base_unit, i.area, i.par_milli,
+          select i.id, i.name, i.category, i.base_unit, i.area, i.par_milli, i.is_active,
+                 c.id as own_id, c.name as own_name, c.is_active as own_active,
                  l.qty_milli as on_hand, l.value_minor as value, m.kind, m.qty, m.val
           from stock_items i
+          left join stock_categories c on c.id = i.category_id
           left join stock_levels l on l.stock_item_id = i.id and l.location_id = ${loc.id}
           left join (
             select stock_item_id, kind, sum(qty_milli) as qty, sum(value_minor) as val
@@ -146,6 +152,10 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
               stockItemId: r.id,
               name: r.name,
               category: r.category,
+              ownCategory: r.own_id
+                ? { id: r.own_id, name: r.own_name!, isActive: r.own_active! }
+                : null,
+              isActive: r.is_active,
               baseUnit: r.base_unit,
               area: r.area,
               parMilli: r.par_milli === null ? null : Number(r.par_milli),

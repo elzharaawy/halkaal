@@ -137,6 +137,13 @@ export const HQ_PAGES = [
     feature: 'inventory',
   },
   {
+    key: 'stock-categories',
+    label: 'Categories',
+    path: '/inventory/categories',
+    permissions: ['inventory:categories'],
+    feature: 'inventory',
+  },
+  {
     key: 'stock-counts',
     label: 'Counts',
     path: '/inventory/counts',

@@ -24,6 +24,9 @@ export const inventoryReportItemSchema = z.object({
   stockItemId: uuidSchema,
   name: z.string(),
   category: stockCategorySchema,
+  /** The business's own category; null = none. */
+  ownCategory: z.object({ id: uuidSchema, name: z.string(), isActive: z.boolean() }).nullable(),
+  isActive: z.boolean(),
   baseUnit: stockBaseUnitSchema,
   area: z.string().nullable(),
   parMilli: z.number().int().nullable(),
@@ -48,6 +51,33 @@ export const inventoryReportItemSchema = z.object({
   valueMinor: money,
 });
 export type InventoryReportItem = z.infer<typeof inventoryReportItemSchema>;
+
+/** The items of a report added up by the business's own category, most value first; "no category" comes last. */
+export function valueByOwnCategory(items: readonly InventoryReportItem[]) {
+  const groups = new Map<
+    string | null,
+    { id: string | null; name: string; isActive: boolean; items: number; valueMinor: number }
+  >();
+  for (const i of items) {
+    const id = i.ownCategory?.id ?? null;
+    const g = groups.get(id) ?? {
+      id,
+      name: i.ownCategory?.name ?? 'No category',
+      isActive: i.ownCategory?.isActive ?? true,
+      items: 0,
+      valueMinor: 0,
+    };
+    if (i.isActive) g.items += 1;
+    g.valueMinor += i.valueMinor;
+    groups.set(id, g);
+  }
+  return [...groups.values()].sort(
+    (a, b) =>
+      Number(a.id === null) - Number(b.id === null) ||
+      b.valueMinor - a.valueMinor ||
+      a.name.localeCompare(b.name),
+  );
+}
 
 export const inventoryReportSchema = z.object({
   /** The location's, for the times below. */

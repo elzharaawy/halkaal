@@ -100,6 +100,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
     `/locations/${loc}/stock-levels`,
     `/locations/${loc}/stock-reconciliation`,
   ],
+  'stock-categories': [`/businesses/${biz}/stock-categories`],
   'stock-counts': [`/businesses/${biz}/stock-items`, `/locations/${loc}/stock-counts`],
   'stock-waste': [`/locations/${loc}/stock-waste`],
   'stock-transfers': [`/businesses/${biz}/stock-transfers?${days}`],

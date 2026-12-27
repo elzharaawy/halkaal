@@ -413,9 +413,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`inventory:view`, any scope reaching the business), writes need `inventory:manage` **business-wide** (like the menu).
   A unit a supplier sells can be renamed but not resized or removed (409 `UNIT_IN_USE`); the base unit is locked once an item
   has purchase units (409 `BASE_UNIT_LOCKED`). There is no delete: items and suppliers are archived (`is_active`).
-  `category` is shown as **Type**; the business's own category (`own_category`) and the storage `area` are the text their items carry: HQ lists
-  the names in use, and saving one spelled in another case joins it (`spelled`). `max_milli`: more on hand is "Over maximum" (`isOverMaximum`).
+  `category` is shown as **Type** (it decides the accounts); the storage `area` is the text the items carry: HQ lists the names in use, and
+  saving one spelled in another case joins it (`spelledArea`). `max_milli`: more on hand is "Over maximum" (`isOverMaximum`).
   A type cannot change while the item has stock value (409 `TYPE_LOCKED`: the value is on the old type's account).
+- **Categories** (`routes/stock-categories.ts`, `stock/categories.ts`, HQ `/inventory/categories`): the business's own groups, `stock_categories`, one or none per item
+  (`stock_items.category_id`; none = "No category", always counted). They move no money and no stock. Reading is `inventory:view`; adding, renaming, archiving
+  and moving items `inventory:categories` for the whole business, also for a new name typed on the item form. One with active items is not archived (409
+  `CATEGORY_IN_USE`: `POST /stock-categories/:id/move-items` with `archive`, which is also how two become one). Who did what: `stock_category_changes`
+  (insert-only). The old text column `own_category` is neither read nor written; it is dropped in a later release.
 - **Opening stock with a new item** (`opening` in `POST /businesses/:id/stock-items`: location, quantity, total value; `inventory:manage` **and**
   `inventory:count`): posted in the transaction that adds the item (`opening` movement source `stock_item`, `itemOpeningEntry` source
   `stock_item_opening`: Dr 1200-1220, Cr 3900 through `ledger.openingEquity`). The form makes the item's `id`: sent twice, it is added once

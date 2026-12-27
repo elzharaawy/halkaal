@@ -35,12 +35,14 @@ import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { assertVenue } from '../head-office';
 import type { LedgerService } from '../ledger/ledger-service';
+import { archivedCategory, chosenCategory } from '../stock/categories';
 import { lockLevel, recordStep } from '../stock/levels';
 
 const {
   businesses,
   locations,
   memberships,
+  stockCategories,
   stockItems,
   stockItemUnits,
   stockLevels,
@@ -72,9 +74,10 @@ export async function loadStockItems(
   businessId: string,
   onlyId?: string,
 ): Promise<StockItem[]> {
-  const items = await tx
-    .select()
+  const rows = await tx
+    .select({ item: stockItems, categoryName: stockCategories.name })
     .from(stockItems)
+    .leftJoin(stockCategories, eq(stockCategories.id, stockItems.categoryId))
     .where(
       onlyId
         ? and(eq(stockItems.businessId, businessId), eq(stockItems.id, onlyId))
@@ -90,7 +93,7 @@ export async function loadStockItems(
     .select({ itemId: supplierItems.stockItemId, supplierId: supplierItems.supplierId })
     .from(supplierItems)
     .where(eq(supplierItems.businessId, businessId));
-  return items.map((i) => ({
+  return rows.map(({ item: i, categoryName }) => ({
     id: i.id,
     name: i.name,
     sku: i.sku,
@@ -98,7 +101,8 @@ export async function loadStockItems(
     baseUnit: i.baseUnit as StockItem['baseUnit'],
     parMilli: i.parMilli,
     maxMilli: i.maxMilli,
-    ownCategory: i.ownCategory,
+    categoryId: i.categoryId,
+    ownCategory: categoryName,
     area: i.area,
     isActive: i.isActive,
     isPrepared: i.isPrepared,
@@ -208,19 +212,13 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
     return row;
   }
 
-  type Named = typeof stockItems.area | typeof stockItems.ownCategory;
   /**
-   * A storage area or category as the business already spells it: both are the text their items carry, so
-   * "walk-in fridge" joins "Walk-in fridge" instead of starting a second one.
+   * A storage area as the business already spells it: it is the text its items carry, so "walk-in fridge" joins
+   * "Walk-in fridge" instead of starting a second one.
    */
-  async function spelled(
-    tx: Tx,
-    businessId: string,
-    column: Named,
-    typed: string | null,
-    exceptId?: string,
-  ) {
+  async function spelledArea(tx: Tx, businessId: string, typed: string | null, exceptId?: string) {
     if (!typed) return null;
+    const column = stockItems.area;
     const [same] = await tx
       .select({ name: column })
       .from(stockItems)
@@ -234,6 +232,33 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
       .orderBy(sql`${column} <> ${typed}`, asc(stockItems.id))
       .limit(1);
     return same?.name ?? typed;
+  }
+
+  /**
+   * The category an edit gives an item. An archived one may stay on an archived item, never on one in use: a category
+   * with items in use cannot be archived, so an item cannot come back into one either.
+   */
+  async function itemCategory(
+    tx: Tx,
+    c: AccessClaims,
+    row: typeof stockItems.$inferSelect,
+    b: z.infer<typeof stockItemUpdateSchema>,
+  ) {
+    const [now] = row.categoryId
+      ? await tx
+          .select()
+          .from(stockCategories)
+          .where(eq(stockCategories.id, row.categoryId))
+          .for('share')
+      : [];
+    const stays =
+      b.categoryId !== undefined
+        ? b.categoryId === row.categoryId
+        : b.ownCategory === undefined ||
+          (!!now && now.name.toLowerCase() === b.ownCategory?.toLowerCase());
+    if (!stays) return chosenCategory(tx, c, row.businessId, b);
+    if (now && !now.isActive && (b.isActive ?? row.isActive)) throw archivedCategory(now.name);
+    return undefined;
   }
 
   function assertLevels(par: number | null, max: number | null) {
@@ -345,6 +370,15 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
         return {
           businessId: req.params.businessId,
           items: await loadStockItems(tx, req.params.businessId),
+          categories: await tx
+            .select({
+              id: stockCategories.id,
+              name: stockCategories.name,
+              isActive: stockCategories.isActive,
+            })
+            .from(stockCategories)
+            .where(eq(stockCategories.businessId, req.params.businessId))
+            .orderBy(sql`lower(${stockCategories.name})`),
         };
       }),
   );
@@ -404,13 +438,8 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
                 baseUnit: b.baseUnit,
                 parMilli: b.parMilli ?? null,
                 maxMilli: b.maxMilli ?? null,
-                area: await spelled(tx, req.params.businessId, stockItems.area, b.area || null),
-                ownCategory: await spelled(
-                  tx,
-                  req.params.businessId,
-                  stockItems.ownCategory,
-                  b.ownCategory || null,
-                ),
+                area: await spelledArea(tx, req.params.businessId, b.area || null),
+                categoryId: await chosenCategory(tx, req.user, req.params.businessId, b),
                 isActive: b.isActive ?? true,
                 isPrepared: b.isPrepared ?? false,
               })
@@ -494,6 +523,7 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
                   'TYPE_LOCKED',
                 );
             }
+            const categoryId = await itemCategory(tx, req.user, row, b);
             assertLevels(
               b.parMilli === undefined ? row.parMilli : b.parMilli,
               b.maxMilli === undefined ? row.maxMilli : b.maxMilli,
@@ -513,26 +543,10 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
                 ...(b.maxMilli !== undefined ? { maxMilli: b.maxMilli } : {}),
                 ...(b.area !== undefined
                   ? {
-                      area: await spelled(
-                        tx,
-                        row.businessId,
-                        stockItems.area,
-                        b.area || null,
-                        row.id,
-                      ),
+                      area: await spelledArea(tx, row.businessId, b.area || null, row.id),
                     }
                   : {}),
-                ...(b.ownCategory !== undefined
-                  ? {
-                      ownCategory: await spelled(
-                        tx,
-                        row.businessId,
-                        stockItems.ownCategory,
-                        b.ownCategory || null,
-                        row.id,
-                      ),
-                    }
-                  : {}),
+                ...(categoryId !== undefined ? { categoryId } : {}),
                 updatedAt: new Date(),
               })
               .where(eq(stockItems.id, row.id));

@@ -22,6 +22,7 @@ test('catalogue: add a stock item, buy it from a new supplier (removed afterward
 }) => {
   const item = unique('E2E Flour');
   const supplier = unique('E2E Mill');
+  const category = unique('E2E Dry goods');
   try {
     await signIn(page);
     await openPage(page, 'Inventory', 'Stock items');
@@ -37,7 +38,7 @@ test('catalogue: add a stock item, buy it from a new supplier (removed afterward
     await expect(dialog.getByLabel('Inventory account')).toHaveValue('1200 - Inventory - food');
     await dialog.locator('#item-category').click();
     await page.getByRole('option', { name: 'New category…' }).click();
-    await dialog.getByLabel('New category').fill('E2E Dry goods');
+    await dialog.getByLabel('New category').fill(category);
     // 30 kg on the shelf at $1.20 a kilogram, more than the 20 kg there should be
     await dialog.locator('#item-max').fill('20');
     await dialog.locator('#item-opening-qty').fill('30');
@@ -46,7 +47,7 @@ test('catalogue: add a stock item, buy it from a new supplier (removed afterward
     const row = page.getByRole('row', { name: new RegExp(item) });
     await expect(row).toContainText('Bag 25 kg');
     await expect(row).toContainText('5.0 kg');
-    await expect(row).toContainText('E2E Dry goods');
+    await expect(row).toContainText(category);
     await expect(row).toContainText('$36.00');
     await expect(row).toContainText('Over maximum');
 
@@ -83,7 +84,66 @@ test('catalogue: add a stock item, buy it from a new supplier (removed afterward
     await expect(page.getByRole('main').getByRole('link', { name: supplier })).toBeVisible();
     await expect(page.getByRole('cell', { name: '$38.00' })).toBeVisible();
   } finally {
-    await purgeCatalogue({ items: [item], suppliers: [supplier] });
+    await purgeCatalogue({ items: [item], suppliers: [supplier], categories: [category] });
+  }
+});
+
+test('categories: add, rename, move the items to another, archive, with a history', async ({
+  page,
+}) => {
+  const item = unique('E2E Rice');
+  const [first, second, renamed] = [unique('E2E Dry'), unique('E2E Pantry'), unique('E2E Larder')];
+  try {
+    await signIn(page);
+    await openPage(page, 'Inventory', 'Categories');
+    for (const name of [first, second]) {
+      await page.getByRole('button', { name: 'New category' }).click();
+      await page.getByRole('dialog').getByLabel('Name').fill(name);
+      await page.getByRole('dialog').getByRole('button', { name: 'Add category' }).click();
+      await expect(page.getByRole('row', { name: new RegExp(name) })).toBeVisible();
+    }
+
+    // an item in the first, with $12.00 of stock
+    await page.getByRole('main').getByRole('link', { name: 'Stock items' }).click();
+    await page.getByRole('button', { name: 'New stock item' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('#item-name').fill(item);
+    await dialog.locator('#item-category').click();
+    await page.getByRole('option', { name: first }).click();
+    await dialog.locator('#item-opening-qty').fill('10');
+    await dialog.locator('#item-opening-cost').fill('1.20');
+    await dialog.getByRole('button', { name: 'Create item' }).click();
+    await expect(page.getByRole('row', { name: new RegExp(item) })).toContainText(first);
+    await page.getByLabel('Category', { exact: true }).selectOption({ label: second });
+    await expect(page.getByRole('row', { name: new RegExp(item) })).toHaveCount(0);
+
+    await page.getByRole('main').getByRole('link', { name: 'Categories' }).click();
+    const row = page.getByRole('row', { name: new RegExp(first) });
+    await expect(row).toContainText('$12.00');
+    await expect(page.getByText(/The categories add up to the stock value/)).toBeVisible();
+
+    // a name in use is refused, another one is saved
+    await page.getByRole('button', { name: `Change ${second}` }).click();
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    await page.getByRole('dialog').getByLabel('Name').fill(first.toUpperCase());
+    await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('alert')).toContainText('There is already a category called');
+    await page.getByRole('dialog').getByLabel('Name').fill(renamed);
+    await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText(`${second} renamed to ${renamed}`)).toBeVisible();
+
+    // archiving one with an item in it moves the item first
+    await page.getByRole('button', { name: `Change ${first}` }).click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    await expect(page.getByRole('dialog')).toContainText('1 item is in this category.');
+    await page.getByLabel('Move the 1 item to').selectOption({ label: renamed });
+    await page.getByRole('button', { name: 'Move items and archive' }).click();
+    await expect(page.getByText(`1 item moved from ${first} to ${renamed}`)).toBeVisible();
+    await expect(page.getByText(`${first} archived`)).toBeVisible();
+    await expect(page.getByRole('row', { name: new RegExp(first) })).toHaveCount(0);
+    await expect(page.getByRole('row', { name: new RegExp(renamed) })).toContainText('$12.00');
+  } finally {
+    await purgeCatalogue({ items: [item], categories: [first, second, renamed] });
   }
 });
 
@@ -259,6 +319,9 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(used).toContainText('−$11.04');
     await expect(page.getByText('Total waste')).toBeVisible();
     await page.getByRole('main').getByRole('link', { name: 'Stock value' }).click();
+    // by category first: nothing here has one, so it is all under "No category"; then item by item
+    await expect(page.getByRole('row', { name: /^No category/ })).toContainText('$22.08');
+    await page.getByRole('button', { name: 'By item' }).click();
     await expect(page.getByRole('row', { name: new RegExp(firstLabel) })).toContainText('$22.08');
     const csv = await page.request.get('/reports/inventory/export?tab=value&range=7d');
     expect(csv.headers()['content-type']).toContain('text/csv');
