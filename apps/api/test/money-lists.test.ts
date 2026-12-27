@@ -222,8 +222,8 @@ describe('live shifts', () => {
 });
 
 describe('payments list', () => {
-  const list = (q = '', token = owner): Promise<PaymentList> =>
-    get(`/businesses/${biz}/payments?from=${today}&to=${today}${q}`, token);
+  const list = (q = '', token = owner, from = today): Promise<PaymentList> =>
+    get(`/businesses/${biz}/payments?from=${from}&to=${today}${q}`, token);
   const sales = (): Promise<SalesReport> =>
     get(`/businesses/${biz}/sales-summary?from=${today}&to=${today}&compare=none`);
 
@@ -309,9 +309,13 @@ describe('payments list', () => {
     const other = await secondVenue();
     await pay((await order()).id, 'card');
     await pay((await order(other, owner)).id, 'card', SALE, 0, owner);
-    expect((await list()).total).toBe(2);
+    // New York may still be on the day before.
+    const from = tradingDay(new Date(), 'America/New_York', 4);
+    expect((await list('', owner, from)).total).toBe(2);
     const lou = await localManager();
-    expect((await list('', lou)).rows.map((r) => r.locationName)).toEqual([ORG_A.locationName]);
+    expect((await list('', lou, from)).rows.map((r) => r.locationName)).toEqual([
+      ORG_A.locationName,
+    ]);
     await fails(
       api('GET', `/businesses/${biz}/payments?from=${today}&to=${today}`, staff),
       403,

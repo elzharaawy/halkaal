@@ -2878,6 +2878,13 @@ describe('clock in and out on the Relay (phase 6 slice 3)', () => {
     expect(Math.abs((d?.getTime() ?? 0) - ms)).toBeLessThan(5_000);
 
   it('clocks in, takes a break and clocks out offline; the cloud records it at the times it happened, once', async () => {
+    // Four hours of work are one trading day only when it is not early morning, so it is 14:xx at the venue
+    // whenever this runs. (Etc/GMT-3 is three hours ahead of UTC.)
+    const ahead = 14 - new Date().getUTCHours();
+    await owners.db
+      .update(schema.locations)
+      .set({ timezone: `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}` })
+      .where(eq(schema.locations.id, loc));
     const server = await giveRole('Server');
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
     const r = await pairedRelay(net, 2);

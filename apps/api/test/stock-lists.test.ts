@@ -19,6 +19,8 @@ import { bearer, createTestApp, loginAs, ORG_A, resetDatabase, STAFF_PIN } from 
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
 let owner: string;
 let today: string;
+/** New York's trading day: the same as `today` in London, or still the day before. */
+let newYorkDay: string;
 beforeAll(async () => {
   ctx = await createTestApp();
 });
@@ -63,7 +65,9 @@ beforeEach(async () => {
   owner = await loginAs(ctx.app, ORG_A.ownerEmail);
   const { locations } = await get('/locations');
   const place = locations.find((l: { id: string }) => l.id === loc);
-  today = tradingDay(new Date(), place.timezone, place.dayRolloverHour);
+  const now = new Date();
+  today = tradingDay(now, place.timezone, place.dayRolloverHour);
+  newYorkDay = tradingDay(now, NEW_YORK, place.dayRolloverHour);
   flour = await stockItem('Flour');
   basil = await stockItem('Basil');
 });
@@ -83,8 +87,9 @@ async function firstCount(at: string) {
   );
   await ok(api('POST', `/stock-counts/${count.id}/post`, owner));
 }
+const NEW_YORK = 'America/New_York';
 const venue = async (name: string) =>
-  (await post('/locations', { businessId: biz, name, timezone: 'America/New_York' })).id as string;
+  (await post('/locations', { businessId: biz, name, timezone: NEW_YORK })).id as string;
 async function localManager(locationId: string) {
   await post('/staff', {
     displayName: 'Lou Local',
@@ -150,7 +155,7 @@ describe('past transfers', () => {
     await send(other, loc, 1_000_000);
     await send(other, third, 500_000);
     const list = (q = '', token = owner): Promise<TransferList> =>
-      get(`/businesses/${biz}/stock-transfers?from=${today}&to=${today}${q}`, token);
+      get(`/businesses/${biz}/stock-transfers?from=${newYorkDay}&to=${today}${q}`, token);
     const all = await list();
     expect(all.total).toBe(3);
     expect(all.valueMinor).toBe(400 + 200 + 100);
@@ -169,7 +174,7 @@ describe('past transfers', () => {
     expect((await list('&q=flo')).total).toBe(3);
     expect((await list('&q=basil')).total).toBe(0);
     expect((await list('&limit=1&offset=1')).rows[0]!.valueMinor).toBe(200);
-    const before = addDays(today, -1);
+    const before = addDays(newYorkDay, -1);
     expect(
       (await get(`/businesses/${biz}/stock-transfers?from=${before}&to=${before}`)).total,
     ).toBe(0);
@@ -302,7 +307,7 @@ describe('purchasing spend', () => {
     });
 
     const spend = (q = '', token = owner): Promise<PurchasingSpend> =>
-      get(`/businesses/${biz}/purchasing-spend?from=${today}&to=${today}${q}`, token);
+      get(`/businesses/${biz}/purchasing-spend?from=${newYorkDay}&to=${today}${q}`, token);
     const all = await spend();
     expect(all.suppliers.map((s) => [s.name, s.deliveries, s.totalMinor])).toEqual([
       ['CleanCo', 0, 4_000],
