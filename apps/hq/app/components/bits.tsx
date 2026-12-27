@@ -1,4 +1,4 @@
-import { canOpenPage, hqPage, type PageViewer } from '@tably/domain';
+import { canOpenPage, hqPage, newId, type PageViewer } from '@tably/domain';
 import { cn, Input, Label, TabNav, tabNavItemActiveClass, tabNavItemClass } from '@tably/ui';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { NavLink, useRouteLoaderData } from 'react-router';
@@ -80,6 +80,20 @@ export function useDialogState(result: ActionResult | undefined) {
     if (result?.ok) setOpen(false);
   }
   return [open, setOpen] as const;
+}
+
+/**
+ * The id a form gives the record it makes, so the same form sent twice is booked once. It stays the same until the
+ * form has worked (also when the dialog is closed after an error), and then the next record gets its own.
+ */
+export function useRecordId(result: ActionResult | undefined): string {
+  const [id, setId] = useState(() => newId());
+  const [seen, setSeen] = useState(result);
+  if (result !== seen) {
+    setSeen(result);
+    if (result?.ok) setId(newId());
+  }
+  return id;
 }
 
 function Tabs({

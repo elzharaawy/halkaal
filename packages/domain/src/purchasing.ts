@@ -134,6 +134,8 @@ export type PurchaseOrders = z.infer<typeof purchaseOrdersSchema>;
 // ─── Receiving ───────────────────────────────────────────────────────────────
 
 export const receiveGoodsInputSchema = z.object({
+  /** Made by the form, so a delivery sent twice is booked once. Without one (an older HQ) every request is a new one. */
+  id: uuidSchema.optional(),
   lines: z
     .array(
       z.object({
@@ -219,6 +221,8 @@ export type SupplierBills = z.infer<typeof supplierBillsSchema>;
 
 /** A bill for something that is not stock (cleaning supplies, repairs): straight to an expense account. */
 export const expenseBillInputSchema = z.object({
+  /** Made by the form, so a bill sent twice is booked once. Without one (an older HQ) every request is a new one. */
+  id: uuidSchema.optional(),
   supplierId: uuidSchema,
   description: z.string().trim().min(1).max(200),
   amountMinor: z.number().int().min(1).max(1_000_000_000_00),
@@ -233,6 +237,8 @@ export const expenseBillInputSchema = z.object({
 export type ExpenseBillInput = z.infer<typeof expenseBillInputSchema>;
 
 export const payBillInputSchema = z.object({
+  /** Made by the form, so a payment sent twice is booked once. Without one (an older HQ) every request is a new one. */
+  id: uuidSchema.optional(),
   method: z.enum(SUPPLIER_PAYMENT_METHODS),
   amountMinor: z.number().int().min(1).max(1_000_000_000_00),
   reference: z.string().trim().max(60).nullish(),

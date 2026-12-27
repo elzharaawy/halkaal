@@ -472,6 +472,8 @@ export type StockReturn = z.infer<typeof stockReturnSchema>;
  * went back to the supplier, 0 for a price allowance. Expense bills credit the bill's expense account.
  */
 export const supplierCreditInputSchema = z.object({
+  /** Made by the form, so a credit note sent twice is booked once. Without one (an older HQ) every request is a new one. */
+  id: uuidSchema.optional(),
   amountMinor: z.number().int().positive(),
   reason: z.string().trim().min(1).max(200),
   creditNumber: z.string().trim().max(40).nullish(),

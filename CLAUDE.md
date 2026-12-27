@@ -464,7 +464,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   or `cash` from the open, uncounted drawer (409 `NO_OPEN_SHIFT` / `DRAWER_COUNTED` / `NOT_ENOUGH_CASH`; not on a Relay location,
   `RELAY_OWNED`): it adds a `cash_movements` paid-out row so the drawer count sees it, but the entry is `supplierPaymentEntry`
   (Dr 2300, Cr 1000), not the usual 6200 paid-out expense. Bills are insert-only, so payments of one bill queue on a transaction
-  advisory lock, not `FOR UPDATE`. HQ: `/purchasing` (orders, filters, stat tiles), `/purchasing/new`, `/purchasing/:id` (print, copy
+  advisory lock, not `FOR UPDATE`. **Sent twice, booked once**: a delivery, bill, payment or credit note carries the form's `id` (HQ `useRecordId`); the
+  same again answers the first result (200), other content is 409 `DELIVERY_EXISTS` / `BILL_EXISTS` / `PAYMENT_EXISTS` / `CREDIT_EXISTS`. HQ: `/purchasing` (orders, filters, stat tiles), `/purchasing/new`, `/purchasing/:id` (print, copy
   text, send, cancel, close), `/purchasing/:id/edit`, `/purchasing/:id/receive` (steppers, price warning), `/purchasing/bills` (pay,
   bill for supplies). Ledger: `goodsReceiptEntry`, `supplierBillEntry`, `supplierPaymentEntry`.
 - **Recipes** (slice 4, `routes/recipes.ts`, tenant tables at business level, **insert-only versions**): `recipes` (exactly one of

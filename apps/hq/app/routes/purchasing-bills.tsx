@@ -27,6 +27,7 @@ import {
   TextField,
   fail,
   useDialogState,
+  useRecordId,
   usePermissions,
   type ActionResult,
 } from '../components/bits';
@@ -76,6 +77,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
       await api(context, `/supplier-bills/${text(form, 'billId')}/payments`, {
         method: 'POST',
         body: {
+          id: text(form, 'id'),
           method: text(form, 'method') === 'cash' ? 'cash' : 'bank',
           amountMinor: amount,
           reference: text(form, 'reference') || null,
@@ -93,6 +95,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
       await api(context, `/supplier-bills/${text(form, 'billId')}/credits`, {
         method: 'POST',
         body: {
+          id: text(form, 'id'),
           amountMinor: amount,
           reason: text(form, 'reason'),
           creditNumber: text(form, 'creditNumber') || null,
@@ -109,6 +112,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
       await api(context, `/locations/${text(form, 'locationId')}/supplier-bills`, {
         method: 'POST',
         body: {
+          id: text(form, 'id'),
           supplierId: text(form, 'supplierId'),
           description: text(form, 'description'),
           amountMinor: amount,
@@ -123,6 +127,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
 function PayDialog({ bill }: { bill: SupplierBill }) {
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useDialogState(fetcher.data);
+  const id = useRecordId(fetcher.data);
   return (
     <Modal open={open} onOpenChange={setOpen}>
       <ModalTrigger asChild>
@@ -133,6 +138,7 @@ function PayDialog({ bill }: { bill: SupplierBill }) {
       <ModalContent title={`Pay ${bill.supplierName}`}>
         <fetcher.Form method="post" className="grid gap-2">
           <input type="hidden" name="kind" value="pay" />
+          <input type="hidden" name="id" value={id} />
           <input type="hidden" name="billId" value={bill.id} />
           <p className="text-body text-muted-foreground">
             {formatMoney(bill.balanceMinor)} is still owed on this bill.
@@ -172,6 +178,7 @@ function PayDialog({ bill }: { bill: SupplierBill }) {
 function CreditDialog({ bill, items }: { bill: SupplierBill; items: StockItem[] }) {
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useDialogState(fetcher.data);
+  const id = useRecordId(fetcher.data);
   const onBill = items.filter((i) => bill.stockItemIds.includes(i.id));
   const [itemId, setItemId] = useState(onBill[0]?.id ?? '');
   const item = onBill.find((i) => i.id === itemId);
@@ -193,6 +200,7 @@ function CreditDialog({ bill, items }: { bill: SupplierBill; items: StockItem[] 
       >
         <fetcher.Form method="post" className="grid gap-2">
           <input type="hidden" name="kind" value="credit" />
+          <input type="hidden" name="id" value={id} />
           <input type="hidden" name="billId" value={bill.id} />
           <input type="hidden" name="baseUnit" value={item?.baseUnit ?? ''} />
           <div className="grid grid-cols-2 gap-2">
@@ -269,6 +277,7 @@ function ExpenseDialog({
 }) {
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useDialogState(fetcher.data);
+  const id = useRecordId(fetcher.data);
   const usable = suppliers.filter((s) => s.isActive);
   return (
     <Modal open={open} onOpenChange={setOpen}>
@@ -280,6 +289,7 @@ function ExpenseDialog({
       <ModalContent title="Bill for something that is not stock">
         <fetcher.Form method="post" className="grid gap-2">
           <input type="hidden" name="kind" value="expense" />
+          <input type="hidden" name="id" value={id} />
           <input type="hidden" name="locationId" value={locationId} />
           <p className="text-body text-muted-foreground">
             Cleaning supplies, repairs and the like go straight to an expense (6300 Cleaning and

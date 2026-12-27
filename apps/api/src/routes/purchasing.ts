@@ -29,6 +29,7 @@ import {
   type PurchaseOrderLine,
   type PurchaseOrderStatus,
   type PurchaseOrderSummary,
+  type ReceiveGoodsInput,
   type StockCategory,
   type SupplierBill,
 } from '@tably/domain';
@@ -554,6 +555,62 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
 
   // ─── receiving ─────────────────────────────────────────────────────────────
 
+  /** What of the order has not arrived yet, line by line. */
+  const shortOf = (order: PurchaseOrder) =>
+    order.lines
+      .map((l) => ({
+        stockItemId: l.stockItemId,
+        itemName: l.itemName,
+        shortMilli: l.orderedMilli - l.receivedMilli,
+      }))
+      .filter((s) => s.shortMilli > 0);
+
+  /**
+   * The delivery a form was already used for, or null when the form is new; 409 when it holds something else now. Call
+   * it with the order locked: the same form sent twice at once waits there for the first.
+   */
+  async function receivedBefore(
+    tx: Tx,
+    order: typeof purchaseOrders.$inferSelect,
+    input: ReceiveGoodsInput,
+  ) {
+    if (!input.id) return null;
+    const [before] = await tx.select().from(goodsReceipts).where(eq(goodsReceipts.id, input.id));
+    if (!before) return null;
+    const lines = await tx
+      .select()
+      .from(goodsReceiptLines)
+      .where(eq(goodsReceiptLines.receiptId, before.id));
+    const text = (l: { id: string; receivedMilli: number; unitPriceMinor: number }) =>
+      `${l.id} ${l.receivedMilli} ${l.unitPriceMinor}`;
+    const kept = lines.map((l) => text({ ...l, id: l.orderLineId })).sort();
+    const sent = input.lines
+      .filter((l) => l.receivedMilli > 0)
+      .map((l) => text({ ...l, id: l.poLineId }))
+      .sort();
+    const same =
+      before.orderId === order.id &&
+      before.extraMinor === input.extraMinor &&
+      before.invoiceNumber === (input.invoiceNumber || null) &&
+      before.note === (input.note || null) &&
+      kept.join() === sent.join() &&
+      // asked to close the order now, and the first time not
+      (!input.complete || order.status === 'received');
+    if (!same)
+      throw conflict(
+        'This delivery was already received. Open the order again to receive another',
+        'DELIVERY_EXISTS',
+      );
+    const now = await toOrder(tx, order);
+    return {
+      order: now,
+      receipt: now.receipts.find((r) => r.id === before.id)!,
+      // The price it was compared with is gone: this delivery's own price has taken its place.
+      priceJumps: [],
+      short: shortOf(now),
+    };
+  }
+
   app.post(
     '/purchase-orders/:id/receive',
     {
@@ -566,12 +623,15 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         security: bearer,
         params: idParam,
         body: receiveGoodsInputSchema,
-        response: { 201: receiveGoodsResultSchema, ...errors },
+        response: { 200: receiveGoodsResultSchema, 201: receiveGoodsResultSchema, ...errors },
       },
     },
     async (req, reply) => {
       const result = await withTenant(db, req.user.org, async (tx) => {
         const row = await orderRow(tx, req, req.params.id, true);
+        // Before the status: a delivery sent again may be the one that closed the order.
+        const before = await receivedBefore(tx, row, req.body);
+        if (before) return { delivery: before, isNew: false };
         if (row.status !== 'sent' && row.status !== 'part_received')
           throw conflict(
             row.status === 'draft'
@@ -622,6 +682,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const [receipt] = await tx
           .insert(goodsReceipts)
           .values({
+            id: req.body.id,
             orgId: row.orgId,
             businessId: row.businessId,
             locationId: row.locationId,
@@ -829,14 +890,15 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           .returning();
 
         const order = await toOrder(tx, updated!);
-        return {
+        const delivery = {
           order,
           receipt: order.receipts.find((r) => r.id === receipt!.id)!,
           priceJumps,
           short,
         };
+        return { delivery, isNew: true };
       });
-      return reply.code(201).send(result);
+      return reply.code(result.isNew ? 201 : 200).send(result.delivery);
     },
   );
 
@@ -955,6 +1017,30 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     return bill.totalMinor - Number(paidRow?.paid ?? 0) - Number(creditRow?.credited ?? 0);
   }
 
+  /** The account a bill typed by hand was entered against: the debit of its entry. */
+  async function billAccountId(tx: Tx, billId: string): Promise<string | undefined> {
+    const [line] = await tx
+      .select({ accountId: journalLines.accountId })
+      .from(journalLines)
+      .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+      .where(
+        and(
+          eq(journalEntries.sourceType, 'supplier_bill'),
+          eq(journalEntries.sourceId, billId),
+          sql`${journalLines.debitMinor} > 0`,
+        ),
+      )
+      .limit(1);
+    return line?.accountId;
+  }
+
+  /**
+   * Requests about one record queue here until the first has committed. The runtime role cannot lock an insert-only
+   * row, and a form sent twice at once has no row to lock yet.
+   */
+  const queueOn = (tx: Tx, id: string) =>
+    tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${id}, 0))`);
+
   app.get(
     '/locations/:locationId/supplier-bills',
     {
@@ -1017,7 +1103,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         security: bearer,
         params: locationParam,
         body: expenseBillInputSchema,
-        response: { 201: supplierBillSchema, ...errors },
+        response: { 200: supplierBillSchema, 201: supplierBillSchema, ...errors },
       },
     },
     async (req, reply) => {
@@ -1046,9 +1132,29 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         if (!expense || expense.type !== 'expense')
           throw new AppError(400, 'NOT_AN_EXPENSE_ACCOUNT', 'Choose an expense account');
         const billDate = req.body.billDate ?? place.today();
+        const { id } = req.body;
+        if (id) {
+          await queueOn(tx, id);
+          const [before] = await tx.select().from(supplierBills).where(eq(supplierBills.id, id));
+          if (before) {
+            const same =
+              before.locationId === place.location.id &&
+              before.supplierId === supplier.id &&
+              before.description === req.body.description &&
+              before.totalMinor === req.body.amountMinor &&
+              before.invoiceNumber === (req.body.invoiceNumber || null) &&
+              // no day given = the day it was first sent, so a repeat after midnight is still the same bill
+              (!req.body.billDate || before.billDate === req.body.billDate) &&
+              (await billAccountId(tx, before.id)) === expense.id;
+            if (!same) throw conflict('This form was already used for another bill', 'BILL_EXISTS');
+            const [out] = await loadBills(tx, eq(supplierBills.id, id), () => place.today());
+            return { bill: out!, isNew: false };
+          }
+        }
         const [bill] = await tx
           .insert(supplierBills)
           .values({
+            id,
             orgId: req.user.org,
             businessId: place.location.businessId,
             locationId: place.location.id,
@@ -1080,9 +1186,9 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           }),
         );
         const [out] = await loadBills(tx, eq(supplierBills.id, bill!.id), () => place.today());
-        return out!;
+        return { bill: out!, isNew: true };
       });
-      return reply.code(201).send(result);
+      return reply.code(result.isNew ? 201 : 200).send(result.bill);
     },
   );
 
@@ -1098,7 +1204,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         security: bearer,
         params: idParam,
         body: payBillInputSchema,
-        response: { 201: supplierBillSchema, ...errors },
+        response: { 200: supplierBillSchema, 201: supplierBillSchema, ...errors },
       },
     },
     async (req, reply) => {
@@ -1109,8 +1215,23 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           .where(eq(supplierBills.id, req.params.id));
         if (!bill) throw notFound('Bill not found');
         const place = await placeOf(tx, req, bill.locationId);
-        // Bills are insert-only (no row lock for the runtime role): payments of one bill queue on this lock.
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bill.id}, 0))`);
+        await queueOn(tx, bill.id);
+        const { id } = req.body;
+        // Before the balance: a payment sent again may be the one that settled the bill.
+        const [before] = id
+          ? await tx.select().from(supplierPayments).where(eq(supplierPayments.id, id))
+          : [];
+        if (before) {
+          const same =
+            before.billId === bill.id &&
+            before.method === req.body.method &&
+            before.amountMinor === req.body.amountMinor &&
+            before.reference === (req.body.reference || null);
+          if (!same)
+            throw conflict('This form was already used for another payment', 'PAYMENT_EXISTS');
+          const [out] = await loadBills(tx, eq(supplierBills.id, bill.id), () => place.today());
+          return { bill: out!, isNew: false };
+        }
         const balance = await owedOn(tx, bill);
         if (req.body.amountMinor > balance)
           throw conflict(
@@ -1138,6 +1259,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const [payment] = await tx
           .insert(supplierPayments)
           .values({
+            id,
             orgId: bill.orgId,
             billId: bill.id,
             method: req.body.method,
@@ -1166,9 +1288,9 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           }),
         );
         const [out] = await loadBills(tx, eq(supplierBills.id, bill.id), () => place.today());
-        return out!;
+        return { bill: out!, isNew: true };
       });
-      return reply.code(201).send(result);
+      return reply.code(result.isNew ? 201 : 200).send(result.bill);
     },
   );
 
@@ -1184,7 +1306,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         security: bearer,
         params: idParam,
         body: supplierCreditInputSchema,
-        response: { 201: supplierBillSchema, ...errors },
+        response: { 200: supplierBillSchema, 201: supplierBillSchema, ...errors },
       },
     },
     async (req, reply) => {
@@ -1196,9 +1318,27 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         if (!bill) throw notFound('Bill not found');
         const place = await placeOf(tx, req, bill.locationId);
         // the same queue as payments: a credit and a payment of one bill never both take the last of the balance
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${bill.id}, 0))`);
-        const balance = await owedOn(tx, bill);
+        await queueOn(tx, bill.id);
         const amount = req.body.amountMinor;
+        const isGoods = bill.kind === 'goods';
+        const { id } = req.body;
+        const [before] = id
+          ? await tx.select().from(supplierCredits).where(eq(supplierCredits.id, id))
+          : [];
+        if (before) {
+          const same =
+            before.billId === bill.id &&
+            before.amountMinor === amount &&
+            before.reason === req.body.reason &&
+            before.creditNumber === (req.body.creditNumber || null) &&
+            before.stockItemId === (isGoods ? (req.body.stockItemId ?? null) : null) &&
+            before.qtyMilli === (isGoods ? req.body.qtyMilli : 0);
+          if (!same)
+            throw conflict('This form was already used for another credit note', 'CREDIT_EXISTS');
+          const [out] = await loadBills(tx, eq(supplierBills.id, bill.id), () => place.today());
+          return { bill: out!, isNew: false };
+        }
+        const balance = await owedOn(tx, bill);
         if (amount > balance)
           throw conflict(
             balance === 0
@@ -1221,6 +1361,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const [credit] = await tx
           .insert(supplierCredits)
           .values({
+            id,
             orgId: bill.orgId,
             businessId: bill.businessId,
             locationId: bill.locationId,
@@ -1228,13 +1369,13 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             amountMinor: amount,
             reason: req.body.reason,
             creditNumber: req.body.creditNumber || null,
-            stockItemId: bill.kind === 'goods' ? (req.body.stockItemId ?? null) : null,
-            qtyMilli: bill.kind === 'goods' ? qty : 0,
+            stockItemId: isGoods ? (req.body.stockItemId ?? null) : null,
+            qtyMilli: isGoods ? qty : 0,
             createdByName: who,
           })
           .returning();
 
-        if (bill.kind === 'goods') {
+        if (isGoods) {
           const itemId = req.body.stockItemId ?? null;
           if (!itemId)
             throw new AppError(400, 'ITEM_REQUIRED', 'Say which stock item the credit note is for');
@@ -1296,20 +1437,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             costOfSalesAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
           };
         } else {
-          // the expense account the bill was entered against
-          const [line] = await tx
-            .select({ accountId: journalLines.accountId })
-            .from(journalLines)
-            .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
-            .where(
-              and(
-                eq(journalEntries.sourceType, 'supplier_bill'),
-                eq(journalEntries.sourceId, bill.id),
-                sql`${journalLines.debitMinor} > 0`,
-              ),
-            )
-            .limit(1);
-          expenseAccountId = line?.accountId ?? account('6300');
+          expenseAccountId = (await billAccountId(tx, bill.id)) ?? account('6300');
         }
 
         await ledger.postInTx(
@@ -1329,9 +1457,9 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           }),
         );
         const [out] = await loadBills(tx, eq(supplierBills.id, bill.id), () => place.today());
-        return out!;
+        return { bill: out!, isNew: true };
       });
-      return reply.code(201).send(result);
+      return reply.code(result.isNew ? 201 : 200).send(result.bill);
     },
   );
 

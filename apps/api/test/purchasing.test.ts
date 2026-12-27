@@ -1,4 +1,5 @@
 import { schema } from '@tably/db/pg';
+import { newId } from '@tably/domain';
 import * as fc from 'fast-check';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -606,6 +607,260 @@ describe('supplier credit notes (phase 4 slice 7)', () => {
     expect(b['2300']).toBe(-4_000);
     const bal = await ok(await api('GET', `/businesses/${biz}/supplier-balances`, owner));
     expect(bal.balances[0].owedMinor).toBe(4_000);
+  });
+});
+
+describe('sent twice, booked once (phase 8 slice 1)', () => {
+  /** A bill typed by hand for $100.00, so a doubled payment would still fit under what is owed. */
+  async function typedBill(supplier = 'CleanCo') {
+    const s = await makeSupplier(supplier, { expenseOnly: true });
+    const bill = await ok(
+      await api('POST', `/locations/${loc}/supplier-bills`, owner, {
+        supplierId: s.id,
+        description: 'Sanitiser',
+        amountMinor: 10_000,
+      }),
+      201,
+    );
+    return { billId: bill.id as string, supplierId: s.id };
+  }
+  const code = (res: Awaited<ReturnType<typeof api>>) => [res.statusCode, res.json().error?.code];
+  const statuses = (all: Awaited<ReturnType<typeof api>>[]) => all.map((r) => r.statusCode).sort();
+
+  it('takes a bank payment once when the same form arrives again', async () => {
+    const { billId } = await typedBill();
+    const url = `/supplier-bills/${billId}/payments`;
+    const form = { id: newId(), method: 'bank', amountMinor: 4_000, reference: 'TRF-1' };
+    const first = await ok(await api('POST', url, owner, form), 201);
+    expect(first.payments.map((p: { id: string }) => p.id)).toEqual([form.id]);
+    const again = await ok(await api('POST', url, owner, form));
+    expect(again).toMatchObject({ paidMinor: 4_000, balanceMinor: 6_000 });
+    expect(await balances()).toMatchObject({ '1100': -4_000, '2300': -6_000 });
+
+    // the same form with anything else in it is refused, whatever the difference
+    for (const other of [{ amountMinor: 3_000 }, { reference: 'TRF-2' }, { method: 'cash' }])
+      expect(code(await api('POST', url, owner, { ...form, ...other }))).toEqual([
+        409,
+        'PAYMENT_EXISTS',
+      ]);
+    const elsewhere = await typedBill('FixIt');
+    expect(
+      code(await api('POST', `/supplier-bills/${elsewhere.billId}/payments`, owner, form)),
+    ).toEqual([409, 'PAYMENT_EXISTS']);
+
+    // a second payment of the same amount is its own form, and counts
+    await ok(await api('POST', url, owner, { ...form, id: newId() }), 201);
+    expect((await balances())['2300']).toBe(-2_000 - 10_000);
+  });
+
+  it('answers a payment sent again after it settled the bill', async () => {
+    const { billId } = await typedBill();
+    const url = `/supplier-bills/${billId}/payments`;
+    const form = { id: newId(), method: 'bank', amountMinor: 10_000 };
+    await ok(await api('POST', url, owner, form), 201);
+    expect(await ok(await api('POST', url, owner, form))).toMatchObject({ status: 'paid' });
+  });
+
+  it('takes one payment from five that arrive at the same moment, and the cash once', async () => {
+    const { billId } = await typedBill();
+    await ok(
+      await api('POST', `/locations/${loc}/shifts`, owner, { openingFloatMinor: 50_000 }),
+      201,
+    );
+    const url = `/supplier-bills/${billId}/payments`;
+    for (const method of ['bank', 'cash']) {
+      const form = { id: newId(), method, amountMinor: 1_500 };
+      const all = await Promise.all(Array.from({ length: 5 }, () => api('POST', url, owner, form)));
+      expect(statuses(all)).toEqual([200, 200, 200, 200, 201]);
+    }
+    expect(await owned.db.select().from(schema.supplierPayments)).toHaveLength(2);
+    expect(await owned.db.select().from(schema.cashMovements)).toHaveLength(1);
+    expect(await balances()).toMatchObject({ '1000': -1_500, '1100': -1_500, '2300': -7_000 });
+  });
+
+  it('enters a bill once, also when it arrives five times at once', async () => {
+    const s = await makeSupplier('CleanCo', { expenseOnly: true });
+    const other = await makeSupplier('FixIt', { expenseOnly: true });
+    const url = `/locations/${loc}/supplier-bills`;
+    const form = {
+      id: newId(),
+      supplierId: s.id,
+      description: 'Cloths',
+      amountMinor: 4_500,
+      invoiceNumber: 'C-9',
+    };
+    const all = await Promise.all(Array.from({ length: 5 }, () => api('POST', url, owner, form)));
+    expect(statuses(all)).toEqual([200, 200, 200, 200, 201]);
+    expect(new Set(all.map((r) => r.json().id))).toEqual(new Set([form.id]));
+    expect(await balances()).toMatchObject({ '6300': 4_500, '2300': -4_500 });
+    for (const change of [
+      { supplierId: other.id },
+      { description: 'Mops' },
+      { amountMinor: 4_501 },
+      { invoiceNumber: null },
+      { billDate: '2026-01-02' },
+      { accountCode: '6520' },
+    ])
+      expect(code(await api('POST', url, owner, { ...form, ...change }))).toEqual([
+        409,
+        'BILL_EXISTS',
+      ]);
+    expect(await balances()).toMatchObject({ '6300': 4_500, '2300': -4_500 });
+  });
+
+  it('takes a credit note once, with its stock', async () => {
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const s = await makeSupplier('Molino');
+    const order = await draft(s.id, [
+      {
+        stockItemId: flour.id,
+        unitId: flour.units[0]!.id,
+        orderedMilli: 1_000,
+        unitPriceMinor: 10_000,
+      },
+    ]);
+    await ok(await sendIt(order.id));
+    const res = await ok(
+      await api('POST', `/purchase-orders/${order.id}/receive`, owner, {
+        lines: [{ poLineId: order.lines[0].id, receivedMilli: 1_000, unitPriceMinor: 10_000 }],
+      }),
+      201,
+    );
+    const url = `/supplier-bills/${res.receipt.billId}/credits`;
+    const form = {
+      id: newId(),
+      amountMinor: 2_000,
+      reason: 'Damaged',
+      stockItemId: flour.id,
+      qtyMilli: 5_000_000,
+    };
+    const all = await Promise.all(Array.from({ length: 5 }, () => api('POST', url, owner, form)));
+    expect(statuses(all)).toEqual([200, 200, 200, 200, 201]);
+    expect(await balances()).toMatchObject({ '1200': 8_000, '2300': -8_000 });
+    for (const change of [
+      { amountMinor: 1_999 },
+      { reason: 'Late' },
+      { creditNumber: 'CN-1' },
+      { qtyMilli: 0 },
+    ])
+      expect(code(await api('POST', url, owner, { ...form, ...change }))).toEqual([
+        409,
+        'CREDIT_EXISTS',
+      ]);
+    expect(await reconcile()).toEqual([]);
+  });
+});
+
+describe('a delivery sent twice (phase 8 slice 1)', () => {
+  /** 10 bags of flour at $20.00 and 10 tins at $5.00 ordered. */
+  async function sentOrder() {
+    const flour = await makeItem('Flour', 'food', 'g', 25_000_000);
+    const tins = await makeItem('Tomatoes', 'food', 'g', 2_500_000);
+    const s = await makeSupplier('Molino');
+    const order = await draft(
+      s.id,
+      [flour, tins].map((i, n) => ({
+        stockItemId: i.id,
+        unitId: i.units[0]!.id,
+        orderedMilli: 10_000,
+        unitPriceMinor: n === 0 ? 2_000 : 500,
+      })),
+    );
+    await ok(await sendIt(order.id));
+    const [a, b] = order.lines as { id: string }[];
+    return { orderId: order.id as string, flour, a: a!.id, b: b!.id, supplierId: s.id };
+  }
+  const receiveUrl = (orderId: string) => `/purchase-orders/${orderId}/receive`;
+  /** 4 bags, no tins, $1.00 of delivery: $81.00. */
+  const part = (o: { a: string; b: string }, extra: object = {}) => ({
+    id: newId(),
+    lines: [
+      { poLineId: o.a, receivedMilli: 4_000, unitPriceMinor: 2_000 },
+      { poLineId: o.b, receivedMilli: 0, unitPriceMinor: 500 },
+    ],
+    extraMinor: 100,
+    invoiceNumber: 'DN-1',
+    ...extra,
+  });
+  const counts = async () => ({
+    receipts: (await owned.db.select().from(schema.goodsReceipts)).length,
+    movements: (await owned.db.select().from(schema.stockMovements)).length,
+    bills: (await owned.db.select().from(schema.supplierBills)).length,
+  });
+  const onHand = async (itemId: string) =>
+    (await ok(await api('GET', `/locations/${loc}/stock-levels`, owner))).levels.find(
+      (l: { stockItemId: string }) => l.stockItemId === itemId,
+    );
+
+  it('adds the stock and the bill of a part delivery once', async () => {
+    const o = await sentOrder();
+    const form = part(o);
+    const first = await ok(await api('POST', receiveUrl(o.orderId), owner, form), 201);
+    const again = await ok(await api('POST', receiveUrl(o.orderId), owner, form));
+    expect(again.receipt).toEqual(first.receipt);
+    expect(again.receipt.id).toBe(form.id);
+    expect(again.short).toEqual(first.short);
+    expect(again.order.status).toBe('part_received');
+    expect(await counts()).toEqual({ receipts: 1, movements: 1, bills: 1 });
+    expect(await onHand(o.flour.id)).toMatchObject({ qtyMilli: 100_000_000, valueMinor: 8_100 });
+    expect(await balances()).toMatchObject({ '1200': 8_100, '2300': -8_100 });
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('adds it once from five that arrive at the same moment', async () => {
+    const o = await sentOrder();
+    const form = part(o);
+    const all = await Promise.all(
+      Array.from({ length: 5 }, () => api('POST', receiveUrl(o.orderId), owner, form)),
+    );
+    expect(all.map((r) => r.statusCode).sort()).toEqual([200, 200, 200, 200, 201]);
+    expect(await counts()).toEqual({ receipts: 1, movements: 1, bills: 1 });
+    expect(await balances()).toMatchObject({ '1200': 8_100, '2300': -8_100 });
+  });
+
+  it('counts two real part deliveries with the same quantities, both', async () => {
+    const o = await sentOrder();
+    await ok(await api('POST', receiveUrl(o.orderId), owner, part(o)), 201);
+    await ok(await api('POST', receiveUrl(o.orderId), owner, part(o)), 201);
+    // an HQ from before this change sends no id: each is a delivery of its own, as it was
+    const { id: _id, ...old } = part(o);
+    await ok(await api('POST', receiveUrl(o.orderId), owner, old), 201);
+    expect(await counts()).toEqual({ receipts: 3, movements: 3, bills: 3 });
+    expect(await onHand(o.flour.id)).toMatchObject({ qtyMilli: 300_000_000, valueMinor: 24_300 });
+    expect(await balances()).toMatchObject({ '1200': 24_300, '2300': -24_300 });
+    expect(await reconcile()).toEqual([]);
+  });
+
+  it('answers a repeat after the delivery closed the order', async () => {
+    const o = await sentOrder();
+    const form = part(o, { complete: true });
+    await ok(await api('POST', receiveUrl(o.orderId), owner, form), 201);
+    const again = await ok(await api('POST', receiveUrl(o.orderId), owner, form));
+    expect(again.order.status).toBe('received');
+    expect(await counts()).toEqual({ receipts: 1, movements: 1, bills: 1 });
+  });
+
+  it('refuses the same form with anything else in it', async () => {
+    const o = await sentOrder();
+    const form = part(o);
+    await ok(await api('POST', receiveUrl(o.orderId), owner, form), 201);
+    const line = form.lines[0]!;
+    for (const change of [
+      { lines: [{ ...line, receivedMilli: 3_000 }] },
+      { lines: [{ ...line, unitPriceMinor: 2_001 }] },
+      { lines: [line, { poLineId: o.b, receivedMilli: 1_000, unitPriceMinor: 500 }] },
+      { extraMinor: 0 },
+      { invoiceNumber: 'DN-2' },
+      { note: 'Late' },
+      { complete: true },
+    ]) {
+      const res = await api('POST', receiveUrl(o.orderId), owner, { ...form, ...change });
+      expect([res.statusCode, res.json().error?.code], JSON.stringify(change)).toEqual([
+        409,
+        'DELIVERY_EXISTS',
+      ]);
+    }
+    expect(await counts()).toEqual({ receipts: 1, movements: 1, bills: 1 });
   });
 });
 

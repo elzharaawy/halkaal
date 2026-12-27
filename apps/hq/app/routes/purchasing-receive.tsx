@@ -1,6 +1,7 @@
 import {
   isPriceJump,
   lineTotalMinor,
+  newId,
   priceChangePpm,
   type PurchaseOrder,
   type ReceiveGoodsResult,
@@ -24,7 +25,7 @@ export async function loader({ context, params }: Route.LoaderArgs) {
   const order = await apiOrThrow<PurchaseOrder>(context, `/purchase-orders/${params.id}`);
   if (order.status !== 'sent' && order.status !== 'part_received')
     throw redirect(`/purchasing/${order.id}`);
-  return { order };
+  return { order, receiptId: newId() };
 }
 
 export async function action({ request, context, params }: Route.ActionArgs) {
@@ -41,6 +42,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
   const result = await api<ReceiveGoodsResult>(context, `/purchase-orders/${params.id}/receive`, {
     method: 'POST',
     body: {
+      id: String(form.get('id') ?? ''),
       lines,
       extraMinor: extra,
       invoiceNumber: String(form.get('invoice') ?? '').trim() || null,
@@ -60,6 +62,9 @@ interface Row {
 export default function ReceiveGoods({ loaderData, actionData }: Route.ComponentProps) {
   const { order } = loaderData;
   const navigation = useNavigation();
+  // The delivery's id, the first one the page was given: the page is read again after an error, and the same form sent
+  // twice must be booked once.
+  const [receiptId] = useState(loaderData.receiptId);
   const [rows, setRows] = useState<Row[]>(
     order.lines.map((l) => ({
       poLineId: l.id,
@@ -119,6 +124,7 @@ export default function ReceiveGoods({ loaderData, actionData }: Route.Component
         </p>
       </div>
       <Form method="post" className="grid gap-3">
+        <input type="hidden" name="id" value={receiptId} />
         <input type="hidden" name="lines" value={lines} />
         <div className="overflow-hidden rounded-lg border bg-surface">
           <div className="grid grid-cols-[1fr_5rem_14rem_9rem] gap-2 bg-muted px-2.5 py-1 text-body-sm text-muted-foreground">
