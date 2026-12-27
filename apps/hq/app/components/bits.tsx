@@ -180,6 +180,7 @@ export function InventoryTabs() {
     [
       { page: 'stock-items', end: true },
       { page: 'stock-categories' },
+      { page: 'stock-places' },
       { page: 'stock-counts' },
       { page: 'stock-waste' },
       { page: 'stock-transfers' },

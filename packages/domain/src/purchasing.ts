@@ -158,6 +158,8 @@ export const receiveGoodsInputSchema = z.object({
   extraMinor: minorSchema.default(0),
   invoiceNumber: z.string().trim().max(60).nullish(),
   note: noteSchema.nullish(),
+  /** The storage place it goes to; without one, where deliveries arrive. */
+  placeId: uuidSchema.nullish(),
   /** Close the order although some lines are short. */
   complete: z.boolean().default(false),
 });

@@ -337,6 +337,141 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
 });
 
 // Orders, receiving and bills at a location of the test's own, removed again afterwards with its stock and books.
+test('places: a kitchen, the station that takes from it, stock moved there and wasted there', async ({
+  page,
+}) => {
+  const name = unique('E2E Places');
+  const item = unique('E2E Saffron');
+  const { headers, businessId } = await ownerApi();
+  const call = async <T>(method: string, path: string, body?: object) => {
+    const r = await fetch(`${API}/api/v1${path}`, {
+      method,
+      headers,
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    expect(r.ok, `${method} ${path}: ${r.status}`).toBe(true);
+    return (await r.json()) as T;
+  };
+  const { id: locationId } = await call<{ id: string }>('POST', '/locations', {
+    businessId,
+    name,
+    timezone: 'America/New_York',
+  });
+  try {
+    const { id: itemId } = await call<{ id: string }>(
+      'POST',
+      `/businesses/${businessId}/stock-items`,
+      { name: item, category: 'food', baseUnit: 'g' },
+    );
+    // the opening count: 10 kg of it for $50.00, none of anything else
+    const count = await call<{ id: string }>('POST', `/locations/${locationId}/stock-counts`, {
+      kind: 'first',
+    });
+    const { items } = await call<{ items: { id: string; isActive: boolean }[] }>(
+      'GET',
+      `/businesses/${businessId}/stock-items`,
+    );
+    await call('PUT', `/stock-counts/${count.id}/lines`, {
+      lines: items
+        .filter((i) => i.isActive)
+        .map((i) => ({
+          stockItemId: i.id,
+          countedMilli: i.id === itemId ? 10_000_000 : 0,
+          valueMinor: i.id === itemId ? 5_000 : 0,
+        })),
+    });
+    await call('POST', `/stock-counts/${count.id}/post`, {});
+
+    await signIn(page);
+    await page.getByRole('combobox', { name: 'Location' }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+      page.getByRole('option', { name, exact: true }).click(),
+    ]);
+    await openPage(page, 'Inventory', 'Places');
+    const places = page.getByRole('table', { name: 'Storage places' });
+    await expect(places.getByRole('row', { name: /^Main store/ })).toContainText('$50.00');
+    await expect(page.getByRole('button', { name: 'Move stock' })).toHaveCount(0); // nowhere to move it
+
+    await page.getByRole('button', { name: 'New place' }).click();
+    await page.getByRole('dialog').getByLabel('Name').fill('Hot kitchen');
+    await page.getByRole('dialog').getByRole('button', { name: 'Add place' }).click();
+    const kitchen = places.getByRole('row', { name: /^Hot kitchen/ });
+    await expect(kitchen).toContainText('$0.00');
+
+    // a station takes from it
+    const station = page.getByRole('table', { name: 'Stations' }).getByRole('combobox').first();
+    await station.selectOption({ label: 'Hot kitchen' });
+    await expect(kitchen).toContainText('Station: ');
+    await expect(
+      page.getByText(/ takes from Hot kitchen \(before: the usual place\)/),
+    ).toBeVisible();
+
+    // 2.5 kg carried over: more than is there is refused before it is sent
+    await page.getByRole('button', { name: 'Move stock' }).click();
+    const move = page.getByRole('dialog', { name: 'Move stock' });
+    await expect(move.getByLabel('From')).toHaveValue(/.+/);
+    await move.getByLabel('Add a stock item').fill(item);
+    await move.getByRole('option', { name: item, exact: true }).click();
+    await move.getByLabel(`Quantity of ${item}`).fill('11');
+    await expect(move.getByText('Only 10.0 kg in Main store')).toBeVisible();
+    await expect(move.getByRole('button', { name: 'Move 1 item' })).toBeDisabled();
+    await move.getByLabel(`Quantity of ${item}`).fill('2.5');
+    await move.getByRole('button', { name: 'Move 1 item' }).click();
+    await expect(move).toBeHidden();
+    await expect(kitchen).toContainText('$12.50');
+    await expect(places.getByRole('row', { name: /^Main store/ })).toContainText('$37.50');
+    await expect(places.getByRole('row', { name: /^Total/ })).toContainText('$50.00');
+
+    // half a kilo spoils in the kitchen
+    await page.getByRole('main').getByRole('link', { name: 'Waste' }).click();
+    await page.getByRole('button', { name: 'Log waste' }).click();
+    const waste = page.getByRole('dialog', { name: 'Log waste' });
+    await waste.getByRole('combobox', { name: 'Stock item' }).fill(item);
+    await waste.getByRole('option', { name: item, exact: true }).click();
+    await waste.getByLabel('Quantity').fill('0.5');
+    await waste.getByLabel('Taken from').selectOption({ label: 'Hot kitchen' });
+    await waste.getByText('Spoiled', { exact: true }).click();
+    await waste.getByRole('button', { name: 'Log waste' }).click();
+    await expect(waste).toBeHidden();
+
+    // the item's page: both places, one venue
+    await page.goto(`/inventory/${itemId}`);
+    const where = page.getByRole('table', { name: 'Where it is' });
+    await expect(where.getByRole('row', { name: /^Hot kitchen/ })).toContainText('2.0 kg');
+    await expect(where.getByRole('row', { name: /^Main store/ })).toContainText('7.5 kg');
+    await expect(where.getByRole('row', { name: /^Total/ })).toContainText('9.5 kg');
+    await expect(where.getByRole('row', { name: /^Total/ })).toContainText('$47.50');
+
+    // a place that holds stock is not archived
+    await openPage(page, 'Inventory', 'Places');
+    await page.getByRole('button', { name: 'Change Hot kitchen' }).click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    await expect(page.getByRole('alert')).toBeVisible();
+
+    // the kitchen is counted by itself, blind: 1.9 kg of the 2 kg
+    await page.getByRole('main').getByRole('link', { name: 'Counts' }).click();
+    await page.getByRole('button', { name: 'Start count' }).click();
+    await page.getByRole('dialog').getByLabel('Place').selectOption({ label: 'Hot kitchen' });
+    await page.getByRole('button', { name: 'Start counting' }).click();
+    await expect(page.getByText(/^Count of .*, Hot kitchen$/)).toBeVisible();
+    await page.getByRole('row', { name: new RegExp(item) }).click();
+    await page.getByLabel(`Counted ${item}`).fill('1.9');
+    await page.getByRole('button', { name: 'Submit count' }).click();
+    const diff = page.getByRole('row', { name: new RegExp(item) });
+    await expect(diff).toContainText('2.0 kg');
+    await expect(diff).toContainText('−100 g');
+    await page.getByRole('button', { name: 'Post count' }).click();
+    await expect(page.getByText(/Posted.* on .* by /).first()).toBeVisible();
+    await page.goto(`/inventory/${itemId}`);
+    await expect(where.getByRole('row', { name: /^Hot kitchen/ })).toContainText('1.9 kg');
+    await expect(where.getByRole('row', { name: /^Main store/ })).toContainText('7.5 kg');
+  } finally {
+    await purgeLocations([locationId]);
+    await purgeCatalogue({ items: [item] });
+  }
+});
+
 test('purchasing: order, receive with a price jump and tax, then pay the bill', async ({
   page,
 }) => {

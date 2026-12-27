@@ -18,6 +18,7 @@ import {
 } from '../ledger/ledger-service';
 import type { OrderRef } from '../ledger/postings';
 import { lockLevel, recordStep } from './levels';
+import { venuePlaces } from './places';
 import { asRecipe, loadRecipeBook, type RecipeBook } from './recipes';
 
 const { stockCounts, stockDeductionIssues, stockItems, stockMovements } = schema;
@@ -43,31 +44,53 @@ export async function inventoryLiveSince(tx: Tx, locationId: string): Promise<Da
   return row?.postedAt ?? null;
 }
 
+/** How much of one stock item an order takes from one storage place. */
+export interface OrderUse {
+  stockItemId: string;
+  placeId: string;
+  qtyMilli: number;
+}
+export const useKey = (u: { stockItemId: string; placeId: string }) =>
+  `${u.stockItemId} ${u.placeId}`;
+
 /**
- * What an order uses, by stock item (exact, rounded once per item): every non-void line's menu item recipe and its
- * modifier options' recipes in force at `at`, expanded through prepared items. Lines without a recipe are returned
- * so the caller can record them.
+ * What an order uses, by stock item and place (exact, rounded once per item and place): every non-void line's menu item
+ * recipe and its modifier options' recipes in force at `at`, expanded through prepared items. A line takes from its kitchen
+ * station's place. Lines without a recipe are returned so the caller can record them. In stock item id order.
  */
-export function orderUsage(book: RecipeBook, order: Order, at: Date) {
-  const { usage, noRecipe } = usageOf(book, order, at);
+export function orderUsage(
+  book: RecipeBook,
+  order: Order,
+  at: Date,
+  placeOf: (stationId: string | null) => string,
+) {
+  const { usage, noRecipe } = usageOf(book, order, at, placeOf);
   // How much of each item went into what was given free: its cost is not a cost of sales.
-  const free = new Map<string, number>();
+  const free = new Map<string, number>(); // by `useKey`
   if (order.lines.some((l) => compedQuantity(l) > 0)) {
     const gifts = {
       ...order,
       lines: order.lines.map((l) => ({ ...l, quantity: compedQuantity(l) })),
     };
-    for (const u of usageOf(book, gifts, at).usage) free.set(u.stockItemId, u.qtyMilli);
+    for (const u of usageOf(book, gifts, at, placeOf).usage) free.set(useKey(u), u.qtyMilli);
   }
   return { usage, noRecipe, free };
 }
 
-function usageOf(book: RecipeBook, order: Order, at: Date) {
-  const parts: RecipePart[] = [];
+function usageOf(
+  book: RecipeBook,
+  order: Order,
+  at: Date,
+  placeOf: (stationId: string | null) => string,
+) {
+  const byPlace = new Map<string, RecipePart[]>();
   const noRecipe: Order['lines'] = [];
   for (const line of order.lines) {
     if (line.status === 'void' || line.quantity <= 0 || !line.menuItemId) continue;
     const quantityMilli = line.quantity * ONE_PORTION;
+    const placeId = placeOf(line.stationId);
+    const parts = byPlace.get(placeId) ?? [];
+    byPlace.set(placeId, parts);
     const recipe = book.at('menu_item', line.menuItemId, at);
     if (recipe) parts.push({ recipe: asRecipe(recipe), quantityMilli });
     else noRecipe.push(line);
@@ -76,9 +99,15 @@ function usageOf(book: RecipeBook, order: Order, at: Date) {
       if (extra) parts.push({ recipe: asRecipe(extra), quantityMilli });
     }
   }
-  const usage = explode(parts, book.subRecipesAt(at)).sort((a, b) =>
-    a.stockItemId < b.stockItemId ? -1 : 1,
-  );
+  const usage: OrderUse[] = [...byPlace]
+    .flatMap(([placeId, parts]) =>
+      explode(parts, book.subRecipesAt(at)).map((u) => ({
+        stockItemId: u.stockItemId,
+        placeId,
+        qtyMilli: u.qtyMilli,
+      })),
+    )
+    .sort((a, b) => (useKey(a) < useKey(b) ? -1 : 1));
   return { usage, noRecipe };
 }
 
@@ -175,7 +204,8 @@ async function deduct(
   base: Omit<IssueRow, 'kind' | 'name'>,
 ) {
   const book = await loadRecipeBook(tx, row.businessId);
-  const { usage, noRecipe, free } = orderUsage(book, order, at);
+  const { forStation } = await venuePlaces(tx, row.locationId);
+  const { usage, noRecipe, free } = orderUsage(book, order, at, forStation);
   const issues: IssueRow[] = noRecipe.map((line) => ({
     ...base,
     kind: 'no_recipe',
@@ -191,10 +221,7 @@ async function deduct(
         .where(
           and(
             eq(stockItems.businessId, row.businessId),
-            inArray(
-              stockItems.id,
-              usage.map((u) => u.stockItemId),
-            ),
+            inArray(stockItems.id, [...new Set(usage.map((u) => u.stockItemId))]),
           ),
         )
     : [];
@@ -219,6 +246,7 @@ async function deduct(
       businessId: row.businessId,
       locationId: row.locationId,
       stockItemId: item.id,
+      placeId: u.placeId,
     };
     // in id order, so two sales never wait on each other's levels in opposite orders
     const step = issue(await lockLevel(tx, key), u.qtyMilli);
@@ -231,7 +259,7 @@ async function deduct(
     });
     const category = item.category as StockCategory;
     const inventoryAccountId = account(INVENTORY_ACCOUNT[category]);
-    const cost = splitCost(-step.movement.valueMinor, u.qtyMilli, free.get(item.id) ?? 0);
+    const cost = splitCost(-step.movement.valueMinor, u.qtyMilli, free.get(useKey(u)) ?? 0);
     amounts.push({
       expenseAccountId: account(COST_OF_SALES_ACCOUNT[category]),
       inventoryAccountId,

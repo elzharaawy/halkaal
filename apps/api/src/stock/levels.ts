@@ -13,6 +13,11 @@ export interface LevelKey {
   stockItemId: string;
 }
 
+/** A movement also says where in the venue: a trigger adds its quantity to what that place holds. */
+export interface PlaceKey extends LevelKey {
+  placeId: string;
+}
+
 /** The level of one item at one location, locked for the rest of the transaction (empty when none yet). */
 export async function lockLevel(tx: Tx, key: LevelKey): Promise<StockLevel> {
   await tx
@@ -44,7 +49,7 @@ export interface MovementInfo {
  */
 export async function recordStep(
   tx: Tx,
-  key: LevelKey,
+  key: PlaceKey,
   step: StockStep,
   info: MovementInfo,
 ): Promise<void> {
@@ -74,6 +79,7 @@ export async function recordStep(
 export interface StockDiscrepancy {
   what:
     | 'level_vs_movements'
+    | 'places_vs_level'
     | 'value_vs_ledger'
     | 'sales_vs_ledger'
     | 'rollup_vs_fresh'
@@ -86,6 +92,7 @@ export interface StockDiscrepancy {
  * The invariants of docs/phase-4-plan.md §7, checked against the data of one business (levels and movements through
  * RLS: call it inside `withTenant`). An empty list means the stock and the books agree:
  *  - every level equals the sum of its movements;
+ *  - what the storage places of a venue hold adds up to its level, and each place to its own movements;
  *  - for each inventory account (1200 food, 1210 beverage, 1220 packaging) the value of the levels of its items
  *    equals the account's journal balance.
  */
@@ -122,6 +129,23 @@ export async function reconcileStock(tx: Tx, businessId: string): Promise<StockD
         detail: `item ${r.stock_item_id} at ${r.location_id}: level ${lq}/${lv}, movements ${mq}/${mv}`,
       });
   }
+
+  const places = await tx.execute<Record<string, string | null>>(sql`
+    select location_id, stock_item_id, max(level) as level, sum(held) as held, bool_and(held = moved) as own
+    from (
+      select m.location_id, m.stock_item_id, m.place_id, coalesce(max(p.qty_milli), 0) as held, sum(m.qty_milli) as moved,
+        (select l.qty_milli from stock_levels l
+          where l.location_id = m.location_id and l.stock_item_id = m.stock_item_id) as level
+      from stock_movements m
+      left join stock_place_levels p on p.place_id = m.place_id and p.stock_item_id = m.stock_item_id
+      where m.business_id = ${businessId} group by 1, 2, 3
+    ) x group by 1, 2
+    having sum(held) <> coalesce(max(level), 0) or not bool_and(held = moved)`);
+  for (const r of places.rows)
+    out.push({
+      what: 'places_vs_level',
+      detail: `item ${r.stock_item_id} at ${r.location_id}: places ${r.held}, level ${r.level ?? 0}`,
+    });
 
   const byCategory = await tx
     .select({

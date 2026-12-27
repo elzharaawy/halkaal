@@ -21,6 +21,7 @@ import {
 } from '../ledger/ledger-service';
 import { inventoryLiveSince, orderUsage } from './deduct';
 import { lockLevel, recordStep } from './levels';
+import { venuePlaces } from './places';
 import { loadRecipeBook } from './recipes';
 
 const { stockItems, stockWaste, locations, businesses, stockDeductionIssues } = schema;
@@ -54,7 +55,8 @@ export async function wasteOrder(
   const loc = place!.location;
   const book = await loadRecipeBook(tx, loc.businessId);
   const made = { ...order, lines: order.lines.filter((l) => l.status === 'sent') };
-  const { usage } = orderUsage(book, made, opts.at);
+  const { forStation } = await venuePlaces(tx, loc.id);
+  const { usage } = orderUsage(book, made, opts.at, forStation);
   if (usage.length === 0) return none;
   const items = await tx
     .select()
@@ -97,7 +99,7 @@ export async function wasteOrder(
         occurredAt: opts.at,
       })
       .returning({ id: stockWaste.id });
-    await recordStep(tx, key, step, {
+    await recordStep(tx, { ...key, placeId: u.placeId }, step, {
       kind: 'waste',
       occurredAt: opts.at,
       sourceType: 'stock_waste',

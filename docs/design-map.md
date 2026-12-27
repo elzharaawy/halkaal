@@ -526,6 +526,17 @@ behind "Show archived":
 | `stock-items-category`   | hq  | `/inventory`: the category filter             |
 | `stock-value-category`   | hq  | `/reports/inventory`: Stock value by category |
 
+Slice 3, built 2026-12-28 (the owner's yes was given for all of slices 2 to 7). An item's page keeps its cards under "Where it is"; a
+station without a place says "The usual place"; the receiving, waste, transfer and credit note forms ask for the place only at a
+venue with more than one (not drawn):
+
+| Image            | App | Route / screen                                        |
+| ---------------- | --- | ----------------------------------------------------- |
+| `storage-places` | hq  | `/inventory/places`                                   |
+| `place-move`     | hq  | its Move stock dialog, also on an item's page         |
+| `item-places`    | hq  | `/inventory/:id`: where it is, and movements by place |
+| `count-place`    | hq  | `/inventory/counts`: Start count asks for the place   |
+
 Built without a mockup: on the kitchen display, a bar under the top bar, only on a screen set to one kitchen, saying how many tickets
 without a station wait (Show opens them).
 

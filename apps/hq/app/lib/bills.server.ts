@@ -43,6 +43,7 @@ export async function settleBill(context: Ctx, form: FormData): Promise<ActionRe
           stockItemId: text(form, 'stockItemId') || null,
           qtyMilli: qty,
           billLineId: text(form, 'billLineId') || null,
+          placeId: text(form, 'placeId') || null,
         },
       }),
     );

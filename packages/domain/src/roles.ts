@@ -55,6 +55,7 @@ export const PERMISSION_GROUPS: readonly {
       { key: 'inventory:count', label: 'Count stock' },
       { key: 'inventory:manage', label: 'Change items, recipes, suppliers, orders and bills' },
       { key: 'inventory:categories', label: 'Change stock categories' },
+      { key: 'inventory:places', label: 'Change storage places' },
     ],
   },
   {
@@ -112,6 +113,7 @@ export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'inventory:count': 'inventory:view',
   'inventory:manage': 'inventory:view',
   'inventory:categories': 'inventory:view',
+  'inventory:places': 'inventory:view',
   'finance:manage': 'finance:view',
   'finance:approve': 'finance:view',
   'finance:edit_posted': 'finance:view',

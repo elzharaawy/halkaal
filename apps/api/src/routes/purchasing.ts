@@ -62,6 +62,7 @@ import { assertVenue } from '../head-office';
 import { AppError, forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
 import { lockLevel, recordStep } from '../stock/levels';
+import { assertHeld, chosenPlace } from '../stock/places';
 
 const {
   businesses,
@@ -652,6 +653,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const place = await placeOf(tx, req, row.locationId);
         const orderLines = await linesOf(tx, [row.id]);
         const byLine = new Map(orderLines.map((l) => [l.line.id, l]));
+        const store = await chosenPlace(tx, row.locationId, req.body.placeId);
         const seen = new Set<string>();
         for (const l of req.body.lines) {
           if (!byLine.has(l.poLineId))
@@ -770,7 +772,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             };
             const level = await lockLevel(tx, key);
             const step = receive(level, { qtyMilli: v.qty, valueMinor: v.value });
-            await recordStep(tx, key, step, {
+            await recordStep(tx, { ...key, placeId: store.id }, step, {
               kind: 'receipt',
               occurredAt: now,
               sourceType: 'goods_receipt',
@@ -782,7 +784,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             perCategory.set(cat, (perCategory.get(cat) ?? 0) + step.movement.valueMinor);
             const settle = settleShortfall(level, step.level, step.movement);
             if (settle) {
-              await recordStep(tx, key, settle, {
+              await recordStep(tx, { ...key, placeId: store.id }, settle, {
                 kind: 'sale',
                 occurredAt: now,
                 sourceType: 'sale_shortfall',
@@ -1720,13 +1722,13 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             locationId: bill.locationId,
             stockItemId: itemId,
           };
+          const store = await chosenPlace(tx, bill.locationId, req.body.placeId);
           const level = await lockLevel(tx, key);
           let out: { qtyMilli: number; valueMinor: number } | null = null;
           let after = level;
           if (qty > 0) {
             // goods sent back leave at their book value
-            if (qty > level.qtyMilli)
-              throw conflict(`There is not that much ${item!.name} on hand`, 'NOT_ENOUGH_STOCK');
+            await assertHeld(tx, store, item!, qty);
             const step = issue(level, qty);
             out = step.movement;
             after = step.level;
@@ -1741,7 +1743,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           if (out)
             await recordStep(
               tx,
-              key,
+              { ...key, placeId: store.id },
               { level: after, movement: out },
               {
                 kind: 'supplier_credit',

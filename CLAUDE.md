@@ -58,7 +58,7 @@ pnpm dev             # everything: api 4000, relay 4100, hq 5173, storefront 517
 pnpm build | lint | typecheck | test     # all via Turborepo
 pnpm format          # Prettier (CI runs format:check)
 pnpm test:e2e        # Playwright (HQ); first run: pnpm --filter @tably/hq exec playwright install chromium
-pnpm test:e2e:fresh  # the same, like CI: own freshly seeded tably_e2e database and ports (run before every push)
+pnpm test:e2e:fresh  # the same, like CI: own freshly seeded tably_e2e database and ports (run before every push); --parts=3 = quicker
 pnpm db:generate     # after editing packages/db/src/*/schema.ts: generate migrations
 pnpm db:reset        # wipe the dev database, migrate and re-seed
 pnpm --filter @tably/api load:test [s] [conns]  # public storefront routes on its own tably_load database (docs/load-test.md)
@@ -421,6 +421,15 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   and moving items `inventory:categories` for the whole business, also for a new name typed on the item form. One with active items is not archived (409
   `CATEGORY_IN_USE`: `POST /stock-categories/:id/move-items` with `archive`, which is also how two become one). Who did what: `stock_category_changes`
   (insert-only). The old text column `own_category` is neither read nor written; it is dropped in a later release.
+- **Storage places inside a venue** (`routes/storage-places.ts`, `stock/places.ts`, `@tably/domain` `storage-places.ts`, HQ `/inventory/places`): "Main store", a kitchen,
+  a bar (`storage_places`, kind `store` / `kitchen`, archived never deleted). **Quantity per place, value and average cost per venue** (`stock_levels`
+  stays the one level; a place's value is worked out, `splitValueByPlace`), so a move (`stock_place_moves`, kinds `place_out` / `place_in`) posts nothing.
+  Triggers keep it: a new venue gets its "Main store", a movement without `place_id` goes to the place marked `is_receiving`, each movement is added to
+  `stock_place_levels`; the hourly check compares (`places_vs_level`). **Every stock change names a place** (`chosenPlace(tx, locationId, placeId?)`):
+  deliveries, waste, transfers, credit notes `is_receiving` unless chosen; a sale its line's station's place (`station_places`, per venue), else
+  `is_sales_default`; what comes back after a refund or a re-run goes where the sale took it (`backTo`, `recordOverPlaces`), never more than is still out.
+  A sale may take a place below zero; people cannot (`assertHeld`). One regular count may be open per place. `inventory:places` (own venue is enough)
+  changes places, `inventory:receive` moves stock. History: `storage_place_changes`.
 - **Opening stock with a new item** (`opening` in `POST /businesses/:id/stock-items`: location, quantity, total value; `inventory:manage` **and**
   `inventory:count`): posted in the transaction that adds the item (`opening` movement source `stock_item`, `itemOpeningEntry` source
   `stock_item_opening`: Dr 1200-1220, Cr 3900 through `ledger.openingEquity`). The form makes the item's `id`: sent twice, it is added once

@@ -292,7 +292,13 @@ describe('deduction on sale', () => {
     await sell([{ menuItemId: m.burger, quantity: 2 }]); // needs 300 g
     expect((await levels())[m.beef.id]).toEqual([-100_000, 0]);
     expect((await attention()).negative).toEqual([
-      { stockItemId: m.beef.id, qtyMilli: -100_000, supplierName: null },
+      {
+        stockItemId: m.beef.id,
+        placeId: expect.any(String),
+        placeName: 'Main store',
+        qtyMilli: -100_000,
+        supplierName: null,
+      },
     ]);
 
     const supplier = await post(`/businesses/${biz}/suppliers`, { name: 'Butcher' });

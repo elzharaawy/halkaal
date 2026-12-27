@@ -18,7 +18,7 @@ import { CreditDialog, PayDialog } from '../components/bill-dialogs';
 import { PageHeader, PurchasingTabs, usePermissions } from '../components/bits';
 import { apiOrThrow } from '../lib/api.server';
 import { settleBill } from '../lib/bills.server';
-import { loadInventoryContext } from '../lib/inventory.server';
+import { loadInventoryContext, loadPlaces } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
 import { BILL_LABEL, BILL_TONE, poNumber, shortDate } from '../lib/purchasing';
 import type { loader as appLoader, PageHandle } from './app-layout';
@@ -34,7 +34,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     context,
     `/locations/${data.locationId}/supplier-bills`,
   );
-  return { locationName: data.locationName, bills, items: data.items };
+  return {
+    locationName: data.locationName,
+    bills,
+    items: data.items,
+    places: (await loadPlaces(context, data))?.places ?? [],
+  };
 }
 
 export const action = async ({ request, context }: Route.ActionArgs) =>
@@ -48,7 +53,7 @@ const FILTERS = [
 ] as const;
 
 export default function Bills({ loaderData }: Route.ComponentProps) {
-  const { locationName, bills, items } = loaderData;
+  const { locationName, bills, items, places } = loaderData;
   const canManage = usePermissions().includes('inventory:manage');
   // Outside the plan (a downgrade) what is owed can still be paid; new bills and credit notes are refused.
   const subscription = useRouteLoaderData<typeof appLoader>('routes/app-layout')?.subscription;
@@ -182,7 +187,7 @@ export default function Bills({ loaderData }: Route.ComponentProps) {
               <TableCell className="text-right">
                 {canManage && b.balanceMinor > 0 ? (
                   <span className="inline-flex gap-0.5">
-                    {canAdd ? <CreditDialog bill={b} items={items} /> : null}
+                    {canAdd ? <CreditDialog bill={b} items={items} places={places} /> : null}
                     <PayDialog bill={b} />
                   </span>
                 ) : null}

@@ -28,8 +28,9 @@ import { assertLocationAccess, conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
-import { COMPLIMENTARY_ACCOUNT, inventoryLiveSince, orderUsage } from '../stock/deduct';
-import { lockLevel, recordStep } from '../stock/levels';
+import { COMPLIMENTARY_ACCOUNT, inventoryLiveSince, orderUsage, useKey } from '../stock/deduct';
+import { lockLevel } from '../stock/levels';
+import { backTo, recordOverPlaces, venuePlaces } from '../stock/places';
 import { loadRecipeBook } from '../stock/recipes';
 import { loadOrders } from './orders';
 
@@ -58,9 +59,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** A re-run covers at most this many trading days (one transaction). */
 export const MAX_RERUN_DAYS = 31;
 
+interface Taken {
+  qtyMilli: number;
+  valueMinor: number;
+  /** The same quantity by the storage place it came from. */
+  places: Map<string, number>;
+}
+
 /** What an order took of each stock item: its sale movements plus any re-run corrections (quantities positive). */
 async function takenByOrders(tx: Tx, locationId: string, orderIds: string[]) {
-  const out = new Map<string, Map<string, { qtyMilli: number; valueMinor: number }>>();
+  const out = new Map<string, Map<string, Taken>>();
   if (orderIds.length === 0) return out;
   const wanted = new Set(orderIds);
   const rows = await tx
@@ -68,6 +76,7 @@ async function takenByOrders(tx: Tx, locationId: string, orderIds: string[]) {
       sourceType: stockMovements.sourceType,
       sourceId: stockMovements.sourceId,
       stockItemId: stockMovements.stockItemId,
+      placeId: stockMovements.placeId,
       qtyMilli: stockMovements.qtyMilli,
       valueMinor: stockMovements.valueMinor,
     })
@@ -85,32 +94,62 @@ async function takenByOrders(tx: Tx, locationId: string, orderIds: string[]) {
     // a re-run's source id is "<order>:<run>"
     const orderId = r.sourceType === 'sale' ? r.sourceId : r.sourceId.split(':')[0]!;
     if (!wanted.has(orderId)) continue;
-    const byItem = out.get(orderId) ?? new Map();
-    const cur = byItem.get(r.stockItemId) ?? { qtyMilli: 0, valueMinor: 0 };
+    const byItem = out.get(orderId) ?? new Map<string, Taken>();
+    const cur = byItem.get(r.stockItemId) ?? nothingTaken();
     byItem.set(r.stockItemId, {
       qtyMilli: cur.qtyMilli - r.qtyMilli,
       valueMinor: cur.valueMinor - r.valueMinor,
+      places: cur.places.set(r.placeId, (cur.places.get(r.placeId) ?? 0) - r.qtyMilli),
     });
     out.set(orderId, byItem);
   }
   return out;
 }
 
-/** What was put back after refunds, per order and item. */
+/** What was put back after refunds, per order and item, and into which places. */
 async function returnedByOrders(tx: Tx, orderIds: string[]) {
-  const out = new Map<string, Map<string, { qtyMilli: number; valueMinor: number }>>();
+  const out = new Map<string, Map<string, Taken>>();
   if (orderIds.length === 0) return out;
-  const rows = await tx.select().from(stockReturns).where(inArray(stockReturns.orderId, orderIds));
+  const returns = await tx
+    .select({ id: stockReturns.id, orderId: stockReturns.orderId })
+    .from(stockReturns)
+    .where(inArray(stockReturns.orderId, orderIds));
+  if (returns.length === 0) return out;
+  const orderOf = new Map(returns.map((r) => [r.id, r.orderId]));
+  const rows = await tx
+    .select()
+    .from(stockMovements)
+    .where(
+      and(
+        eq(stockMovements.sourceType, 'stock_return'),
+        inArray(stockMovements.sourceId, [...orderOf.keys()]),
+      ),
+    );
   for (const r of rows) {
-    const byItem = out.get(r.orderId) ?? new Map();
-    const cur = byItem.get(r.stockItemId) ?? { qtyMilli: 0, valueMinor: 0 };
+    const orderId = orderOf.get(r.sourceId)!;
+    const byItem = out.get(orderId) ?? new Map<string, Taken>();
+    const cur = byItem.get(r.stockItemId) ?? nothingTaken();
     byItem.set(r.stockItemId, {
       qtyMilli: cur.qtyMilli + r.qtyMilli,
       valueMinor: cur.valueMinor + r.valueMinor,
+      places: cur.places.set(r.placeId, (cur.places.get(r.placeId) ?? 0) + r.qtyMilli),
     });
-    out.set(r.orderId, byItem);
+    out.set(orderId, byItem);
   }
   return out;
+}
+
+const nothingTaken = (): Taken => ({ qtyMilli: 0, valueMinor: 0, places: new Map() });
+
+/** What is still out: taken, less what came back already. No more than that can come back. */
+function stillOut(took: Taken = nothingTaken(), back: Taken = nothingTaken()): Taken {
+  const places = new Map(took.places);
+  for (const [id, qty] of back.places) places.set(id, (places.get(id) ?? 0) - qty);
+  return {
+    qtyMilli: took.qtyMilli - back.qtyMilli,
+    valueMinor: took.valueMinor - back.valueMinor,
+    places,
+  };
 }
 
 const toApp = <T>(fn: () => T): T => {
@@ -275,10 +314,7 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
           .get(order.id)
           ?.get(itemId);
         const back = (await returnedByOrders(tx, [order.id])).get(order.id)?.get(itemId);
-        const left = {
-          qtyMilli: (took?.qtyMilli ?? 0) - (back?.qtyMilli ?? 0),
-          valueMinor: (took?.valueMinor ?? 0) - (back?.valueMinor ?? 0),
-        };
+        const left = stillOut(took, back);
         if (req.body.qtyMilli > left.qtyMilli)
           throw conflict(
             left.qtyMilli <= 0
@@ -287,6 +323,7 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
             'MORE_THAN_TAKEN',
           );
         const step = toApp(() => giveBack(level, req.body.qtyMilli, left));
+        // it goes back to where the sale took it from
         const who = await whoAmI(tx, req.user.mid);
         const now = new Date();
         const note = req.body.note?.trim() || null;
@@ -302,7 +339,7 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
             occurredAt: now,
           })
           .returning();
-        await recordStep(tx, key, step, {
+        await recordOverPlaces(tx, key, level, step, backTo(left.places, req.body.qtyMilli), {
           kind: 'return',
           occurredAt: now,
           sourceType: 'stock_return',
@@ -438,11 +475,16 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
           .orderBy(asc(orders.closedAt), asc(orders.id));
         const full = await loadOrders(tx, rows);
         const book = await loadRecipeBook(tx, loc.businessId);
+        const { forStation } = await venuePlaces(tx, loc.id);
         const now = new Date();
         const runId = newId();
         const taken = await takenByOrders(
           tx,
           loc.id,
+          rows.map((r) => r.id),
+        );
+        const returned = await returnedByOrders(
+          tx,
           rows.map((r) => r.id),
         );
 
@@ -451,25 +493,29 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
           orderId: string;
           orderNumber: number;
           stockItemId: string;
+          /** Where a sale would take it from today. */
+          placeId: string | null;
           delta: number;
           /** What the order uses of it by today's recipes, and how much of that was given free. */
           uses: number;
           free: number;
         }[] = [];
         rows.forEach((row, i) => {
-          const { usage, free } = orderUsage(book, full[i]!, now);
-          const want = new Map(usage.map((u) => [u.stockItemId, u.qtyMilli]));
-          const had = taken.get(row.id) ?? new Map();
-          for (const id of new Set([...want.keys(), ...had.keys()])) {
-            const delta = (want.get(id) ?? 0) - (had.get(id)?.qtyMilli ?? 0);
+          const { usage, free } = orderUsage(book, full[i]!, now, forStation);
+          const had = taken.get(row.id) ?? new Map<string, Taken>();
+          for (const id of new Set([...usage.map((u) => u.stockItemId), ...had.keys()])) {
+            const uses = usage.filter((u) => u.stockItemId === id);
+            const want = uses.reduce((s, u) => s + u.qtyMilli, 0);
+            const delta = want - (had.get(id)?.qtyMilli ?? 0);
             if (delta !== 0)
               changes.push({
                 orderId: row.id,
                 orderNumber: row.orderNumber,
                 stockItemId: id,
+                placeId: uses[0]?.placeId ?? null,
                 delta,
-                uses: want.get(id) ?? 0,
-                free: free.get(id) ?? 0,
+                uses: want,
+                free: uses.reduce((s, u) => s + (free.get(useKey(u)) ?? 0), 0),
               });
           }
         });
@@ -492,11 +538,20 @@ export const stockCorrectionRoutes: FastifyPluginAsyncZod<{
           if (!item || (c.delta > 0 && !item.isActive)) continue;
           const key = { ...base, stockItemId: c.stockItemId };
           const level = await lockLevel(tx, key);
-          const had = taken.get(c.orderId)?.get(c.stockItemId) ?? { qtyMilli: 0, valueMinor: 0 };
+          const had = taken.get(c.orderId)?.get(c.stockItemId) ?? nothingTaken();
+          // Only what is still out comes back: a refund may have returned some of it, or all, already.
+          const left = stillOut(had, returned.get(c.orderId)?.get(c.stockItemId));
+          const back = Math.min(-c.delta, left.qtyMilli);
+          if (c.delta < 0 && back <= 0) continue;
           const step: StockStep = toApp(() =>
-            c.delta > 0 ? issue(level, c.delta) : giveBack(level, -c.delta, had),
+            c.delta > 0 ? issue(level, c.delta) : giveBack(level, back, left),
           );
-          await recordStep(tx, key, step, {
+          // What was taken from a place stays that place's, wherever the station takes from now.
+          const over: [string, number][] =
+            c.delta > 0
+              ? [[backTo(had.places, 1)[0]?.[0] ?? c.placeId!, -c.delta]]
+              : backTo(left.places, back);
+          await recordOverPlaces(tx, key, level, step, over, {
             kind: 'correction',
             occurredAt: now,
             sourceType: 'sale_rerun',

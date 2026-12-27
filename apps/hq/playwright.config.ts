@@ -6,6 +6,8 @@ const API_PORT = Number(process.env.E2E_API_PORT ?? 4000);
 const TERMINAL_PORT = Number(process.env.E2E_TERMINAL_PORT ?? 5175);
 const KDS_PORT = Number(process.env.E2E_KDS_PORT ?? 5176);
 const STOREFRONT_PORT = Number(process.env.E2E_STOREFRONT_PORT ?? 4174);
+// Set by `pnpm test:e2e:fresh --parts=n`, which builds HQ and the storefront once for all its parts.
+const built = !!process.env.E2E_BUILT;
 /**
  * Like CI: own servers (never one already running), one retry, no `.only`. `pnpm test:e2e:fresh` (e2e/fresh.mjs) sets
  * E2E_FRESH with a freshly seeded database of its own.
@@ -44,7 +46,7 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command: 'pnpm build && node server/main.mjs ./build/server/index.js',
+      command: `${built ? '' : 'pnpm build && '}node server/main.mjs ./build/server/index.js`,
       url: `http://localhost:${HQ_PORT}/login`,
       env: {
         PORT: String(HQ_PORT),
@@ -74,7 +76,7 @@ export default defineConfig({
     },
     {
       // The guest storefront (phase 7), built and served like production: its CSP and headers are checked.
-      command: 'pnpm --filter @tably/storefront build && pnpm --filter @tably/storefront start',
+      command: `${built ? '' : 'pnpm --filter @tably/storefront build && '}pnpm --filter @tably/storefront start`,
       url: `http://localhost:${STOREFRONT_PORT}/`,
       env: {
         PORT: String(STOREFRONT_PORT),

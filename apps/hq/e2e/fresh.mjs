@@ -2,16 +2,21 @@
 // (`tably_e2e`, dropped and made again each run), migrated and seeded from nothing like CI's, Redis database 9
 // (emptied first), and their own servers on their own ports (API 4300, HQ 4373, terminal 5375, kitchen display
 // 5376, Relay 4310, storefront 4374), so the dev database and any running dev servers are never touched. Arguments go to Playwright
-// (`pnpm test:e2e:fresh e2e/clock.spec.ts`). Needs `pnpm db:up` (the Compose Postgres and Redis).
-import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+// (`pnpm test:e2e:fresh e2e/clock.spec.ts`). `--parts=3` runs all of them in that many parts at the same time, each with a
+// database (`tably_e2e_1`...), Redis database and ports (+100) of its own; HQ and the storefront are built once. Needs `pnpm db:up` (the Compose Postgres and Redis).
+import { spawn, spawnSync } from 'node:child_process';
+import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
 import pg from 'pg';
 
-const DB = 'tably_e2e';
-const REDIS_DB = 9;
+const parts = Number(process.argv.find((a) => a.startsWith('--parts='))?.slice(8) ?? 1);
+/** Which part this is (0: all of it). Set by the run that started it. */
+const part = Number(process.env.E2E_PART ?? 0);
+const DB = part ? `tably_e2e_${part}` : 'tably_e2e';
+const REDIS_DB = 9 + part;
+const port = (base) => String(base + 100 * part);
 const host = process.env.E2E_PG_HOST ?? '127.0.0.1';
 const pgPort = Number(process.env.E2E_PG_PORT ?? 5433);
 const redisPort = Number(process.env.E2E_REDIS_PORT ?? 6380);
@@ -22,6 +27,8 @@ function fail(message) {
   console.error(`test:e2e:fresh: ${message}`);
   process.exit(1);
 }
+
+if (parts > 1) await runParts();
 
 // ── Never the dev database ──────────────────────────────────────────────────
 if (!['127.0.0.1', 'localhost'].includes(host)) fail(`refusing to use Postgres on ${host}`);
@@ -71,7 +78,7 @@ await new Promise((resolve, reject) => {
 }).catch((e) => fail(e.message));
 
 // ── Everything below runs with these, whatever .env says (the environment wins over .env) ──
-const API_PORT = '4300';
+const API_PORT = port(4300);
 const env = {
   ...process.env,
   E2E_FRESH: '1',
@@ -84,11 +91,11 @@ const env = {
   SEED_DEVICE_TOKEN: 'dev-terminal-token',
   API_URL: `http://127.0.0.1:${API_PORT}`,
   E2E_API_PORT: API_PORT,
-  E2E_HQ_PORT: '4373',
-  E2E_TERMINAL_PORT: '5375',
-  E2E_KDS_PORT: '5376',
-  E2E_RELAY_PORT: '4310',
-  E2E_STOREFRONT_PORT: '4374',
+  E2E_HQ_PORT: port(4373),
+  E2E_TERMINAL_PORT: port(5375),
+  E2E_KDS_PORT: port(5376),
+  E2E_RELAY_PORT: port(4310),
+  E2E_STOREFRONT_PORT: port(4374),
   // Some Windows machines refuse ::1 (README > Troubleshooting).
   NODE_OPTIONS: [process.env.NODE_OPTIONS, '--dns-result-order=ipv4first']
     .filter(Boolean)
@@ -104,3 +111,46 @@ function run(label, command, args, cwd) {
 run('migrate', 'pnpm', ['--filter', '@tably/db', 'db:migrate'], root);
 run('seed', 'pnpm', ['--filter', '@tably/api', 'db:seed'], root);
 run('browser tests', 'pnpm', ['exec', 'playwright', 'test', ...process.argv.slice(2)], hqDir);
+
+/** Every part at once, each one's lines in `test-results/part-<n>.log`; the summary of each at the end. */
+async function runParts() {
+  if (!(parts <= 4)) fail('--parts is 2 to 4');
+  for (const app of ['@tably/hq', '@tably/storefront']) {
+    const r = spawnSync('pnpm', ['--filter', app, 'build'], {
+      cwd: root,
+      stdio: 'inherit',
+      shell: true,
+    });
+    if (r.status !== 0) process.exit(r.status ?? 1);
+  }
+  const out = path.join(hqDir, 'test-results');
+  mkdirSync(out, { recursive: true });
+  const rest = process.argv.slice(2).filter((a) => !a.startsWith('--parts='));
+  const codes = await Promise.all(
+    Array.from({ length: parts }, (_, i) => {
+      const n = i + 1;
+      const file = path.join(out, `part-${n}.log`);
+      const args = [`--shard=${n}/${parts}`, `--output=test-results/part-${n}`, ...rest];
+      const child = spawn('node', ['e2e/fresh.mjs', ...args], {
+        cwd: hqDir,
+        env: {
+          ...process.env,
+          E2E_PART: String(n),
+          E2E_BUILT: '1',
+          VITE_CACHE_DIR: `node_modules/.vite-part-${n}`,
+        },
+      });
+      const log = createWriteStream(file);
+      child.stdout.pipe(log, { end: false });
+      child.stderr.pipe(log, { end: false });
+      return new Promise((resolve) => child.on('close', (code) => log.end(() => resolve(code))));
+    }),
+  );
+  for (const [i, code] of codes.entries()) {
+    const lines = readFileSync(path.join(out, `part-${i + 1}.log`), 'utf8').split('\n');
+    console.info(`part ${i + 1}: ${code === 0 ? 'passed' : 'FAILED'}`);
+    for (const l of lines)
+      if (/^\s+(x\s|\d+ (passed|failed|flaky|skipped))/.test(l)) console.info(l);
+  }
+  process.exit(codes.every((c) => c === 0) ? 0 : 1);
+}

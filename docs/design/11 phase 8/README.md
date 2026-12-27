@@ -21,6 +21,15 @@ tokens and shell; the real sidebar says Customers where the boards say CRM). Eve
 | `stock-items-category`   | HQ › Inventory › Stock items with the category filter                                           |
 | `stock-value-category`   | HQ › Reports › Inventory › Stock value, by category                                             |
 
+**Slice 3 (§6), built 2026-12-28.**
+
+| PNG              | Screen                                                                                 |
+| ---------------- | -------------------------------------------------------------------------------------- |
+| `storage-places` | HQ › Inventory › Places: what each place holds, its marks, the stations, moves, history |
+| `place-move`     | Move stock: several items at once, never more than the place has                       |
+| `item-places`    | A stock item: the quantity in each place, one average cost, movements with their place |
+| `count-place`    | HQ › Inventory › Counts: a count is of one place                                       |
+
 ## What the pictures assume
 
 - The bar with the three figures of 2300 shows only to people who may open the books (`finance:view`) for all locations.

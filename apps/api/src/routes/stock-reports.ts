@@ -38,7 +38,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Which column of the report a movement kind adds to (opening movements make the opening figure). */
 type Bucket = 'received' | 'transfer' | 'sold' | 'waste' | 'count' | 'opening';
-const BUCKET: Record<StockMovementKind, Bucket> = {
+const BUCKET: Record<StockMovementKind, Bucket | null> = {
   opening: 'opening',
   receipt: 'received',
   supplier_credit: 'received',
@@ -50,6 +50,9 @@ const BUCKET: Record<StockMovementKind, Bucket> = {
   waste: 'waste',
   count_gain: 'count',
   count_loss: 'count',
+  // between two places of the venue: they cancel out, and no column shows them
+  place_out: null,
+  place_in: null,
 };
 
 /** Inventory reports (design `inventory-reports`) and the stock reconciliation behind the HQ notice (slice 8). */

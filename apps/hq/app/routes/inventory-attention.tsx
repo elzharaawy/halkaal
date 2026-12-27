@@ -243,7 +243,7 @@ export default function InventoryAttention({ loaderData }: Route.ComponentProps)
         <StatTile
           label="Negative stock"
           value={String(attention.negative.length)}
-          detail="Counts or deliveries are missing"
+          detail="Counts, moves or deliveries are missing"
         />
       </div>
       <div className="grid items-start gap-3 xl:grid-cols-2">
@@ -375,12 +375,12 @@ export default function InventoryAttention({ loaderData }: Route.ComponentProps)
                   {attention.negative.map((n) => {
                     const item = itemOf.get(n.stockItemId);
                     return (
-                      <TableRow key={n.stockItemId}>
+                      <TableRow key={`${n.stockItemId} ${n.placeId}`}>
                         <TableCell className="pl-3">
                           <div className="font-medium">{item?.name ?? 'Unknown item'}</div>
-                          {n.supplierName ? (
+                          {n.supplierName || n.placeName ? (
                             <div className="text-caption text-muted-foreground">
-                              {n.supplierName}
+                              {[n.placeName, n.supplierName].filter(Boolean).join(' · ')}
                             </div>
                           ) : null}
                         </TableCell>
@@ -392,7 +392,7 @@ export default function InventoryAttention({ loaderData }: Route.ComponentProps)
                             to={`/inventory/${n.stockItemId}`}
                             className="text-primary hover:underline"
                           >
-                            Receive or count
+                            Move, receive or count
                           </Link>
                         </TableCell>
                       </TableRow>

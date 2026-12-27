@@ -1,4 +1,10 @@
-import type { Location, StockCatalogue, StockLevels, Suppliers } from '@tably/domain';
+import type {
+  Location,
+  StockCatalogue,
+  StockLevels,
+  StoragePlaces,
+  Suppliers,
+} from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
 import { readLocationId } from './session.server';
 
@@ -22,6 +28,7 @@ export async function loadInventoryContext(request: Request, context: Ctx) {
     businessName: location.businessName,
     locationId: location.id,
     locationName: location.name,
+    locationKind: location.kind,
     /** The business's other locations (where stock can be sent). */
     otherLocations: locations
       .filter((l) => l.businessId === businessId && l.id !== location.id && l.kind === 'venue')
@@ -38,4 +45,13 @@ export async function loadInventoryContext(request: Request, context: Ctx) {
     categories: catalogue.categories,
     suppliers: suppliers.suppliers,
   };
+}
+
+/** The storage places of the location shown; null for a head office, which keeps no stock. */
+export async function loadPlaces(
+  context: Ctx,
+  at: { locationId: string; locationKind: Location['kind'] },
+): Promise<StoragePlaces | null> {
+  if (at.locationKind !== 'venue') return null;
+  return apiOrThrow<StoragePlaces>(context, `/locations/${at.locationId}/storage-places`);
 }

@@ -14,7 +14,14 @@ import { withTenant, type Db } from '../db';
 import { notFound } from '../errors';
 import { loadRecipeBook } from '../stock/recipes';
 
-const { locations, stockDeductionIssues, stockLevels, supplierItems, suppliers } = schema;
+const {
+  locations,
+  stockDeductionIssues,
+  stockPlaceLevels,
+  storagePlaces,
+  supplierItems,
+  suppliers,
+} = schema;
 
 const errors = {
   400: errorResponseSchema,
@@ -96,10 +103,16 @@ export const stockAttentionRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (ap
           .limit(100);
 
         const below = await tx
-          .select({ stockItemId: stockLevels.stockItemId, qtyMilli: stockLevels.qtyMilli })
-          .from(stockLevels)
-          .where(and(eq(stockLevels.locationId, loc.id), lt(stockLevels.qtyMilli, 0)))
-          .orderBy(asc(stockLevels.qtyMilli));
+          .select({
+            stockItemId: stockPlaceLevels.stockItemId,
+            qtyMilli: stockPlaceLevels.qtyMilli,
+            placeId: storagePlaces.id,
+            placeName: storagePlaces.name,
+          })
+          .from(stockPlaceLevels)
+          .innerJoin(storagePlaces, eq(storagePlaces.id, stockPlaceLevels.placeId))
+          .where(and(eq(stockPlaceLevels.locationId, loc.id), lt(stockPlaceLevels.qtyMilli, 0)))
+          .orderBy(asc(stockPlaceLevels.qtyMilli));
         // the supplier it was last bought from, to say who to call
         const sellers = below.length
           ? await tx

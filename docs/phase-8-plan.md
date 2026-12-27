@@ -265,25 +265,78 @@ menu categories (another list).
 **Goal.** Store, kitchen and bar each have their own quantities, and stock moves between them. Done when a move lowers one
 place and raises the other, and stock still equals the books.
 
-**Main decisions**
+**Decisions**
 
 1. **Quantity per place, value per venue.** Each item keeps one average cost per venue; a place's value is its quantity at
    that cost. A move changes two quantities and no money, so it needs no journal entry. With a cost per place, a kitchen
    nobody had logged a move into would be at zero, and its sales would cost nothing.
 2. **Places have a kind**, `store` or `kitchen` (a bar is a kitchen). Slice 6 needs it.
-3. **Deliveries arrive at the venue's receiving place**, "Main store" at first; the receiver may choose another.
-4. **Each kitchen station has a place, per venue** (stations belong to the business, places to a venue). A sale takes stock
-   from its item's station's place; without one, from the default place. The order line already keeps its station.
-5. A sale is never refused for stock: a place may go below zero and is shown on Needs attention. A **move** by hand cannot
-   send more than the place holds.
+3. **Two marks, each on exactly one place of a venue**: _deliveries arrive here_ and _sales without a station take from
+   here_. Both are on "Main store" at first. The receiver may choose another place for one delivery.
+4. **Each kitchen station can have a place, per venue** (stations belong to the business, places to a venue). A sale takes
+   stock from its line's station's place, else from the marked place. The order line already keeps its station. What is taken
+   is rounded once per item **and place**.
+5. A sale is never refused for stock: a place may go below zero and is shown on Needs attention. A **move**, a transfer to
+   another venue and goods sent back cannot take more than the place holds (409 `NOT_ENOUGH_STOCK`).
 6. **Today's stock goes to "Main store"** with the same quantity and value. Old movements get that place in the migration,
    which stops if any total differs before and after.
 7. `area` (Walk-in fridge) stays: it orders the count sheet, and is not a place.
+8. **Every action names a place, or takes the usual one.** Without `placeId` the API uses: deliveries, opening stock, waste
+   logged by hand, transfers and goods sent back → the place where deliveries arrive; sales, their waste when an online order is
+   not collected → the station's place. Stock put back after a refund, and a re-run, go to the place the sale took it from. So
+   the HQ published before keeps working.
+9. **Counts.** The first count counts the whole venue and puts it in the place where deliveries arrive (another place that held
+   something is set to zero; no money changes by that). A regular count is of **one place**; one can be open per place. It asks
+   for every active item in the place where deliveries arrive, and elsewhere for the items that were ever there; more items can
+   be added while counting.
+10. **A place is archived, never deleted**, and only when it holds nothing, has no mark, no station and no open count
+    (409 `PLACE_IN_USE`). Names are unique in a venue whatever the case, at most 40 characters, at most 20 places.
 
-**Risks.** The largest change to stock since phase 4: ten places in the code write stock (receiving, sales, waste, counts,
-transfers, returns, credit notes, re-runs, opening stock, online orders not collected), and each must name a place. "Once
-per source" becomes "once per source and place". The migration writes on the insert-only movements table, so it is
-rehearsed on a restored copy first. The hourly check gets "places add up to the venue".
+**Data model** (tenant tables)
+
+| Table                                        | What                                                                                                   |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `storage_places`                             | `location_id`, `name`, `kind`, `is_receiving`, `is_sales_default` (one of each per venue), `is_active` |
+| `storage_place_changes` (insert-only)        | what changed on a place or a station, before and after, who, when                                      |
+| `station_places`                             | station → place, one per station and venue                                                             |
+| `stock_place_levels`                         | the quantity of an item at a place: the sum of its movements there                                     |
+| `stock_place_moves` + `_lines` (insert-only) | a move: from, to, note, who, when; its items and quantities                                            |
+| `stock_movements`                            | `place_id`; the unique source index gets the place; kinds `place_out` and `place_in` (quantity only)   |
+| `stock_counts`                               | `place_id` (regular counts; null on counts from before)                                                |
+
+- **The database keeps the place's quantity itself**: a trigger adds each movement to `stock_place_levels`, gives a movement
+  without a place the usual one, and gives every new venue its "Main store". So no code path can forget it, and the API that is
+  still running while the migration is applied keeps working.
+- The migration switches the insert-only trigger of `stock_movements` off for one statement that writes `place_id` and nothing
+  else, and compares rows, quantities and values per item before and after. Journal entries are not touched.
+
+**Journal entries.** None for places and moves. Every existing entry keeps its amounts: the average cost stays the venue's.
+
+**The hourly check** also compares: the places of a venue add up to its level (`places_vs_level`).
+
+**API and permissions.** `GET /locations/:id/storage-places` (`inventory:view` or `inventory:count`), `POST` on the same address,
+`PATCH /storage-places/:id`, `PUT /locations/:id/station-places` (`inventory:places`, own venue is enough),
+`GET|POST /locations/:id/place-moves` (`inventory:receive` to move; the form makes the id, 409 `MOVE_EXISTS`). Levels and movements
+carry their place.
+
+**Relay and offline.** Nothing: the Relay holds no stock. A sale made offline takes from the place its station has when the
+sale arrives in the cloud.
+
+**Screens** (mockups first): `storage-places` (`/inventory/places`: places with items and value, marks, stations, latest moves),
+`place-move` (several items at once), `item-places` (`/inventory/:id`: the quantity per place), `count-place` (choose the place).
+With one place the other pages look as today; with more, receiving, waste, transfers, credit notes and counts ask for it.
+
+**Tests, written first**
+
+- For random deliveries, moves, sales, waste, counts, refunds, credit notes and transfers over three places: places add up to the
+  venue, movements to the places, the value to 1200, 1210 and 1220; a move changes no value and no entry.
+- A sale takes from its station's place; an unknown station from the marked one; one order over two stations.
+- A move of more than there is; from a place to itself; sent twice, also at the same moment; to an archived place.
+- Migration on a copy: quantities, values and journal totals the same; a movement written the old way gets a place.
+- Access: without the permission, another venue's manager, another organisation's place, no plan.
+- Browser: add a kitchen, give a station its place, move stock, see both quantities.
+
+**Not included.** A cost per place; a par level per place; moving stock on the till; requests for stock from a kitchen to the store.
 
 **Size: large.**
 

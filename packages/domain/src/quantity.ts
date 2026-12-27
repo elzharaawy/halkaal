@@ -23,6 +23,9 @@ export const STOCK_MOVEMENT_KINDS = [
   'return',
   'correction',
   'supplier_credit',
+  // from one storage place of a venue to another: quantity only
+  'place_out',
+  'place_in',
 ] as const;
 export type StockMovementKind = (typeof STOCK_MOVEMENT_KINDS)[number];
 

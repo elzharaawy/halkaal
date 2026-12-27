@@ -28,6 +28,7 @@ import {
 import { AlertTriangle, ArrowLeft, Check, Delete, Eye, Lock } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useFetcher } from 'react-router';
+import { ItemSearch } from './item-search';
 import { useClockOf } from './location-clock';
 import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL, COUNT_UNIT, readQuantity } from '../lib/quantity';
@@ -60,8 +61,11 @@ function BlindCount({ businessId, count, items, locationName }: Props) {
   const fetcher = useFetcher<ActionResult>();
   const busy = fetcher.state !== 'idle';
   const canCount = usePermissions().includes('inventory:count');
-  const scope = new Set(count.itemIds);
+  /** Found in this place although the sheet did not ask for it. */
+  const [added, setAdded] = useState<string[]>([]);
+  const scope = new Set([...count.itemIds, ...added]);
   const mine = items.filter((i) => scope.has(i.id));
+  const others = items.filter((i) => i.isActive && !scope.has(i.id));
   const lineOf = new Map(count.lines.map((l) => [l.stockItemId, l]));
   const [typed, setTyped] = useState<Record<string, string>>(() =>
     Object.fromEntries(
@@ -134,7 +138,7 @@ function BlindCount({ businessId, count, items, locationName }: Props) {
   return (
     <>
       <PageHeader
-        description={`Count of ${clock.day(count.startedAt)} at ${locationName}${scopeName ? ` · ${scopeName} only` : ''}`}
+        description={`Count of ${clock.day(count.startedAt)} at ${locationName}${count.placeName ? `, ${count.placeName}` : ''}${scopeName ? ` · ${scopeName} only` : ''}`}
         actions={
           <Button asChild variant="outline">
             <Link to="/inventory/counts">
@@ -177,6 +181,21 @@ function BlindCount({ businessId, count, items, locationName }: Props) {
             {counted} of {mine.length} counted · started {started}
             {count.startedByName ? ` by ${count.startedByName}` : ''}
           </p>
+          {canCount && others.length > 0 ? (
+            <ItemSearch
+              id="count-add"
+              label="Add an item found here"
+              placeholder="Add an item found here"
+              clearOnPick
+              items={others}
+              onChange={(i) => {
+                if (!i) return;
+                setAdded((a) => [...a, i.id]);
+                setArea(i.area ?? NO_AREA);
+                setCurrent(i.id);
+              }}
+            />
+          ) : null}
         </nav>
         <Card className="overflow-hidden">
           <Table>
@@ -350,7 +369,7 @@ function Review({ count, items, approvers }: Props) {
   return (
     <>
       <PageHeader
-        description={`Count of ${title}: ${posted ? 'posted' : 'review'}`}
+        description={`Count of ${title}${count.placeName ? `, ${count.placeName}` : ''}: ${posted ? 'posted' : 'review'}`}
         actions={
           <>
             <Button asChild variant="outline">

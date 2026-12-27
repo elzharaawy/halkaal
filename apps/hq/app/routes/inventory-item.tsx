@@ -2,10 +2,13 @@ import {
   costUnitLabel,
   formatQuantity,
   isOverMaximum,
+  splitValueByPlace,
   unitCostOf,
-  type StockMovements,
   type StockItem,
   type StockItemUnit,
+  type StockLevelRow,
+  type StockMovements,
+  type StoragePlace,
 } from '@tably/domain';
 import {
   Button,
@@ -54,10 +57,16 @@ import {
   ReorderAndMaximum,
   TypeField,
 } from '../components/stock-fields';
+import {
+  MoveStock,
+  PlaceField,
+  PlaceKindPill,
+  type PlaceChoice,
+} from '../components/storage-places';
 import { useClockOf } from '../components/location-clock';
 import { api } from '../lib/api.server';
 import { apiOrThrow } from '../lib/api.server';
-import { loadInventoryContext } from '../lib/inventory.server';
+import { loadInventoryContext, loadPlaces } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL, COUNT_UNIT, UNIT_LABEL, readQuantity } from '../lib/quantity';
 import { readItemFields } from '../lib/stock-form';
@@ -76,7 +85,12 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
     context,
     `/locations/${data.locationId}/stock-items/${item.id}/movements?limit=50`,
   );
-  return { ...data, item, movements: moves.movements };
+  return {
+    ...data,
+    item,
+    movements: moves.movements,
+    places: (await loadPlaces(context, data))?.places ?? [],
+  };
 }
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
@@ -129,6 +143,7 @@ export async function action({
         body: {
           stockItemId: params.id,
           toLocationId,
+          fromPlaceId: text(form, 'fromPlaceId') || null,
           qtyMilli: qty,
           note: text(form, 'note') || null,
         },
@@ -377,11 +392,14 @@ function TransferStock({
   fromLocationId,
   fromName,
   places,
+  storage,
 }: {
   item: StockItem;
   fromLocationId: string;
   fromName: string;
   places: { id: string; name: string }[];
+  /** The storage places here: which one it leaves. There, it goes to where deliveries arrive. */
+  storage: PlaceChoice[];
 }) {
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useDialogState(fetcher.data);
@@ -425,6 +443,7 @@ function TransferStock({
               required
             />
           </div>
+          <PlaceField places={storage} id="transfer-from" name="fromPlaceId" label="Taken from" />
           <TextField id="transfer-note" name="note" label="Note (optional)" maxLength={200} />
           <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
           <ModalFooter>
@@ -454,6 +473,8 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
     locationName,
     locationId,
     otherLocations,
+    places,
+    counted,
   } = loaderData;
   const canReceive = usePermissions().includes('inventory:receive');
   const level = levels.find((l) => l.stockItemId === item.id);
@@ -485,6 +506,17 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
                 fromLocationId={locationId}
                 fromName={locationName}
                 places={otherLocations}
+                storage={places}
+              />
+            ) : null}
+            {canReceive && item.isActive && counted ? (
+              <MoveStock
+                key={item.id}
+                locationId={locationId}
+                places={places}
+                items={items}
+                levels={levels}
+                item={item}
               />
             ) : null}
             {item.isPrepared ? (
@@ -516,6 +548,7 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
         />
         <StatTile label="Value" value={level ? formatMoney(level.valueMinor) : '$0.00'} />
       </div>
+      {places.length > 1 ? <WhereItIs item={item} level={level} places={places} /> : null}
       <div className="grid items-start gap-2 lg:grid-cols-2">
         <EditCard
           // Saved names join the lists, so the fields start again from what was saved.
@@ -525,7 +558,7 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
           areas={namesInUse(items.map((i) => i.area))}
           canManage={canManage}
         />
-        <div className="grid gap-2">
+        <div className="grid min-w-0 gap-2">
           <UnitsCard item={item} canManage={canManage} />
           <Card>
             <CardHeader>
@@ -577,10 +610,79 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
             movements={movements}
             locationId={locationId}
             locationName={locationName}
+            places={places}
           />
         </div>
       </div>
     </>
+  );
+}
+
+/** The quantity in each storage place, at the venue's one average cost (design `item-places`). */
+function WhereItIs({
+  item,
+  level,
+  places,
+}: {
+  item: StockItem;
+  level: StockLevelRow | undefined;
+  places: StoragePlace[];
+}) {
+  const held = level?.places ?? [];
+  const value = splitValueByPlace(level?.valueMinor ?? 0, held);
+  const rows = places
+    .map((p) => ({ ...p, qtyMilli: held.find((h) => h.placeId === p.id)?.qtyMilli }))
+    .filter((p) => p.isActive || p.qtyMilli);
+  return (
+    <Card className="overflow-hidden p-0">
+      <CardHeader>
+        <CardTitle>Where it is</CardTitle>
+      </CardHeader>
+      <Table aria-label="Where it is">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Place</TableHead>
+            <TableHead>Kind</TableHead>
+            <TableHead className="text-right">On hand</TableHead>
+            <TableHead className="text-right">Value</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((p) => (
+            <TableRow key={p.id}>
+              <TableCell>
+                {p.name}
+                {(p.qtyMilli ?? 0) < 0 ? (
+                  <span className="block text-body-sm text-muted-foreground">
+                    Sold here without a move
+                  </span>
+                ) : null}
+              </TableCell>
+              <TableCell>
+                <PlaceKindPill kind={p.kind} />
+              </TableCell>
+              <TableCell
+                className={`text-right tabular-nums ${(p.qtyMilli ?? 0) < 0 ? 'text-danger' : ''}`}
+              >
+                {formatQuantity(p.qtyMilli ?? 0, item.baseUnit)}
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                {formatMoney(value.get(p.id) ?? 0)}
+              </TableCell>
+            </TableRow>
+          ))}
+          <TableRow className="font-semibold">
+            <TableCell colSpan={2}>Total</TableCell>
+            <TableCell className="text-right tabular-nums">
+              {formatQuantity(level?.qtyMilli ?? 0, item.baseUnit)}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">
+              {formatMoney(level?.valueMinor ?? 0)}
+            </TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    </Card>
   );
 }
 
@@ -593,21 +695,29 @@ const KIND_LABEL: Record<string, string> = {
   count_loss: 'Count: less than expected',
   transfer_in: 'Transfer in',
   transfer_out: 'Transfer out',
+  place_in: 'Moved here',
+  place_out: 'Moved out',
   return: 'Return to stock',
   correction: 'Correction',
 };
+
+/** Carried inside the venue: a quantity, never a value. */
+const isPlaceMove = (kind: string) => kind === 'place_in' || kind === 'place_out';
 
 function MovementsCard({
   item,
   movements,
   locationId,
   locationName,
+  places,
 }: {
   item: StockItem;
   movements: StockMovements['movements'];
   locationId: string;
   locationName: string;
+  places: StoragePlace[];
 }) {
+  const severalPlaces = places.length > 1;
   const clock = useClockOf()(locationId);
   return (
     <Card>
@@ -623,6 +733,7 @@ function MovementsCard({
               <TableRow>
                 <TableHead>When</TableHead>
                 <TableHead>What</TableHead>
+                {severalPlaces ? <TableHead>Place</TableHead> : null}
                 <TableHead className="text-right">Quantity</TableHead>
                 <TableHead className="text-right">Value</TableHead>
               </TableRow>
@@ -636,7 +747,13 @@ function MovementsCard({
                       <div className="text-xs text-muted-foreground">{m.byName}</div>
                     ) : null}
                   </TableCell>
-                  <TableCell>{KIND_LABEL[m.kind] ?? m.kind}</TableCell>
+                  <TableCell>
+                    {KIND_LABEL[m.kind] ?? m.kind}
+                    {isPlaceMove(m.kind) && m.note ? (
+                      <div className="text-xs text-muted-foreground">{m.note}</div>
+                    ) : null}
+                  </TableCell>
+                  {severalPlaces ? <TableCell>{m.placeName}</TableCell> : null}
                   <TableCell
                     className={`text-right tabular-nums ${m.qtyMilli < 0 ? 'text-danger' : ''}`}
                   >
@@ -644,8 +761,9 @@ function MovementsCard({
                     {formatQuantity(m.qtyMilli, item.baseUnit)}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {m.valueMinor > 0 ? '+' : ''}
-                    {formatMoney(m.valueMinor)}
+                    {isPlaceMove(m.kind)
+                      ? '–'
+                      : `${m.valueMinor > 0 ? '+' : ''}${formatMoney(m.valueMinor)}`}
                   </TableCell>
                 </TableRow>
               ))}

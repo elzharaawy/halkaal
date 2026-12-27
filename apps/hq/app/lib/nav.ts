@@ -77,6 +77,7 @@ export const NAV: readonly Module[] = [
     items: [
       'stock-items',
       'stock-categories',
+      'stock-places',
       'stock-counts',
       'stock-waste',
       'stock-transfers',
@@ -172,6 +173,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'guest-credit': 'house account tab debt owes receivable pay later limit',
   'stock-items': 'ingredients low stock',
   'stock-categories': 'groups dry goods meats rename merge',
+  'stock-places': 'storage places main store kitchen bar station fridge move stock',
   'stock-transfers': 'stock sent received between locations',
   'recipe-changes': 'history versions ingredients',
   'stock-counts': 'stocktake inventory count',

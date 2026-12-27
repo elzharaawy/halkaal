@@ -29,7 +29,8 @@ import { assertLocationAccess } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
-import { lockLevel, recordStep } from '../stock/levels';
+import { lockLevel, recordStep, type LevelKey } from '../stock/levels';
+import { assertHeld, chosenPlace } from '../stock/places';
 
 const {
   businesses,
@@ -115,6 +116,13 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     return item;
   }
 
+  /** `lockLevel` writes what it is given: a level has no place. */
+  const keyOf = ({ orgId, businessId, locationId, stockItemId }: LevelKey): LevelKey => ({
+    orgId,
+    businessId,
+    locationId,
+    stockItemId,
+  });
   const since = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
   function wasteDto(
@@ -208,6 +216,7 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           locationId: loc.id,
           stockItemId: item.id,
         };
+        const { id: placeId } = await chosenPlace(tx, loc.id, req.body.placeId);
         const level = await lockLevel(tx, key);
         const step = toApp(() => issue(level, req.body.qtyMilli));
         const reason = req.body.reason;
@@ -224,7 +233,7 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             occurredAt: now,
           })
           .returning();
-        await recordStep(tx, key, step, {
+        await recordStep(tx, { ...key, placeId }, step, {
           kind: 'waste',
           occurredAt: now,
           sourceType: 'stock_waste',
@@ -326,23 +335,18 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           businessId: from.location.businessId,
           stockItemId: item.id,
         };
-        const fromKey = { ...base, locationId: from.location.id };
-        const toKey = { ...base, locationId: to.location.id };
+        const fromPlace = await chosenPlace(tx, from.location.id, req.body.fromPlaceId);
+        const toPlace = await chosenPlace(tx, to.location.id, req.body.toPlaceId);
+        const fromKey = { ...base, locationId: from.location.id, placeId: fromPlace.id };
+        const toKey = { ...base, locationId: to.location.id, placeId: toPlace.id };
         // Lock both levels in a fixed order so two transfers the other way round cannot deadlock.
         const [first, second] =
           fromKey.locationId < toKey.locationId ? [fromKey, toKey] : [toKey, fromKey];
-        const firstLevel = await lockLevel(tx, first);
-        const secondLevel = await lockLevel(tx, second);
+        const firstLevel = await lockLevel(tx, keyOf(first));
+        const secondLevel = await lockLevel(tx, keyOf(second));
         const fromLevel = first === fromKey ? firstLevel : secondLevel;
         const toLevel = first === fromKey ? secondLevel : firstLevel;
-        const unit = item.baseUnit as StockBaseUnit;
-        if (req.body.qtyMilli > fromLevel.qtyMilli)
-          throw new AppError(
-            409,
-            'NOT_ENOUGH_STOCK',
-            `${from.location.name} has ${formatQuantity(Math.max(0, fromLevel.qtyMilli), unit)} of ${item.name}`,
-            { onHandMilli: fromLevel.qtyMilli },
-          );
+        await assertHeld(tx, fromPlace, item, req.body.qtyMilli);
         const out = toApp(() => issue(fromLevel, req.body.qtyMilli));
         const value = -out.movement.valueMinor;
         const into = toApp(() =>

@@ -13,6 +13,7 @@ import {
   useRecordId,
   type ActionResult,
 } from './bits';
+import { PlaceField, type PlaceChoice } from './storage-places';
 import { selectClass } from './po-form';
 
 /** Both post to the page's own action, which hands them to `settleBill` (`lib/bills.server.ts`). */
@@ -72,10 +73,12 @@ export function PayDialog({ bill, size = 'sm' }: { bill: SupplierBill; size?: Si
 export function CreditDialog({
   bill,
   items,
+  places,
   size = 'sm',
 }: {
   bill: SupplierBill;
   items: StockItem[];
+  places: PlaceChoice[];
   size?: Size;
 }) {
   const fetcher = useFetcher<ActionResult>();
@@ -172,6 +175,7 @@ export function CreditDialog({
                 hint={`Blank for a price allowance; a bare number is ${unit}`}
                 inputMode="decimal"
               />
+              <PlaceField places={places} id={`credit-place-${bill.id}`} label="Sent back from" />
             </div>
           ) : null}
           <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />

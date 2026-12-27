@@ -158,6 +158,8 @@ export async function purgeCatalogue(names: {
     await q(`delete from journal_entries where id in ${opened}`, [items]);
     await q(`delete from stock_movements where stock_item_id in ${item}`, [items]);
     await q(`delete from stock_levels where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_place_levels where stock_item_id in ${item}`, [items]);
+    await q(`delete from stock_place_move_lines where stock_item_id in ${item}`, [items]);
     await q(
       `delete from supplier_items where stock_item_id in ${item} or supplier_id in ${supplier}`,
       args,

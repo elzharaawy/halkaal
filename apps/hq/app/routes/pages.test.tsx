@@ -83,6 +83,7 @@ describe('times', () => {
       locationName: 'Los Angeles',
       items: [],
       levels: [],
+      places: [],
     });
     expect(waste).toContain('Yesterday 9:30 PM');
 
@@ -90,6 +91,7 @@ describe('times', () => {
       locationId: 'l1',
       locationName: 'Los Angeles',
       items: [],
+      places: [],
       counts: [
         {
           id: 'c1',
@@ -188,6 +190,7 @@ describe('words', () => {
       categories: [],
       suppliers: [],
       items: [],
+      places: [],
     });
 
   it('one unpaid bill, two unpaid bills', async () => {
@@ -211,6 +214,7 @@ describe('words', () => {
 
   it('receiving goods names the permission as people know it', async () => {
     const page = await read(() => import('./purchasing-receive'), {
+      places: [],
       order: {
         id: 'po1',
         number: 1,

@@ -174,6 +174,8 @@ export const stockLevelSchema = z.object({
   /** Milli base units; below zero when more went out than came in (a sale is never refused for stock). */
   qtyMilli: z.number().int(),
   valueMinor: z.number().int(),
+  /** The same quantity by storage place: they add up to `qtyMilli`. */
+  places: z.array(z.object({ placeId: uuidSchema, qtyMilli: z.number().int() })),
 });
 export type StockLevelRow = z.infer<typeof stockLevelSchema>;
 export const stockLevelsSchema = z.object({
@@ -186,6 +188,8 @@ export type StockLevels = z.infer<typeof stockLevelsSchema>;
 
 export const stockMovementSchema = z.object({
   id: uuidSchema,
+  placeId: uuidSchema,
+  placeName: z.string(),
   kind: z.enum(STOCK_MOVEMENT_KINDS),
   qtyMilli: z.number().int(),
   valueMinor: z.number().int(),
@@ -228,6 +232,9 @@ export const stockCountSummarySchema = z.object({
   postedByName: z.string().nullable(),
   postedAt: z.string().nullable(),
   entryDate: z.string().nullable(),
+  /** A regular count: the place counted; null for the whole venue (a first count, or a count from before places). */
+  placeId: uuidSchema.nullable(),
+  placeName: z.string().nullable(),
   /** A regular count of one storage area or one category (null: everything). */
   scopeArea: z.string().nullable(),
   scopeCategory: z.enum(STOCK_CATEGORIES).nullable(),
@@ -271,6 +278,8 @@ export const startStockCountSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('first') }),
   z.object({
     kind: z.literal('regular'),
+    /** Without one: the place where deliveries arrive. */
+    placeId: uuidSchema.nullish(),
     area: z.string().trim().min(1).max(80).nullish(),
     category: z.enum(STOCK_CATEGORIES).nullish(),
   }),
@@ -339,11 +348,13 @@ export const stockAttentionSchema = z.object({
       message: z.string().nullable(),
     }),
   ),
-  /** Stock items below zero at the location: a delivery or a count is missing. */
+  /** Stock items below zero in a storage place: a delivery, a move or a count is missing. */
   negative: z.array(
     z.object({
       stockItemId: uuidSchema,
       qtyMilli: z.number().int(),
+      placeId: uuidSchema,
+      placeName: z.string(),
       supplierName: z.string().nullable(),
     }),
   ),
@@ -383,6 +394,8 @@ export const logWasteInputSchema = z.object({
   stockItemId: uuidSchema,
   qtyMilli: z.number().int().positive(),
   reason: z.enum(LOGGED_WASTE_REASONS),
+  /** Without one: the place where deliveries arrive. */
+  placeId: uuidSchema.nullish(),
   note: z.string().trim().max(200).nullish(),
 });
 export type LogWasteInput = z.infer<typeof logWasteInputSchema>;
@@ -414,6 +427,9 @@ export type StockWasteList = z.infer<typeof stockWasteListSchema>;
 export const transferStockInputSchema = z.object({
   stockItemId: uuidSchema,
   toLocationId: uuidSchema,
+  /** Places of the sender and of the receiver; without one, where deliveries arrive. */
+  fromPlaceId: uuidSchema.nullish(),
+  toPlaceId: uuidSchema.nullish(),
   qtyMilli: z.number().int().positive(),
   note: z.string().trim().max(200).nullish(),
 });
@@ -486,6 +502,8 @@ export const supplierCreditInputSchema = z.object({
   creditNumber: z.string().trim().max(40).nullish(),
   stockItemId: uuidSchema.nullish(),
   qtyMilli: z.number().int().min(0).default(0),
+  /** Goods sent back: the place they left; without one, where deliveries arrive. */
+  placeId: uuidSchema.nullish(),
   /** A typed bill: the line it is for (not needed when the bill has one). */
   billLineId: uuidSchema.nullish(),
 });

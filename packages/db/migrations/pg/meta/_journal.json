@@ -981,6 +981,20 @@
       "when": 1798396736625,
       "tag": "0139_stock_categories_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1798400161235,
+      "tag": "0140_storage_places",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1798400185550,
+      "tag": "0141_storage_places_rules",
+      "breakpoints": true
     }
   ]
 }

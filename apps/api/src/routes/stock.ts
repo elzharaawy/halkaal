@@ -37,6 +37,7 @@ import { assertVenue } from '../head-office';
 import type { LedgerService } from '../ledger/ledger-service';
 import { archivedCategory, chosenCategory } from '../stock/categories';
 import { lockLevel, recordStep } from '../stock/levels';
+import { chosenPlace } from '../stock/places';
 
 const {
   businesses,
@@ -297,7 +298,8 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
       stockItemId: item.id,
     };
     await lockLevel(tx, key);
-    await recordStep(tx, key, receive(EMPTY_LEVEL, opening), {
+    const { id: placeId } = await chosenPlace(tx, place.location.id);
+    await recordStep(tx, { ...key, placeId }, receive(EMPTY_LEVEL, opening), {
       kind: 'opening',
       occurredAt: now,
       sourceType: 'stock_item',

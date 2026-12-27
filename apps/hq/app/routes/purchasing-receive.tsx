@@ -5,12 +5,14 @@ import {
   priceChangePpm,
   type PurchaseOrder,
   type ReceiveGoodsResult,
+  type StoragePlaces,
 } from '@tably/domain';
 import { Button, Input, StatusPill, cn } from '@tably/ui';
 import { AlertTriangle, Lock, Minus, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Form, Link, redirect, useNavigation } from 'react-router';
 import { FormError, PageHeader, PurchasingTabs } from '../components/bits';
+import { PlaceField } from '../components/storage-places';
 import { api, apiOrThrow } from '../lib/api.server';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
 import { PO_LABEL, PO_TONE, percentText, poNumber, readUnits, unitsText } from '../lib/purchasing';
@@ -25,7 +27,11 @@ export async function loader({ context, params }: Route.LoaderArgs) {
   const order = await apiOrThrow<PurchaseOrder>(context, `/purchase-orders/${params.id}`);
   if (order.status !== 'sent' && order.status !== 'part_received')
     throw redirect(`/purchasing/${order.id}`);
-  return { order, receiptId: newId() };
+  const { places } = await apiOrThrow<StoragePlaces>(
+    context,
+    `/locations/${order.locationId}/storage-places`,
+  );
+  return { order, places, receiptId: newId() };
 }
 
 export async function action({ request, context, params }: Route.ActionArgs) {
@@ -46,6 +52,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       lines,
       extraMinor: extra,
       invoiceNumber: String(form.get('invoice') ?? '').trim() || null,
+      placeId: String(form.get('placeId') ?? '') || null,
       complete: form.get('complete') === 'on',
     },
   });
@@ -60,7 +67,7 @@ interface Row {
 }
 
 export default function ReceiveGoods({ loaderData, actionData }: Route.ComponentProps) {
-  const { order } = loaderData;
+  const { order, places } = loaderData;
   const navigation = useNavigation();
   // The delivery's id, the first one the page was given: the page is read again after an error, and the same form sent
   // twice must be booked once.
@@ -248,6 +255,7 @@ export default function ReceiveGoods({ loaderData, actionData }: Route.Component
                 />
               </label>
             </div>
+            <PlaceField places={places} id="receive-place" label="Put into" />
             {shorts.length > 0 ? (
               <label className="flex items-center gap-1 text-body">
                 <input

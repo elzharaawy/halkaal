@@ -7,6 +7,8 @@ import { VitePWA } from 'vite-plugin-pwa';
 // Served by the venue Relay at /terminal/ on the LAN; installable and offline-first.
 export default defineConfig({
   base: '/terminal/',
+  // Its own for each part of the browser tests that run at the same time (apps/hq/e2e/fresh.mjs).
+  ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}),
   plugins: [
     react(),
     tailwindcss(),

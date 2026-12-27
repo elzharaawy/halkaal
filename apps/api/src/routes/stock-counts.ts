@@ -37,6 +37,7 @@ import { AppError, forbidden, notFound } from '../errors';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { lockLevel, recordStep } from '../stock/levels';
+import { chosenPlace, heldAt, venuePlaces } from '../stock/places';
 import { loadCosts } from '../stock/recipes';
 
 const {
@@ -49,6 +50,8 @@ const {
   stockMovements,
   stockCounts,
   stockCountLines,
+  stockPlaceLevels,
+  storagePlaces,
 } = schema;
 
 const errors = {
@@ -116,8 +119,19 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     return row;
   }
 
-  /** The active stock items a count covers: everything, or one storage area or one category. */
+  /**
+   * The active stock items a count covers: everything, or one storage area or one category; in a place other than the one
+   * where deliveries arrive, what was ever there and what somebody added while counting.
+   */
   async function scopeItems(tx: Tx, row: CountRow) {
+    const [place] = row.placeId
+      ? await tx.select().from(storagePlaces).where(eq(storagePlaces.id, row.placeId))
+      : [];
+    const there =
+      place && !place.isReceiving
+        ? sql`(exists (select 1 from ${stockPlaceLevels} h where h.place_id = ${place.id} and h.stock_item_id = ${stockItems.id})
+            or exists (select 1 from ${stockCountLines} c where c.count_id = ${row.id} and c.stock_item_id = ${stockItems.id}))`
+        : undefined;
     return tx
       .select()
       .from(stockItems)
@@ -127,6 +141,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           eq(stockItems.isActive, true),
           row.scopeArea ? eq(stockItems.area, row.scopeArea) : undefined,
           row.scopeCategory ? eq(stockItems.category, row.scopeCategory) : undefined,
+          there,
         ),
       )
       .orderBy(asc(stockItems.name));
@@ -139,6 +154,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       .where(eq(stockCountLines.countId, row.id))
       .orderBy(asc(stockCountLines.countedAt), asc(stockCountLines.id));
     const items = await scopeItems(tx, row);
+    const names = await placeNames(tx, row.locationId);
     // Blind count: nothing about what the system expects is shown before the count is submitted.
     const shown = row.kind === 'regular' && row.status !== 'open';
     let valueOf: (l: (typeof lines)[number]) => number | null = () => null;
@@ -195,6 +211,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
         row.kind === 'regular'
           ? lines.reduce((s, l) => s + (l.adjustmentValueMinor ?? 0), 0)
           : lines.reduce((s, l) => s + (l.valueMinor ?? 0), 0),
+        names,
       ),
       lines: out,
       itemIds: items.map((i) => i.id),
@@ -202,10 +219,18 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     };
   }
 
+  const placeNames = async (tx: Tx, locationId: string) =>
+    new Map(
+      (await tx.select().from(storagePlaces).where(eq(storagePlaces.locationId, locationId))).map(
+        (p) => [p.id, p.name],
+      ),
+    );
+
   const summaryOf = (
     row: CountRow,
     lineCount: number,
     totalValueMinor: number,
+    names: ReadonlyMap<string, string>,
   ): StockCountSummary => ({
     id: row.id,
     locationId: row.locationId,
@@ -216,6 +241,8 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     postedByName: row.postedByName,
     postedAt: row.postedAt?.toISOString() ?? null,
     entryDate: row.entryDate,
+    placeId: row.placeId,
+    placeName: row.placeId ? (names.get(row.placeId) ?? null) : null,
     scopeArea: row.scopeArea,
     scopeCategory: row.scopeCategory as StockCategory | null,
     submittedByName: row.submittedByName,
@@ -247,6 +274,16 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           .select()
           .from(stockLevels)
           .where(eq(stockLevels.locationId, req.params.locationId));
+        const held = await tx
+          .select()
+          .from(stockPlaceLevels)
+          .where(eq(stockPlaceLevels.locationId, req.params.locationId));
+        const heldOf = new Map<string, { placeId: string; qtyMilli: number }[]>();
+        for (const h of held)
+          heldOf.set(h.stockItemId, [
+            ...(heldOf.get(h.stockItemId) ?? []),
+            { placeId: h.placeId, qtyMilli: h.qtyMilli },
+          ]);
         const [counted] = await tx
           .select({ n: countRows() })
           .from(stockCounts)
@@ -264,6 +301,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
             stockItemId: r.stockItemId,
             qtyMilli: r.qtyMilli,
             valueMinor: r.valueMinor,
+            places: heldOf.get(r.stockItemId) ?? [],
           })),
         };
       }),
@@ -297,11 +335,14 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           )
           .orderBy(desc(stockMovements.occurredAt), desc(stockMovements.id))
           .limit(req.query.limit);
+        const names = await placeNames(tx, req.params.locationId);
         return {
           stockItemId: req.params.itemId,
           locationId: req.params.locationId,
           movements: rows.map((m) => ({
             id: m.id,
+            placeId: m.placeId,
+            placeName: names.get(m.placeId) ?? 'Place',
             kind: m.kind as StockMovementKind,
             qtyMilli: m.qtyMilli,
             valueMinor: m.valueMinor,
@@ -349,12 +390,14 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           .where(eq(stockCounts.locationId, req.params.locationId))
           .groupBy(stockCountLines.countId);
         const byCount = new Map(totals.map((t) => [t.countId, t]));
+        const names = await placeNames(tx, req.params.locationId);
         return {
           counts: rows.map((r) =>
             summaryOf(
               r,
               Number(byCount.get(r.id)?.lines ?? 0),
               Number(byCount.get(r.id)?.value ?? 0),
+              names,
             ),
           ),
         };
@@ -407,7 +450,9 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
             'This location already has its opening stock. Use a regular count from now on.',
             'FIRST_COUNT_DONE',
           );
-        const open = existing.find((c) => c.status !== 'posted');
+        const placeId =
+          body.kind === 'regular' ? (await chosenPlace(tx, loc.id, body.placeId)).id : null;
+        const open = existing.find((c) => c.status !== 'posted' && c.placeId === placeId);
         if (open) return { created: false, result: await toCount(tx, open) };
         try {
           const row = await tx.transaction(async (sp) => {
@@ -417,6 +462,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
                 orgId: req.user.org,
                 businessId: loc.businessId,
                 locationId: loc.id,
+                placeId,
                 kind: body.kind,
                 status: 'open',
                 startedByName: await whoAmI(sp, req.user.mid),
@@ -429,7 +475,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           return { created: true, result: await toCount(tx, row) };
         } catch (err) {
           if (isUniqueViolation(err))
-            throw conflict('A count of this location is already in progress', 'COUNT_OPEN');
+            throw conflict('A count of this place is already in progress', 'COUNT_OPEN');
           throw err;
         }
       });
@@ -574,6 +620,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
         const entryDate = tradingDay(now, place.location.timezone, place.location.dayRolloverHour);
         const who = await whoAmI(tx, req.user.mid);
 
+        const { all: places, receiving } = await venuePlaces(tx, row.locationId);
         const changes: { category: StockCategory; valueMinor: number }[] = [];
         try {
           // in item id order, like every other writer, so two writers never lock levels in opposite orders
@@ -590,16 +637,35 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
               qtyMilli: l.countedMilli,
               valueMinor: l.countedMilli > 0 ? (l.valueMinor ?? 0) : 0,
             });
-            const { qtyMilli, valueMinor } = step.movement;
-            if (qtyMilli === 0 && valueMinor === 0) continue; // what was delivered is what is there
-            await recordStep(tx, key, step, {
-              kind: 'opening',
+            const { valueMinor } = step.movement;
+            // The count is of the whole venue and goes to the place where deliveries arrive; what a delivery put in
+            // another place before is counted there too, so that place is set to zero.
+            let { qtyMilli } = step.movement;
+            const info = {
+              kind: 'opening' as const,
               occurredAt: now,
               sourceType: 'stock_count',
               sourceId: row.id,
               note: 'Opening stock',
               byName: who,
-            });
+            };
+            for (const p of places) {
+              const held = p.isReceiving ? 0 : await heldAt(tx, p.id, item.id);
+              if (held === 0) continue;
+              const empty = {
+                level: { ...level, qtyMilli: level.qtyMilli - held },
+                movement: { qtyMilli: -held, valueMinor: 0 },
+              };
+              await recordStep(tx, { ...key, placeId: p.id }, empty, info);
+              qtyMilli += held;
+            }
+            if (qtyMilli === 0 && valueMinor === 0) continue; // what was delivered is what is there
+            await recordStep(
+              tx,
+              { ...key, placeId: receiving.id },
+              { level: step.level, movement: { qtyMilli, valueMinor } },
+              info,
+            );
             changes.push({ category: item.category as StockCategory, valueMinor });
           }
         } catch (err) {
@@ -686,6 +752,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     const now = new Date();
     const entryDate = tradingDay(now, place.location.timezone, place.location.dayRolloverHour);
 
+    const placeId = row.placeId ?? (await venuePlaces(tx, row.locationId)).receiving.id;
     const shifts: StockShift[] = [];
     let net = 0;
     try {
@@ -701,7 +768,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
             stockItemId: l.stockItemId,
           };
           const step = differenceStep(await lockLevel(tx, key), delta, costOf(l.stockItemId));
-          await recordStep(tx, key, step, {
+          await recordStep(tx, { ...key, placeId }, step, {
             kind: delta > 0 ? 'count_gain' : 'count_loss',
             occurredAt: now,
             sourceType: 'stock_count',
@@ -800,11 +867,12 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
               countedByName: who,
             })),
           );
-        // What the system holds right now is what the count is compared with.
+        // What the place holds by the system right now is what the count is compared with.
+        const placeId = row.placeId ?? (await venuePlaces(tx, row.locationId)).receiving.id;
         const levels = await tx
           .select()
-          .from(stockLevels)
-          .where(eq(stockLevels.locationId, row.locationId));
+          .from(stockPlaceLevels)
+          .where(eq(stockPlaceLevels.placeId, placeId));
         const levelOf = new Map(levels.map((l) => [l.stockItemId, l.qtyMilli]));
         const all = await tx
           .select()

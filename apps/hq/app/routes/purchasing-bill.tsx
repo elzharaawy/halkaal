@@ -1,4 +1,4 @@
-import type { SupplierBillDetail } from '@tably/domain';
+import type { StoragePlaces, SupplierBillDetail } from '@tably/domain';
 import {
   Card,
   CardContent,
@@ -44,7 +44,15 @@ export const handle: PageHandle = {
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   const detail = await apiOrThrow<SupplierBillDetail>(context, `/supplier-bills/${params.id}`);
   const { items } = await loadInventoryContext(request, context);
-  return { detail, items };
+  // Goods are sent back from a storage place of the bill's own location.
+  const { places } =
+    detail.bill.kind === 'goods'
+      ? await apiOrThrow<StoragePlaces>(
+          context,
+          `/locations/${detail.bill.locationId}/storage-places`,
+        )
+      : { places: [] };
+  return { detail, items, places };
 }
 
 export async function action({ request, context, params }: Route.ActionArgs) {
@@ -59,6 +67,7 @@ export default function BillPage({ loaderData }: Route.ComponentProps) {
   const {
     detail: { bill: b, books },
     items,
+    places,
   } = loaderData;
   const clock = useClockOf()(b.locationId);
   const canManage = usePermissions().includes('inventory:manage');
@@ -119,7 +128,7 @@ export default function BillPage({ loaderData }: Route.ComponentProps) {
         actions={
           canManage && b.balanceMinor > 0 ? (
             <>
-              {canCredit ? <CreditDialog bill={b} items={items} size="md" /> : null}
+              {canCredit ? <CreditDialog bill={b} items={items} places={places} size="md" /> : null}
               <PayDialog bill={b} size="md" />
             </>
           ) : undefined

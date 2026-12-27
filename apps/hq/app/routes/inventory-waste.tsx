@@ -25,8 +25,8 @@ import {
   TableRow,
   type BadgeTone,
 } from '@tably/ui';
-import { Plus, Search } from 'lucide-react';
-import { useId, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { useState } from 'react';
 import { useFetcher } from 'react-router';
 import {
   Field,
@@ -38,9 +38,11 @@ import {
   usePermissions,
   type ActionResult,
 } from '../components/bits';
+import { ItemSearch } from '../components/item-search';
 import { useClockOf } from '../components/location-clock';
+import { PlaceField, type PlaceChoice } from '../components/storage-places';
 import { api, apiOrThrow } from '../lib/api.server';
-import { loadInventoryContext } from '../lib/inventory.server';
+import { loadInventoryContext, loadPlaces } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
 import { COUNT_UNIT, readQuantity } from '../lib/quantity';
 import type { PageHandle } from './app-layout';
@@ -64,6 +66,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     locationName: data.locationName,
     items: data.items.filter((i) => i.isActive),
     levels: data.levels,
+    places: (await loadPlaces(context, data))?.places ?? [],
   };
 }
 
@@ -80,7 +83,13 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   if (!(LOGGED_WASTE_REASONS as readonly string[]).includes(reason)) return fail('Choose a reason');
   const result = await api(context, `/locations/${text(form, 'locationId')}/stock-waste`, {
     method: 'POST',
-    body: { stockItemId, qtyMilli: qty, reason, note: text(form, 'note') || null },
+    body: {
+      stockItemId,
+      qtyMilli: qty,
+      reason,
+      note: text(form, 'note') || null,
+      placeId: text(form, 'placeId') || null,
+    },
   });
   return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
 }
@@ -101,82 +110,16 @@ function costAt(level: StockLevel | undefined, qtyMilli: number): number {
   return Math.round((level.valueMinor * qtyMilli) / level.qtyMilli);
 }
 
-/** A stock item picker: type to search, pick from the matches. */
-function ItemSearch({
-  items,
-  value,
-  onChange,
-}: {
-  items: StockItem[];
-  value: StockItem | null;
-  onChange: (item: StockItem | null) => void;
-}) {
-  const [query, setQuery] = useState(value?.name ?? '');
-  const [open, setOpen] = useState(false);
-  const listId = useId();
-  const q = query.trim().toLowerCase();
-  const matches = (q ? items.filter((i) => i.name.toLowerCase().includes(q)) : items).slice(0, 8);
-  return (
-    <div className="relative">
-      <Search
-        aria-hidden
-        className="pointer-events-none absolute left-1.5 top-1/2 size-2 -translate-y-1/2 text-muted-foreground"
-      />
-      <input
-        id="waste-item"
-        role="combobox"
-        aria-expanded={open}
-        aria-controls={listId}
-        aria-autocomplete="list"
-        autoComplete="off"
-        className="h-4.5 w-full rounded-md border border-border bg-surface pl-4.5 pr-1.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-primary"
-        placeholder="Search stock items"
-        value={query}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setOpen(true);
-          if (value && e.target.value !== value.name) onChange(null);
-        }}
-      />
-      {open && matches.length > 0 ? (
-        <ul
-          id={listId}
-          role="listbox"
-          className="absolute z-10 mt-0.5 max-h-30 w-full overflow-auto rounded-md border border-border bg-surface p-0.5 shadow-md"
-        >
-          {matches.map((i) => (
-            <li
-              key={i.id}
-              role="option"
-              aria-selected={value?.id === i.id}
-              className="cursor-pointer rounded-sm px-1 py-0.75 text-body hover:bg-muted aria-selected:bg-primary-soft"
-              // mousedown, not click: the input's blur would close the list first
-              onMouseDown={(e) => {
-                e.preventDefault();
-                onChange(i);
-                setQuery(i.name);
-                setOpen(false);
-              }}
-            >
-              {i.name}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  );
-}
-
 function LogWaste({
   locationId,
   items,
   levels,
+  places,
 }: {
   locationId: string;
   items: StockItem[];
   levels: StockLevel[];
+  places: PlaceChoice[];
 }) {
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useDialogState(fetcher.data);
@@ -211,7 +154,7 @@ function LogWaste({
           <input type="hidden" name="stockItemId" value={item?.id ?? ''} />
           <input type="hidden" name="baseUnit" value={base} />
           <Field label="Stock item" htmlFor="waste-item">
-            <ItemSearch items={items} value={item} onChange={setItem} />
+            <ItemSearch id="waste-item" items={items} value={item} onChange={setItem} />
           </Field>
           <div className="grid grid-cols-2 gap-2">
             <Field label="Quantity" htmlFor="waste-qty">
@@ -243,6 +186,7 @@ function LogWaste({
               </div>
             </Field>
           </div>
+          <PlaceField places={places} id="waste-place" label="Taken from" />
           <fieldset className="grid gap-1">
             <legend className="mb-1 text-sm font-medium">Reason</legend>
             <div className="flex flex-wrap gap-1">
@@ -297,14 +241,18 @@ function LogWaste({
 }
 
 export default function InventoryWaste({ loaderData }: Route.ComponentProps) {
-  const { waste, locationId, locationName, items, levels } = loaderData;
+  const { waste, locationId, locationName, items, levels, places } = loaderData;
   const clock = useClockOf()(locationId);
   const canLog = usePermissions().includes('inventory:receive');
   return (
     <>
       <PageHeader
         description={`Stock thrown away at ${locationName} in the last ${DAYS} days: ${formatMoney(waste.totalMinor)} at average cost.`}
-        actions={canLog ? <LogWaste locationId={locationId} items={items} levels={levels} /> : null}
+        actions={
+          canLog ? (
+            <LogWaste locationId={locationId} items={items} levels={levels} places={places} />
+          ) : null
+        }
       />
       <InventoryTabs />
       <Card className="overflow-hidden">

@@ -9,6 +9,8 @@ import {
   STOCK_COUNT_KINDS,
   STOCK_COUNT_STATUSES,
   STOCK_MOVEMENT_KINDS,
+  STORAGE_PLACE_CHANGES,
+  STORAGE_PLACE_KINDS,
   WASTE_REASONS,
   type DayRollup,
   type GivenDiscount,
@@ -1976,6 +1978,196 @@ const locationFk = (name: string, t: { locationId: AnyPgColumn; orgId: AnyPgColu
   });
 
 /**
+ * Where stock is inside a venue: "Main store", a kitchen, a bar (docs/phase-8-plan.md §6). Quantities are kept per place, the
+ * value and the average cost per venue. A database trigger gives every venue its "Main store". Never deleted: archived.
+ */
+export const storagePlaces = pgTable(
+  'storage_places',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind').notNull().default('store'),
+    /** Deliveries arrive here; one place of a venue. */
+    isReceiving: boolean('is_receiving').notNull().default(false),
+    /** Sales whose kitchen station has no place take from here; one place of a venue. */
+    isSalesDefault: boolean('is_sales_default').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('storage_places_name_unique').on(t.locationId, sql`lower(${t.name})`),
+    uniqueIndex('storage_places_receiving_unique')
+      .on(t.locationId)
+      .where(sql`${t.isReceiving}`),
+    uniqueIndex('storage_places_sales_unique')
+      .on(t.locationId)
+      .where(sql`${t.isSalesDefault}`),
+    // What a movement points at: a place of its own venue.
+    unique('storage_places_location_unique').on(t.id, t.locationId, t.orgId),
+    businessFk('storage_places_business_fk', t),
+    locationFk('storage_places_location_fk', t),
+    check('storage_places_name_check', sql`length(${t.name}) between 1 and 40`),
+    check('storage_places_kind_check', sql`${t.kind} in (${sqlList(STORAGE_PLACE_KINDS)})`),
+    check(
+      'storage_places_marked_active',
+      sql`${t.isActive} or not (${t.isReceiving} or ${t.isSalesDefault})`,
+    ),
+  ],
+);
+
+/** Which place a kitchen station takes its ingredients from, per venue (stations belong to the business). */
+export const stationPlaces = pgTable(
+  'station_places',
+  {
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    stationId: uuid('station_id').notNull(),
+    placeId: uuid('place_id').notNull(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ name: 'station_places_pk', columns: [t.locationId, t.stationId] }),
+    businessFk('station_places_business_fk', t),
+    foreignKey({
+      name: 'station_places_station_fk',
+      columns: [t.stationId, t.orgId],
+      foreignColumns: [kitchenStations.id, kitchenStations.orgId],
+    }),
+    foreignKey({
+      name: 'station_places_place_fk',
+      columns: [t.placeId, t.locationId, t.orgId],
+      foreignColumns: [storagePlaces.id, storagePlaces.locationId, storagePlaces.orgId],
+    }),
+  ],
+);
+
+/** Who changed the places and the stations' places, and when. Insert-only. */
+export const storagePlaceChanges = pgTable(
+  'storage_place_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    /** The place it was done to; null when a station lost its place. */
+    placeId: uuid('place_id'),
+    kind: text('kind').notNull(),
+    before: text('before'),
+    after: text('after'),
+    /** For a station: its name. */
+    station: text('station'),
+    byName: text('by_name').notNull(),
+    byMembershipId: uuid('by_membership_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    locationFk('storage_place_changes_location_fk', t),
+    foreignKey({
+      name: 'storage_place_changes_place_fk',
+      columns: [t.placeId, t.locationId, t.orgId],
+      foreignColumns: [storagePlaces.id, storagePlaces.locationId, storagePlaces.orgId],
+    }),
+    check(
+      'storage_place_changes_kind_check',
+      sql`${t.kind} in (${sqlList(STORAGE_PLACE_CHANGES)})`,
+    ),
+    index('storage_place_changes_idx').on(t.locationId, t.createdAt),
+  ],
+);
+
+/** What a place holds of an item: the sum of its movements there, kept by a trigger on `stock_movements`. */
+export const stockPlaceLevels = pgTable(
+  'stock_place_levels',
+  {
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    placeId: uuid('place_id').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull().default(0),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ name: 'stock_place_levels_pk', columns: [t.placeId, t.stockItemId] }),
+    businessFk('stock_place_levels_business_fk', t),
+    foreignKey({
+      name: 'stock_place_levels_place_fk',
+      columns: [t.placeId, t.locationId, t.orgId],
+      foreignColumns: [storagePlaces.id, storagePlaces.locationId, storagePlaces.orgId],
+    }),
+    foreignKey({
+      name: 'stock_place_levels_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    index('stock_place_levels_location_idx').on(t.locationId, t.stockItemId),
+  ],
+);
+
+/** Stock carried from one place of a venue to another. Insert-only; it posts nothing. */
+export const stockPlaceMoves = pgTable(
+  'stock_place_moves',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    fromPlaceId: uuid('from_place_id').notNull(),
+    toPlaceId: uuid('to_place_id').notNull(),
+    note: text('note'),
+    byName: text('by_name').notNull(),
+    byMembershipId: uuid('by_membership_id'),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    unique('stock_place_moves_id_org_unique').on(t.id, t.orgId),
+    businessFk('stock_place_moves_business_fk', t),
+    foreignKey({
+      name: 'stock_place_moves_from_fk',
+      columns: [t.fromPlaceId, t.locationId, t.orgId],
+      foreignColumns: [storagePlaces.id, storagePlaces.locationId, storagePlaces.orgId],
+    }),
+    foreignKey({
+      name: 'stock_place_moves_to_fk',
+      columns: [t.toPlaceId, t.locationId, t.orgId],
+      foreignColumns: [storagePlaces.id, storagePlaces.locationId, storagePlaces.orgId],
+    }),
+    check('stock_place_moves_places_check', sql`${t.fromPlaceId} <> ${t.toPlaceId}`),
+    index('stock_place_moves_idx').on(t.locationId, t.occurredAt),
+  ],
+);
+
+export const stockPlaceMoveLines = pgTable(
+  'stock_place_move_lines',
+  {
+    orgId: orgId(),
+    moveId: uuid('move_id').notNull(),
+    lineNo: integer('line_no').notNull(),
+    stockItemId: uuid('stock_item_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'stock_place_move_lines_pk', columns: [t.moveId, t.stockItemId] }),
+    foreignKey({
+      name: 'stock_place_move_lines_move_fk',
+      columns: [t.moveId, t.orgId],
+      foreignColumns: [stockPlaceMoves.id, stockPlaceMoves.orgId],
+    }),
+    foreignKey({
+      name: 'stock_place_move_lines_item_fk',
+      columns: [t.stockItemId, t.orgId],
+      foreignColumns: [stockItems.id, stockItems.orgId],
+    }),
+    check('stock_place_move_lines_qty_check', sql`${t.qtyMilli} > 0`),
+  ],
+);
+
+/**
  * What one location holds of one stock item: quantity (milli base units) and value (cents). A cache of the
  * movements, updated in the same transaction as each one (a test and the reconciliation recompute it).
  */
@@ -2014,6 +2206,8 @@ export const stockMovements = pgTable(
     orgId: orgId(),
     businessId: uuid('business_id').notNull(),
     locationId: uuid('location_id').notNull(),
+    /** Where in the venue. A trigger adds the quantity to the place's level. */
+    placeId: uuid('place_id').notNull(),
     stockItemId: uuid('stock_item_id').notNull(),
     kind: text('kind').notNull(),
     qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
@@ -2030,6 +2224,11 @@ export const stockMovements = pgTable(
     businessFk('stock_movements_business_fk', t),
     locationFk('stock_movements_location_fk', t),
     foreignKey({
+      name: 'stock_movements_place_fk',
+      columns: [t.placeId, t.locationId, t.orgId],
+      foreignColumns: [storagePlaces.id, storagePlaces.locationId, storagePlaces.orgId],
+    }),
+    foreignKey({
       name: 'stock_movements_item_fk',
       columns: [t.stockItemId, t.orgId],
       foreignColumns: [stockItems.id, stockItems.orgId],
@@ -2037,6 +2236,7 @@ export const stockMovements = pgTable(
     check('stock_movements_kind_check', sql`${t.kind} in (${sqlList(STOCK_MOVEMENT_KINDS)})`),
     uniqueIndex('stock_movements_source_unique').on(
       t.locationId,
+      t.placeId,
       t.stockItemId,
       t.sourceType,
       t.sourceId,
@@ -2056,6 +2256,8 @@ export const stockCounts = pgTable(
     orgId: orgId(),
     businessId: uuid('business_id').notNull(),
     locationId: uuid('location_id').notNull(),
+    /** Regular count: the storage place counted (null on counts from before there were places: the whole venue). */
+    placeId: uuid('place_id'),
     kind: text('kind').notNull(),
     status: text('status').notNull().default('open'),
     startedByName: text('started_by_name'),
@@ -2078,6 +2280,11 @@ export const stockCounts = pgTable(
     unique('stock_counts_id_org_unique').on(t.id, t.orgId),
     businessFk('stock_counts_business_fk', t),
     locationFk('stock_counts_location_fk', t),
+    foreignKey({
+      name: 'stock_counts_place_fk',
+      columns: [t.placeId, t.locationId, t.orgId],
+      foreignColumns: [storagePlaces.id, storagePlaces.locationId, storagePlaces.orgId],
+    }),
     check('stock_counts_kind_check', sql`${t.kind} in (${sqlList(STOCK_COUNT_KINDS)})`),
     check('stock_counts_status_check', sql`${t.status} in (${sqlList(STOCK_COUNT_STATUSES)})`),
     check(
@@ -2091,9 +2298,9 @@ export const stockCounts = pgTable(
     uniqueIndex('stock_counts_first_posted_unique')
       .on(t.locationId)
       .where(sql`${t.kind} = 'first' and ${t.status} = 'posted'`),
-    // One regular count in progress per location.
+    // One regular count in progress per place.
     uniqueIndex('stock_counts_regular_open_unique')
-      .on(t.locationId)
+      .on(t.locationId, t.placeId)
       .where(sql`${t.kind} = 'regular' and ${t.status} <> 'posted'`),
     check(
       'stock_counts_scope_category_check',
@@ -4275,6 +4482,12 @@ export const TENANT_TABLES = [
   'relay_rollouts',
   'stock_categories',
   'stock_category_changes',
+  'storage_places',
+  'station_places',
+  'storage_place_changes',
+  'stock_place_levels',
+  'stock_place_moves',
+  'stock_place_move_lines',
   'stock_items',
   'stock_item_units',
   'suppliers',

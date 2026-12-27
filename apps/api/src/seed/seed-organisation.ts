@@ -32,6 +32,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'inventory:receive',
     'inventory:count',
     'inventory:categories',
+    'inventory:places',
     'time:approve',
     'staff:schedule',
     'storefront:manage',

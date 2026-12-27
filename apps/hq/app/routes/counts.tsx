@@ -32,8 +32,9 @@ import {
   type ActionResult,
 } from '../components/bits';
 import { useClockOf } from '../components/location-clock';
+import { PlaceField, type PlaceChoice } from '../components/storage-places';
 import { api, apiOrThrow } from '../lib/api.server';
-import { loadInventoryContext } from '../lib/inventory.server';
+import { loadInventoryContext, loadPlaces } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL } from '../lib/quantity';
 import type { PageHandle } from './app-layout';
@@ -52,7 +53,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const areas = [
     ...new Set(data.items.filter((i) => i.isActive && i.area).map((i) => i.area!)),
   ].sort((a, b) => a.localeCompare(b));
-  return { locationId: data.locationId, locationName: data.locationName, counts, areas };
+  return {
+    locationId: data.locationId,
+    locationName: data.locationName,
+    counts,
+    areas,
+    places: (await loadPlaces(context, data))?.places ?? [],
+  };
 }
 
 export async function action({
@@ -66,6 +73,7 @@ export async function action({
     form.get('kind') === 'regular'
       ? {
           kind: 'regular',
+          placeId: String(form.get('placeId') ?? '') || null,
           area: scope.startsWith('area:') ? scope.slice(5) : null,
           category: scope.startsWith('category:') ? scope.slice(9) : null,
         }
@@ -84,7 +92,15 @@ const countName = (c: StockCountSummary) =>
     ? KIND.first
     : `Count${c.scopeArea ? ` · ${c.scopeArea}` : c.scopeCategory ? ` · ${CATEGORY_LABEL[c.scopeCategory]}` : ''}`;
 
-function StartCount({ locationId, areas }: { locationId: string; areas: string[] }) {
+function StartCount({
+  locationId,
+  areas,
+  places,
+}: {
+  locationId: string;
+  areas: string[];
+  places: PlaceChoice[];
+}) {
   const fetcher = useFetcher<typeof action>();
   const [open, setOpen] = useState(false);
   return (
@@ -101,13 +117,19 @@ function StartCount({ locationId, areas }: { locationId: string; areas: string[]
         <fetcher.Form method="post" className="grid gap-2">
           <input type="hidden" name="locationId" value={locationId} />
           <input type="hidden" name="kind" value="regular" />
+          <PlaceField
+            places={places}
+            id="count-place"
+            label="Place"
+            hint="Where deliveries arrive, every stock item is asked for. Elsewhere, what was ever there; you can add others while counting."
+          />
           <Field label="What to count" htmlFor="count-scope">
             <Select name="scope" defaultValue="all">
               <SelectTrigger id="count-scope">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">Everything</SelectItem>
+                <SelectItem value="all">Everything there</SelectItem>
                 {areas.map((a) => (
                   <SelectItem key={a} value={`area:${a}`}>
                     {a}
@@ -143,13 +165,17 @@ function StartCount({ locationId, areas }: { locationId: string; areas: string[]
 }
 
 export default function Counts({ loaderData }: Route.ComponentProps) {
-  const { locationId, locationName, counts, areas } = loaderData;
+  const { locationId, locationName, counts, areas, places } = loaderData;
   const clock = useClockOf()(locationId);
   const canCount = usePermissions().includes('inventory:count');
   const fetcher = useFetcher<typeof action>();
   const firstDone = counts.some((c) => c.kind === 'first' && c.status === 'posted');
   const inProgress = counts.find((c) => c.kind === 'first' && c.status !== 'posted');
-  const regularOpen = counts.find((c) => c.kind === 'regular' && c.status !== 'posted');
+  const regularOpen = counts.filter((c) => c.kind === 'regular' && c.status !== 'posted');
+  // One count can be open per place: a new one is for a place that is not being counted.
+  const counting = new Set(regularOpen.map((c) => c.placeId));
+  const free = places.filter((p) => p.isActive && !counting.has(p.id));
+  const severalPlaces = places.length > 1;
   return (
     <>
       <PageHeader
@@ -166,14 +192,26 @@ export default function Counts({ loaderData }: Route.ComponentProps) {
             <Button asChild>
               <Link to={`/inventory/counts/${inProgress.id}`}>Continue opening stock count</Link>
             </Button>
-          ) : firstDone && regularOpen ? (
-            <Button asChild>
-              <Link to={`/inventory/counts/${regularOpen.id}`}>
-                {regularOpen.status === 'counted' ? 'Review the count' : 'Continue the count'}
-              </Link>
-            </Button>
-          ) : firstDone && canCount ? (
-            <StartCount locationId={locationId} areas={areas} />
+          ) : firstDone ? (
+            <>
+              {regularOpen.length === 1 ? (
+                <Button asChild variant={free.length > 0 && canCount ? 'outline' : 'primary'}>
+                  <Link to={`/inventory/counts/${regularOpen[0]!.id}`}>
+                    {regularOpen[0]!.status === 'counted'
+                      ? 'Review the count'
+                      : 'Continue the count'}
+                  </Link>
+                </Button>
+              ) : null}
+              {free.length > 0 && canCount ? (
+                <StartCount
+                  key={free.map((p) => p.id).join()}
+                  locationId={locationId}
+                  areas={areas}
+                  places={free}
+                />
+              ) : null}
+            </>
           ) : undefined
         }
       />
@@ -187,6 +225,7 @@ export default function Counts({ loaderData }: Route.ComponentProps) {
         <TableHeader>
           <TableRow>
             <TableHead>Count</TableHead>
+            {severalPlaces ? <TableHead>Place</TableHead> : null}
             <TableHead>Started</TableHead>
             <TableHead>By</TableHead>
             <TableHead className="text-right">Items</TableHead>
@@ -197,7 +236,7 @@ export default function Counts({ loaderData }: Route.ComponentProps) {
         <TableBody>
           {counts.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={6} className="text-center text-muted-foreground">
+              <TableCell colSpan={7} className="text-center text-muted-foreground">
                 No counts yet. Start with the opening stock count.
               </TableCell>
             </TableRow>
@@ -209,6 +248,7 @@ export default function Counts({ loaderData }: Route.ComponentProps) {
                   {countName(c)}
                 </Link>
               </TableCell>
+              {severalPlaces ? <TableCell>{c.placeName ?? 'Whole venue'}</TableCell> : null}
               <TableCell>{clock.date(c.startedAt)}</TableCell>
               <TableCell>{c.postedByName ?? c.startedByName ?? '—'}</TableCell>
               <TableCell className="text-right tabular-nums">{c.lineCount}</TableCell>

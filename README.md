@@ -76,7 +76,8 @@ data left by an earlier run). `pnpm test:e2e:fresh` (`apps/hq/e2e/fresh.mjs`) ru
   names, and any host but this machine), migrates and seeds it like CI, and empties Redis database 9 for its queues;
 - starts its own API, HQ, terminal and kitchen display on their own ports (4300, 4373, 5375, 5376; the Relay test 4310),
   never reusing a running dev server, with CI's settings (one retry, no `.only`);
-- passes its arguments to Playwright: `pnpm test:e2e:fresh e2e/clock.spec.ts`.
+- passes its arguments to Playwright: `pnpm test:e2e:fresh e2e/clock.spec.ts`;
+- `--parts=3` runs all of them in three parts at the same time, each with its own database, Redis database and ports.
 
 It needs `pnpm db:up` and never touches the dev database (`tably`), so it can run next to `pnpm dev`. **Run it
 before every push.**
