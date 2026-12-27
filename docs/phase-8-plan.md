@@ -1,0 +1,471 @@
+# Phase 8 plan: supplier bills in lines, stock by category and place, and orders from the table
+
+Status: **approved 2026-12-27**. Slice 1: the four small fixes of §2 are built (not published); its screens wait for a yes on their
+mockups. Slices 1 and 2 are written out in full; slices 3 to 7
+have their goal, main decisions, risks and size, and each is written out just before it is built.
+
+It answers the owner's report "System improvements and missing things" (2026-12-26), read in full on 2026-12-27 (§13). The
+report itself stays out of the repository, which is public. Same shape as the other phase plans. Terms and
+conventions come from `CLAUDE.md` (integer cents, UUIDv7, `withTenant` + RLS, posted entries never change, US dollars,
+tax on top).
+
+## 1. Goal
+
+- Every report prints, a supplier bill says what was bought, and the accounts behind debts are named (slice 1).
+- Stock is grouped by the business's own categories (2), kept per place inside a venue (3), seen on one page (4) and
+  closed every day by the people who use it (5).
+- A business chooses how food cost gets into its books (6).
+- A guest orders from the table with a phone, and a waiter decides (7).
+
+## 2. Already built: where it is, and whether it passes
+
+Checked by reading the code and its tests. The database tests were not run again for this plan.
+
+| What                    | Where                                             | The test                                    | Result                                         |
+| ----------------------- | ------------------------------------------------- | ------------------------------------------- | ---------------------------------------------- |
+| Item availability       | HQ `/menu/availability`; also the kitchen display | A sold-out item leaves the tills and online | Passes, with the delays below. **Small fix**   |
+| Kitchen display         | `/kds/`, a button per kitchen along the top       | An order shows only in the right kitchen    | Passes only once chosen. **Small fix**         |
+| Supplier bills          | HQ `/purchasing/bills`, paid in full or in part   | A bill raises the debt, a payment lowers it | Passes. **Small fix** for a payment sent twice |
+| Ledger, running balance | `/finance/accounts` > an account > General ledger | Totals cover every entry, match the balance | Passes                                         |
+
+**Ledger.** Totals and balance are added up in the database over every line, also when the page lists only the newest 1,000.
+
+### How long a sold-out item stays
+
+| Where                                 | Longest wait | Why                                                                                        |
+| ------------------------------------- | ------------ | ------------------------------------------------------------------------------------------ |
+| Till, venue without a Relay           | 15 s         | An open order reads the menu every 15 s. The server refuses the item at once               |
+| Till, venue with a Relay              | about 30 s   | The Relay asks the cloud every 15 s, then the till asks the Relay. Longer without internet |
+| Till, sold out on the kitchen display | 15 s         | It goes straight to the cloud or the Relay the till uses                                   |
+| Online menu, opened or reloaded       | 60 s         | The guest's browser may keep the page for 60 s. A new guest sees the change at once        |
+| Online menu, page left open           | no limit     | An open page never reads the menu again                                                    |
+
+At a Relay venue, add up to 15 s online for an item sold out on the kitchen display. A guest can never **order** a sold-out
+item: the price check and the checkout both refuse it. "Within seconds" is true for refusing, not for showing.
+
+### Small fixes, done with slice 1
+
+1. **Kitchen display forgets its kitchen.** It opens on "All" and goes back to "All" after a reload or restart. Fix: the
+   screen remembers its kitchen. Items without a kitchen show only under "All" and "No station"; a screen set to one
+   kitchen will show a notice when such tickets wait.
+2. **Online menu.** The page reads the menu again every 30 s while it is in view and when the guest comes back to it, and
+   the browser keeps it for 15 s instead of 60. The longest wait becomes about 40 s. Guests with the page open share one
+   read of the API per storefront for 10 s, so many open pages do not use up the API's limit of reads.
+3. **A bill, a payment or a credit note sent twice counts twice.** They carry no id of their own (expenses do). Fix: §4.2.
+   The same goes for **receiving goods**: a part delivery sent twice added its stock and its bill twice (added 2026-12-27).
+4. **"Overdue" on suppliers uses the UTC day**, so in a US evening a bill due today already shows as overdue. Fix: the
+   location's day, as on the bills page.
+
+None of the four needs a migration.
+
+## 3. Decisions for the whole phase
+
+1. **The owner's decisions stand**: accounts 2300 and 1050 only; the owner alone changes the accounting method, from the
+   first day of a future month; every venue starts with one place, "Main store"; table orders need internet. None is a bad
+   idea in the code. Three need a condition: 2300 (§4.4), the accounting method (§9) and the table orders' switch (§10).
+2. **Each new page has its own permission**, as asked. By default it goes to the roles that do that work today:
+
+   | Slice | Permission             | Page or action                  | By default                                        |
+   | ----- | ---------------------- | ------------------------------- | ------------------------------------------------- |
+   | 2     | `inventory:categories` | Categories                      | Owner, Manager, own roles with `inventory:manage` |
+   | 3     | `inventory:places`     | Storage places                  | the same                                          |
+   | 4     | `inventory:dashboard`  | Inventory dashboard             | roles with `inventory:view`                       |
+   | 5     | `inventory:closing`    | Review and post a daily closing | roles with `inventory:manage`                     |
+   | 6     | `inventory:method`     | Change the accounting method    | Owner only; cannot be given to another role       |
+   | 7     | `tables:answer`        | Answer table orders             | roles with `pos:use`                              |
+   | 7     | `reports:table_orders` | The table orders report         | roles with `reports:read`                         |
+
+   **A migration gives them out**, not only the seed: a live database is not seeded again. A Relay already accepts
+   permissions it does not know.
+
+3. **Who and when.** Each new record keeps the person's name, their membership id and the time. Records are insert-only, or
+   have a history table beside them.
+4. **Sent twice, booked once.** Every form that moves money or stock makes its own id. The same id with the same content
+   answers the first result; with other content it is 409.
+5. **Plan feature.** Slices 1 to 6 belong to `inventory`, slice 7 to `storefront`. New routes are marked and join
+   `plan-guard.test.ts` and `scope-sweep.test.ts`.
+6. **Mockups first**, in `docs/design/11 phase 8/` with the generator the other folders use, entered in
+   `docs/design-map.md`, and shown to the owner before a screen is built.
+
+## 4. Slice 1: quick wins
+
+### 4.1 Print
+
+**Goal.** Every report prints complete: all rows, the business's name, the days, page numbers.
+
+- The PDF export already has all four, with totals and the table head on every page. **Print is that PDF, opened in a new
+  tab** (the page's `/export` route with `format=pdf&print=1`, sent `inline`), where the browser's own Print is used. No
+  second layout, so print and export cannot differ.
+- The button stands beside Export on **every page that has Export**: all reports on the hub, and Expenses, Journal,
+  General ledger, Trial balance, Profit & loss, Balance sheet, Sales tax, Month end, Customers, Segments, Guest credit.
+- Pages with no PDF today keep what they have: Dashboard, Chart of accounts, Bank, Tips, Timesheets, Payroll.
+- **All rows or nothing.** Measured on this computer: 1,000 ledger lines take 3 s, 5,000 take 12 s, 15,000 take 35 s
+  (1.2 MB). Hosts stop slow requests, so Print refuses more than 10,000 rows with "choose fewer days, or export to Excel"
+  and never leaves rows out silently. The limit is checked on the live host before release.
+- Known limit: the PDF's font has no Arabic, Chinese or emoji; they print as empty boxes.
+
+### 4.2 Supplier bills in lines
+
+**Goal.** A bill shows what was bought, on which account, and its lines add up to its total. Old bills open as before.
+
+**Decisions**
+
+1. **Two kinds of bill stay.** A bill for **goods** is made by receiving a purchase order. Its lines already exist
+   (`goods_receipt_lines`): they are **shown**, not stored again. A bill **typed by hand** gets new, stored lines.
+2. **Typed lines go to expense accounts only**: the list staff may use for cash from the drawer (6300, 6500 to 6550 and
+   the business's own). Stock is still bought through a purchase order; a stock account typed on a bill would raise the
+   books without raising the stock, and the hourly check would fail (question 3).
+3. **How a line is worked out**, in whole cents, rounding half-even:
+   `gross = quantity × unit price`, `net = gross − discount`, `tax = net × tax %`, `total = net + tax`.
+   Quantity takes three decimals. The discount is typed as % or $ and is never more than the gross. Tax is part of the
+   cost, as decided in phase 4: it goes to the line's account, and there is no input tax account.
+4. **The supplier's rounding.** Some suppliers work tax out on the whole invoice, a cent or two away from ours. A line's tax
+   may be typed over, by at most 5 cents. The form also takes the invoice's own total and shows the difference; the bill
+   saves only when it is zero.
+5. **A posted bill never changes.** A mistake is corrected with a credit note, as today. A credit note on a typed bill names
+   the **line** it is for, at most what is left of that line. Today it goes to the bill's first account, which would be
+   wrong once a bill has several.
+6. **Old typed bills** open as one line: their description, account and total, quantity 1, no tax or discount shown.
+   Nothing is written into old records.
+
+**Data model** (tenant tables; RLS, `TENANT_TABLES`, composite foreign keys)
+
+| Table                                    | Change                                                                                                                                                                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `supplier_bill_lines` (new, insert-only) | `bill_id`, `line_no`, `description`, `account_id`, `qty_milli`, `unit_price_minor`, `discount_ppm` (null = typed in $), `discount_minor`, `tax_rate_ppm`, `tax_minor`, `total_minor` |
+| `supplier_bills`                         | `line_count` (0 = an old or goods bill), `created_by_membership_id`                                                                                                                  |
+| `supplier_payments`, `supplier_credits`  | `by_membership_id`; credits also `bill_line_id`                                                                                                                                      |
+
+- A deferred trigger checks at commit that a bill has `line_count` lines and that they add up to `total_minor`.
+- At most 100 lines. The bill, payment and credit note ids come from the form (§3.4): 409 `BILL_EXISTS` / `PAYMENT_EXISTS`
+  / `CREDIT_EXISTS` when the content differs. Built first, without a migration: what was sent is compared with the record itself.
+- The API is published before HQ, so for one release it also takes the old one-line request.
+
+**Journal entries.** The sources stay the same (`supplier_bill`, `supplier_credit`): one entry per bill, one debit per
+account, one credit to 2300. For example:
+
+| Line                                               | Gross   | Discount | Tax 8.875% | Total       | Account |
+| -------------------------------------------------- | ------- | -------- | ---------- | ----------- | ------- |
+| 4 boxes of gloves at $12.50, 10% off               | $50.00  | $5.00    | $3.99      | $48.99      | 6300    |
+| Fridge repair, 1 at $120.00, no tax                | $120.00 | –        | –          | $120.00     | 6520    |
+| **Bill**: Dr 6300 $48.99, Dr 6520 $120.00, Cr 2300 | $170.00 | $5.00    | $3.99      | **$168.99** |         |
+
+A payment stays Dr 2300, Cr 1100 or 1000. A credit note on the first line is Dr 2300, Cr 6300. A bill dated in a locked
+month is refused (409 `PERIOD_LOCKED`): a person dated it, so it does not join `POSTS_LATE`.
+
+### 4.3 The accounts behind debts
+
+- **Suppliers**: each supplier shows "Owed on 2300 Accounts payable" with the amount. **Customers** and **Guest credit**
+  show "Owes on 1050 Owed by guests".
+- The name comes from the business's own chart. It links to the ledger only for people with `finance:view`; others see the
+  text. Nobody chooses another account in this phase.
+
+### 4.4 Suppliers against account 2300
+
+- 1050 is closed to manual entries and compared with the customers every hour. **2300 is neither**: a bookkeeper may type
+  on it, for example an old debt. The suppliers' total can then differ from the account and nothing says so.
+- For people with `finance:view` and all locations, Suppliers shows three figures: owed on bills, balance of 2300, and
+  typed by hand. Bills plus typed by hand must equal the account. The hourly check gets this comparison
+  (`supplier_debt_vs_ledger`). Manual entries on 2300 stay allowed (question 2).
+
+### 4.5 Permissions, Relay, screens, tests
+
+**Permissions.** No new page, so nothing new. Bills: `inventory:view` to see, `inventory:manage` to enter, pay and credit,
+as today. A new read, `GET /locations/:id/bill-accounts` (`inventory:manage`), gives codes and names without balances,
+because a manager cannot open the chart of accounts. Print follows the page's own rights.
+
+**Relay and offline.** Bills are cloud data and need internet, as today. Paying from the drawer at a Relay venue stays
+refused (`RELAY_OWNED`).
+
+**Screens** (mockups first): `bill-new` (`/purchasing/bills/new`: lines, totals, difference from the invoice),
+`bill-detail` (`/purchasing/bills/:id`: lines, payments, credit notes, entry, for old and goods bills too),
+`supplier-account`, `customer-account`, `report-print`.
+
+**Tests, written first**
+
+- Ledger and domain: for random lines, the lines add up to the bill and the entry balances; a full discount, zero tax,
+  half-cent rounding, tax typed over by 5 and by 6 cents.
+- API: the example above to the cent; lines that do not add up are refused by the database too; the same bill, payment and
+  credit note sent twice, also at the same moment, post once; the same id with other content is 409; a line on an
+  inventory, system, archived or another business's account is refused; a credit note goes to its own line's account; a
+  locked month.
+- Old bills: one made before the migration opens, is paid in part, and is credited, with the same balance as before.
+- `money-agrees.test.ts` gets random bills, payments and credit notes, and compares suppliers with 2300.
+- Print: every page with Export has Print; the PDF of a ledger over many pages holds the first and last row, the business,
+  the days and "Page 1 of N"; past the limit it is refused.
+- Kitchen display: the chosen kitchen is there after a reload. Storefront: an open page drops an item sold out meanwhile.
+
+**Not included.** Editing or deleting a posted bill; a draft bill; a photo of the invoice; stock items on a typed bill;
+unit prices in parts of a cent; choosing another payable or receivable account; bills by age (phase 9).
+
+**Size: medium.**
+
+## 5. Slice 2: inventory categories
+
+**Goal.** A page to add, rename and archive the business's own stock categories, one per stock item. Done when the
+categories' values add up to the total stock value.
+
+**Decisions**
+
+1. **Type and category stay two things.** Type (food, beverage, packaging) decides the accounts and does not change here.
+   A category only groups.
+2. **An item has one category or none.** Items without one show as "No category", with their value, so the sum is always
+   complete (question 4).
+3. **Rename changes one row** and every item follows, in old reports too: a report shows today's name for a past day.
+4. **A category with active items cannot be archived** (409 `CATEGORY_IN_USE`). The same dialog offers to move the items to
+   another category first, which is also how two categories are merged. A category that still holds value through archived
+   items stays in the list, marked, so no value disappears.
+5. Names are unique in a business whatever the case ("meats" is "Meats"), at most 40 characters. There is no delete.
+
+**Data model**
+
+| Table                                       | What                                                                                                                                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stock_categories` (new)                    | `business_id`, `name` (unique in lower case), `is_active`, times                                                                                                                |
+| `stock_category_changes` (new, insert-only) | which category, `added` / `renamed` / `archived` / `restored` / `items_moved`, before and after, how many items, who, when. (`audit_log` needs a location; a category has none) |
+| `stock_items`                               | `category_id`, null = none; its foreign key includes the business, so a category of another business is impossible                                                              |
+
+**Moving today's texts.** The migration makes one category per different `own_category` text (spaces trimmed, case ignored,
+the spelling most items use) and points the items to it. It then checks that every item with a text has a category, and
+fails as a whole if not. It touches no quantity, value or entry. The old column stays, unread, for one release so that the
+API can be rolled back, and goes in slice 3's migration. A second run finds nothing to do.
+
+**Journal entries.** None. A category moves no money, and a test checks that no entry or movement is written.
+
+**API and permissions.** `GET /businesses/:id/stock-categories?locationId=` (`inventory:view`: names, items, value; a
+manager of one venue gets that venue's values only). `POST` on the same address, `PATCH /stock-categories/:id` and
+`POST /stock-categories/:id/move-items` need `inventory:categories` for the whole business. Choosing an item's category
+stays `inventory:manage`. The item form picks from the list instead of taking free text, and offers "New category" to
+people who may add one. For one release the API still takes the old text.
+
+**Relay and offline.** Nothing: the Relay holds no stock.
+
+**Screens** (mockups first): `stock-categories` (`/inventory/categories`: name, items, value, share, "No category", total;
+add, rename, move items, archive, history), a category filter on `/inventory`, and values by category on the Stock value
+report, in Export and Print too.
+
+**Tests, written first**
+
+- For random items, types, categories and movements, the categories plus "No category" equal the stock list's total and
+  the balances of 1200, 1210 and 1220, for one venue and for the business.
+- That still holds after a rename, a move, archiving, and archiving an item that has value.
+- Migration, on a copy with mixed case, spaces and empty texts: every item keeps its category; quantities, values and
+  entries are the same before and after.
+- Two people adding the same name at once: one category. An unused category archives; a used one does not.
+- Access: without the permission, one venue's manager, another organisation, another business's category, no plan.
+- Browser: add, rename, move items, archive.
+
+**Not included.** Categories inside categories; an account per category; one category's stock across several businesses;
+menu categories (another list).
+
+**Size: small to medium.**
+
+## 6. Slice 3: storage places inside a venue
+
+**Goal.** Store, kitchen and bar each have their own quantities, and stock moves between them. Done when a move lowers one
+place and raises the other, and stock still equals the books.
+
+**Main decisions**
+
+1. **Quantity per place, value per venue.** Each item keeps one average cost per venue; a place's value is its quantity at
+   that cost. A move changes two quantities and no money, so it needs no journal entry. With a cost per place, a kitchen
+   nobody had logged a move into would be at zero, and its sales would cost nothing.
+2. **Places have a kind**, `store` or `kitchen` (a bar is a kitchen). Slice 6 needs it.
+3. **Deliveries arrive at the venue's receiving place**, "Main store" at first; the receiver may choose another.
+4. **Each kitchen station has a place, per venue** (stations belong to the business, places to a venue). A sale takes stock
+   from its item's station's place; without one, from the default place. The order line already keeps its station.
+5. A sale is never refused for stock: a place may go below zero and is shown on Needs attention. A **move** by hand cannot
+   send more than the place holds.
+6. **Today's stock goes to "Main store"** with the same quantity and value. Old movements get that place in the migration,
+   which stops if any total differs before and after.
+7. `area` (Walk-in fridge) stays: it orders the count sheet, and is not a place.
+
+**Risks.** The largest change to stock since phase 4: ten places in the code write stock (receiving, sales, waste, counts,
+transfers, returns, credit notes, re-runs, opening stock, online orders not collected), and each must name a place. "Once
+per source" becomes "once per source and place". The migration writes on the insert-only movements table, so it is
+rehearsed on a restored copy first. The hourly check gets "places add up to the venue".
+
+**Size: large.**
+
+## 7. Slice 4: inventory dashboard
+
+**Goal.** Stock value, low items, suppliers and open purchase orders on one page. Done when the figures match the stock list.
+
+**Main decisions.** `/inventory/dashboard`, first in the Inventory menu. **No new sums**: it reads the functions the stock
+list, the low-stock count, the suppliers and the orders page already use, so they cannot differ, and a test compares them.
+Each tile links to its page, and a tile somebody may not see is left out.
+
+**Risks.** Few. "Low" is per venue today; with places it stays per venue, so moving stock never makes an item low.
+
+**Size: small.**
+
+## 8. Slice 5: daily closing
+
+**Goal.** Each station counts at the end of the day, a manager reviews and posts. Done when there is one closing per station
+per day, booked once, even if it is sent twice.
+
+**Main decisions**
+
+1. **It is a regular count of a station's place**, with the rules that exist: blind, submitted, reviewed, recounted, posted
+   once with `countAdjustmentEntry`, a manager above $150. New: the trading day, the station, several open at once.
+2. **One per place and trading day**, by a unique index. Stations that share a place close together, or the same shelf
+   would be counted twice; so a venue that wants a closing per station gives each its own place.
+3. The counter and the person who posts are recorded. One person may do both, and it is shown.
+4. A day is late, never lost: yesterday's closing can still be posted, dated yesterday, unless its month is locked.
+
+**Risks.** Sales from a Relay that is offline arrive after the count and look like a difference. The review page says when
+the Relay was last seen and warns before posting. Counting is in HQ today, which needs an HQ login: kitchen staff who have
+only a PIN cannot count until it is on the till (question 6).
+
+**Size: medium.** On the till too: large.
+
+## 9. Slice 6: inventory accounting method
+
+**Goal.** Each business chooses how the cost of food reaches its books. Done when one test week gives the right food cost in
+all three.
+
+| Method               | When cost is booked (Dr 5000-5020, Cr 1200-1220)                                 | A sale books cost |
+| -------------------- | -------------------------------------------------------------------------------- | ----------------- |
+| **Recipe** (default) | When a dish is paid, by its recipe, as today                                     | Yes               |
+| **Simple**           | When stock moves from a store to a kitchen place, or is delivered straight there | No                |
+| **Audit**            | When a full count is posted: opening + received − waste − closing count          | No                |
+
+Waste logged by hand stays on 5100 in all three. In Simple and Audit, what recipes say was used is still worked out, to
+compare; it books nothing. In Simple, a kitchen's quantities are kept but carry no value: their cost is already booked.
+
+**Changing without counting a cost twice**
+
+1. The owner chooses the method and a future month. It is one setting for the business, so all venues change together.
+2. On the last day of the old month every venue posts a **full count** under the old method. Without it the change does not
+   happen, the old method goes on, and HQ says so.
+3. Tably posts one **change entry** per venue, for what is in the kitchen places at the average cost:
+
+   | From → to                      | Entry for the kitchens' stock                          | Why                                                          |
+   | ------------------------------ | ------------------------------------------------------ | ------------------------------------------------------------ |
+   | Recipe or Audit → Simple       | Dr 5000-5020, Cr 1200-1220, first day of the new month | It is in the kitchen and will not be booked again            |
+   | Simple → Recipe or Audit       | Dr 1200-1220, Cr 5000-5020, last day of the old month  | It was booked already; put back, it is booked when used      |
+   | Recipe → Audit, Audit → Recipe | None                                                   | The count is the closing of one and the opening of the other |
+
+4. **The method follows the sale's trading day**, not the day it reaches the cloud. The change waits until every venue's
+   Relay has sent all of the old month.
+
+**The hourly stock check stays the same rule in all three**: value of the stock on the books = 1200 + 1210 + 1220. A
+movement carries value exactly when an entry is posted. In Recipe every place counts; in Simple only the stores do; in Audit
+every place does, and the value stands still between counts except for deliveries and waste.
+
+**About the decision "first day of a future month": keep it.** It is what makes the count possible. Its condition is that
+count, in every venue, on one evening.
+
+**Risks.** In Audit the profit and loss shows almost no food cost until a count is posted; HQ must say so on it. In Simple, a
+move nobody logs is a cost nobody books, and at least one kitchen place per venue is needed. Dish margins and "theoretical
+against actual" mean less outside Recipe. Every stock posting has to ask for the method.
+
+**Size: large.** Needs slice 3; uses the full count from slice 5.
+
+## 10. Slice 7: orders from the table by QR
+
+**Goal.** A guest at a table sends an order, a waiter accepts or rejects it, and accepted items go on the table's bill and to
+the kitchen. With a report: who answered, the result, the time to accept.
+
+**Main decisions**
+
+1. **A table order is a request.** Nothing reaches a bill, the kitchen or the books before a waiter accepts. The bill is paid
+   at the till as always, so nothing new is posted.
+2. **Its own switch per venue, off by default**, and a pause of its own. **Pickup needs a switch of its own too**: today
+   online pickup is off in production only because Cloudflare Turnstile has no keys. Table orders need those keys, and
+   setting them would open pickup checkout. So this slice first adds "Pickup orders", also off.
+3. Accepting adds the items to the table's open order, or opens one, at the prices of the request. Two waiters accepting at
+   once give one result. An unanswered request expires after 10 minutes and the guest is told to call a waiter.
+4. **No name or phone is asked**, so there is no guest data to keep. The guest sees their own requests, never the table's bill.
+
+**Protection against fake orders.** The waiter's answer comes first. Before it: a secret code in each table's QR, which can
+be renewed; the human check; opening hours; one waiting request per table; limits per table and per address (guests share the
+venue's Wi-Fi, so an address alone cannot be the limit); limits on lines and quantities. A photo of a code still works from
+home until it is renewed. **QR codes already printed open the menu only and must be printed again to take orders.**
+
+**Relay venues.** As pickup orders do: the waiter answers on the till, the Relay claims the request in the cloud, puts it on
+the bill once, and a lost answer is finished later. Without internet for 2 minutes the page says "call a waiter". It needs a
+**new Relay version**; HQ keeps the switch off for a venue with an older one.
+
+**Risks.** Two people changing one bill at once; requests missed in a rush; alcohol, where the waiter must check age; the
+first public page that ends on an open bill.
+
+**Size: large.**
+
+## 11. What must be published
+
+Order for each slice: the API with its migration, then the web apps, then the Relay.
+
+| Slice               | Migration       | Railway API | Vercel HQ | Vercel terminal     | Vercel kds | Vercel storefront | New Relay version                                    |
+| ------------------- | --------------- | ----------- | --------- | ------------------- | ---------- | ----------------- | ---------------------------------------------------- |
+| 1 Quick wins        | Yes             | Yes         | Yes       | –                   | Yes, fix 1 | Yes, fix 2        | Only for fix 1 at Relay venues; can wait for slice 7 |
+| 2 Categories        | Yes             | Yes         | Yes       | –                   | –          | –                 | No                                                   |
+| 3 Storage places    | Yes, largest    | Yes         | Yes       | –                   | –          | –                 | No                                                   |
+| 4 Dashboard         | Permission only | Yes         | Yes       | –                   | –          | –                 | No                                                   |
+| 5 Daily closing     | Yes             | Yes         | Yes       | Only if on the till | –          | –                 | Only if on the till                                  |
+| 6 Accounting method | Yes             | Yes         | Yes       | –                   | –          | –                 | No                                                   |
+| 7 Table orders      | Yes             | Yes         | Yes       | Yes                 | –          | Yes               | **Yes**                                              |
+
+- **At a Relay venue the till and the kitchen display come from the Relay**, not from Vercel. A change to either reaches such
+  a venue only with a new Relay version (now 0.1.8).
+- The repository holds no Railway or Vercel settings, so this table follows the request, not a file. How migrations run on
+  the live database has to be known before slice 1 is published (question 5).
+- The live host must be checked for two things before slice 7: that request logs hide status links, and that the guest's real
+  address reaches the API (`TRUST_PROXY`). The storefront's own server does the first; another way of running it may not.
+
+## 12. Later: phase 9 (listed, not designed)
+
+Cash flow statement, customer ledger, supplier bills by age, write-off register, balance transfer, kitchen reprint audit,
+second currency on printed bills, staff credit and its report, credit transfers and their report, invoices and quotations,
+fixed assets.
+
+Two of them go against earlier decisions, to settle then: "no staff credit" (2026-12-24) and "US dollars only".
+
+## 13. Questions
+
+### Answered (2026-12-27)
+
+1. The report was read; it stays out of the repository.
+2. Manual entries on 2300 stay allowed, shown apart from the bills.
+3. Stock is bought only through purchase orders for now.
+4. An item may have no category.
+5. The owner runs migrations on the live database. Each one is rehearsed first on a local, separate database restored from a
+   fresh live backup, never on the live one. The steps come with each release.
+6. Stations count in HQ first; the till can come later.
+
+### What the report adds to this plan
+
+No slice changes. To know when their slice comes:
+
+- **Daily closing**: the report wants one closing per station per day. §8 makes it one per place, so a venue that wants one per
+  station gives each station its own place.
+- **Print**: the report says every report. Pages without a PDF today (§4.1) are not reports on the hub and stay as they are.
+- **Audit method**: the report's sum has no waste. Here logged waste goes to 5100 and the rest to 5000-5020; together they are the
+  same cost.
+- **Phase 9**: nobody approves their own write-off (today an owner writes off alone); a client accepts a quotation online; the
+  second currency and who sets its rate, and the order of phase 9, are still to be answered.
+
+### As they were asked
+
+Needed for slices 1 and 2:
+
+1. **The report.** Can it be put in `docs/`? This plan only knows the summary. **Recommendation:** yes, before slice 1.
+2. **Manual entries on 2300.** Keep them allowed and show them apart, or close the account to them like 1050?
+   **Recommendation:** keep them; opening debts are typed that way.
+3. **Stock on a typed bill.** Only through a purchase order, or typed directly too? **Recommendation:** purchase order only
+   for now; "bill and receive in one step" can be a slice of its own.
+4. **An item without a category.** Allowed, or must every item have one? **Recommendation:** allowed, shown as "No category".
+5. **The live database.** Who runs migrations on it, and is there a copy to rehearse on? **Recommendation:** a restored copy
+   for every slice, and always for slice 3.
+
+Needed before slice 5:
+
+6. **Where do stations count?** In HQ on a tablet's browser (needs an HQ login), or on the till with a PIN (larger, and a new
+   Relay version)? **Recommendation:** HQ first.
+
+## 14. How each slice is built
+
+Mockups and the owner's yes; tests for the money and stock rules first; then the code; lint, typecheck, every test and
+`pnpm test:e2e:fresh`; the result shown, and a yes before the next slice. Commits only when asked. No push, deploy or change
+to a live database unless asked. `CLAUDE.md`, `docs/design-map.md` and `docs/sidebar-gap-list.md` are kept true in the same
+slice.
