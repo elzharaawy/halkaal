@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { INVENTORY_METHODS } from './inventory-method';
 import { uuidSchema } from './schemas';
 import { stockBaseUnitSchema, stockCategorySchema, WASTE_REASONS } from './stock-schemas';
 
@@ -80,6 +81,8 @@ export function valueByOwnCategory(items: readonly InventoryReportItem[]) {
 }
 
 export const inventoryReportSchema = z.object({
+  /** Outside Recipe, what sales, waste and counts moved without a value is shown at the average cost: it is not what was booked. */
+  method: z.enum(INVENTORY_METHODS),
   /** The location's, for the times below. */
   timezone: z.string(),
   range: z.enum(REPORT_RANGES),

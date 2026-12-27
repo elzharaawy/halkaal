@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { purgeCatalogue, purgeLocations } from './purge';
+import { purgeCatalogue, purgeLocations, purgeMethodChanges } from './purge';
 import { openPage } from './nav';
 
 const OWNER = {
@@ -440,6 +440,42 @@ test("daily closing: a kitchen's count started, cancelled, counted, checked and 
 });
 
 // Orders, receiving and bills at a location of the test's own, removed again afterwards with its stock and books.
+test('inventory method: what each does, a change chosen, what it waits for, called off', async ({
+  page,
+}) => {
+  const since = new Date(Date.now() - 1000);
+  try {
+    await signIn(page);
+    await openPage(page, 'Settings', 'Inventory method');
+    const methods = page.getByRole('list', { name: 'Methods' });
+    await expect(methods.locator('[aria-current]')).toContainText('Recipe');
+
+    await page.getByRole('button', { name: 'Change the method' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('New method').selectOption({ label: 'Audit' });
+    await expect(dialog).toContainText('food cost is booked with each full count');
+    await dialog.getByRole('button', { name: /^Change on / }).click();
+    await expect(dialog).toBeHidden();
+
+    // nothing changes before every place is counted; HQ says what is missing
+    await expect(page.getByText(/Change under way: Recipe → Audit/)).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Venues' })).toContainText(
+      /The day is not over|No venue keeps stock yet/,
+    );
+    await expect(methods.locator('[aria-current]')).toContainText('Recipe');
+    await expect(page.getByRole('button', { name: 'Change the method' })).toBeHidden();
+    await page.getByRole('button', { name: 'Call it off' }).click();
+
+    const last = page.getByRole('table', { name: 'History' }).getByRole('row').nth(1);
+    await expect(last).toContainText('Recipe → Audit');
+    await expect(last).toContainText('Called off');
+    await expect(last).toContainText('Olivia Harbour');
+    await expect(page.getByRole('button', { name: 'Change the method' })).toBeVisible();
+  } finally {
+    await purgeMethodChanges('Olivia Harbour', since);
+  }
+});
+
 test('places: a kitchen, the station that takes from it, stock moved there and wasted there', async ({
   page,
 }) => {

@@ -6,6 +6,7 @@ import type { LedgerService } from './ledger/ledger-service';
 import { expireEveryOrg } from './online/online-orders';
 import { anonymiseEveryOrg } from './online/retention';
 import { rollStaleDays } from './reports/rollup-job';
+import { applyDueMethodChanges } from './stock/method-change';
 import { reconcileEveryBusiness } from './stock/reconcile-job';
 
 export const QUEUE_NAMES = {
@@ -17,6 +18,7 @@ export const QUEUE_NAMES = {
   onlineExpiry: 'online-order-expiry',
   guestRetention: 'online-guest-retention',
   guestMail: 'online-guest-mail',
+  methodChange: 'inventory-method-change',
 } as const;
 
 /** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
@@ -36,6 +38,9 @@ export const GUEST_RETENTION_EVERY_MS = 60 * 60 * 1000;
 
 /** How often guests' "accepted" and "ready" e-mails are looked for (slice 9; cloud routes also kick a run). */
 export const GUEST_MAIL_EVERY_MS = 30 * 1000;
+
+/** How often changes of the inventory method are looked at: they happen once every place is counted (phase 8 slice 6). */
+export const METHOD_CHANGE_EVERY_MS = 5 * 60 * 1000;
 
 export interface LedgerPostingJob {
   orgId: string;
@@ -57,6 +62,7 @@ export interface Queues {
   onlineExpiry: Queue;
   guestRetention: Queue;
   guestMail: Queue;
+  methodChange: Queue;
   close(): Promise<void>;
 }
 
@@ -119,6 +125,11 @@ export function startQueues(
     .upsertJobScheduler('every-30-s', { every: GUEST_MAIL_EVERY_MS }, { name: 'mail' })
     .catch(() => undefined);
 
+  const methodChange = new Queue(QUEUE_NAMES.methodChange, { connection });
+  void methodChange
+    .upsertJobScheduler('every-5-min', { every: METHOD_CHANGE_EVERY_MS }, { name: 'apply' })
+    .catch(() => undefined);
+
   const workers = [
     new Worker<LedgerPostingJob>(
       QUEUE_NAMES.ledgerPosting,
@@ -161,6 +172,15 @@ export function startQueues(
     new Worker(QUEUE_NAMES.onlineExpiry, async () => expireEveryOrg(db), { connection }),
     new Worker(QUEUE_NAMES.guestRetention, async () => anonymiseEveryOrg(db), { connection }),
     new Worker(QUEUE_NAMES.guestMail, async () => mailGuests(), { connection }),
+    new Worker(
+      QUEUE_NAMES.methodChange,
+      async () => {
+        const result = await applyDueMethodChanges(db, ledger);
+        if (result.failed > 0) log.warn(result, 'a change of the inventory method failed');
+        return result;
+      },
+      { connection },
+    ),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -177,6 +197,7 @@ export function startQueues(
   onlineExpiry.on('error', onError);
   guestRetention.on('error', onError);
   guestMail.on('error', onError);
+  methodChange.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -193,6 +214,7 @@ export function startQueues(
     onlineExpiry,
     guestRetention,
     guestMail,
+    methodChange,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
@@ -204,6 +226,7 @@ export function startQueues(
         onlineExpiry.close(),
         guestRetention.close(),
         guestMail.close(),
+        methodChange.close(),
       ]);
     },
   };

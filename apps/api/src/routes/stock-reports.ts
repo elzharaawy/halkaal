@@ -22,6 +22,8 @@ import { z } from 'zod';
 import { assertLocationAccess } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
+import { readCosting } from '../stock/costing';
+import { loadCosts } from '../stock/recipes';
 import { latestReconciliation, recordReconciliation } from '../stock/reconcile-job';
 
 const { locations, memberships, stockCounts, users } = schema;
@@ -53,6 +55,10 @@ const BUCKET: Record<StockMovementKind, Bucket | null> = {
   // between two places of the venue: they cancel out, and no column shows them
   place_out: null,
   place_in: null,
+  // cost the method books apart from sales: part of what left, in no column
+  to_kitchen: null,
+  audit_cost: null,
+  method_change: null,
 };
 
 /** Inventory reports (design `inventory-reports`) and the stock reconciliation behind the HQ notice (slice 8). */
@@ -138,15 +144,19 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           kind: StockMovementKind | null;
           qty: string | null;
           val: string | null;
+          apart: string | null;
+          valued: string | null;
         }>(sql`
           select i.id, i.name, i.category, i.base_unit, i.area, i.par_milli, i.is_active,
                  c.id as own_id, c.name as own_name, c.is_active as own_active,
-                 l.qty_milli as on_hand, l.value_minor as value, m.kind, m.qty, m.val
+                 l.qty_milli as on_hand, l.value_minor as value, m.kind, m.qty, m.val, m.apart,
+                 coalesce(l.valued_milli, l.qty_milli) as valued
           from stock_items i
           left join stock_categories c on c.id = i.category_id
           left join stock_levels l on l.stock_item_id = i.id and l.location_id = ${loc.id}
           left join (
-            select stock_item_id, kind, sum(qty_milli) as qty, sum(value_minor) as val
+            select stock_item_id, kind, sum(qty_milli) as qty, sum(value_minor) as val,
+              sum(qty_milli - coalesce(valued_milli, qty_milli)) as apart
             from stock_movements
             where location_id = ${loc.id} and occurred_at > ${fromIso}
             group by 1, 2
@@ -154,6 +164,15 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           where i.business_id = ${loc.businessId} and (l.stock_item_id is not null or m.kind is not null
             or (${!!firstCount} and i.is_active and i.par_milli > 0))
           order by i.name, i.id`);
+        const { method } = await readCosting(tx, loc.businessId);
+        const costs = await loadCosts(tx, loc.businessId, loc.id);
+        /** What moved without a value (Simple and Audit book it another way), at the average cost. */
+        const atCost = (r: { id: string; apart: string | null }) => {
+          const cost = Number(r.apart ?? 0) === 0 ? null : costs(r.id);
+          return cost ? Math.round((Number(r.apart) * cost.valueMinor) / cost.qtyMilli) : 0;
+        };
+        /** The value everything but the opening moved, as booked. */
+        const booked = new Map<string, number>();
         const byId = new Map<string, InventoryReportItem>();
         for (const r of rows.rows) {
           let item = byId.get(r.id);
@@ -191,6 +210,8 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           const v = Number(r.val ?? 0);
           // A first count that found less than was delivered: what is missing was used, like any count difference.
           const bucket = r.kind === 'opening' && (q < 0 || v < 0) ? 'count' : BUCKET[r.kind];
+          if (bucket !== 'opening') booked.set(r.id, (booked.get(r.id) ?? 0) + v);
+          const used = v + atCost(r);
           switch (bucket) {
             case 'received':
               item.receivedMilli += q;
@@ -202,15 +223,15 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
               break;
             case 'sold':
               item.soldMilli -= q;
-              item.soldValueMinor -= v;
+              item.soldValueMinor -= used;
               break;
             case 'waste':
               item.wasteMilli -= q;
-              item.wasteValueMinor -= v;
+              item.wasteValueMinor -= used;
               break;
             case 'count':
               item.countMilli -= q;
-              item.countValueMinor -= v;
+              item.countValueMinor -= used;
               break;
             case 'opening':
               break; // part of the opening figure below
@@ -228,13 +249,7 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
             i.soldMilli +
             i.wasteMilli +
             i.countMilli;
-          i.openingValueMinor =
-            i.valueMinor -
-            i.receivedValueMinor -
-            i.transferValueMinor +
-            i.soldValueMinor +
-            i.wasteValueMinor +
-            i.countValueMinor;
+          i.openingValueMinor = i.valueMinor - (booked.get(i.stockItemId) ?? 0);
           theoreticalMinor += i.soldValueMinor;
           actualMinor += i.soldValueMinor + i.wasteValueMinor + i.countValueMinor;
         }
@@ -286,6 +301,7 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           order by x.received_at desc, x.stock_item_id`);
 
         return {
+          method,
           range,
           from: fromIso,
           to: now.toISOString(),

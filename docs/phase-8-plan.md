@@ -461,15 +461,37 @@ all three.
 | **Simple**           | When stock moves from a store to a kitchen place, or is delivered straight there | No                |
 | **Audit**            | When a full count is posted: opening + received − waste − closing count          | No                |
 
-Waste logged by hand stays on 5100 in all three. In Simple and Audit, what recipes say was used is still worked out, to
-compare; it books nothing. In Simple, a kitchen's quantities are kept but carry no value: their cost is already booked.
+Every business stays on Recipe until its owner changes it.
+
+**One rule behind all three.** Stock has a quantity and, apart from it, the **quantity its value is of** (`valued_milli`). The average cost
+is value ÷ valued quantity. Recipe: the two are always equal. Simple: only what is in stores is valued. Audit: opening, deliveries,
+waste and transfers change it; sales, returns and single counts do not. The hourly check stays the same in all three: value of the
+stock = 1200 + 1210 + 1220.
+
+| What happens                 | Recipe                     | Simple                                                                           | Audit                                   |
+| ---------------------------- | -------------------------- | -------------------------------------------------------------------------------- | --------------------------------------- |
+| Delivery                     | Dr 1200, Cr 2300           | The same; into a kitchen also Dr 5000, Cr 1200                                   | Dr 1200, Cr 2300                        |
+| Move store → kitchen         | Nothing                    | Dr 5000, Cr 1200 at the average cost                                             | Nothing                                 |
+| Move kitchen → store         | Nothing                    | Dr 1200, Cr 5000 at the average cost                                             | Nothing                                 |
+| Sale                         | Dr 5000 (or 5110), Cr 1200 | Quantity only. From a store place: as Recipe, it leaves the store without a move | Quantity only                           |
+| Waste by hand, not collected | Dr 5100, Cr 1200           | From a kitchen Dr 5100, Cr 5000: its cost is there already                       | Dr 5100, Cr 1200                        |
+| Count or closing             | Difference on 5100         | Stores as Recipe; kitchens quantity only                                         | Quantity only, until it is a full count |
+| Full count                   | -                          | -                                                                                | Dr 5000, Cr 1200: what is gone          |
+| Transfer to another venue    | Value moves, no entry      | Out of or into a kitchen: against 5000 of that venue                             | Value moves, no entry                   |
+| Return after a refund        | Dr 1200, Cr 5000           | Into a store as Recipe; kitchens quantity only                                   | Quantity only                           |
+| Sent back to the supplier    | Dr 2300, Cr 1200           | From a kitchen Cr 5000                                                           | Dr 2300, Cr 1200                        |
+
+A **full count** is the day on which every active place of a venue has its daily closing posted (slice 5).
 
 **Changing without counting a cost twice**
 
-1. The owner chooses the method and a future month. It is one setting for the business, so all venues change together.
-2. On the last day of the old month every venue posts a **full count** under the old method. Without it the change does not
-   happen, the old method goes on, and HQ says so.
-3. Tably posts one **change entry** per venue, for what is in the kitchen places at the average cost:
+1. The **owner** chooses the method and a future month (`inventory:method`, owners only; it can be called off until it happens). It is one
+   setting for the business, so all venues change together.
+2. On the last day of the old month every venue that keeps stock posts a **full count** under the old method.
+3. The change happens by itself as soon as that day is over, every place has its closing for it, every Relay has sent everything, and the
+   old month is not locked. HQ lists what is still missing. After 7 days without it, the change does not happen, the old method goes on,
+   and HQ says so.
+4. Tably posts one **change entry** per venue, for what is in the kitchen places at the average cost:
 
    | From → to                      | Entry for the kitchens' stock                          | Why                                                          |
    | ------------------------------ | ------------------------------------------------------ | ------------------------------------------------------------ |
@@ -477,21 +499,37 @@ compare; it books nothing. In Simple, a kitchen's quantities are kept but carry 
    | Simple → Recipe or Audit       | Dr 1200-1220, Cr 5000-5020, last day of the old month  | It was booked already; put back, it is booked when used      |
    | Recipe → Audit, Audit → Recipe | None                                                   | The count is the closing of one and the opening of the other |
 
-4. **The method follows the sale's trading day**, not the day it reaches the cloud. The change waits until every venue's
-   Relay has sent all of the old month.
+5. **The method follows the sale's trading day.** What was sold in the new month before the change happened is put right by the same entry,
+   dated the first day: afterwards the books are as if the change had been at midnight. A sale of the old month that still arrives later
+   takes no stock: the full count already has it (kept with the sale as "counted already").
+6. Deductions are not run again for days before the last change (409 `BEFORE_METHOD_CHANGE`).
 
-**The hourly stock check stays the same rule in all three**: value of the stock on the books = 1200 + 1210 + 1220. A
-movement carries value exactly when an entry is posted. In Recipe every place counts; in Simple only the stores do; in Audit
-every place does, and the value stands still between counts except for deliveries and waste.
+**Simple needs its places set up**: deliveries arrive in a store, and stations and sales without a station take from kitchens. The change
+cannot be chosen while a venue is not set up so (409 `PLACES_NOT_READY`, naming it), and in Simple a place that holds stock does not change
+its kind (409 `PLACE_HAS_STOCK`).
 
-**About the decision "first day of a future month": keep it.** It is what makes the count possible. Its condition is that
-count, in every venue, on one evening.
+**Screens** (`docs/design/11 phase 8/`: `inventory-method`, `method-change`): HQ `/settings/inventory-method`: the method, what it means, the
+change under way with what is missing per venue, the history. Profit & loss says in Audit that food cost appears with a full count, and when the
+last one was. The usage report says in Simple and Audit that sales are at the average cost and not booked.
 
-**Risks.** In Audit the profit and loss shows almost no food cost until a count is posted; HQ must say so on it. In Simple, a
-move nobody logs is a cost nobody books, and at least one kitchen place per venue is needed. Dish margins and "theoretical
-against actual" mean less outside Recipe. Every stock posting has to ask for the method.
+**Data.** `businesses.inventory_method`; `inventory_method_changes` (who, when, from, to, first day, status scheduled → applied / missed / called
+off, once) and its venues; `valued_milli` on `stock_movements` and `stock_levels` (empty = the same as the quantity: every row there is today).
 
-**Size: large.** Needs slice 3; uses the full count from slice 5.
+**API.** `GET /businesses/:id/inventory-method`, `POST /businesses/:id/inventory-method/changes`, `POST /inventory-method-changes/:id/cancel`. A
+background job every 5 minutes looks for changes that are ready; posting a closing looks at once.
+
+**Relay and offline.** Nothing on the Relay.
+
+**Migration.** Columns that are empty, the two tables, the permission for owners. No existing row, value or entry changes.
+
+**Tests, written first.** One week (deliveries, moves, sales, comps, refund, waste, counts) in all three methods with the food cost worked
+out by hand; the hourly check after every step, and with random steps; every change of method, on time and late, with sales in between:
+total cost = the same week without a change; not twice; a missing count, an away Relay, a locked month; only the owner.
+
+**Risks.** In Audit the profit and loss shows almost no food cost until a count is posted. In Simple, a move nobody logs is a cost nobody
+books. Dish margins and "theoretical against actual" mean less outside Recipe.
+
+**Size: large.**
 
 ## 10. Slice 7: orders from the table by QR
 

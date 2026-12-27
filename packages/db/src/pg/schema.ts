@@ -9,6 +9,8 @@ import {
   STOCK_COUNT_KINDS,
   STOCK_COUNT_STATUSES,
   STOCK_MOVEMENT_KINDS,
+  INVENTORY_METHODS,
+  METHOD_CHANGE_STATUSES,
   STORAGE_PLACE_CHANGES,
   STORAGE_PLACE_KINDS,
   WASTE_REASONS,
@@ -99,6 +101,8 @@ export const businesses = pgTable(
       .default(sql`'{Starters,Mains,Desserts}'::text[]`),
     /** Month (1-12) the fiscal year starts in: the balance sheet's current-year result counts from it. */
     fiscalYearStartMonth: integer('fiscal_year_start_month').notNull().default(1),
+    /** How food cost reaches the books; changed only by an `inventory_method_changes` row that is applied. */
+    inventoryMethod: text('inventory_method').notNull().default('recipe'),
     /** Settings > Receipts. The footer replaces the usual closing line; null = that line. */
     receiptFooter: text('receipt_footer'),
     receiptShowAddress: boolean('receipt_show_address').notNull().default(true),
@@ -129,6 +133,10 @@ export const businesses = pgTable(
     check(
       'businesses_guest_credit',
       sql`${t.creditLimitMinor} >= 0 AND ${t.creditDueDays} BETWEEN 0 AND 365 AND ${t.creditHoldDays} BETWEEN 1 AND 365`,
+    ),
+    check(
+      'businesses_inventory_method',
+      sql`${t.inventoryMethod} in (${sqlList(INVENTORY_METHODS)})`,
     ),
     check('businesses_fiscal_year_start_month', sql`${t.fiscalYearStartMonth} BETWEEN 1 AND 12`),
     index('businesses_org_idx').on(t.orgId),
@@ -2080,6 +2088,70 @@ export const storagePlaceChanges = pgTable(
   ],
 );
 
+/**
+ * A change of the inventory method (docs/phase-8-plan.md §9): asked for by the owner, it happens once every place is counted for
+ * the day before `first_day`. One at a time; over once (a trigger).
+ */
+export const inventoryMethodChanges = pgTable(
+  'inventory_method_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    fromMethod: text('from_method').notNull(),
+    toMethod: text('to_method').notNull(),
+    firstDay: date('first_day').notNull(),
+    status: text('status').notNull().default('scheduled'),
+    createdByName: text('created_by_name').notNull(),
+    byMembershipId: uuid('by_membership_id'),
+    createdAt: createdAt(),
+    /** Applied, missed or called off; by name only when a person did it. */
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    endedByName: text('ended_by_name'),
+  },
+  (t) => [
+    unique('inventory_method_changes_id_org_unique').on(t.id, t.orgId),
+    businessFk('inventory_method_changes_business_fk', t),
+    uniqueIndex('inventory_method_changes_open_unique')
+      .on(t.businessId)
+      .where(sql`${t.status} = 'scheduled'`),
+    check(
+      'inventory_method_changes_methods_check',
+      sql`${t.fromMethod} in (${sqlList(INVENTORY_METHODS)}) and ${t.toMethod} in (${sqlList(INVENTORY_METHODS)}) and ${t.fromMethod} <> ${t.toMethod}`,
+    ),
+    check(
+      'inventory_method_changes_status_check',
+      sql`${t.status} in (${sqlList(METHOD_CHANGE_STATUSES)}) and (${t.status} = 'scheduled') = (${t.endedAt} is null)`,
+    ),
+    index('inventory_method_changes_idx').on(t.businessId, t.createdAt),
+  ],
+);
+
+/** What an applied change booked per venue. Its id is the source of the venue's entries and movements. */
+export const inventoryMethodChangeVenues = pgTable(
+  'inventory_method_change_venues',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    changeId: uuid('change_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    /** Back from cost into stock, dated the last day of the old method. */
+    putBackMinor: minor('put_back_minor').notNull(),
+    /** Cost on the first day of the new one (below zero: less cost). */
+    costMinor: minor('cost_minor').notNull(),
+  },
+  (t) => [
+    uniqueIndex('inventory_method_change_venues_unique').on(t.changeId, t.locationId),
+    locationFk('inventory_method_change_venues_location_fk', t),
+    foreignKey({
+      name: 'inventory_method_change_venues_change_fk',
+      columns: [t.changeId, t.orgId],
+      foreignColumns: [inventoryMethodChanges.id, inventoryMethodChanges.orgId],
+    }),
+  ],
+);
+
 /** What a place holds of an item: the sum of its movements there, kept by a trigger on `stock_movements`. */
 export const stockPlaceLevels = pgTable(
   'stock_place_levels',
@@ -2180,6 +2252,8 @@ export const stockLevels = pgTable(
     stockItemId: uuid('stock_item_id').notNull(),
     qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull().default(0),
     valueMinor: minor('value_minor').notNull().default(0),
+    /** The quantity the value is of, when that is not all of it (docs/phase-8-plan.md §9); null = the same. */
+    valuedMilli: bigint('valued_milli', { mode: 'number' }),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -2212,6 +2286,8 @@ export const stockMovements = pgTable(
     kind: text('kind').notNull(),
     qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
     valueMinor: minor('value_minor').notNull(),
+    /** How much of the quantity moved with a value; null = all of it. */
+    valuedMilli: bigint('valued_milli', { mode: 'number' }),
     /** When it happened (a sale: the tablet's time); recorded_at is when the cloud wrote it. */
     occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
     recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
@@ -2757,7 +2833,7 @@ export const stockDeductionIssues = pgTable(
     locationId: uuid('location_id').notNull(),
     orderId: uuid('order_id').notNull(),
     orderNumber: integer('order_number').notNull(),
-    /** no_recipe, item_archived or failed. */
+    /** no_recipe, item_archived, failed, or counted_already (a sale from before the last change of method). */
     kind: text('kind').notNull(),
     menuItemId: uuid('menu_item_id'),
     stockItemId: uuid('stock_item_id'),
@@ -2780,7 +2856,7 @@ export const stockDeductionIssues = pgTable(
     }),
     check(
       'stock_deduction_issues_kind_check',
-      sql`${t.kind} in ('no_recipe', 'item_archived', 'failed')`,
+      sql`${t.kind} in ('no_recipe', 'item_archived', 'failed', 'counted_already')`,
     ),
     index('stock_deduction_issues_location_idx').on(t.locationId, t.occurredAt),
     index('stock_deduction_issues_order_idx').on(t.orderId),
@@ -4457,6 +4533,8 @@ export const onlineOrderMails = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'inventory_method_changes',
+  'inventory_method_change_venues',
   'customers',
   'customer_merges',
   'customer_segments',

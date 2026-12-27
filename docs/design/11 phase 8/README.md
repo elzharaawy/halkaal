@@ -43,6 +43,13 @@ tokens and shell; the real sidebar says Customers where the boards say CRM). Eve
 | `daily-closing`  | HQ › Inventory › Daily closing: the places of a day and the last 14 days |
 | `closing-review` | The review of a closing while sales may still be missing                 |
 
+**Slice 6 (§9), built 2026-12-28.**
+
+| PNG                | Screen                                                                                        |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| `inventory-method` | HQ › Settings › Inventory method: the three methods, a change under way, the history          |
+| `method-change`    | Changing the method: what happens, and whether every venue is set up for it                   |
+
 ## What the pictures assume
 
 - The bar with the three figures of 2300 shows only to people who may open the books (`finance:view`) for all locations.

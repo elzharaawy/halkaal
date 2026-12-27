@@ -20,6 +20,7 @@ export * from './relay-schemas';
 export * from './quantity';
 export * from './stock-categories';
 export * from './storage-places';
+export * from './inventory-method';
 export * from './stock-closings';
 export * from './inventory-dashboard';
 export * from './stock-schemas';

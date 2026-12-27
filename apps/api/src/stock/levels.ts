@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/pg';
 import { INVENTORY_ACCOUNT, type StockCategory, type StockMovementKind } from '@tably/domain';
-import { EMPTY_LEVEL, type StockLevel, type StockStep } from '@tably/stock';
+import type { StockLevel } from '@tably/stock';
 import { and, eq, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 
@@ -18,8 +18,34 @@ export interface PlaceKey extends LevelKey {
   placeId: string;
 }
 
+/**
+ * What a venue holds: the quantity, the value, and the quantity that value is of. They differ only when the business books cost
+ * another way than per sale (`stock/costing.ts`). Average cost = value / valued.
+ */
+export interface VenueLevel extends StockLevel {
+  readonly valuedMilli: number;
+}
+export interface VenueStep {
+  readonly level: VenueLevel;
+  readonly movement: {
+    readonly qtyMilli: number;
+    readonly valuedMilli: number;
+    readonly valueMinor: number;
+  };
+}
+export const NO_STOCK: VenueLevel = { qtyMilli: 0, valuedMilli: 0, valueMinor: 0 };
+export const venueLevel = (row: {
+  qtyMilli: number;
+  valueMinor: number;
+  valuedMilli: number | null;
+}): VenueLevel => ({
+  qtyMilli: row.qtyMilli,
+  valueMinor: row.valueMinor,
+  valuedMilli: row.valuedMilli ?? row.qtyMilli,
+});
+
 /** The level of one item at one location, locked for the rest of the transaction (empty when none yet). */
-export async function lockLevel(tx: Tx, key: LevelKey): Promise<StockLevel> {
+export async function lockLevel(tx: Tx, key: LevelKey): Promise<VenueLevel> {
   await tx
     .insert(stockLevels)
     .values({ ...key, qtyMilli: 0, valueMinor: 0 })
@@ -31,8 +57,12 @@ export async function lockLevel(tx: Tx, key: LevelKey): Promise<StockLevel> {
       and(eq(stockLevels.locationId, key.locationId), eq(stockLevels.stockItemId, key.stockItemId)),
     )
     .for('update');
-  return row ? { qtyMilli: row.qtyMilli, valueMinor: row.valueMinor } : EMPTY_LEVEL;
+  return row ? venueLevel(row) : NO_STOCK;
 }
+
+/** Kept only when it is not the quantity itself. */
+const apart = (x: { qtyMilli: number; valuedMilli: number }) =>
+  x.valuedMilli === x.qtyMilli ? null : x.valuedMilli;
 
 export interface MovementInfo {
   kind: StockMovementKind;
@@ -50,7 +80,7 @@ export interface MovementInfo {
 export async function recordStep(
   tx: Tx,
   key: PlaceKey,
-  step: StockStep,
+  step: VenueStep,
   info: MovementInfo,
 ): Promise<void> {
   await tx.insert(stockMovements).values({
@@ -58,6 +88,7 @@ export async function recordStep(
     kind: info.kind,
     qtyMilli: step.movement.qtyMilli,
     valueMinor: step.movement.valueMinor,
+    valuedMilli: apart(step.movement),
     occurredAt: info.occurredAt,
     sourceType: info.sourceType,
     sourceId: info.sourceId,
@@ -69,6 +100,7 @@ export async function recordStep(
     .set({
       qtyMilli: step.level.qtyMilli,
       valueMinor: step.level.valueMinor,
+      valuedMilli: apart(step.level),
       updatedAt: new Date(),
     })
     .where(
@@ -91,7 +123,7 @@ export interface StockDiscrepancy {
 /**
  * The invariants of docs/phase-4-plan.md §7, checked against the data of one business (levels and movements through
  * RLS: call it inside `withTenant`). An empty list means the stock and the books agree:
- *  - every level equals the sum of its movements;
+ *  - every level equals the sum of its movements, with the quantity its value is of;
  *  - what the storage places of a venue hold adds up to its level, and each place to its own movements;
  *  - for each inventory account (1200 food, 1210 beverage, 1220 packaging) the value of the levels of its items
  *    equals the account's journal balance.
@@ -106,14 +138,18 @@ export async function reconcileStock(tx: Tx, businessId: string): Promise<StockD
     level_value: string | null;
     mov_qty: string | null;
     mov_value: string | null;
+    level_valued: string | null;
+    mov_valued: string | null;
   }>(sql`
     select coalesce(l.location_id, m.location_id) as location_id,
            coalesce(l.stock_item_id, m.stock_item_id) as stock_item_id,
            l.qty_milli as level_qty, l.value_minor as level_value,
-           m.qty as mov_qty, m.value as mov_value
+           m.qty as mov_qty, m.value as mov_value,
+           coalesce(l.valued_milli, l.qty_milli) as level_valued, m.valued as mov_valued
     from stock_levels l
     full join (
-      select location_id, stock_item_id, sum(qty_milli) as qty, sum(value_minor) as value
+      select location_id, stock_item_id, sum(qty_milli) as qty, sum(value_minor) as value,
+        sum(coalesce(valued_milli, qty_milli)) as valued
       from stock_movements where business_id = ${businessId} group by 1, 2
     ) m on m.location_id = l.location_id and m.stock_item_id = l.stock_item_id
     where coalesce(l.business_id, ${businessId}) = ${businessId}
@@ -123,10 +159,12 @@ export async function reconcileStock(tx: Tx, businessId: string): Promise<StockD
     const lv = Number(r.level_value ?? 0);
     const mq = Number(r.mov_qty ?? 0);
     const mv = Number(r.mov_value ?? 0);
-    if (lq !== mq || lv !== mv)
+    const lw = Number(r.level_valued ?? 0);
+    const mw = Number(r.mov_valued ?? 0);
+    if (lq !== mq || lv !== mv || lw !== mw)
       out.push({
         what: 'level_vs_movements',
-        detail: `item ${r.stock_item_id} at ${r.location_id}: level ${lq}/${lv}, movements ${mq}/${mv}`,
+        detail: `item ${r.stock_item_id} at ${r.location_id}: level ${lq}/${lv}/${lw}, movements ${mq}/${mv}/${mw}`,
       });
   }
 

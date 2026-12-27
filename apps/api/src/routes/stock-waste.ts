@@ -19,8 +19,8 @@ import {
   type StockWaste,
   type WasteReason,
 } from '@tably/domain';
-import { stockSaleEntry, wasteEntry } from '@tably/ledger';
-import { issue, receive, settleShortfall, StockError } from '@tably/stock';
+import { stockCostEntry, stockSaleEntry, wasteEntry } from '@tably/ledger';
+import { StockError } from '@tably/stock';
 import { and, desc, eq, gte, inArray, or } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -29,6 +29,7 @@ import { assertLocationAccess } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
+import { costingOf, stockIn, wasteFrom } from '../stock/costing';
 import { lockLevel, recordStep, type LevelKey } from '../stock/levels';
 import { assertHeld, chosenPlace } from '../stock/places';
 
@@ -216,9 +217,11 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           locationId: loc.id,
           stockItemId: item.id,
         };
+        const costing = await costingOf(tx, loc.businessId);
         const { id: placeId } = await chosenPlace(tx, loc.id, req.body.placeId);
-        const level = await lockLevel(tx, key);
-        const step = toApp(() => issue(level, req.body.qtyMilli));
+        const { step, valueMinor } = await toApp(async () =>
+          wasteFrom(costing, { ...key, placeId }, await lockLevel(tx, key), req.body.qtyMilli),
+        );
         const reason = req.body.reason;
         const note = req.body.note?.trim() || null;
         const [row] = await tx
@@ -227,7 +230,7 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             ...key,
             reason,
             qtyMilli: req.body.qtyMilli,
-            valueMinor: -step.movement.valueMinor,
+            valueMinor,
             note,
             loggedByName: who,
             occurredAt: now,
@@ -254,8 +257,11 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           amounts: [
             {
               expenseAccountId: account('5100'),
-              inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
-              valueMinor: -step.movement.valueMinor,
+              // out of a kitchen that Simple booked as cost already: from cost of sales
+              inventoryAccountId: account(
+                (costing.valued(placeId) ? INVENTORY_ACCOUNT : COST_OF_SALES_ACCOUNT)[cat],
+              ),
+              valueMinor,
             },
           ],
         });
@@ -330,6 +336,7 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const item = await itemOf(tx, from.location.businessId, req.body.stockItemId);
         const who = await whoAmI(tx, req.user.mid);
         const now = new Date();
+        const costing = await costingOf(tx, from.location.businessId);
         const base = {
           orgId: from.location.orgId,
           businessId: from.location.businessId,
@@ -345,12 +352,9 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const firstLevel = await lockLevel(tx, keyOf(first));
         const secondLevel = await lockLevel(tx, keyOf(second));
         const fromLevel = first === fromKey ? firstLevel : secondLevel;
-        const toLevel = first === fromKey ? secondLevel : firstLevel;
         await assertHeld(tx, fromPlace, item, req.body.qtyMilli);
-        const out = toApp(() => issue(fromLevel, req.body.qtyMilli));
-        const value = -out.movement.valueMinor;
-        const into = toApp(() =>
-          receive(toLevel, { qtyMilli: req.body.qtyMilli, valueMinor: value }),
+        const { step, valueMinor: value } = await toApp(() =>
+          wasteFrom(costing, fromKey, fromLevel, req.body.qtyMilli),
         );
         const note = req.body.note?.trim() || null;
         const [row] = await tx
@@ -372,48 +376,83 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           sourceId: row!.id,
           byName: who,
         };
-        await recordStep(tx, fromKey, out, {
-          ...info,
-          kind: 'transfer_out',
-          note: `To ${to.location.name}${note ? `: ${note}` : ''}`,
+        // Out of a kitchen that Simple booked as cost: its value comes back first, and leaves with the goods.
+        const booked = costing.valued(fromPlace.id) ? 0 : value;
+        if (booked > 0)
+          await recordStep(
+            tx,
+            fromKey,
+            {
+              level: { ...fromLevel, valueMinor: fromLevel.valueMinor + booked },
+              movement: { qtyMilli: 0, valuedMilli: 0, valueMinor: booked },
+            },
+            {
+              ...info,
+              kind: 'to_kitchen',
+              sourceType: 'stock_from_kitchen',
+              note: 'Back from cost',
+            },
+          );
+        await recordStep(
+          tx,
+          fromKey,
+          { ...step, movement: { ...step.movement, valueMinor: value === 0 ? 0 : -value } },
+          {
+            ...info,
+            kind: 'transfer_out',
+            note: `To ${to.location.name}${note ? `: ${note}` : ''}`,
+          },
+        );
+        const into = await toApp(() =>
+          stockIn(
+            tx,
+            costing,
+            toKey,
+            { qtyMilli: req.body.qtyMilli, valueMinor: value },
+            {
+              ...info,
+              kind: 'transfer_in',
+              note: `From ${from.location.name}${note ? `: ${note}` : ''}`,
+            },
+            `Sold before the transfer from ${from.location.name} arrived`,
+          ),
+        );
+        const account = await ledger.accountsByCode(tx, base.businessId);
+        const cat = item.category as StockCategory;
+        const accounts = {
+          expenseAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
+          inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
+        };
+        const at = (p: typeof from) => ({
+          orgId: base.orgId,
+          businessId: base.businessId,
+          locationId: p.location.id,
+          entryDate: tradingDay(now, p.location.timezone, p.location.dayRolloverHour),
+          currency: p.currency as CurrencyCode,
+          sourceId: row!.id,
         });
-        await recordStep(tx, toKey, into, {
-          ...info,
-          kind: 'transfer_in',
-          note: `From ${from.location.name}${note ? `: ${note}` : ''}`,
-        });
-        // The receiver was below zero: what it sold before this arrived takes its cost now.
-        const settle = settleShortfall(toLevel, into.level, into.movement);
-        if (settle) {
-          await recordStep(tx, toKey, settle, {
-            kind: 'sale',
-            occurredAt: now,
-            sourceType: 'sale_shortfall',
-            sourceId: row!.id,
-            note: `Sold before the transfer from ${from.location.name} arrived`,
-            byName: who,
-          });
-          const account = await ledger.accountsByCode(tx, base.businessId);
-          const cat = item.category as StockCategory;
-          const draft = stockSaleEntry({
-            orgId: base.orgId,
-            businessId: base.businessId,
-            locationId: to.location.id,
-            entryDate: tradingDay(now, to.location.timezone, to.location.dayRolloverHour),
-            currency: to.currency as CurrencyCode,
+        for (const draft of [
+          stockCostEntry({
+            ...at(from),
+            sourceType: 'stock_from_kitchen',
+            description: `${item.name} from ${fromPlace.name} to ${to.location.name}: back from cost`,
+            shifts: [{ ...accounts, valueMinor: -booked }],
+          }),
+          stockCostEntry({
+            ...at(to),
+            sourceType: 'stock_to_kitchen',
+            description: `${item.name} from ${from.location.name} into ${toPlace.name}`,
+            shifts: [{ ...accounts, valueMinor: into.kitchenMinor }],
+          }),
+          // The receiver was below zero: what it sold before this arrived takes its cost now.
+          stockSaleEntry({
+            ...at(to),
             sourceType: 'stock_shortfall',
-            sourceId: row!.id,
             label: `the transfer from ${from.location.name}`,
-            amounts: [
-              {
-                expenseAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
-                inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
-                valueMinor: -settle.movement.valueMinor,
-              },
-            ],
-          });
+            amounts: [{ ...accounts, valueMinor: into.shortMinor }],
+          }),
+        ])
           if (draft) await ledger.postInTx(tx, draft);
-        }
         const [dto] = await transferDtos(tx, [row!]);
         return dto!;
       });
@@ -422,9 +461,9 @@ export const stockWasteRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
   );
 };
 
-function toApp<T>(fn: () => T): T {
+async function toApp<T>(fn: () => Promise<T>): Promise<T> {
   try {
-    return fn();
+    return await fn();
   } catch (err) {
     if (err instanceof StockError) throw new AppError(err.statusCode, err.code, err.message);
     throw err;

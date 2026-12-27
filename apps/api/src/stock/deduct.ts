@@ -8,7 +8,7 @@ import {
   type StockCategory,
 } from '@tably/domain';
 import { splitCost, stockSaleEntry, type StockOutAmount } from '@tably/ledger';
-import { explode, issue, ONE_PORTION, type RecipePart } from '@tably/stock';
+import { explode, ONE_PORTION, type RecipePart } from '@tably/stock';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Tx } from '../db';
 import {
@@ -17,6 +17,7 @@ import {
   type LedgerService,
 } from '../ledger/ledger-service';
 import type { OrderRef } from '../ledger/postings';
+import { costingOf, use } from './costing';
 import { lockLevel, recordStep } from './levels';
 import { venuePlaces } from './places';
 import { asRecipe, loadRecipeBook, type RecipeBook } from './recipes';
@@ -155,7 +156,8 @@ const messageOf = (error: unknown): string => {
  * prepared items; one `sale` movement per stock item and one `stockSaleEntry` for the order, dated `entryDate`.
  *
  * It runs in a savepoint: if anything in it fails, the savepoint is rolled back, a `failed` issue is recorded and the
- * sale stands. A stock problem never stops a sale or puts a Relay event in quarantine. Lines without a recipe and
+ * sale stands. A sale of a day before the inventory method last changed takes nothing: the count of that day has it
+ * (`counted_already`). A stock problem never stops a sale or puts a Relay event in quarantine. Lines without a recipe and
  * archived ingredients are recorded as issues too. A replayed sale finds its movements (or issues) and does nothing.
  */
 export async function deductForSale(
@@ -203,6 +205,16 @@ async function deduct(
   entryDate: string,
   base: Omit<IssueRow, 'kind' | 'name'>,
 ) {
+  const costing = await costingOf(tx, row.businessId);
+  if (costing.since && entryDate < costing.since) {
+    await tx.insert(stockDeductionIssues).values({
+      ...base,
+      kind: 'counted_already',
+      name: `Order #${row.orderNumber}`,
+      message: `Sold on ${entryDate}, before the inventory method changed on ${costing.since}: the count of that day has it`,
+    });
+    return;
+  }
   const book = await loadRecipeBook(tx, row.businessId);
   const { forStation } = await venuePlaces(tx, row.locationId);
   const { usage, noRecipe, free } = orderUsage(book, order, at, forStation);
@@ -249,7 +261,7 @@ async function deduct(
       placeId: u.placeId,
     };
     // in id order, so two sales never wait on each other's levels in opposite orders
-    const step = issue(await lockLevel(tx, key), u.qtyMilli);
+    const step = use(costing, u.placeId, await lockLevel(tx, key), u.qtyMilli);
     await recordStep(tx, key, step, {
       kind: 'sale',
       occurredAt: at,
@@ -259,6 +271,7 @@ async function deduct(
     });
     const category = item.category as StockCategory;
     const inventoryAccountId = account(INVENTORY_ACCOUNT[category]);
+    // nothing when the method books the cost another way
     const cost = splitCost(-step.movement.valueMinor, u.qtyMilli, free.get(useKey(u)) ?? 0);
     amounts.push({
       expenseAccountId: account(COST_OF_SALES_ACCOUNT[category]),

@@ -41,13 +41,15 @@ import {
 } from '@tably/domain';
 import {
   goodsReceiptEntry,
+  stockCostEntry,
   stockSaleEntry,
   supplierBillEntry,
   supplierCreditEntry,
   supplierPaymentEntry,
   type StockOutAmount,
+  type StockShift,
 } from '@tably/ledger';
-import { issue, receive, settleShortfall, StockError } from '@tably/stock';
+import { issue, StockError } from '@tably/stock';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -59,7 +61,8 @@ import { payFromDrawer } from '../drawer';
 import { assertVenue } from '../head-office';
 import { AppError, forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
-import { lockLevel, recordStep } from '../stock/levels';
+import { costingOf, quantityOnly, stockIn, valuedStep } from '../stock/costing';
+import { lockLevel, recordStep, type VenueStep } from '../stock/levels';
 import { assertHeld, chosenPlace } from '../stock/places';
 import { accountsOfOldBills, loadBills, orderLinesOf, orderSummaries } from '../stock/purchases';
 
@@ -598,6 +601,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const place = await placeOf(tx, req, row.locationId);
         const orderLines = await orderLinesOf(tx, [row.id]);
         const byLine = new Map(orderLines.map((l) => [l.line.id, l]));
+        const costing = await costingOf(tx, row.businessId);
         const store = await chosenPlace(tx, row.locationId, req.body.placeId);
         const seen = new Set<string>();
         for (const l of req.body.lines) {
@@ -706,6 +710,8 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const perCategory = new Map<StockCategory, number>();
         // stock sold before it was there took no value: this delivery pays for it (cost of sales)
         const shortfall: StockOutAmount[] = [];
+        // straight into a kitchen of a business that books cost then (Simple)
+        const intoKitchen: StockShift[] = [];
         const account = await ledger.accountsByCode(tx, row.businessId);
         try {
           for (const [stockItemId, v] of perItem) {
@@ -714,35 +720,31 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
               businessId: row.businessId,
               locationId: row.locationId,
               stockItemId,
+              placeId: store.id,
             };
-            const level = await lockLevel(tx, key);
-            const step = receive(level, { qtyMilli: v.qty, valueMinor: v.value });
-            await recordStep(tx, { ...key, placeId: store.id }, step, {
-              kind: 'receipt',
-              occurredAt: now,
-              sourceType: 'goods_receipt',
-              sourceId: receipt!.id,
-              note: `${po(row.number)} from ${supplier.name}`,
-              byName: who,
-            });
-            const cat = itemOf.get(stockItemId)!.category as StockCategory;
-            perCategory.set(cat, (perCategory.get(cat) ?? 0) + step.movement.valueMinor);
-            const settle = settleShortfall(level, step.level, step.movement);
-            if (settle) {
-              await recordStep(tx, { ...key, placeId: store.id }, settle, {
-                kind: 'sale',
+            const into = await stockIn(
+              tx,
+              costing,
+              key,
+              { qtyMilli: v.qty, valueMinor: v.value },
+              {
+                kind: 'receipt',
                 occurredAt: now,
-                sourceType: 'sale_shortfall',
+                sourceType: 'goods_receipt',
                 sourceId: receipt!.id,
-                note: `Sold before ${po(row.number)} arrived`,
+                note: `${po(row.number)} from ${supplier.name}`,
                 byName: who,
-              });
-              shortfall.push({
-                expenseAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
-                inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
-                valueMinor: -settle.movement.valueMinor,
-              });
-            }
+              },
+              `Sold before ${po(row.number)} arrived`,
+            );
+            const cat = itemOf.get(stockItemId)!.category as StockCategory;
+            perCategory.set(cat, (perCategory.get(cat) ?? 0) + v.value);
+            const accounts = {
+              expenseAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
+              inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
+            };
+            shortfall.push({ ...accounts, valueMinor: into.shortMinor });
+            intoKitchen.push({ ...accounts, valueMinor: into.kitchenMinor });
           }
         } catch (err) {
           if (err instanceof StockError) throw new AppError(err.statusCode, err.code, err.message);
@@ -795,6 +797,18 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           amounts: shortfall,
         });
         if (settled) await ledger.postInTx(tx, settled);
+        const used = stockCostEntry({
+          orgId: row.orgId,
+          businessId: row.businessId,
+          locationId: row.locationId,
+          entryDate,
+          currency: place.currency,
+          sourceType: 'stock_to_kitchen',
+          sourceId: receipt!.id,
+          description: `${po(row.number)} straight into ${store.name}`,
+          shifts: intoKitchen,
+        });
+        if (used) await ledger.postInTx(tx, used);
 
         // What this supplier charges now becomes the price to compare with next time.
         for (const l of lineRows) {
@@ -1409,42 +1423,42 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
             locationId: bill.locationId,
             stockItemId: itemId,
           };
+          const costing = await costingOf(tx, bill.businessId);
           const store = await chosenPlace(tx, bill.locationId, req.body.placeId);
           const level = await lockLevel(tx, key);
-          let out: { qtyMilli: number; valueMinor: number } | null = null;
-          let after = level;
+          let step: VenueStep | null = null;
           if (qty > 0) {
-            // goods sent back leave at their book value
+            // goods sent back leave at their book value; from a kitchen that Simple booked as cost, the cost goes down
             await assertHeld(tx, store, item!, qty);
-            const step = issue(level, qty);
-            out = step.movement;
-            after = step.level;
+            step = costing.valued(store.id)
+              ? valuedStep(level, (l) => issue(l, qty))
+              : quantityOnly(level, -qty);
           } else {
             // an allowance lowers the value of what is still on hand; on stock already used it is a cost saving
-            const off = level.qtyMilli > 0 ? Math.min(amount, level.valueMinor) : 0;
+            const off =
+              costing.valued(store.id) && level.valuedMilli > 0
+                ? Math.min(amount, level.valueMinor)
+                : 0;
             if (off > 0) {
-              out = { qtyMilli: 0, valueMinor: -off };
-              after = { qtyMilli: level.qtyMilli, valueMinor: level.valueMinor - off };
+              step = {
+                level: { ...level, valueMinor: level.valueMinor - off },
+                movement: { qtyMilli: 0, valuedMilli: 0, valueMinor: -off },
+              };
             }
           }
-          if (out)
-            await recordStep(
-              tx,
-              { ...key, placeId: store.id },
-              { level: after, movement: out },
-              {
-                kind: 'supplier_credit',
-                occurredAt: new Date(),
-                sourceType: 'supplier_credit',
-                sourceId: credit!.id,
-                note: `Credit note from ${supplier?.name ?? 'supplier'}: ${req.body.reason}`,
-                byName: who,
-              },
-            );
+          if (step)
+            await recordStep(tx, { ...key, placeId: store.id }, step, {
+              kind: 'supplier_credit',
+              occurredAt: new Date(),
+              sourceType: 'supplier_credit',
+              sourceId: credit!.id,
+              note: `Credit note from ${supplier?.name ?? 'supplier'}: ${req.body.reason}`,
+              byName: who,
+            });
           const cat = item!.category as StockCategory;
           stockPart = {
             inventoryAccountId: account(INVENTORY_ACCOUNT[cat]),
-            inventoryMinor: out ? -out.valueMinor : 0,
+            inventoryMinor: step ? 0 - step.movement.valueMinor : 0,
             costOfSalesAccountId: account(COST_OF_SALES_ACCOUNT[cat]),
           };
         } else {

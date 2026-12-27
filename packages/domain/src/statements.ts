@@ -64,6 +64,8 @@ export const profitLossSchema = z.object({
   grossProfitMinor: z.array(z.number().int()),
   operatingProfitMinor: z.array(z.number().int()),
   netProfitMinor: z.array(z.number().int()),
+  /** Audit books food cost with full counts only: each venue and the day of its last one by `to`. Null with another method. */
+  fullCounts: z.array(z.object({ name: z.string(), day: day.nullable() })).nullable(),
 });
 export type ProfitLoss = z.infer<typeof profitLossSchema>;
 

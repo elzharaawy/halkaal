@@ -287,6 +287,29 @@ export function countAdjustmentEntry(input: CountAdjustmentInput): JournalEntryD
   );
 }
 
+/** Cost booked apart from a sale (docs/phase-8-plan.md §9), between inventory and cost of sales. */
+export const STOCK_COST_SOURCES = [
+  // Simple: stock goes into a kitchen, or comes back out of one
+  'stock_to_kitchen',
+  'stock_from_kitchen',
+  // Audit: what is gone at a full count
+  'stock_audit',
+  // the method changes: what kitchens held back into stock, and what the new method has as cost
+  'stock_method_put_back',
+  'stock_method_change',
+] as const;
+export interface StockCostInput extends StockEntryBase {
+  readonly sourceType: (typeof STOCK_COST_SOURCES)[number];
+  readonly sourceId: string;
+  readonly description: string;
+  /** Positive: from inventory into cost. */
+  readonly shifts: readonly StockShift[];
+}
+
+/** Null when nothing worth money moved. */
+export const stockCostEntry = (input: StockCostInput): JournalEntryDraft | null =>
+  stockShiftEntry(input, input, input.shifts);
+
 export interface StockReturnInput extends StockEntryBase {
   readonly returnId: string;
   readonly label: string;

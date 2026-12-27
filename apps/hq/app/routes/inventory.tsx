@@ -293,7 +293,7 @@ function ItemForm({
 
 type Filter = 'all' | StockCategory | 'archived';
 /** Once stock is counted here, an item without a level has none left. */
-const NONE_LEFT = { qtyMilli: 0, valueMinor: 0 };
+const NONE_LEFT = { qtyMilli: 0, valuedMilli: 0, valueMinor: 0 };
 
 export default function Inventory({ loaderData }: Route.ComponentProps) {
   const {
@@ -453,7 +453,7 @@ function ItemRow({
 }: {
   item: StockItem;
   supplierName: Map<string, string>;
-  level: { qtyMilli: number; valueMinor: number } | undefined;
+  level: { qtyMilli: number; valuedMilli: number; valueMinor: number } | undefined;
 }) {
   const unit = i.units.find((u) => u.isDefault) ?? i.units[0];
   return (
@@ -490,9 +490,9 @@ function ItemRow({
         )}
       </TableCell>
       <TableCell className="text-right tabular-nums">
-        {level && unitCostOf(level.qtyMilli, level.valueMinor, i.baseUnit) !== null ? (
+        {level && unitCostOf(level.valuedMilli, level.valueMinor, i.baseUnit) !== null ? (
           <>
-            {formatMoney(unitCostOf(level.qtyMilli, level.valueMinor, i.baseUnit)!)}
+            {formatMoney(unitCostOf(level.valuedMilli, level.valueMinor, i.baseUnit)!)}
             <span className="text-xs text-muted-foreground"> / {costUnitLabel(i.baseUnit)}</span>
           </>
         ) : (

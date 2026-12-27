@@ -151,7 +151,16 @@ export const NAV: readonly Module[] = [
     key: 'settings',
     label: 'Settings',
     icon: Settings2,
-    items: ['settings', 'receipts', 'locations', 'storefront', 'labour-rules', 'plan', 'profile'],
+    items: [
+      'settings',
+      'receipts',
+      'locations',
+      'storefront',
+      'labour-rules',
+      'inventory-method',
+      'plan',
+      'profile',
+    ],
   },
 ];
 
@@ -206,6 +215,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   printers: 'receipt printer kitchen tickets test print escpos epson paper',
   receipts: 'receipt logo footer address tax number bill printing',
   settings: 'business name tax id company',
+  'inventory-method': 'accounting cost of sales recipe simple audit food cost',
   locations: 'venues time zone',
   storefront: 'website pickup hours',
   'labour-rules': 'labor overtime minimum wage breaks',

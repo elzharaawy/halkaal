@@ -478,7 +478,7 @@ export default function InventoryItem({ loaderData }: Route.ComponentProps) {
   } = loaderData;
   const canReceive = usePermissions().includes('inventory:receive');
   const level = levels.find((l) => l.stockItemId === item.id);
-  const avg = level ? unitCostOf(level.qtyMilli, level.valueMinor, item.baseUnit) : null;
+  const avg = level ? unitCostOf(level.valuedMilli, level.valueMinor, item.baseUnit) : null;
   const canManage = usePermissions().includes('inventory:manage');
   const sellers = suppliers.flatMap((s) =>
     s.items

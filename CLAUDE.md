@@ -93,7 +93,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   rollup job, `report_schedule_targets()`, ids of the schedules due, `public_storefront_by_slug()`, the ids of a
   published storefront, for the public API, `public_online_order_by_token()`, an online order's ids from its status token's
   hash, `online_order_expiry_targets(now)`, org ids, for the expiry job, and `online_guest_retention_targets(before)`, org ids, for the
-  guest data retention job, and `online_guest_mail_targets(since)`, org ids, for guests' e-mails).
+  guest data retention job, and `online_guest_mail_targets(since)`, org ids, for guests' e-mails, and
+  `stock_method_change_targets()`, ids of the inventory method changes that are due).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -430,6 +431,15 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `is_sales_default`; what comes back after a refund or a re-run goes where the sale took it (`backTo`, `recordOverPlaces`), never more than is still out.
   A sale may take a place below zero; people cannot (`assertHeld`). One regular count may be open per place. `inventory:places` (own venue is enough)
   changes places, `inventory:receive` moves stock. History: `storage_place_changes`.
+- **Inventory method** (`businesses.inventory_method`, `routes/inventory-method.ts`, `stock/costing.ts`, `audit.ts`, `method-change.ts`, HQ
+  `/settings/inventory-method`, `inventory:method`: owners only; `docs/phase-8-plan.md` §9): when food cost is booked. `recipe` = with each sale (default),
+  `simple` = when stock goes from a store place to a kitchen, `audit` = with a full count (every active place of a venue closed for one day). A level and a
+  movement have `valued_milli` = the quantity their value is of (null = all of it); average cost = value / valued quantity; stock value = 1200 + 1210 + 1220 in
+  all three. **Whatever changes stock first calls `costingOf(tx, businessId)`** (it holds the method still) and asks it: `use`, `wasteFrom`, `stockIn`, `putBack`,
+  `quantityOnly`, never `receive` / `issue` on a level by itself. A change starts on the first of a coming month and applies by itself
+  (`applyDueMethodChanges`: every 5 min and after each closing) once all is closed, sent and unlocked, else `missed` after 7 days. Sales, re-runs and closings of
+  days before it take nothing (`counted_already`, 409 `BEFORE_METHOD_CHANGE`). `test/inventory-method.test.ts` has one week worked out by hand for each method:
+  **extend it with a new kind of stock movement**.
 - **Inventory dashboard** (`routes/inventory-dashboard.ts`, `@tably/domain` `inventory-dashboard.ts`, HQ `/inventory/dashboard`, `inventory:dashboard`): one venue. **It has no
   sums of its own**: it calls what its pages use (`loadStoragePlaces`, `loadStockCategories`, `isLow`, `loadAttention`, `loadBills`, `orderSummaries`; `openOrders`
   is shared with the orders page), and its test compares every figure with that page's API. A new figure needs the same.

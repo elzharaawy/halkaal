@@ -175,6 +175,8 @@ export const stockLevelSchema = z.object({
   /** Milli base units; below zero when more went out than came in (a sale is never refused for stock). */
   qtyMilli: z.number().int(),
   valueMinor: z.number().int(),
+  /** The quantity the value is of: the same with the Recipe method. The average cost is value over this. */
+  valuedMilli: z.number().int(),
   /** The same quantity by storage place: they add up to `qtyMilli`. */
   places: z.array(z.object({ placeId: uuidSchema, qtyMilli: z.number().int() })),
 });
@@ -330,7 +332,12 @@ export const stockCountLinesInputSchema = z.object({
 
 // ─── Needs attention (slice 5): sales that could not deduct, negative stock ──
 
-export const STOCK_ISSUE_KINDS = ['no_recipe', 'item_archived', 'failed'] as const;
+export const STOCK_ISSUE_KINDS = [
+  'no_recipe',
+  'item_archived',
+  'failed',
+  'counted_already',
+] as const;
 export type StockIssueKind = (typeof STOCK_ISSUE_KINDS)[number];
 
 export const stockAttentionSchema = z.object({

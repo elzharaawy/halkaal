@@ -2,15 +2,15 @@
 
 One short report per slice of `docs/phase-8-plan.md`. If work stops, continue from the first slice that is not marked done.
 
-| Slice | What                               | State            |
-| ----- | ---------------------------------- | ---------------- |
-| 1     | Accounting fixes                   | Done (`f3f0487`) |
-| 2     | Stock categories                   | Done (`b3b79cf`) |
-| 3     | Storage places inside a venue      | Done (`2c0e7a6`) |
-| 4     | Inventory dashboard                | Done             |
-| 5     | Daily inventory closing            | Done             |
-| 6     | Stock accounting method            | Next             |
-| 7     | Ordering and paying from the table | To do            |
+| Slice | What                          | State            |
+| ----- | ----------------------------- | ---------------- |
+| 1     | Accounting fixes              | Done (`f3f0487`) |
+| 2     | Stock categories              | Done (`b3b79cf`) |
+| 3     | Storage places inside a venue | Done (`2c0e7a6`) |
+| 4     | Inventory dashboard           | Done             |
+| 5     | Daily inventory closing       | Done             |
+| 6     | Stock accounting method       | Done             |
+| 7     | Ordering from the table       | Next             |
 
 ## Slice 2: stock categories
 
@@ -116,3 +116,31 @@ backup: 108 tables, only `roles` changed (the new permission), the same quantiti
 - "Since the last count" on the inventory report leaves closings out.
 - Running deductions again after a closing still moves the cost from waste to cost of sales, as it did after any count; the next count
   settles the quantity.
+
+## Slice 6: inventory accounting method
+
+**What works.** Each business has one method for all its venues: **Recipe** (as before), **Simple** (a move from a store to a kitchen is the
+cost) or **Audit** (a full count is the cost). Every business is on Recipe until its owner changes it, from the first day of a coming month.
+The change waits until every place is closed for the last day, every Relay has sent its sales and the month is open; then it happens by itself,
+with one entry for what is in the kitchens, so nothing is booked twice.
+
+**Where.** Settings > Inventory method (`/settings/inventory-method`). Notes on Finance > Profit & loss (Audit: when food cost was last
+booked) and on Reports > Inventory, Usage and Theoretical vs actual.
+
+**Permission.** `inventory:method` (owners only).
+
+**Migrations.** `0145_inventory_method` (two tables, `businesses.inventory_method`, `valued_milli` on stock levels and movements, empty for every
+row there is), `0146_inventory_method_rules` (row security, history that cannot change, the permission). No existing stock or entry changes.
+
+**Tests.** 713 API tests (23 of them new, in `inventory-method.test.ts`), all unit tests, 76 browser tests on a fresh database, types and lint: all pass.
+
+**Decisions**
+
+- Waste from a kitchen in Simple moves its cost from food cost to waste (Dr 5100, Cr 5000): it was booked when it went to the kitchen.
+- In Simple a sale from a store place still books its cost, because it left the store without a move.
+- In Audit, food given free is part of food cost (5000), not of 5110: nobody books it per sale.
+- What was sold in the new month before the last closing is posted is put right by the same entry, as if the change was at midnight.
+- A sale of the old month that arrives after the change takes no stock: the full count has it. It is listed under Needs attention.
+- After 7 days without all closings the change is given up, the old method goes on, and the page says so.
+- Deductions cannot be run again, and days cannot be closed, before the last change.
+- Simple needs deliveries to arrive in a store and sales to take from kitchens; a place that holds stock then keeps its kind.

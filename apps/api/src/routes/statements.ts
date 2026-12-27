@@ -22,6 +22,8 @@ import { assertBusinessWide } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
 import { movements, statementAccounts, type Span } from '../finance/statements';
+import { lastFullCounts } from '../stock/audit';
+import { readCosting } from '../stock/costing';
 
 const { businesses, locations } = schema;
 
@@ -80,6 +82,7 @@ export const statementRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
       assertBusinessWide(req.user, businessId);
       return withTenant(db, req.user.org, async (tx) => {
         const { accounts: chart, places } = await setup(tx, businessId);
+        const { method } = await readCosting(tx, businessId);
         if (q.locationId && !places.some((p) => p.id === q.locationId))
           throw notFound('Location not found');
         const columns: StatementColumn[] = [];
@@ -154,6 +157,12 @@ export const statementRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
           grossProfitMinor: [...pnl.grossProfitMinor],
           operatingProfitMinor: [...pnl.operatingProfitMinor],
           netProfitMinor: [...pnl.netProfitMinor],
+          fullCounts:
+            method === 'audit'
+              ? (await lastFullCounts(tx, businessId, q.to))
+                  .filter((v) => !q.locationId || v.id === q.locationId)
+                  .map((v) => ({ name: v.name, day: v.day }))
+              : null,
         };
       });
     },

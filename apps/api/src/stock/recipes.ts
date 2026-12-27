@@ -139,6 +139,7 @@ export async function loadCosts(
       stockItemId: stockLevels.stockItemId,
       qtyMilli: stockLevels.qtyMilli,
       valueMinor: stockLevels.valueMinor,
+      valuedMilli: stockLevels.valuedMilli,
     })
     .from(stockLevels)
     .where(and(eq(stockLevels.locationId, locationId), eq(stockLevels.businessId, businessId)));
@@ -156,8 +157,11 @@ export async function loadCosts(
   for (const p of prices)
     if (!out.has(p.stockItemId) && p.priceMinor !== null)
       out.set(p.stockItemId, { qtyMilli: p.factorMilli, valueMinor: p.priceMinor });
-  for (const l of levels)
-    if (l.qtyMilli > 0) out.set(l.stockItemId, { qtyMilli: l.qtyMilli, valueMinor: l.valueMinor });
+  for (const l of levels) {
+    // the average cost is of the stock that has a value
+    const valued = l.valuedMilli ?? l.qtyMilli;
+    if (valued > 0) out.set(l.stockItemId, { qtyMilli: valued, valueMinor: l.valueMinor });
+  }
   return (id) => out.get(id) ?? null;
 }
 

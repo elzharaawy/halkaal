@@ -1,6 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
+  COST_OF_SALES_ACCOUNT,
   errorResponseSchema,
+  INVENTORY_ACCOUNT,
   MAX_STORAGE_PLACES,
   placeMoveInputSchema,
   placeMoveSchema,
@@ -11,13 +13,22 @@ import {
   storagePlaceInputSchema,
   storagePlacesSchema,
   storagePlaceUpdateSchema,
+  tradingDay,
   uuidSchema,
+  type CurrencyCode,
   type PlaceMove,
   type StockBaseUnit,
+  type StockCategory,
   type StoragePlaceChangeKind,
   type StoragePlaceKind,
   type StoragePlaces,
 } from '@tably/domain';
+import {
+  stockCostEntry,
+  stockSaleEntry,
+  type StockOutAmount,
+  type StockShift,
+} from '@tably/ledger';
 import { and, asc, desc, eq, gte, inArray, ne, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -27,12 +38,15 @@ import { assertLocationAccess, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { assertVenue } from '../head-office';
+import type { LedgerService } from '../ledger/ledger-service';
 import { nameOf } from '../stock/categories';
+import { costingOf, quantityOnly, readCosting, stockIn, wasteFrom } from '../stock/costing';
 import { inventoryLiveSince } from '../stock/deduct';
 import { lockLevel, recordStep } from '../stock/levels';
 import { assertHeld, chosenPlace, venuePlaces, type PlaceRow } from '../stock/places';
 
 const {
+  businesses,
   kitchenStations,
   locations,
   stationPlaces,
@@ -61,6 +75,37 @@ const MOVES_SHOWN = 200;
 const nameTaken = (name: string) =>
   conflict(`There is already a place called ${name} at this location`, 'PLACE_EXISTS');
 
+/**
+ * With Simple, a kitchen's stock is cost already and a store's is not: a place with stock keeps its kind, and deliveries go on
+ * arriving in a store.
+ */
+async function assertSimple(
+  tx: Tx,
+  all: readonly PlaceRow[],
+  place: PlaceRow,
+  b: z.infer<typeof storagePlaceUpdateSchema>,
+) {
+  const kind = b.kind ?? place.kind;
+  if (kind !== place.kind) {
+    const [holds] = await tx
+      .select({ id: stockPlaceLevels.stockItemId })
+      .from(stockPlaceLevels)
+      .where(and(eq(stockPlaceLevels.placeId, place.id), ne(stockPlaceLevels.qtyMilli, 0)))
+      .limit(1);
+    if (holds)
+      throw conflict(
+        `${place.name} holds stock: with the Simple method, move it out before changing what kind of place it is`,
+        'PLACE_HAS_STOCK',
+      );
+  }
+  const receiving = b.isReceiving ? place : all.find((p) => p.isReceiving);
+  if (kind === 'kitchen' && receiving?.id === place.id)
+    throw conflict(
+      'With the Simple method deliveries arrive in a store, not in a kitchen',
+      'PLACES_NOT_READY',
+    );
+}
+
 /** The places of a venue, what each holds and who changed them. */
 export async function loadStoragePlaces(tx: Tx, loc: LocationRow): Promise<StoragePlaces> {
   const { all } = await venuePlaces(tx, loc.id);
@@ -69,11 +114,16 @@ export async function loadStoragePlaces(tx: Tx, loc: LocationRow): Promise<Stora
     .from(stockPlaceLevels)
     .where(eq(stockPlaceLevels.locationId, loc.id));
   const levels = await tx.select().from(stockLevels).where(eq(stockLevels.locationId, loc.id));
+  const costing = await readCosting(tx, loc.businessId);
   const byItem = new Map<string, typeof held>();
   for (const h of held) byItem.set(h.stockItemId, [...(byItem.get(h.stockItemId) ?? []), h]);
   const value = new Map<string, number>();
   for (const l of levels)
-    for (const [placeId, v] of splitValueByPlace(l.valueMinor, byItem.get(l.stockItemId) ?? []))
+    for (const [placeId, v] of splitValueByPlace(
+      l.valueMinor,
+      // a kitchen that Simple booked as cost has none
+      (byItem.get(l.stockItemId) ?? []).filter((h) => costing.valued(h.placeId)),
+    ))
       value.set(placeId, (value.get(placeId) ?? 0) + v);
   const stations = await tx
     .select({ id: kitchenStations.id, name: kitchenStations.name, placeId: stationPlaces.placeId })
@@ -172,7 +222,10 @@ async function moveDtos(
 }
 
 /** Storage places inside a venue, which station takes from which, and stock carried between them (docs/phase-8-plan.md §6). */
-export const storagePlaceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+export const storagePlaceRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService }> = async (
+  app,
+  { db, ledger },
+) => {
   const view = app.requirePermission('inventory:view');
   const change = app.requirePermission('inventory:places');
   const receivePerm = app.requirePermission('inventory:receive');
@@ -332,8 +385,10 @@ export const storagePlaceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app,
             .where(eq(storagePlaces.id, req.params.id));
           if (!found) throw notFound('Storage place not found');
           const loc = await venueOf(tx, req.user, found.locationId);
+          const costing = await costingOf(tx, loc.businessId);
           const all = await holdAll(tx, loc.id);
           const place = all.find((p) => p.id === found.id)!;
+          if (costing.method === 'simple') await assertSimple(tx, all, place, b);
           const set = (id: string, values: Partial<PlaceRow>) =>
             tx
               .update(storagePlaces)
@@ -557,6 +612,11 @@ export const storagePlaceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app,
           );
         if (b.fromPlaceId === b.toPlaceId)
           throw new AppError(400, 'SAME_PLACE', 'Choose another place to move it to');
+        const costing = await costingOf(tx, loc.businessId);
+        const [{ currency }] = (await tx
+          .select({ currency: businesses.currency })
+          .from(businesses)
+          .where(eq(businesses.id, loc.businessId))) as [{ currency: string }];
         const from = await chosenPlace(tx, loc.id, b.fromPlaceId);
         const to = await chosenPlace(tx, loc.id, b.toPlaceId);
         const ids = b.lines.map((l) => l.stockItemId);
@@ -593,6 +653,14 @@ export const storagePlaceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app,
             qtyMilli: l.qtyMilli,
           })),
         );
+        const account = await ledger.accountsByCode(tx, loc.businessId);
+        const accountsOf = (item: { category: string }) => ({
+          expenseAccountId: account(COST_OF_SALES_ACCOUNT[item.category as StockCategory]),
+          inventoryAccountId: account(INVENTORY_ACCOUNT[item.category as StockCategory]),
+        });
+        const toKitchen: StockShift[] = [];
+        const backOut: StockShift[] = [];
+        const short: StockOutAmount[] = [];
         // in item id order, like every other writer, so two writers never lock levels in opposite orders
         for (const l of [...b.lines].sort((a, c) => (a.stockItemId < c.stockItemId ? -1 : 1))) {
           const key = { ...base, stockItemId: l.stockItemId };
@@ -610,19 +678,74 @@ export const storagePlaceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app,
             byName: who,
           };
           const more = note ? `: ${note}` : '';
-          await recordStep(
-            tx,
-            { ...key, placeId: from.id },
-            { level, movement: { qtyMilli: -l.qtyMilli, valueMinor: 0 } },
-            { ...info, kind: 'place_out', note: `To ${to.name}${more}` },
-          );
-          await recordStep(
-            tx,
-            { ...key, placeId: to.id },
-            { level, movement: { qtyMilli: l.qtyMilli, valueMinor: 0 } },
-            { ...info, kind: 'place_in', note: `From ${from.name}${more}` },
-          );
+          const out = { ...info, kind: 'place_out' as const, note: `To ${to.name}${more}` };
+          const into = { ...info, kind: 'place_in' as const, note: `From ${from.name}${more}` };
+          const fromKey = { ...key, placeId: from.id };
+          const toKey = { ...key, placeId: to.id };
+          const accounts = accountsOf(items.find((i) => i.id === l.stockItemId)!);
+          if (costing.valued(from.id) === costing.valued(to.id)) {
+            // the value stays the venue's: only the quantity moves
+            const valued = costing.valued(from.id) ? l.qtyMilli : 0;
+            await recordStep(
+              tx,
+              fromKey,
+              { level, movement: { qtyMilli: -l.qtyMilli, valuedMilli: -valued, valueMinor: 0 } },
+              out,
+            );
+            await recordStep(
+              tx,
+              toKey,
+              { level, movement: { qtyMilli: l.qtyMilli, valuedMilli: valued, valueMinor: 0 } },
+              into,
+            );
+          } else if (costing.valued(from.id)) {
+            // Simple: into a kitchen is when it is a cost
+            const { step, valueMinor } = await wasteFrom(costing, fromKey, level, l.qtyMilli);
+            await recordStep(tx, fromKey, step, out);
+            await recordStep(tx, toKey, quantityOnly(step.level, l.qtyMilli), into);
+            toKitchen.push({ ...accounts, valueMinor });
+          } else {
+            const { step, valueMinor } = await wasteFrom(costing, fromKey, level, l.qtyMilli);
+            await recordStep(tx, fromKey, step, out);
+            const back = await stockIn(
+              tx,
+              costing,
+              toKey,
+              { qtyMilli: l.qtyMilli, valueMinor },
+              into,
+              `Sold before it came back from ${from.name}`,
+            );
+            backOut.push({ ...accounts, valueMinor: -valueMinor });
+            short.push({ ...accounts, valueMinor: back.shortMinor });
+          }
         }
+        const entry = {
+          ...base,
+          entryDate: tradingDay(now, loc.timezone, loc.dayRolloverHour),
+          currency: currency as CurrencyCode,
+          sourceId: b.id,
+        };
+        for (const draft of [
+          stockCostEntry({
+            ...entry,
+            sourceType: 'stock_to_kitchen',
+            description: `Stock from ${from.name} to ${to.name}`,
+            shifts: toKitchen,
+          }),
+          stockCostEntry({
+            ...entry,
+            sourceType: 'stock_from_kitchen',
+            description: `Stock back from ${from.name} to ${to.name}`,
+            shifts: backOut,
+          }),
+          stockSaleEntry({
+            ...entry,
+            sourceType: 'stock_shortfall',
+            label: `stock from ${from.name}`,
+            amounts: short,
+          }),
+        ])
+          if (draft) await ledger.postInTx(tx, draft);
         const [dto] = await moveDtos(tx, [row!]);
         return { isNew: true, move: dto! };
       });

@@ -105,9 +105,9 @@ export const REASON_TONE: Record<WasteReason, BadgeTone> = {
 
 /** What the wasted quantity costs at the item's average cost here (0 with nothing on hand). */
 function costAt(level: StockLevel | undefined, qtyMilli: number): number {
-  if (!level || level.qtyMilli <= 0) return 0;
-  if (qtyMilli >= level.qtyMilli) return level.valueMinor;
-  return Math.round((level.valueMinor * qtyMilli) / level.qtyMilli);
+  if (!level || level.valuedMilli <= 0) return 0;
+  if (qtyMilli >= level.valuedMilli) return level.valueMinor;
+  return Math.round((level.valueMinor * qtyMilli) / level.valuedMilli);
 }
 
 function LogWaste({

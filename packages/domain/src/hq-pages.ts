@@ -487,6 +487,14 @@ export const HQ_PAGES = [
     path: '/locations/:locationId/labour',
     permissions: ['location:manage', 'payroll:run'],
   },
+  {
+    key: 'inventory-method',
+    label: 'Inventory method',
+    path: '/settings/inventory-method',
+    permissions: ['inventory:method'],
+    businessWide: true,
+    feature: 'inventory',
+  },
   { key: 'plan', label: 'Plan & billing', path: '/settings/plan', permissions: [] },
   { key: 'profile', label: 'Your profile', path: '/settings/profile', permissions: [] },
 ] as const satisfies readonly HqPage[];

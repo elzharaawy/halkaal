@@ -26,6 +26,10 @@ export const STOCK_MOVEMENT_KINDS = [
   // from one storage place of a venue to another: quantity only
   'place_out',
   'place_in',
+  // value only, when a method other than Recipe books the cost: into a kitchen (Simple), a full count (Audit), a change of method
+  'to_kitchen',
+  'audit_cost',
+  'method_change',
 ] as const;
 export type StockMovementKind = (typeof STOCK_MOVEMENT_KINDS)[number];
 

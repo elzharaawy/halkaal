@@ -550,6 +550,14 @@ Slice 5, built 2026-12-28. The review is the count page's; its "Post anyway" sho
 | `daily-closing`  | hq  | `/inventory/closing`                        |
 | `closing-review` | hq  | `/inventory/counts/:id`, a closing's review |
 
+Slice 6, built 2026-12-28. The link to Daily closing is under the venues, once; a venue that is not set up for Simple is named in the dialog
+(not drawn). Not drawn: a note on Profit & loss (Audit) and on the inventory report's Usage and Theoretical tabs (Simple, Audit):
+
+| Image              | App | Route / screen                         |
+| ------------------ | --- | -------------------------------------- |
+| `inventory-method` | hq  | `/settings/inventory-method`           |
+| `method-change`    | hq  | its Change the inventory method dialog |
+
 Built without a mockup: on the kitchen display, a bar under the top bar, only on a screen set to one kitchen, saying how many tickets
 without a station wait (Show opens them).
 

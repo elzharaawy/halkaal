@@ -25,7 +25,6 @@ import {
   type Suppliers,
 } from '@tably/domain';
 import { itemOpeningEntry } from '@tably/ledger';
-import { EMPTY_LEVEL, receive } from '@tably/stock';
 import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -36,7 +35,7 @@ import { AppError, forbidden, notFound } from '../errors';
 import { assertVenue } from '../head-office';
 import type { LedgerService } from '../ledger/ledger-service';
 import { archivedCategory, chosenCategory } from '../stock/categories';
-import { lockLevel, recordStep } from '../stock/levels';
+import { costingOf, stockIn } from '../stock/costing';
 import { chosenPlace } from '../stock/places';
 
 const {
@@ -297,16 +296,24 @@ export const stockRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerService 
       locationId: place.location.id,
       stockItemId: item.id,
     };
-    await lockLevel(tx, key);
+    const costing = await costingOf(tx, item.businessId);
     const { id: placeId } = await chosenPlace(tx, place.location.id);
-    await recordStep(tx, { ...key, placeId }, receive(EMPTY_LEVEL, opening), {
-      kind: 'opening',
-      occurredAt: now,
-      sourceType: 'stock_item',
-      sourceId: item.id,
-      note: 'Opening stock',
-      byName: who?.name ?? 'Staff',
-    });
+    // deliveries arrive in a store, or in a place whose stock has a value like any other's
+    await stockIn(
+      tx,
+      costing,
+      { ...key, placeId },
+      opening,
+      {
+        kind: 'opening',
+        occurredAt: now,
+        sourceType: 'stock_item',
+        sourceId: item.id,
+        note: 'Opening stock',
+        byName: who?.name ?? 'Staff',
+      },
+      'Opening stock',
+    );
     const account = await ledger.accountsByCode(tx, item.businessId);
     const draft = itemOpeningEntry({
       orgId: item.orgId,

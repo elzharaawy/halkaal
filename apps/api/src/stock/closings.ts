@@ -11,6 +11,7 @@ import { and, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { lockedThrough } from '../ledger/periods';
 import { relaysBehind } from '../relay/behind';
+import { readCosting } from './costing';
 
 const { stockCounts, stockMovements } = schema;
 type CountRow = typeof stockCounts.$inferSelect;
@@ -114,6 +115,13 @@ export async function closingRefusals(
       status: 409,
       code: 'BEFORE_OPENING',
       message: `Stock is kept here since ${first.entryDate}`,
+    });
+  const { since: changed } = await readCosting(tx, venue.businessId);
+  if (changed && day < changed)
+    return all({
+      status: 409,
+      code: 'BEFORE_METHOD_CHANGE',
+      message: `The inventory method changed on ${changed}: the days before it are closed`,
     });
   const locked = await lockedThrough(tx, venue.businessId);
   if (locked && day <= locked)

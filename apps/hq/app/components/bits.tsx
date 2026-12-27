@@ -148,6 +148,11 @@ export function SettingsTabs() {
     { to: '/settings', label: 'Taxes & currency', permission: 'business:manage', end: true },
     { to: '/settings/receipts', label: 'Receipts', permission: 'business:manage' },
     { to: '/locations', label: 'Locations', permission: 'location:manage' },
+    {
+      to: '/settings/inventory-method',
+      label: 'Inventory method',
+      permission: 'inventory:method',
+    },
     // Everyone signed in to HQ may see the plan (phase 7 §8); only owners will change it.
     { to: '/settings/plan', label: 'Plan & billing', permission: null },
     { to: '/settings/profile', label: 'Your profile', permission: null },

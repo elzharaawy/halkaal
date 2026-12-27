@@ -1016,6 +1016,20 @@
       "when": 1798405663722,
       "tag": "0144_daily_closing_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1798407611746,
+      "tag": "0145_inventory_method",
+      "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1798407615768,
+      "tag": "0146_inventory_method_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/pg';
 import {
+  COST_OF_SALES_ACCOUNT,
   formatQuantity,
   INVENTORY_ACCOUNT,
   tradingDay,
@@ -11,7 +12,6 @@ import {
   type WasteReason,
 } from '@tably/domain';
 import { wasteEntry } from '@tably/ledger';
-import { issue } from '@tably/stock';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Tx } from '../db';
 import {
@@ -19,6 +19,7 @@ import {
   BALANCE_CHECKS_NOW,
   type LedgerService,
 } from '../ledger/ledger-service';
+import { costingOf, wasteFrom } from './costing';
 import { inventoryLiveSince, orderUsage } from './deduct';
 import { lockLevel, recordStep } from './levels';
 import { venuePlaces } from './places';
@@ -53,6 +54,10 @@ export async function wasteOrder(
     .innerJoin(businesses, eq(businesses.id, locations.businessId))
     .where(eq(locations.id, order.locationId));
   const loc = place!.location;
+  const costing = await costingOf(tx, loc.businessId);
+  const entryDate = tradingDay(opts.at, loc.timezone, loc.dayRolloverHour);
+  // made before the inventory method changed: the count of that day has it
+  if (costing.since && entryDate < costing.since) return none;
   const book = await loadRecipeBook(tx, loc.businessId);
   const made = { ...order, lines: order.lines.filter((l) => l.status === 'sent') };
   const { forStation } = await venuePlaces(tx, loc.id);
@@ -72,7 +77,6 @@ export async function wasteOrder(
     );
   const itemOf = new Map(items.map((i) => [i.id, i]));
   const account = await ledger.accountsByCode(tx, loc.businessId);
-  const entryDate = tradingDay(opts.at, loc.timezone, loc.dayRolloverHour);
   const label = WASTE_REASON_LABEL[opts.reason];
   const out = { ...none };
   // usage is in stock item id order, so two of these never wait on each other's levels in opposite orders
@@ -85,8 +89,12 @@ export async function wasteOrder(
       locationId: loc.id,
       stockItemId: item.id,
     };
-    const step = issue(await lockLevel(tx, key), u.qtyMilli);
-    const valueMinor = -step.movement.valueMinor;
+    const { step, valueMinor } = await wasteFrom(
+      costing,
+      { ...key, placeId: u.placeId },
+      await lockLevel(tx, key),
+      u.qtyMilli,
+    );
     const [row] = await tx
       .insert(stockWaste)
       .values({
@@ -118,7 +126,12 @@ export async function wasteOrder(
       amounts: [
         {
           expenseAccountId: account('5100'),
-          inventoryAccountId: account(INVENTORY_ACCOUNT[item.category as StockCategory]),
+          // out of a kitchen that Simple booked as cost already: from cost of sales
+          inventoryAccountId: account(
+            (costing.valued(u.placeId) ? INVENTORY_ACCOUNT : COST_OF_SALES_ACCOUNT)[
+              item.category as StockCategory
+            ],
+          ),
           valueMinor,
         },
       ],

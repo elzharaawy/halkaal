@@ -199,6 +199,17 @@ export async function purgePeriodLocks(lockedByName: string, since: Date) {
   });
 }
 
+/** Remove changes of the inventory method a test called off (they change nothing, but would stay in the history). */
+export async function purgeMethodChanges(createdByName: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(
+      `delete from inventory_method_changes
+        where created_by_name = $1 and created_at >= $2 and status in ('scheduled', 'cancelled')`,
+      [createdByName, since],
+    );
+  });
+}
+
 /** Remove the report schedules made since a test started, so a failed test leaves nothing that would be sent. */
 export async function purgeSchedules(createdByName: string, since: Date) {
   await inOwnerTransaction(async (q) => {

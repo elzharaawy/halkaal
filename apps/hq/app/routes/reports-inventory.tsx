@@ -1,5 +1,6 @@
 import {
   INVENTORY_ACCOUNT,
+  INVENTORY_METHOD_LABEL,
   REPORT_RANGES,
   STOCK_CATEGORIES,
   valueByOwnCategory,
@@ -157,6 +158,13 @@ export default function InventoryReports({ loaderData }: Route.ComponentProps) {
           {report.range === 'count' && !report.lastCountAt ? ' · no count yet: last 30 days' : ''}
         </p>
       </div>
+      {report.method !== 'recipe' && (tab === 'usage' || tab === 'theoretical') ? (
+        <p className="rounded-lg bg-info-soft p-2 text-body">
+          The inventory method is {INVENTORY_METHOD_LABEL[report.method]}: what sales used is shown
+          here at the average cost, and is not booked with each sale. The profit and loss has{' '}
+          {report.method === 'simple' ? 'what went to the kitchens.' : 'what full counts found.'}
+        </p>
+      ) : null}
       {tab === 'value' ? <StockValue report={report} /> : null}
       {tab === 'usage' ? <Usage report={report} /> : null}
       {tab === 'theoretical' ? <Theoretical report={report} /> : null}

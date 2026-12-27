@@ -119,6 +119,7 @@ export default [
       route('reports/inventory/export', 'routes/reports-inventory-export.ts'),
       route('settings', 'routes/settings.tsx'),
       route('settings/receipts', 'routes/settings-receipts.tsx'),
+      route('settings/inventory-method', 'routes/settings-inventory-method.tsx'),
       route('settings/plan', 'routes/settings-plan.tsx'),
       route('settings/profile', 'routes/settings-profile.tsx'),
     ]),

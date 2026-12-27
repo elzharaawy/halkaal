@@ -2,7 +2,7 @@ import { FinanceBar } from '../components/finance-bar';
 import { QuerySelect } from '../components/sales-report-bar';
 import { StatementTable } from '../components/statement-table';
 import { loadProfitLoss } from '../lib/finance.server';
-import { profitLossExtras, profitLossLines } from '@tably/domain';
+import { dayLabel, profitLossExtras, profitLossLines } from '@tably/domain';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/finance-profit-loss';
 
@@ -69,6 +69,17 @@ export default function ProfitLossPage({ loaderData }: Route.ComponentProps) {
           </p>
         }
       />
+      {p.fullCounts ? (
+        <p className="rounded-lg bg-info-soft p-2 text-body">
+          The inventory method is Audit: food cost is booked when every storage place of a venue is
+          closed for the same day, and not with each sale.{' '}
+          {p.fullCounts.length
+            ? `Last full count by ${dayLabel(p.to)}: ${p.fullCounts
+                .map((v) => `${v.name} ${v.day ? dayLabel(v.day) : 'none yet'}`)
+                .join(', ')}.`
+            : 'No venue keeps stock yet.'}
+        </p>
+      ) : null}
       <StatementTable
         columns={p.columns}
         lines={lines}

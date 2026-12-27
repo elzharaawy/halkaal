@@ -95,6 +95,14 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
       return source.refId ? `/inventory/${source.refId}` : '/inventory';
     case 'stock_waste':
       return '/inventory/waste';
+    case 'stock_to_kitchen':
+    case 'stock_from_kitchen':
+      return '/inventory/places';
+    case 'stock_audit':
+      return source.refId ? `/inventory/counts/${source.refId}` : '/inventory/closing';
+    case 'stock_method_put_back':
+    case 'stock_method_change':
+      return '/settings/inventory-method';
     case 'stock_sale':
     case 'stock_shortfall':
     case 'stock_return':

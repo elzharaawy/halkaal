@@ -25,7 +25,7 @@ import {
   type StockMovementKind,
 } from '@tably/domain';
 import { countAdjustmentEntry, openingStockEntry, type StockShift } from '@tably/ledger';
-import { adjustBy, EMPTY_LEVEL, setTo, StockError, type StockLevel } from '@tably/stock';
+import { adjustBy, setTo, StockError, type StockLevel } from '@tably/stock';
 import { and, asc, count as countRows, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -37,8 +37,18 @@ import { AppError, forbidden, notFound } from '../errors';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { holdBooksOpen, lockedThrough } from '../ledger/periods';
+import { queueClosings, settleFullCount } from '../stock/audit';
 import { placeHeldAt, salesMissing, withinDay } from '../stock/closings';
-import { lockLevel, recordStep } from '../stock/levels';
+import { costingOf, quantityOnly, readCosting, valuedStep } from '../stock/costing';
+import {
+  lockLevel,
+  NO_STOCK,
+  recordStep,
+  venueLevel,
+  type VenueLevel,
+  type VenueStep,
+} from '../stock/levels';
+import { applyDueMethodChanges } from '../stock/method-change';
 import { chosenPlace, heldAt, venuePlaces } from '../stock/places';
 import { loadCosts } from '../stock/recipes';
 
@@ -71,16 +81,23 @@ type CountRow = typeof stockCounts.$inferSelect;
 
 /**
  * What a counted difference does to a level: a loss at the average cost, a gain at the average cost or, with nothing
- * on hand, at what the item costs elsewhere (the last supplier price), else at nothing.
+ * on hand, at what the item costs elsewhere (the last supplier price), else at nothing. Without a value when the method books
+ * the cost of this place another way.
  */
-function differenceStep(level: StockLevel, deltaMilli: number, cost: StockLevel | null) {
+function differenceStep(
+  valued: boolean,
+  level: VenueLevel,
+  deltaMilli: number,
+  cost: StockLevel | null,
+): VenueStep {
+  if (!valued) return quantityOnly(level, deltaMilli);
   const gainValueMinor =
     cost && cost.qtyMilli > 0 && deltaMilli > 0
       ? Number(
           divRoundHalfEven(BigInt(cost.valueMinor) * BigInt(deltaMilli), BigInt(cost.qtyMilli)),
         )
       : 0;
-  return adjustBy(level, deltaMilli, { gainValueMinor });
+  return valuedStep(level, (l) => adjustBy(l, deltaMilli, { gainValueMinor }));
 }
 
 export const stockCountRoutes: FastifyPluginAsyncZod<{
@@ -187,11 +204,14 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
         .select()
         .from(stockLevels)
         .where(eq(stockLevels.locationId, row.locationId));
-      const levelOf = new Map(levels.map((l) => [l.stockItemId, l]));
+      const levelOf = new Map(levels.map((l) => [l.stockItemId, venueLevel(l)]));
       const costOf = await loadCosts(tx, row.businessId, row.locationId);
+      const costing = await readCosting(tx, row.businessId);
+      const placeId = row.placeId ?? (await venuePlaces(tx, row.locationId)).receiving.id;
       valueOf = (l) =>
         differenceStep(
-          levelOf.get(l.stockItemId) ?? EMPTY_LEVEL,
+          costing.booksUse(placeId),
+          levelOf.get(l.stockItemId) ?? NO_STOCK,
           l.countedMilli - expected(l),
           costOf(l.stockItemId),
         ).movement.valueMinor;
@@ -329,6 +349,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
             stockItemId: r.stockItemId,
             qtyMilli: r.qtyMilli,
             valueMinor: r.valueMinor,
+            valuedMilli: r.valuedMilli ?? r.qtyMilli,
             places: heldOf.get(r.stockItemId) ?? [],
           })),
         };
@@ -606,10 +627,12 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
         response: { 200: stockCountSchema, ...errors },
       },
     },
-    async (req) =>
-      withTenant(db, req.user.org, async (tx) => {
+    async (req) => {
+      let closed: string | null = null;
+      const out = await withTenant(db, req.user.org, async (tx) => {
         const row = await countOf(tx, req, req.params.id, true);
         if (row.status === 'posted') throw conflict('This count is already posted', 'COUNT_POSTED');
+        if (row.closingDay) closed = row.businessId;
         if (row.kind === 'regular') return postRegular(tx, req, row, req.body ?? {});
         // What goes into the books as opening stock is decided by someone who manages inventory.
         if (!req.user.perms.includes('inventory:manage'))
@@ -655,6 +678,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
         const entryDate = tradingDay(now, place.location.timezone, place.location.dayRolloverHour);
         const who = await whoAmI(tx, req.user.mid);
 
+        const costing = await costingOf(tx, row.businessId);
         const { all: places, receiving } = await venuePlaces(tx, row.locationId);
         const changes: { category: StockCategory; valueMinor: number }[] = [];
         try {
@@ -668,14 +692,17 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
               stockItemId: item.id,
             };
             const level = await lockLevel(tx, key);
-            const step = setTo(level, {
-              qtyMilli: l.countedMilli,
-              valueMinor: l.countedMilli > 0 ? (l.valueMinor ?? 0) : 0,
-            });
+            const step = valuedStep(level, (v) =>
+              setTo(v, {
+                qtyMilli: l.countedMilli,
+                valueMinor: l.countedMilli > 0 ? (l.valueMinor ?? 0) : 0,
+              }),
+            );
             const { valueMinor } = step.movement;
             // The count is of the whole venue and goes to the place where deliveries arrive; what a delivery put in
             // another place before is counted there too, so that place is set to zero.
-            let { qtyMilli } = step.movement;
+            let qtyMilli = l.countedMilli - level.qtyMilli;
+            let { valuedMilli } = step.movement;
             const info = {
               kind: 'opening' as const,
               occurredAt: now,
@@ -687,18 +714,28 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
             for (const p of places) {
               const held = p.isReceiving ? 0 : await heldAt(tx, p.id, item.id);
               if (held === 0) continue;
+              const valued = costing.valued(p.id) ? held : 0;
               const empty = {
-                level: { ...level, qtyMilli: level.qtyMilli - held },
-                movement: { qtyMilli: -held, valueMinor: 0 },
+                level: {
+                  ...level,
+                  qtyMilli: level.qtyMilli - held,
+                  valuedMilli: level.valuedMilli - valued,
+                },
+                movement: { qtyMilli: -held, valuedMilli: -valued, valueMinor: 0 },
               };
               await recordStep(tx, { ...key, placeId: p.id }, empty, info);
               qtyMilli += held;
+              valuedMilli += valued;
             }
-            if (qtyMilli === 0 && valueMinor === 0) continue; // what was delivered is what is there
+            // what was delivered is what is there
+            if (qtyMilli === 0 && valuedMilli === 0 && valueMinor === 0) continue;
             await recordStep(
               tx,
               { ...key, placeId: receiving.id },
-              { level: step.level, movement: { qtyMilli, valueMinor } },
+              {
+                level: { ...step.level, qtyMilli: l.countedMilli },
+                movement: { qtyMilli, valuedMilli, valueMinor },
+              },
               info,
             );
             changes.push({ category: item.category as StockCategory, valueMinor });
@@ -732,7 +769,14 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           .where(eq(stockCounts.id, row.id))
           .returning();
         return toCount(tx, posted!);
-      }),
+      });
+      // it may be the last one a change of the inventory method waited for; if not now, the job does it
+      if (closed) {
+        const { errors } = await applyDueMethodChanges(db, ledger, { businessId: closed });
+        if (errors.length) req.log.warn({ errors }, 'a change of the inventory method failed');
+      }
+      return out;
+    },
   );
 
   // ─── regular counts (slice 7) ──────────────────────────────────────────────
@@ -781,6 +825,9 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       ? await tx.select().from(stockItems).where(inArray(stockItems.id, itemIds))
       : [];
     const itemOf = new Map(items.map((i) => [i.id, i]));
+    const costing = await costingOf(tx, row.businessId);
+    // the last closing of a day makes it a full count: they are posted one after the other
+    if (row.closingDay) await queueClosings(tx, row.locationId);
     const costOf = await loadCosts(tx, row.businessId, row.locationId);
     const account = await ledger.accountsByCode(tx, row.businessId);
     const who = await whoAmI(tx, req.user.mid);
@@ -827,7 +874,12 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
         const delta = l.countedMilli - expected;
         let value = 0;
         if (delta !== 0) {
-          const step = differenceStep(level, delta, costOf(l.stockItemId));
+          const step = differenceStep(
+            costing.booksUse(placeId),
+            level,
+            delta,
+            costOf(l.stockItemId),
+          );
           await recordStep(tx, { ...key, placeId }, step, {
             kind: delta > 0 ? 'count_gain' : 'count_loss',
             occurredAt,
@@ -882,6 +934,12 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       })
       .where(eq(stockCounts.id, row.id))
       .returning();
+    if (row.closingDay)
+      await settleFullCount(tx, ledger, costing, place.location, place.currency, {
+        id: row.id,
+        day: row.closingDay,
+        byName: who,
+      });
     return toCount(tx, posted!);
   }
 

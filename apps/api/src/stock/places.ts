@@ -1,11 +1,9 @@
 import { schema } from '@tably/db/pg';
 import { formatQuantity, type StockBaseUnit } from '@tably/domain';
-import type { StockLevel, StockStep } from '@tably/stock';
 import { and, eq, sql } from 'drizzle-orm';
 import { conflict } from '../authz';
 import type { Tx } from '../db';
 import { AppError } from '../errors';
-import { recordStep, type LevelKey, type MovementInfo } from './levels';
 
 const { stationPlaces, stockPlaceLevels, storagePlaces } = schema;
 export type PlaceRow = typeof storagePlaces.$inferSelect;
@@ -91,33 +89,6 @@ export async function assertHeld(
       `${place.name} has ${formatQuantity(Math.max(0, held), item.baseUnit as StockBaseUnit)} of ${item.name}`,
       { onHandMilli: held },
     );
-}
-
-/**
- * One change of a level whose quantity is spread over places (signed quantities that add up to it): one movement each, the
- * value on the first.
- */
-export async function recordOverPlaces(
-  tx: Tx,
-  key: LevelKey,
-  before: StockLevel,
-  step: StockStep,
-  over: readonly [string, number][],
-  info: MovementInfo,
-): Promise<void> {
-  let qtyMilli = before.qtyMilli;
-  for (const [i, [placeId, qty]] of over.entries()) {
-    qtyMilli += qty;
-    await recordStep(
-      tx,
-      { ...key, placeId },
-      {
-        level: { qtyMilli, valueMinor: step.level.valueMinor },
-        movement: { qtyMilli: qty, valueMinor: i === 0 ? step.movement.valueMinor : 0 },
-      },
-      info,
-    );
-  }
 }
 
 /**
