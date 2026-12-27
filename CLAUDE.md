@@ -617,6 +617,9 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   schedule…" is left out where `report` is null (Journal, General ledger, Trial balance, Expenses, Month end, inventory Usage and
   Price changes). `emailConfigured` (`Mailer.delivers`) false = HQ says that nothing is sent. `pdfkit`, `fflate` and the font
   must stay dependencies of `apps/api` and `apps/hq` too: their bundles load them from there.
+- **Print** (beside Export on the same pages): the same `/export` route with `print=1` answers the PDF inline, in a new tab, every row
+  with the business, the days and "Page 1 of N". More than `PRINT_MAX_ROWS` (10,000) rows is refused with a page that says so (422, `refuseToPrint`,
+  `lib/report-file.server.ts`), never cut off. A loader that pages through rows refuses before it reads them all.
 - **Head office**: `locations.kind` `venue` / `head_office` (one per business, fixed once made) carries overheads only. A route
   that starts tables, orders, drawers, devices or stock at a location calls `assertVenue` (`head-office.ts`, 409
   `HEAD_OFFICE`).

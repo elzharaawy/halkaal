@@ -16,6 +16,7 @@ import {
 } from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
 import { financeDays, financeRangeOf } from './finance';
+import { refuseToPrint } from './report-file.server';
 import { readLocationId } from './session.server';
 
 /**
@@ -96,6 +97,7 @@ export async function loadEveryEntry(request: Request, context: Ctx) {
   const url = new URL(request.url);
   url.searchParams.delete('offset');
   const first = await loadJournal(new Request(url, request), context, 200);
+  refuseToPrint(request, first.journal.total);
   const entries = [...first.journal.entries];
   while (entries.length < first.journal.total) {
     url.searchParams.set('offset', String(entries.length));
@@ -124,6 +126,7 @@ export async function loadExpenses(request: Request, context: Ctx, every = false
   };
   if (every) api.set('limit', '1000');
   const list = await page(every ? 0 : Math.max(0, Number(f.query.get('offset')) || 0));
+  if (every) refuseToPrint(request, list.total);
   while (every && list.rows.length < list.total) {
     const next = await page(list.rows.length);
     if (next.rows.length === 0) break;
@@ -149,6 +152,7 @@ export async function loadLedger(request: Request, context: Ctx, every = false) 
     context,
     `/businesses/${f.businessId}/general-ledger?${api.toString()}`,
   );
+  if (every) refuseToPrint(request, ledger.rows.length + ledger.omitted);
   return { ...f, chart: chart.accounts, ledger };
 }
 

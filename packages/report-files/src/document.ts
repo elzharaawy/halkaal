@@ -23,6 +23,14 @@ export interface ReportDocument {
 export const fileTables = (doc: ReportDocument): ReportTable[] =>
   doc.tables.filter((t) => t.only !== 'csv');
 
+/** Print is the PDF with every row in it or nothing: more rows than this take too long for one request. */
+export const PRINT_MAX_ROWS = 10_000;
+/** Rows of a report as people count them: headings and totals are not rows. */
+export const rowCount = (tables: readonly ReportTable[]): number =>
+  tables
+    .filter((t) => t.only !== 'csv')
+    .reduce((n, t) => n + t.rows.filter((r) => r.kind === undefined).length, 0);
+
 /** True when a column holds amounts, counts or shares: it lines up on the right. */
 export function isNumeric(cell: ReportCell | undefined): boolean {
   return typeof cell === 'object' && ['money', 'number', 'percent', 'quantity'].includes(cell.type);

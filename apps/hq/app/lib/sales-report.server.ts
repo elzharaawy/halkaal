@@ -13,6 +13,7 @@ import {
   type TransferList,
 } from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
+import { refuseToPrint } from './report-file.server';
 import { rangeDays, salesRangeOf } from './sales-report';
 import { readLocationId } from './session.server';
 
@@ -106,6 +107,7 @@ export async function loadPayments(request: Request, context: Ctx, every = false
   };
   if (every) api.set('limit', String(PAYMENTS_MAX_LIMIT));
   const report = await page(every ? '0' : offsetOf(query));
+  if (every) refuseToPrint(request, report.total);
   while (every && report.rows.length < report.total) {
     const next = await page(String(report.rows.length));
     if (next.rows.length === 0) break;

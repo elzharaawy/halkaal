@@ -181,6 +181,10 @@ describe('PDF', () => {
       expect(p).toContain('Amount');
       expect(p).toContain(`Page ${i + 1} of ${pages.length}`);
     });
+    // Print is this file: the first and the last row, whose report it is and for which days.
+    expect(pages[0]).toContain('Café Zoë & Søn');
+    expect(pages[0]!.replaceAll('\u00A0', ' ')).toContain('Dec 1, 2026 to Dec 24, 2026');
+    expect(pages.at(-1)).toContain('Guest 1499');
     const all = pages.join('\n');
     expect(all).toContain('Guest 0');
     expect(all).toContain('$14.99');

@@ -27,6 +27,7 @@ const PAGES: [string, boolean][] = [
   ['/reports/operations/kitchen', true],
   ['/reports/operations/voids', true],
   ['/reports/operations/complimentary', true],
+  ['/reports/operations/discounts', true],
   ['/reports/labour', true],
   ['/reports/inventory?tab=value', true],
   ['/reports/inventory?tab=usage', false],
@@ -43,6 +44,8 @@ const PAGES: [string, boolean][] = [
   ['/finance/trial-balance', false],
   ['/finance/expenses', false],
   ['/finance/close', false],
+  ['/customers', false],
+  ['/guest-credit', false],
 ];
 
 const openMenu = (page: Page) =>
@@ -60,6 +63,11 @@ test('every report and finance page exports CSV, Excel and PDF', async ({ page }
   test.setTimeout(180_000);
   for (const [address, scheduled] of PAGES) {
     await page.goto(address);
+    const print = page.getByRole('main').getByRole('link', { name: 'Print', exact: true });
+    await expect(print, address).toHaveAttribute('target', '_blank');
+    const opened = await page.request.get((await print.getAttribute('href'))!);
+    expect(opened.headers()['content-type'], `${address} Print`).toContain('application/pdf');
+    expect(opened.headers()['content-disposition'], `${address} Print`).toContain('inline');
     await openMenu(page);
     const menu = page.getByRole('menu');
     for (const [name, type, start] of [

@@ -10,7 +10,15 @@ import {
   ModalContent,
   ModalFooter,
 } from '@tably/ui';
-import { ChevronDown, Download, FileSpreadsheet, FileText, Mail, Sheet } from 'lucide-react';
+import {
+  ChevronDown,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Mail,
+  Printer,
+  Sheet,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useFetcher } from 'react-router';
 import type { ActionResult } from './bits';
@@ -23,7 +31,8 @@ const FORMATS: { key: ReportFormat; icon: typeof FileText }[] = [
 ];
 
 /**
- * Export on every report and finance page: the page as it stands (`query` = its own filters) as CSV, Excel or PDF, and,
+ * Print and Export on every report and finance page. Print opens the PDF, every row of it, in a tab of its own: the
+ * browser prints from there. Export is the page as it stands (`query` = its own filters) as CSV, Excel or PDF, and,
  * where the report can be scheduled (`report`), an e-mail schedule that starts with this report and location.
  */
 export function ExportMenu({
@@ -47,6 +56,11 @@ export function ExportMenu({
   };
   return (
     <>
+      <Button asChild>
+        <a href={`${href('pdf')}&print=1`} target="_blank" rel="noreferrer">
+          <Printer aria-hidden /> Print
+        </a>
+      </Button>
       <Menu>
         <MenuTrigger asChild>
           <Button>
