@@ -36,6 +36,7 @@ export const PERMISSIONS = [
   'inventory:categories',
   'inventory:places',
   'inventory:dashboard',
+  'inventory:closing',
   'finance:view',
   'finance:manage',
   'finance:approve',

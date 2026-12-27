@@ -183,6 +183,7 @@ export function InventoryTabs() {
       { page: 'stock-categories' },
       { page: 'stock-places' },
       { page: 'stock-counts' },
+      { page: 'inventory-closing' },
       { page: 'stock-waste' },
       { page: 'stock-transfers' },
       { page: 'stock-attention' },

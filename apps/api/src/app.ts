@@ -66,6 +66,7 @@ import { menuRoutes } from './routes/menu';
 import { stockRoutes } from './routes/stock';
 import { stockCategoryRoutes } from './routes/stock-categories';
 import { inventoryDashboardRoutes } from './routes/inventory-dashboard';
+import { stockClosingRoutes } from './routes/stock-closings';
 import { storagePlaceRoutes } from './routes/storage-places';
 import { purchasingRoutes } from './routes/purchasing';
 import { stockCountRoutes } from './routes/stock-counts';
@@ -291,6 +292,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(stockCategoryRoutes, { db });
       await api.register(storagePlaceRoutes, { db });
       await api.register(inventoryDashboardRoutes, { db });
+      await api.register(stockClosingRoutes, { db });
       await api.register(stockCountRoutes, { db, ledger, auth });
       await api.register(purchasingRoutes, { db, ledger });
       await api.register(recipeRoutes, { db });

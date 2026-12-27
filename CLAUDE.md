@@ -433,6 +433,12 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Inventory dashboard** (`routes/inventory-dashboard.ts`, `@tably/domain` `inventory-dashboard.ts`, HQ `/inventory/dashboard`, `inventory:dashboard`): one venue. **It has no
   sums of its own**: it calls what its pages use (`loadStoragePlaces`, `loadStockCategories`, `isLow`, `loadAttention`, `loadBills`, `orderSummaries`; `openOrders`
   is shared with the orders page), and its test compares every figure with that page's API. A new figure needs the same.
+- **Daily closing** (`routes/stock-closings.ts`, `stock/closings.ts`, `@tably/domain` `stock-closings.ts`, HQ `/inventory/closing`, `inventory:closing`): a regular count
+  with a `closing_day`, one per place and trading day (`POST /locations/:id/closings` answers the one there is). It is compared with what the place held **by when
+  things happened** (`placeHeldAt`, up to its submission or the end of its day), again at posting; dated its day (locked month: 409 `PERIOD_LOCKED`). Refused
+  once the place was counted later (`COUNTED_SINCE`: the difference would be booked twice). `SALES_MISSING` while the Relay is behind (`relaysBehind`,
+  `relay/behind.ts`) unless `salesMayBeMissing`. `POST /stock-counts/:id/cancel` ends any regular count not posted: status `cancelled`, so **"open" is
+  `in ('open', 'counted')`, never `<> 'posted'`**.
 - **Opening stock with a new item** (`opening` in `POST /businesses/:id/stock-items`: location, quantity, total value; `inventory:manage` **and**
   `inventory:count`): posted in the transaction that adds the item (`opening` movement source `stock_item`, `itemOpeningEntry` source
   `stock_item_opening`: Dr 1200-1220, Cr 3900 through `ledger.openingEquity`). The form makes the item's `id`: sent twice, it is added once

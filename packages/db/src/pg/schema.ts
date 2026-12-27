@@ -2275,6 +2275,12 @@ export const stockCounts = pgTable(
     submittedByName: text('submitted_by_name'),
     /** Who approved a loss over the tolerance (a manager's PIN, or the poster with inventory:manage). */
     approvedByName: text('approved_by_name'),
+    /** A daily closing: the trading day it is of (docs/phase-8-plan.md §8). One per place and day. */
+    closingDay: date('closing_day', { mode: 'string' }),
+    /** A closing posted although the venue's Relay might still have held sales of the day. */
+    salesMayBeMissing: boolean('sales_may_be_missing').notNull().default(false),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancelledByName: text('cancelled_by_name'),
   },
   (t) => [
     unique('stock_counts_id_org_unique').on(t.id, t.orgId),
@@ -2301,7 +2307,18 @@ export const stockCounts = pgTable(
     // One regular count in progress per place.
     uniqueIndex('stock_counts_regular_open_unique')
       .on(t.locationId, t.placeId)
-      .where(sql`${t.kind} = 'regular' and ${t.status} <> 'posted'`),
+      .where(sql`${t.kind} = 'regular' and ${t.status} in ('open', 'counted')`),
+    uniqueIndex('stock_counts_closing_unique')
+      .on(t.placeId, t.closingDay)
+      .where(sql`${t.closingDay} is not null and ${t.status} <> 'cancelled'`),
+    check(
+      'stock_counts_closing_check',
+      sql`${t.closingDay} is null or (${t.kind} = 'regular' and ${t.placeId} is not null and ${t.scopeArea} is null and ${t.scopeCategory} is null)`,
+    ),
+    check(
+      'stock_counts_cancelled_check',
+      sql`(${t.status} = 'cancelled') = (${t.cancelledAt} is not null) and (${t.status} <> 'cancelled' or (${t.kind} = 'regular' and ${t.cancelledByName} is not null))`,
+    ),
     check(
       'stock_counts_scope_category_check',
       sql`${t.scopeCategory} is null or ${t.scopeCategory} in (${sqlList(STOCK_CATEGORIES)})`,

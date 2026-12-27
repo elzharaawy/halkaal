@@ -30,7 +30,6 @@ import {
   POS_CUSTOMERS_SHOWN,
   posCustomerQuerySchema,
   posCustomersSchema,
-  relaySyncState,
   tillCustomerInputSchema,
   tillCustomerSchema,
   tradingDay,
@@ -77,6 +76,7 @@ import {
 import { mergeCustomers, previewMerge, type CustomerDb } from '../customers/merge';
 import { addTillCustomer, customerWithPhone } from '../customers/till';
 import { withTenant, type Db, type Tx } from '../db';
+import { relaysBehind } from '../relay/behind';
 import {
   drawerStillCounting,
   payFromDrawer,
@@ -96,14 +96,11 @@ const {
   businesses,
   customerMerges,
   customers,
-  devices,
   guestAccounts,
   guestCreditEntries,
   locations,
   orders,
-  relayStreams,
   shifts,
-  syncQuarantine,
 } = schema;
 
 const errors = {
@@ -173,38 +170,8 @@ export async function visitsOf(
 }
 
 /** Locations whose Relay is away, or has events queued or set aside. */
-async function notInSync(tx: Tx, businessId: string): Promise<string[]> {
-  const rows = await tx
-    .select({ device: devices, name: locations.name, queue: relayStreams.queuePending })
-    .from(devices)
-    .innerJoin(locations, eq(locations.id, devices.locationId))
-    .leftJoin(relayStreams, eq(relayStreams.deviceId, devices.id))
-    .where(
-      and(
-        eq(locations.businessId, businessId),
-        eq(devices.kind, 'relay'),
-        isNull(devices.revokedAt),
-      ),
-    )
-    .orderBy(asc(locations.name));
-  const held = await tx
-    .select({ deviceId: syncQuarantine.deviceId })
-    .from(syncQuarantine)
-    .where(eq(syncQuarantine.status, 'open'));
-  return rows
-    .filter(
-      ({ device, queue }) =>
-        relaySyncState(
-          {
-            lastSeenAt: device.lastSeenAt?.toISOString() ?? null,
-            queuePending: queue ?? 0,
-            held: held.filter((h) => h.deviceId === device.id).length,
-          },
-          Date.now(),
-        ) !== 'synced',
-    )
-    .map((r) => r.name);
-}
+const notInSync = async (tx: Tx, businessId: string): Promise<string[]> =>
+  (await relaysBehind(tx, businessId)).map((r) => r.name);
 
 const rowDto = (
   c: CustomerDb,

@@ -45,10 +45,10 @@ export const meta: Route.MetaFunction = () => [{ title: 'Stock count · Tably HQ
 export const handle: PageHandle = {
   section: 'Inventory',
   title: 'Stock count',
-  titleFrom: (data) =>
-    (data as { count?: { kind: string } } | undefined)?.count?.kind === 'first'
-      ? 'Opening stock'
-      : null,
+  titleFrom: (data) => {
+    const count = (data as { count?: StockCount } | undefined)?.count;
+    return count?.kind === 'first' ? 'Opening stock' : count?.closingDay ? 'Daily closing' : null;
+  },
 };
 
 export async function loader({ request, context, params }: Route.LoaderArgs) {
@@ -89,10 +89,19 @@ export async function action({
       ? { ok: true, message: 'Count those items again' }
       : fail(done.error?.message ?? 'Could not reopen the count');
   }
+  if (kind === 'cancel') {
+    const gone = await api(context, `/stock-counts/${params.id}/cancel`, { method: 'POST' });
+    return gone.ok
+      ? redirect(text(form, 'back') || '/inventory/counts')
+      : fail(gone.error?.message ?? 'Could not cancel the count');
+  }
   if (kind === 'post-regular') {
     const done = await api(context, `/stock-counts/${params.id}/post`, {
       method: 'POST',
-      body: { approval: approvalOf() },
+      body: {
+        approval: approvalOf(),
+        ...(text(form, 'salesMayBeMissing') === 'true' ? { salesMayBeMissing: true } : {}),
+      },
     });
     return done.ok
       ? { ok: true, message: 'Count posted' }
@@ -136,7 +145,8 @@ export async function action({
       ? { ok: true, message: 'Count submitted' }
       : fail(done.error?.message ?? 'Could not submit the count');
   }
-  if (kind === 'save' && text(form, 'regular') === 'true') return redirect('/inventory/counts');
+  if (kind === 'save' && text(form, 'regular') === 'true')
+    return redirect(text(form, 'back') || '/inventory/counts');
   if (kind === 'post') {
     const posted = await api(context, `/stock-counts/${params.id}/post`, { method: 'POST' });
     if (!posted.ok) return fail(posted.error?.message ?? 'Could not post the count');

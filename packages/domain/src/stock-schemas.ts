@@ -8,6 +8,7 @@ import {
   STOCK_MOVEMENT_KINDS,
 } from './quantity';
 import { approvalSchema } from './payments';
+import { salesMissingSchema } from './stock-closings';
 import { uuidSchema } from './schemas';
 
 /**
@@ -241,6 +242,12 @@ export const stockCountSummarySchema = z.object({
   submittedByName: z.string().nullable(),
   submittedAt: z.string().nullable(),
   approvedByName: z.string().nullable(),
+  /** A daily closing: the trading day it belongs to (docs/phase-8-plan.md §8). */
+  closingDay: z.string().nullable(),
+  /** A closing posted although sales of the day may not have arrived. */
+  salesMayBeMissing: z.boolean(),
+  cancelledByName: z.string().nullable(),
+  cancelledAt: z.string().nullable(),
   lineCount: z.number().int(),
   totalValueMinor: z.number().int(),
 });
@@ -264,6 +271,8 @@ export const stockCountSchema = stockCountSummarySchema.extend({
   /** The stock items this count covers (its scope), by id. */
   itemIds: z.array(uuidSchema),
   review: stockCountReviewSchema.nullable(),
+  /** A submitted closing: the Relay may still hold sales of the day. Posting then needs `salesMayBeMissing`. */
+  salesMissing: salesMissingSchema.nullable(),
 });
 export type StockCount = z.infer<typeof stockCountSchema>;
 export const stockCountsSchema = z.object({ counts: z.array(stockCountSummarySchema) });
@@ -291,7 +300,11 @@ export const recountSchema = z.object({
   stockItemIds: z.array(uuidSchema).min(1).max(500),
   approval: approvalSchema.optional(),
 });
-export const postStockCountSchema = z.object({ approval: approvalSchema.optional() });
+export const postStockCountSchema = z.object({
+  approval: approvalSchema.optional(),
+  /** A closing: post it although the venue's Relay may still hold sales. */
+  salesMayBeMissing: z.boolean().optional(),
+});
 export const approversSchema = z.object({
   approvers: z.array(z.object({ membershipId: uuidSchema, name: z.string() })),
 });

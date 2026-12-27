@@ -54,6 +54,7 @@ export default [
       route('inventory', 'routes/inventory.tsx'),
       route('inventory/categories', 'routes/inventory-categories.tsx'),
       route('inventory/dashboard', 'routes/inventory-dashboard.tsx'),
+      route('inventory/closing', 'routes/inventory-closing.tsx'),
       route('inventory/places', 'routes/inventory-places.tsx'),
       route('inventory/counts', 'routes/counts.tsx'),
       route('inventory/counts/:id', 'routes/count.tsx'),

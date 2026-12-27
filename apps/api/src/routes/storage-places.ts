@@ -243,7 +243,9 @@ export const storagePlaceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app,
     const [counting] = await tx
       .select({ id: stockCounts.id })
       .from(stockCounts)
-      .where(and(eq(stockCounts.placeId, place.id), ne(stockCounts.status, 'posted')))
+      .where(
+        and(eq(stockCounts.placeId, place.id), inArray(stockCounts.status, ['open', 'counted'])),
+      )
       .limit(1);
     if (counting) throw inUse('is being counted: post that count first');
   }

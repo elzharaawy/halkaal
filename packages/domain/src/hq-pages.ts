@@ -165,6 +165,13 @@ export const HQ_PAGES = [
     feature: 'inventory',
   },
   {
+    key: 'inventory-closing',
+    label: 'Daily closing',
+    path: '/inventory/closing',
+    permissions: ['inventory:closing'],
+    feature: 'inventory',
+  },
+  {
     key: 'stock-waste',
     label: 'Waste',
     path: '/inventory/waste',

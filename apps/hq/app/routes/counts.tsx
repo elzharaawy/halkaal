@@ -37,6 +37,7 @@ import { api, apiOrThrow } from '../lib/api.server';
 import { loadInventoryContext, loadPlaces } from '../lib/inventory.server';
 import { formatMoney } from '../lib/money';
 import { CATEGORY_LABEL } from '../lib/quantity';
+import { dayLabel } from '../lib/timesheets';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/counts';
 
@@ -90,7 +91,9 @@ const KIND = { first: 'Opening stock', regular: 'Count' } as const;
 const countName = (c: StockCountSummary) =>
   c.kind === 'first'
     ? KIND.first
-    : `Count${c.scopeArea ? ` · ${c.scopeArea}` : c.scopeCategory ? ` · ${CATEGORY_LABEL[c.scopeCategory]}` : ''}`;
+    : c.closingDay
+      ? `Closing of ${dayLabel(c.closingDay)}`
+      : `Count${c.scopeArea ? ` · ${c.scopeArea}` : c.scopeCategory ? ` · ${CATEGORY_LABEL[c.scopeCategory]}` : ''}`;
 
 function StartCount({
   locationId,
@@ -171,7 +174,9 @@ export default function Counts({ loaderData }: Route.ComponentProps) {
   const fetcher = useFetcher<typeof action>();
   const firstDone = counts.some((c) => c.kind === 'first' && c.status === 'posted');
   const inProgress = counts.find((c) => c.kind === 'first' && c.status !== 'posted');
-  const regularOpen = counts.filter((c) => c.kind === 'regular' && c.status !== 'posted');
+  const regularOpen = counts.filter(
+    (c) => c.kind === 'regular' && (c.status === 'open' || c.status === 'counted'),
+  );
   // One count can be open per place: a new one is for a place that is not being counted.
   const counting = new Set(regularOpen.map((c) => c.placeId));
   const free = places.filter((p) => p.isActive && !counting.has(p.id));
@@ -260,6 +265,8 @@ export default function Counts({ loaderData }: Route.ComponentProps) {
               <TableCell>
                 {c.status === 'posted' ? (
                   <StatusPill tone="success">Posted {c.entryDate}</StatusPill>
+                ) : c.status === 'cancelled' ? (
+                  <StatusPill tone="neutral">Cancelled</StatusPill>
                 ) : c.status === 'counted' ? (
                   <StatusPill tone="info">To review</StatusPill>
                 ) : (

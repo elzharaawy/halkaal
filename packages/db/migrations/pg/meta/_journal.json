@@ -1002,6 +1002,20 @@
       "when": 1798403870955,
       "tag": "0142_inventory_dashboard_permission",
       "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1798405660026,
+      "tag": "0143_daily_closing",
+      "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1798405663722,
+      "tag": "0144_daily_closing_rules",
+      "breakpoints": true
     }
   ]
 }

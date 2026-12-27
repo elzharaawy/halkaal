@@ -36,6 +36,8 @@ import { assertVenue } from '../head-office';
 import { AppError, forbidden, notFound } from '../errors';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
+import { holdBooksOpen, lockedThrough } from '../ledger/periods';
+import { placeHeldAt, salesMissing, withinDay } from '../stock/closings';
 import { lockLevel, recordStep } from '../stock/levels';
 import { chosenPlace, heldAt, venuePlaces } from '../stock/places';
 import { loadCosts } from '../stock/recipes';
@@ -116,7 +118,24 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     const [row] = lock ? await q.for('update') : await q;
     if (!row) throw notFound('Stock count not found');
     assertLocationAccess(req.user, { id: row.locationId, businessId: row.businessId });
+    if (lock && row.status === 'cancelled')
+      throw conflict('This count was cancelled', 'COUNT_CANCELLED');
     return row;
+  }
+
+  const venueOfCount = async (tx: Tx, row: CountRow) => {
+    const [loc] = await tx.select().from(locations).where(eq(locations.id, row.locationId));
+    if (!loc) throw notFound('Location not found');
+    return loc;
+  };
+
+  /**
+   * What a submitted closing is compared with: what its place held when it was submitted or, for a day that is over, at the end
+   * of that day. By when things happened, so a sale the cloud hears of later counts too.
+   */
+  async function closingExpected(tx: Tx, row: CountRow, itemIds?: readonly string[]) {
+    const at = withinDay(await venueOfCount(tx, row), row.closingDay!, row.submittedAt!);
+    return placeHeldAt(tx, row.placeId!, at, itemIds);
   }
 
   /**
@@ -156,7 +175,11 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     const items = await scopeItems(tx, row);
     const names = await placeNames(tx, row.locationId);
     // Blind count: nothing about what the system expects is shown before the count is submitted.
-    const shown = row.kind === 'regular' && row.status !== 'open';
+    const shown = row.kind === 'regular' && (row.status === 'counted' || row.status === 'posted');
+    const closing = row.closingDay !== null && row.status === 'counted';
+    const held = closing ? await closingExpected(tx, row) : null;
+    const expected = (l: (typeof lines)[number]) =>
+      held ? (held.get(l.stockItemId) ?? 0) : (l.expectedMilli ?? 0);
     let valueOf: (l: (typeof lines)[number]) => number | null = () => null;
     if (shown && row.status === 'counted') {
       // a preview at today's average cost; posting books the values it really moves
@@ -169,19 +192,19 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       valueOf = (l) =>
         differenceStep(
           levelOf.get(l.stockItemId) ?? EMPTY_LEVEL,
-          l.countedMilli - (l.expectedMilli ?? 0),
+          l.countedMilli - expected(l),
           costOf(l.stockItemId),
         ).movement.valueMinor;
     } else if (shown) valueOf = (l) => l.adjustmentValueMinor;
     const out = lines.map((l) => {
-      const difference = shown ? l.countedMilli - (l.expectedMilli ?? 0) : null;
+      const difference = shown ? l.countedMilli - expected(l) : null;
       return {
         stockItemId: l.stockItemId,
         countedMilli: l.countedMilli,
         valueMinor: l.valueMinor,
         countedByName: l.countedByName,
         countedAt: l.countedAt.toISOString(),
-        expectedMilli: shown ? l.expectedMilli : null,
+        expectedMilli: shown ? expected(l) : null,
         differenceMilli: difference,
         differenceValueMinor: shown ? (valueOf(l) ?? 0) : null,
       };
@@ -216,6 +239,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       lines: out,
       itemIds: items.map((i) => i.id),
       review,
+      salesMissing: closing ? await salesMissing(tx, await venueOfCount(tx, row)) : null,
     };
   }
 
@@ -248,6 +272,10 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     submittedByName: row.submittedByName,
     submittedAt: row.submittedAt?.toISOString() ?? null,
     approvedByName: row.approvedByName,
+    closingDay: row.closingDay,
+    salesMayBeMissing: row.salesMayBeMissing,
+    cancelledByName: row.cancelledByName,
+    cancelledAt: row.cancelledAt?.toISOString() ?? null,
     lineCount,
     totalValueMinor,
   });
@@ -452,7 +480,14 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           );
         const placeId =
           body.kind === 'regular' ? (await chosenPlace(tx, loc.id, body.placeId)).id : null;
-        const open = existing.find((c) => c.status !== 'posted' && c.placeId === placeId);
+        const open = existing.find(
+          (c) => (c.status === 'open' || c.status === 'counted') && c.placeId === placeId,
+        );
+        if (open?.closingDay)
+          throw conflict(
+            `The closing of ${open.closingDay} of this place is in progress: finish or cancel it first`,
+            'COUNT_OPEN',
+          );
         if (open) return { created: false, result: await toCount(tx, open) };
         try {
           const row = await tx.transaction(async (sp) => {
@@ -575,7 +610,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       withTenant(db, req.user.org, async (tx) => {
         const row = await countOf(tx, req, req.params.id, true);
         if (row.status === 'posted') throw conflict('This count is already posted', 'COUNT_POSTED');
-        if (row.kind === 'regular') return postRegular(tx, req, row, req.body?.approval);
+        if (row.kind === 'regular') return postRegular(tx, req, row, req.body ?? {});
         // What goes into the books as opening stock is decided by someone who manages inventory.
         if (!req.user.perms.includes('inventory:manage'))
           throw forbidden('Posting opening stock needs inventory:manage', 'MISSING_PERMISSION');
@@ -726,7 +761,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     tx: Tx,
     req: FastifyRequest,
     row: CountRow,
-    approval: Approval | undefined,
+    { approval, salesMayBeMissing }: { approval?: Approval; salesMayBeMissing?: boolean },
   ): Promise<StockCount> {
     if (row.status !== 'counted')
       throw conflict('Submit the count before posting it', 'NOT_SUBMITTED');
@@ -750,7 +785,27 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     const account = await ledger.accountsByCode(tx, row.businessId);
     const who = await whoAmI(tx, req.user.mid);
     const now = new Date();
-    const entryDate = tradingDay(now, place.location.timezone, place.location.dayRolloverHour);
+    const entryDate =
+      row.closingDay ?? tradingDay(now, place.location.timezone, place.location.dayRolloverHour);
+    let missing = false;
+    if (row.closingDay) {
+      // Somebody chose this day: a locked month refuses it, also when nothing has a value and no entry is made.
+      await holdBooksOpen(tx, row.businessId);
+      const locked = await lockedThrough(tx, row.businessId);
+      if (locked && row.closingDay <= locked)
+        throw conflict(
+          `The books are locked up to ${locked}. Unlock the month first, or cancel this closing.`,
+          'PERIOD_LOCKED',
+        );
+      missing = (await salesMissing(tx, place.location)) !== null;
+      if (missing && !salesMayBeMissing)
+        throw conflict(
+          "Sales of this day may be missing: the venue's Relay has not sent everything",
+          'SALES_MISSING',
+        );
+    }
+    /** When the difference is on record: a closing's never after its day. */
+    const occurredAt = row.closingDay ? withinDay(place.location, row.closingDay, now) : now;
 
     const placeId = row.placeId ?? (await venuePlaces(tx, row.locationId)).receiving.id;
     const shifts: StockShift[] = [];
@@ -758,22 +813,27 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
     try {
       // in item id order, like every other writer, so two writers never lock levels in opposite orders
       for (const l of lines) {
-        const delta = l.countedMilli - (l.expectedMilli ?? 0);
+        const key = {
+          orgId: row.orgId,
+          businessId: row.businessId,
+          locationId: row.locationId,
+          stockItemId: l.stockItemId,
+        };
+        const level = await lockLevel(tx, key);
+        // a closing is compared again now: sales may have arrived since it was submitted
+        const expected = row.closingDay
+          ? ((await closingExpected(tx, row, [l.stockItemId])).get(l.stockItemId) ?? 0)
+          : (l.expectedMilli ?? 0);
+        const delta = l.countedMilli - expected;
         let value = 0;
         if (delta !== 0) {
-          const key = {
-            orgId: row.orgId,
-            businessId: row.businessId,
-            locationId: row.locationId,
-            stockItemId: l.stockItemId,
-          };
-          const step = differenceStep(await lockLevel(tx, key), delta, costOf(l.stockItemId));
+          const step = differenceStep(level, delta, costOf(l.stockItemId));
           await recordStep(tx, { ...key, placeId }, step, {
             kind: delta > 0 ? 'count_gain' : 'count_loss',
-            occurredAt: now,
+            occurredAt,
             sourceType: 'stock_count',
             sourceId: row.id,
-            note: 'Stock count',
+            note: row.closingDay ? 'Daily closing' : 'Stock count',
             byName: who,
           });
           value = step.movement.valueMinor;
@@ -787,7 +847,7 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
         net += value;
         await tx
           .update(stockCountLines)
-          .set({ adjustmentValueMinor: value })
+          .set({ adjustmentValueMinor: value, expectedMilli: expected })
           .where(eq(stockCountLines.id, l.id));
       }
     } catch (err) {
@@ -806,13 +866,20 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
       entryDate,
       currency: place.currency as CurrencyCode,
       countId: row.id,
-      label: `${entryDate} at ${place.location.name}`,
+      label: `${entryDate} at ${place.location.name}${row.closingDay ? ', daily closing' : ''}`,
       shifts,
     });
     if (draft) await ledger.postInTx(tx, draft);
     const [posted] = await tx
       .update(stockCounts)
-      .set({ status: 'posted', postedAt: now, postedByName: who, entryDate, approvedByName })
+      .set({
+        status: 'posted',
+        postedAt: now,
+        postedByName: who,
+        entryDate,
+        approvedByName,
+        salesMayBeMissing: missing,
+      })
       .where(eq(stockCounts.id, row.id))
       .returning();
     return toCount(tx, posted!);
@@ -873,7 +940,9 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           .select()
           .from(stockPlaceLevels)
           .where(eq(stockPlaceLevels.placeId, placeId));
-        const levelOf = new Map(levels.map((l) => [l.stockItemId, l.qtyMilli]));
+        const levelOf = row.closingDay
+          ? await closingExpected(tx, { ...row, submittedAt: now })
+          : new Map(levels.map((l) => [l.stockItemId, l.qtyMilli]));
         const all = await tx
           .select()
           .from(stockCountLines)
@@ -932,6 +1001,47 @@ export const stockCountRoutes: FastifyPluginAsyncZod<{
           .where(eq(stockCounts.id, row.id))
           .returning();
         return toCount(tx, open!);
+      }),
+  );
+
+  app.post(
+    '/stock-counts/:id/cancel',
+    {
+      preHandler: count,
+      config: { feature: 'inventory' },
+      schema: {
+        tags: ['inventory'],
+        summary:
+          'Cancel a regular count that is not posted (inventory:manage once it is submitted); it is kept, and books nothing',
+        security: bearer,
+        params: idParam,
+        response: { 200: stockCountSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const seen = await countOf(tx, req, req.params.id);
+        if (seen.status === 'cancelled') return toCount(tx, seen);
+        const row = await countOf(tx, req, req.params.id, true);
+        if (row.kind !== 'regular')
+          throw conflict('Opening stock is counted, not cancelled', 'NOT_A_REGULAR_COUNT');
+        if (row.status === 'posted') throw conflict('This count is already posted', 'COUNT_POSTED');
+        // what is expected has been seen: somebody else decides, like a recount
+        if (row.status === 'counted' && !req.user.perms.includes('inventory:manage'))
+          throw forbidden(
+            'Cancelling a submitted count needs inventory:manage',
+            'MISSING_PERMISSION',
+          );
+        const [gone] = await tx
+          .update(stockCounts)
+          .set({
+            status: 'cancelled',
+            cancelledAt: new Date(),
+            cancelledByName: await whoAmI(tx, req.user.mid),
+          })
+          .where(eq(stockCounts.id, row.id))
+          .returning();
+        return toCount(tx, gone!);
       }),
   );
 

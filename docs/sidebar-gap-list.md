@@ -12,9 +12,9 @@ built because of this list; it is for choosing what comes next.
 | Module               | Pages   | Built  | Partly built | Missing | Not needed |
 | -------------------- | ------- | ------ | ------------ | ------- | ---------- |
 | Overview             | 3       | 2      | 0            | 1       | 0          |
-| Restaurant           | 30      | 19     | 4            | 6       | 1          |
+| Restaurant           | 30      | 19     | 5            | 5       | 1          |
 | Storefront           | 3       | 0      | 2            | 1       | 0          |
-| Inventory            | 11      | 7      | 3            | 0       | 1          |
+| Inventory            | 11      | 10     | 0            | 0       | 1          |
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
 | CRM & Loyalty        | 5       | 3      | 0            | 2       | 0          |
 | Services             | 2       | 0      | 0            | 0       | 2          |
@@ -22,7 +22,7 @@ built because of this list; it is for choosing what comes next.
 | Human Resources      | 8       | 8      | 0            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 8      | 1            | 2       | 3          |
-| **Total**            | **119** | **65** | **15**       | **15**  | **24**     |
+| **Total**            | **119** | **68** | **13**       | **14**  | **24**     |
 
 ## Overview
 
@@ -42,7 +42,7 @@ built because of this list; it is for choosing what comes next.
 | Tables                               | `restaurant/tables`                  | Built        | `/tables`                           | Areas are the names tables carry; an area has at least one table                                       |
 | Menu Management › Menu Items         | `restaurant/menus`                   | Built        | `/menu`                             |                                                                                                        |
 | Menu Management › Modifier Groups    | `restaurant/menus/modifiers`         | Built        | `/menu/modifiers`                   |                                                                                                        |
-| Menu Management › Promotions         | `restaurant/menus/promotions`        | Partly       | `/menu/discounts`                   | Staff discounts are built; happy hour, promo codes and set menus are not: `promotions-plan.md`         |
+| Menu Management › Promotions         | `restaurant/menus/promotions`        | Partly built | `/menu/discounts`                   | Staff discounts are built; happy hour, promo codes and set menus are not: `promotions-plan.md`         |
 | Menu Management › Section Pricing    | `restaurant/menus/section-pricing`   | Missing      | —                                   | The API can set a price per location, not per section; no page for either                              |
 | Menu Management › BOM Studio         | `restaurant/bom-studio`              | Built        | `/recipes/:kind/:id`                | Opened from a menu item or a prepared stock item                                                       |
 | Menu Management › Price Optimization | `restaurant/menu/price-optimization` | Partly built | `/reports/sales/items`              | Margin and menu class per item; no suggested prices                                                    |
@@ -77,19 +77,19 @@ built because of this list; it is for choosing what comes next.
 
 ## Inventory
 
-| Rayso page             | Rayso address                                | Status       | Tably page                                            | Note                                                                                                       |
-| ---------------------- | -------------------------------------------- | ------------ | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Dashboard              | `restaurant/inventory`                       | Built        | `/inventory/dashboard`                                | Stock value, low stock, orders on their way, bills owed                                                    |
-| Items                  | `restaurant/inventory/items`                 | Built        | `/inventory`                                          |                                                                                                            |
-| Categories             | `restaurant/inventory/categories`            | Built        | `/inventory/categories`                               | The business's own groups; the type (food, beverage, packaging) still decides the accounts                 |
-| Suppliers              | `restaurant/inventory/suppliers`             | Built        | `/purchasing/suppliers`                               |                                                                                                            |
-| Purchase Orders        | `restaurant/inventory/purchasing`            | Built        | `/purchasing`                                         |                                                                                                            |
-| Locations              | `restaurant/inventory/locations`             | Built        | `/inventory/places`                                   | Storage places inside a venue, with their quantities; the storage area stays a text on the item            |
-| Transfers              | `restaurant/inventory/transfers`             | Built        | `/inventory/transfers`                                | Between venues: from a stock item, one at a time. Inside a venue: Move stock on `/inventory/places`        |
-| Inter-Company Receipts | `restaurant/inventory/receipts`              | Not needed   | —                                                     | Stock moves between venues of one business. Needed only if a customer trades between two of its businesses |
-| Cost health            | `reports/inventory/cost-health`              | Built        | `/reports/items-without-cost`, `/inventory/attention` |                                                                                                            |
-| Daily Closing          | `restaurant/inventory/reports/daily-closing` | Partly built | `/inventory/counts`                                   | Counts by area or category; no daily closing sheet                                                         |
-| Purchasing Report      | `reports/inventory/purchasing`               | Built        | `/reports/purchasing`                                 | By supplier and by item                                                                                    |
+| Rayso page             | Rayso address                                | Status     | Tably page                                            | Note                                                                                                       |
+| ---------------------- | -------------------------------------------- | ---------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Dashboard              | `restaurant/inventory`                       | Built      | `/inventory/dashboard`                                | Stock value, low stock, orders on their way, bills owed                                                    |
+| Items                  | `restaurant/inventory/items`                 | Built      | `/inventory`                                          |                                                                                                            |
+| Categories             | `restaurant/inventory/categories`            | Built      | `/inventory/categories`                               | The business's own groups; the type (food, beverage, packaging) still decides the accounts                 |
+| Suppliers              | `restaurant/inventory/suppliers`             | Built      | `/purchasing/suppliers`                               |                                                                                                            |
+| Purchase Orders        | `restaurant/inventory/purchasing`            | Built      | `/purchasing`                                         |                                                                                                            |
+| Locations              | `restaurant/inventory/locations`             | Built      | `/inventory/places`                                   | Storage places inside a venue, with their quantities; the storage area stays a text on the item            |
+| Transfers              | `restaurant/inventory/transfers`             | Built      | `/inventory/transfers`                                | Between venues: from a stock item, one at a time. Inside a venue: Move stock on `/inventory/places`        |
+| Inter-Company Receipts | `restaurant/inventory/receipts`              | Not needed | —                                                     | Stock moves between venues of one business. Needed only if a customer trades between two of its businesses |
+| Cost health            | `reports/inventory/cost-health`              | Built      | `/reports/items-without-cost`, `/inventory/attention` |                                                                                                            |
+| Daily Closing          | `restaurant/inventory/reports/daily-closing` | Built      | `/inventory/closing`                                  | One count per storage place and trading day                                                                |
+| Purchasing Report      | `reports/inventory/purchasing`               | Built      | `/reports/purchasing`                                 | By supplier and by item                                                                                    |
 
 ## Events & Experiences
 

@@ -388,20 +388,67 @@ Browser: the page's figures equal the stock list's.
 **Goal.** Each station counts at the end of the day, a manager reviews and posts. Done when there is one closing per station
 per day, booked once, even if it is sent twice.
 
-**Main decisions**
+**Decisions**
 
 1. **It is a regular count of a station's place**, with the rules that exist: blind, submitted, reviewed, recounted, posted
-   once with `countAdjustmentEntry`, a manager above $150. New: the trading day, the station, several open at once.
+   once with `countAdjustmentEntry`, a manager above $150. New: the trading day it belongs to.
 2. **One per place and trading day**, by a unique index. Stations that share a place close together, or the same shelf
    would be counted twice; so a venue that wants a closing per station gives each its own place.
 3. The counter and the person who posts are recorded. One person may do both, and it is shown.
 4. A day is late, never lost: yesterday's closing can still be posted, dated yesterday, unless its month is locked.
+5. **Counting is in HQ only** (question 6), not on the till.
+6. **Places counted every day**: a kitchen place, a place a station takes from, and the one sales without a station take from.
+   Other places (a store) can be closed too, but are not missing when they are not.
+7. **What is expected is what the place held at the closing's moment**: when it was submitted or, for a day that is over, at the
+   end of that day. It is worked out from the movements by when they happened, again when the closing is posted. So a sale that
+   reaches the cloud between counting and posting is not a loss, and what moved after a late closing's day is not a difference.
+8. **Never the same difference twice.** One count is in progress per place, as today. A day cannot be closed once the place has a
+   later closing, or another count posted after that day: they already booked what was missing (409 `COUNTED_SINCE`). Nor
+   before the opening stock (409 `BEFORE_OPENING`), nor more than 31 days back, nor in the future.
+9. **Cancel a count** (new, for every regular count that is not posted): with one count in progress per place, a count begun by
+   mistake would block the closing. It stays on the list as cancelled, with who and when. Once submitted, it needs
+   `inventory:manage`: what is expected has been seen.
+10. **Sales may be missing**: the venue's Relay is unseen for 2 minutes, has events queued, or has some set aside. The review says so and
+    posting needs a second yes (409 `SALES_MISSING` without it), kept on the closing.
+11. Its own permission, `inventory:closing` (needs `inventory:count`; owners and managers get it): the page, and starting a closing.
+    Counting, posting and approving keep the permissions of counts.
 
-**Risks.** Sales from a Relay that is offline arrive after the count and look like a difference. The review page says when
-the Relay was last seen and warns before posting. Counting is in HQ today, which needs an HQ login: kitchen staff who have
-only a PIN cannot count until it is on the till (question 6).
+**Screens** (`docs/design/11 phase 8/`: `daily-closing`, `closing-review`)
 
-**Size: medium.** On the till too: large.
+- `/inventory/closing`: a day (today first), its places with status, who counted, who posted and the difference, Start / Continue / Review /
+  Open, and the last 14 days with how many places are posted. The count itself is the count page, titled "Closing of Mon, Dec 28, Kitchen".
+- Counts lists closings among the other counts.
+
+**API**
+
+| Route                           | What                                                                                       |
+| ------------------------------- | ------------------------------------------------------------------------------------------ |
+| `GET /locations/:id/closings`   | `?day=`: the places of the day, the last 14 days, whether sales may be missing             |
+| `POST /locations/:id/closings`  | `{ placeId, day }`: starts it, or answers the one there is, also a posted one              |
+| `POST /stock-counts/:id/cancel` | Any regular count that is not posted                                                       |
+| `POST /stock-counts/:id/post`   | As today; a closing takes `salesMayBeMissing: true`. The second time is 409 `COUNT_POSTED` |
+
+**Data.** `stock_counts.closing_day`, `cancelled_at`, `cancelled_by_name`, `sales_may_be_missing`; status `cancelled`. Unique: a place and a day,
+cancelled ones left out. A cancelled count never changes again (trigger), like a posted one.
+
+**Journal entry.** The count's own (5100 against 1200-1220), dated the closing's day. A locked month: 409 `PERIOD_LOCKED`, also when
+nothing has a value. Movements are dated that day too, never after its end.
+
+**Reports.** "Since the last count" on the inventory report means other counts, not closings: with one every evening it would always
+be one day.
+
+**Relay and offline.** Nothing on the Relay. HQ needs the internet.
+
+**Migration.** The columns and indexes, the permission for owners, managers and copied roles with `inventory:manage`. No existing count
+changes.
+
+**Tests, written first.** The same closing started and posted twice, also at once; a late one with movements since; a sale that
+arrives between counting and posting; a later count refuses an earlier day; a locked month; Relay warnings; cancelling; places kept
+apart; the hourly check after each; another venue, no permission, no plan. Browser: count, submit, post, see it closed.
+
+**Not included.** Counting on the till; reminders; closings of a whole venue in one sheet.
+
+**Size: medium.**
 
 ## 9. Slice 6: inventory accounting method
 

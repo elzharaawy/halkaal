@@ -31,7 +31,7 @@ export type StockMovementKind = (typeof STOCK_MOVEMENT_KINDS)[number];
 
 export const STOCK_COUNT_KINDS = ['first', 'regular'] as const;
 export type StockCountKind = (typeof STOCK_COUNT_KINDS)[number];
-export const STOCK_COUNT_STATUSES = ['open', 'counted', 'posted'] as const;
+export const STOCK_COUNT_STATUSES = ['open', 'counted', 'posted', 'cancelled'] as const;
 export type StockCountStatus = (typeof STOCK_COUNT_STATUSES)[number];
 
 /** Largest quantity a single field may hold (a sanity cap: 1 000 000 base units). */

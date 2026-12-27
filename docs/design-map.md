@@ -543,6 +543,13 @@ Slice 4, built 2026-12-28. The bars show one decimal; "Value by category" leads 
 | --------------------- | --- | ---------------------- |
 | `inventory-dashboard` | hq  | `/inventory/dashboard` |
 
+Slice 5, built 2026-12-28. The review is the count page's; its "Post anyway" shows only while sales may be missing:
+
+| Image            | App | Route / screen                              |
+| ---------------- | --- | ------------------------------------------- |
+| `daily-closing`  | hq  | `/inventory/closing`                        |
+| `closing-review` | hq  | `/inventory/counts/:id`, a closing's review |
+
 Built without a mockup: on the kitchen display, a bar under the top bar, only on a screen set to one kitchen, saying how many tickets
 without a station wait (Show opens them).
 

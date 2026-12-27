@@ -16,7 +16,7 @@ import {
   type StockReconciliation,
   type WasteReason,
 } from '@tably/domain';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertLocationAccess } from '../authz';
@@ -88,7 +88,14 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
         const [lastCount] = await tx
           .select({ postedAt: stockCounts.postedAt })
           .from(stockCounts)
-          .where(and(eq(stockCounts.locationId, loc.id), eq(stockCounts.status, 'posted')))
+          .where(
+            and(
+              eq(stockCounts.locationId, loc.id),
+              eq(stockCounts.status, 'posted'),
+              // a daily closing is every evening: "since the last count" would always be one day
+              isNull(stockCounts.closingDay),
+            ),
+          )
           .orderBy(desc(stockCounts.postedAt))
           .limit(1);
         const lastCountAt = lastCount?.postedAt ?? null;

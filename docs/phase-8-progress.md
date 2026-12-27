@@ -8,8 +8,8 @@ One short report per slice of `docs/phase-8-plan.md`. If work stops, continue fr
 | 2     | Stock categories                   | Done (`b3b79cf`) |
 | 3     | Storage places inside a venue      | Done (`2c0e7a6`) |
 | 4     | Inventory dashboard                | Done             |
-| 5     | Daily inventory closing            | Next             |
-| 6     | Stock accounting method            | To do            |
+| 5     | Daily inventory closing            | Done             |
+| 6     | Stock accounting method            | Next             |
 | 7     | Ordering and paying from the table | To do            |
 
 ## Slice 2: stock categories
@@ -89,3 +89,30 @@ retry: it can read a menu copy up to 10 seconds old). The migration was rehearse
 - It adds nothing up itself: it uses the functions behind the other pages, and a test compares every figure with them.
 - "Low" is per venue, so moving stock between places never makes an item low.
 - "We owe suppliers" is this venue's bills. The whole business and account 2300 stay on Suppliers.
+
+## Slice 5: daily closing
+
+**What works.** Each place of a venue is counted at the end of a trading day: started, counted blind, submitted, checked, posted. One
+closing per place and day, booked once, dated its day, also when it is posted late. Any count that is not posted can be cancelled.
+
+**Where.** Inventory > Daily closing (`/inventory/closing`). The count itself is the count page.
+
+**Permission.** `inventory:closing` (owners and managers have it; needs `inventory:count`).
+
+**Migrations.** `0143_daily_closing` (columns and indexes on `stock_counts`), `0144_daily_closing_rules` (cancelled counts never change; the
+permission). No existing count, stock or entry changes.
+
+**Tests.** Lint and typecheck 30/30, unit 14/14 tasks, API 690/690, browser 75/75 on a fresh database. The migrations were rehearsed on the local copy of the
+backup: 108 tables, only `roles` changed (the new permission), the same quantities, values and journal totals.
+
+**Decisions**
+
+- Counted every day: kitchens, places a station takes from, and the one sales without a station take from. A store is optional.
+- A closing is compared with what the place held when it was submitted, or at the end of its day when that is over. A sale that arrives
+  between counting and posting is therefore not a loss.
+- A day can be closed up to 31 days late, but not once the place was counted later: that count already booked the difference.
+- When the venue's Relay is away or still has sales to send, posting needs a second yes, and the closing keeps that it was so.
+- New: **Cancel this count**, for every regular count that is not posted. Without it, a count started by mistake would block the closing.
+- "Since the last count" on the inventory report leaves closings out.
+- Running deductions again after a closing still moves the cost from waste to cost of sales, as it did after any count; the next count
+  settles the quantity.

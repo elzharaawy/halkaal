@@ -36,6 +36,13 @@ tokens and shell; the real sidebar says Customers where the boards say CRM). Eve
 | --------------------- | ----------------------------------------------------------------------------------------- |
 | `inventory-dashboard` | HQ › Inventory › Dashboard: value, low items, orders on their way, suppliers owed, problems |
 
+**Slice 5 (§8), built 2026-12-28.**
+
+| PNG              | Screen                                                                   |
+| ---------------- | ------------------------------------------------------------------------ |
+| `daily-closing`  | HQ › Inventory › Daily closing: the places of a day and the last 14 days |
+| `closing-review` | The review of a closing while sales may still be missing                 |
+
 ## What the pictures assume
 
 - The bar with the three figures of 2300 shows only to people who may open the books (`finance:view`) for all locations.

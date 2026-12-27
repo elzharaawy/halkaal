@@ -346,6 +346,99 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
   }
 });
 
+test("daily closing: a kitchen's count started, cancelled, counted, checked and posted", async ({
+  page,
+}) => {
+  const name = unique('E2E Closing');
+  const item = unique('E2E Capers');
+  const { headers, businessId } = await ownerApi();
+  const call = async <T>(method: string, path: string, body?: object) => {
+    const r = await fetch(`${API}/api/v1${path}`, {
+      method,
+      headers,
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    expect(r.ok, `${method} ${path}: ${r.status}`).toBe(true);
+    return (await r.json()) as T;
+  };
+  const { id: locationId } = await call<{ id: string }>('POST', '/locations', {
+    businessId,
+    name,
+    timezone: 'America/New_York',
+  });
+  try {
+    const { id: itemId } = await call<{ id: string }>(
+      'POST',
+      `/businesses/${businessId}/stock-items`,
+      { name: item, category: 'food', baseUnit: 'g' },
+    );
+    // the opening count: 10 kg of it for $50.00, none of anything else
+    const count = await call<{ id: string }>('POST', `/locations/${locationId}/stock-counts`, {
+      kind: 'first',
+    });
+    const { items } = await call<{ items: { id: string; isActive: boolean }[] }>(
+      'GET',
+      `/businesses/${businessId}/stock-items`,
+    );
+    await call('PUT', `/stock-counts/${count.id}/lines`, {
+      lines: items
+        .filter((i) => i.isActive)
+        .map((i) => ({
+          stockItemId: i.id,
+          countedMilli: i.id === itemId ? 10_000_000 : 0,
+          valueMinor: i.id === itemId ? 5_000 : 0,
+        })),
+    });
+    await call('POST', `/stock-counts/${count.id}/post`, {});
+
+    // 2 kg of it in a kitchen
+    const { places } = await call<{ places: { id: string; name: string }[] }>(
+      'POST',
+      `/locations/${locationId}/storage-places`,
+      { name: 'Hot kitchen', kind: 'kitchen' },
+    );
+    const placeId = (n: string) => places.find((p) => p.name === n)!.id;
+    await call('POST', `/locations/${locationId}/place-moves`, {
+      id: crypto.randomUUID(),
+      fromPlaceId: placeId('Main store'),
+      toPlaceId: placeId('Hot kitchen'),
+      lines: [{ stockItemId: itemId, qtyMilli: 2_000_000 }],
+    });
+
+    await signIn(page);
+    await page.getByRole('combobox', { name: 'Location' }).click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+      page.getByRole('option', { name, exact: true }).click(),
+    ]);
+    // the day's closing of the kitchen: one started by mistake is cancelled, the next is counted, checked and posted
+    await openPage(page, 'Inventory', 'Daily closing');
+    const day = page.getByRole('table', { name: 'Places' });
+    const closing = day.getByRole('row', { name: /^Hot kitchen/ });
+    await expect(closing).toContainText('Not counted');
+    await closing.getByRole('button', { name: 'Start closing Hot kitchen' }).click();
+    await expect(page.getByText(/^Closing of .*, Hot kitchen$/)).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel this count' }).click();
+    await page.getByRole('button', { name: 'Cancel the count' }).click();
+    await expect(closing).toContainText('Not counted');
+    await closing.getByRole('button', { name: 'Start closing Hot kitchen' }).click();
+    await expect(page.getByText(/What the system expects is hidden/)).toBeVisible();
+    await page.getByLabel(`Counted ${item}`).fill('1.9');
+    await page.getByRole('button', { name: 'Submit count' }).click();
+    const short = page.getByRole('row', { name: new RegExp(item) });
+    await expect(short).toContainText('2.0 kg');
+    await expect(short).toContainText('−$0.50');
+    await page.getByRole('button', { name: 'Post closing' }).click();
+    await expect(page.getByText(/^Posted on /)).toBeVisible();
+    await page.getByRole('main').getByRole('link', { name: 'Daily closing' }).first().click();
+    await expect(closing).toContainText('Posted');
+    await expect(closing).toContainText('−$0.50');
+  } finally {
+    await purgeLocations([locationId]);
+    await purgeCatalogue({ items: [item] });
+  }
+});
+
 // Orders, receiving and bills at a location of the test's own, removed again afterwards with its stock and books.
 test('places: a kitchen, the station that takes from it, stock moved there and wasted there', async ({
   page,
