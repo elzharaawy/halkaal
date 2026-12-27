@@ -1,4 +1,9 @@
-import type { PurchaseOrderStatus, PurchaseOrderSummary, SupplierBill } from '@tably/domain';
+import {
+  openOrders,
+  type PurchaseOrderStatus,
+  type PurchaseOrderSummary,
+  type SupplierBill,
+} from '@tably/domain';
 import {
   Button,
   Input,
@@ -61,16 +66,8 @@ export default function PurchaseOrders({ loaderData }: Route.ComponentProps) {
         o.supplierName.toLowerCase().includes(search) ||
         poNumber(o.number).toLowerCase().includes(search)),
   );
-  const open = orders.filter((o) => o.status === 'sent' || o.status === 'part_received');
-  const week = new Date(`${today}T00:00:00Z`);
-  week.setUTCDate(week.getUTCDate() + 7);
-  const weekEnd = week.toISOString().slice(0, 10);
-  const arriving = open
-    .filter((o) => o.expectedDate && o.expectedDate >= today && o.expectedDate <= weekEnd)
-    .sort((a, b) => (a.expectedDate ?? '').localeCompare(b.expectedDate ?? ''));
-  const overdue = new Set(
-    open.filter((o) => o.expectedDate && o.expectedDate < today).map((o) => o.id),
-  );
+  const { open, totalMinor, arriving, overdue: late } = openOrders(orders, today);
+  const overdue = new Set(late.map((o) => o.id));
   const partial = orders.filter((o) => o.status === 'part_received');
   const count = (s: PurchaseOrderStatus) => orders.filter((o) => o.status === s).length;
   const setFilter = (s: string | null) => {
@@ -103,7 +100,7 @@ export default function PurchaseOrders({ loaderData }: Route.ComponentProps) {
         <StatTile
           label="Open orders"
           value={open.length}
-          detail={`${formatMoney(open.reduce((s, o) => s + o.totalMinor, 0))} on order`}
+          detail={`${formatMoney(totalMinor)} on order`}
         />
         <StatTile
           label="Arriving this week"

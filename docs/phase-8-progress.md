@@ -6,9 +6,9 @@ One short report per slice of `docs/phase-8-plan.md`. If work stops, continue fr
 | ----- | ---------------------------------- | ---------------- |
 | 1     | Accounting fixes                   | Done (`f3f0487`) |
 | 2     | Stock categories                   | Done (`b3b79cf`) |
-| 3     | Storage places inside a venue      | Done             |
-| 4     | Inventory dashboard                | Next             |
-| 5     | Daily inventory closing            | To do            |
+| 3     | Storage places inside a venue      | Done (`2c0e7a6`) |
+| 4     | Inventory dashboard                | Done             |
+| 5     | Daily inventory closing            | Next             |
 | 6     | Stock accounting method            | To do            |
 | 7     | Ordering and paying from the table | To do            |
 
@@ -69,3 +69,23 @@ sales and moves and compares each item.
 
 **Fault found and fixed (it was there before).** Re-running the deductions of a sale whose ingredients had already been returned
 after a refund gave the stock back a second time. A re-run now gives back only what is still out.
+
+## Slice 4: inventory dashboard
+
+**What works.** One page for one venue: stock value, low items, what is owed to suppliers, open orders with the late ones, value by
+category and by place, what needs attention, and when stock was last compared with the books. Every card leads to its page.
+
+**Where.** Inventory > Dashboard (`/inventory/dashboard`), first in the menu.
+
+**Permission.** `inventory:dashboard` (owners and managers have it).
+
+**Migration.** `0142_inventory_dashboard_permission`: only the permission.
+
+**Tests.** API 679 of 679, unit tests, lint and types all pass; browser 74 of 74 (one storefront test, not part of this slice, needed its automatic
+retry: it can read a menu copy up to 10 seconds old). The migration was rehearsed on a local copy of the live backup: only `roles` changed.
+
+**Decisions**
+
+- It adds nothing up itself: it uses the functions behind the other pages, and a test compares every figure with them.
+- "Low" is per venue, so moving stock between places never makes an item low.
+- "We owe suppliers" is this venue's bills. The whole business and account 2300 stay on Suppliers.

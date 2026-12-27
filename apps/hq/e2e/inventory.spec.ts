@@ -302,6 +302,16 @@ test('opening stock: count every item with its cost, post it, see it on the stoc
     await expect(after).toContainText('1.2 kg');
     await expect(after).toContainText('$22.08');
 
+    // the dashboard says the same as the list
+    await openPage(page, 'Inventory', 'Dashboard');
+    await expect(page.getByRole('heading', { name: 'Inventory dashboard' })).toBeVisible();
+    await expect(page.getByText('$22.08', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('1 item in stock')).toBeVisible();
+    await expect(page.getByText('No order is waiting for a delivery.')).toBeVisible();
+    await expect(page.getByText('Every bill is paid.')).toBeVisible();
+    await page.getByRole('main').getByRole('link', { name: 'All stock items' }).click();
+    await expect(after).toContainText('$22.08');
+
     // reports: nothing sold, so the theoretical cost is zero and the $9.20 waste plus the $1.84 count loss are actual
     await openPage(page, 'Reports', 'Reports'); // the reports hub (phase 5)
     await page

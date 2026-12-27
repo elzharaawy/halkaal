@@ -537,6 +537,12 @@ venue with more than one (not drawn):
 | `item-places`    | hq  | `/inventory/:id`: where it is, and movements by place |
 | `count-place`    | hq  | `/inventory/counts`: Start count asks for the place   |
 
+Slice 4, built 2026-12-28. The bars show one decimal; "Value by category" leads to the stock value report:
+
+| Image                 | App | Route / screen         |
+| --------------------- | --- | ---------------------- |
+| `inventory-dashboard` | hq  | `/inventory/dashboard` |
+
 Built without a mockup: on the kitchen display, a bar under the top bar, only on a screen set to one kitchen, saying how many tickets
 without a station wait (Show opens them).
 

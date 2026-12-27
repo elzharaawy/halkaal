@@ -342,13 +342,44 @@ With one place the other pages look as today; with more, receiving, waste, trans
 
 ## 7. Slice 4: inventory dashboard
 
-**Goal.** Stock value, low items, suppliers and open purchase orders on one page. Done when the figures match the stock list.
+**Goal.** Stock value, low items, suppliers and open purchase orders on one page. Done when the figures match the pages they
+come from.
 
-**Main decisions.** `/inventory/dashboard`, first in the Inventory menu. **No new sums**: it reads the functions the stock
-list, the low-stock count, the suppliers and the orders page already use, so they cannot differ, and a test compares them.
-Each tile links to its page, and a tile somebody may not see is left out.
+**Decisions**
 
-**Risks.** Few. "Low" is per venue today; with places it stays per venue, so moving stock never makes an item low.
+1. `/inventory/dashboard`, first in the Inventory menu, for the chosen venue. View only.
+2. **No new sums.** It calls the functions behind the stock list, the sidebar's low count, Bills, Purchase orders, Needs attention,
+   Categories and Places. What two pages would each work out (open, arriving and overdue orders) becomes one shared function.
+3. "Low" is per venue, as today: below par of everything the venue holds, so moving stock never makes an item low.
+4. "We owe suppliers" is what is owed on this venue's bills, as on Purchase orders. What the whole business owes, and account
+   2300, stay on Suppliers.
+5. Before the first count there is no stock to show: the page says so and leads to Counts; orders and suppliers show already.
+6. Its own permission, `inventory:dashboard` (needs `inventory:view`; owners and managers get it). Every tile links to its page.
+
+**What it shows**
+
+| Part                     | Figures                                                              | Same as                  |
+| ------------------------ | -------------------------------------------------------------------- | ------------------------ |
+| Stock value              | value, items in stock                                                | Stock items              |
+| Low stock                | how many; the 8 furthest below par, with on hand and par             | Stock items, the sidebar |
+| We owe suppliers         | owed, unpaid bills, overdue ones; the 5 suppliers owed most          | Bills                    |
+| Open orders              | how many, their total, arriving within a week, overdue; the next 5   | Purchase orders          |
+| Value by category        | each category's value and share                                      | Categories, Stock value  |
+| Value by place           | each place's value (only with more than one)                         | Places                   |
+| Needs attention (7 days) | sold without a recipe, sales that could not deduct, items below zero | Needs attention          |
+| The hourly check         | when stock was last compared with the books, and whether it matched  | the reports' notice      |
+
+**API.** `GET /locations/:id/inventory-dashboard` (`inventory:dashboard`, own venue, plan `inventory`). A head office: 409.
+
+**Journal entries.** None. **Relay and offline.** Nothing.
+
+**Migration.** Only the permission: owners, managers, and copied roles that have `inventory:manage`.
+
+**Tests, written first.** Every figure against the API of its own page, with deliveries, waste, a low item, an overdue bill and an
+overdue order in the data, before and after a move; before the first count; another venue's manager, no permission, no plan.
+Browser: the page's figures equal the stock list's.
+
+**Not included.** Charts over time (Reports has them); more than one venue at a time; choosing which tiles to see.
 
 **Size: small.**
 

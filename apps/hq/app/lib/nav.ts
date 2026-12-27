@@ -75,6 +75,7 @@ export const NAV: readonly Module[] = [
     label: 'Inventory',
     icon: Package,
     items: [
+      'inventory-dashboard',
       'stock-items',
       'stock-categories',
       'stock-places',
@@ -171,6 +172,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   customers: 'crm guests regulars contacts loyalty visits',
   'customer-segments': 'groups crm regulars vip lapsed marketing offers consent',
   'guest-credit': 'house account tab debt owes receivable pay later limit',
+  'inventory-dashboard': 'stock overview value low suppliers orders',
   'stock-items': 'ingredients low stock',
   'stock-categories': 'groups dry goods meats rename merge',
   'stock-places': 'storage places main store kitchen bar station fridge move stock',

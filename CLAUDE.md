@@ -430,6 +430,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `is_sales_default`; what comes back after a refund or a re-run goes where the sale took it (`backTo`, `recordOverPlaces`), never more than is still out.
   A sale may take a place below zero; people cannot (`assertHeld`). One regular count may be open per place. `inventory:places` (own venue is enough)
   changes places, `inventory:receive` moves stock. History: `storage_place_changes`.
+- **Inventory dashboard** (`routes/inventory-dashboard.ts`, `@tably/domain` `inventory-dashboard.ts`, HQ `/inventory/dashboard`, `inventory:dashboard`): one venue. **It has no
+  sums of its own**: it calls what its pages use (`loadStoragePlaces`, `loadStockCategories`, `isLow`, `loadAttention`, `loadBills`, `orderSummaries`; `openOrders`
+  is shared with the orders page), and its test compares every figure with that page's API. A new figure needs the same.
 - **Opening stock with a new item** (`opening` in `POST /businesses/:id/stock-items`: location, quantity, total value; `inventory:manage` **and**
   `inventory:count`): posted in the transaction that adds the item (`opening` movement source `stock_item`, `itemOpeningEntry` source
   `stock_item_opening`: Dr 1200-1220, Cr 3900 through `ledger.openingEquity`). The form makes the item's `id`: sent twice, it is added once

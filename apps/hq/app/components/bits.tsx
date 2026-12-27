@@ -178,6 +178,7 @@ export function InventoryTabs() {
   const viewer = useViewer();
   const tabs = (
     [
+      { page: 'inventory-dashboard' },
       { page: 'stock-items', end: true },
       { page: 'stock-categories' },
       { page: 'stock-places' },

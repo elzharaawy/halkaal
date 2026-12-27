@@ -51,6 +51,7 @@ export const PERMISSION_GROUPS: readonly {
     label: 'Inventory and purchasing',
     items: [
       { key: 'inventory:view', label: 'See stock, orders and bills' },
+      { key: 'inventory:dashboard', label: 'See the inventory dashboard' },
       { key: 'inventory:receive', label: 'Receive deliveries, log waste, transfer stock' },
       { key: 'inventory:count', label: 'Count stock' },
       { key: 'inventory:manage', label: 'Change items, recipes, suppliers, orders and bills' },
@@ -114,6 +115,7 @@ export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'inventory:manage': 'inventory:view',
   'inventory:categories': 'inventory:view',
   'inventory:places': 'inventory:view',
+  'inventory:dashboard': 'inventory:view',
   'finance:manage': 'finance:view',
   'finance:approve': 'finance:view',
   'finance:edit_posted': 'finance:view',

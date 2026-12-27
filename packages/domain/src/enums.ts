@@ -35,6 +35,7 @@ export const PERMISSIONS = [
   /** Add, rename, archive and merge the business's own stock categories (docs/phase-8-plan.md §5). */
   'inventory:categories',
   'inventory:places',
+  'inventory:dashboard',
   'finance:view',
   'finance:manage',
   'finance:approve',

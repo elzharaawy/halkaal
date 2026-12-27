@@ -130,6 +130,13 @@ export const HQ_PAGES = [
   },
   // Inventory
   {
+    key: 'inventory-dashboard',
+    label: 'Dashboard',
+    path: '/inventory/dashboard',
+    permissions: ['inventory:dashboard'],
+    feature: 'inventory',
+  },
+  {
     key: 'stock-items',
     label: 'Stock items',
     path: '/inventory',

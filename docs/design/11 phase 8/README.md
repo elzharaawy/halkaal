@@ -30,6 +30,12 @@ tokens and shell; the real sidebar says Customers where the boards say CRM). Eve
 | `item-places`    | A stock item: the quantity in each place, one average cost, movements with their place |
 | `count-place`    | HQ › Inventory › Counts: a count is of one place                                       |
 
+**Slice 4 (§7), built 2026-12-28.**
+
+| PNG                   | Screen                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| `inventory-dashboard` | HQ › Inventory › Dashboard: value, low items, orders on their way, suppliers owed, problems |
+
 ## What the pictures assume
 
 - The bar with the three figures of 2300 shows only to people who may open the books (`finance:view`) for all locations.
