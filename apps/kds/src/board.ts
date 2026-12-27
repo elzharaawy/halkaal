@@ -57,6 +57,13 @@ export function stationChips(board: Pick<KitchenBoard, 'stations' | 'tickets'>):
   return chips;
 }
 
+/**
+ * Tickets no kitchen has, waiting while the screen shows one kitchen only: nobody there would see them. 0 when the
+ * screen shows them already.
+ */
+export const unseenWithoutStation = (tickets: KitchenTicket[], active: StationFilter): number =>
+  active === 'all' || active === 'none' ? 0 : filterTickets(tickets, 'none').length;
+
 /** Lines grouped by course, in course order. */
 export function byCourse(lines: KitchenLine[]): [number, KitchenLine[]][] {
   const groups = new Map<number, KitchenLine[]>();

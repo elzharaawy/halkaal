@@ -9,7 +9,7 @@ import {
 } from '@tably/domain';
 import { Button, Card, CardContent, CardHeader, CardTitle } from '@tably/ui';
 import { Minus, Plus } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFetcher, useNavigate } from 'react-router';
 import { estimateLine, setQuantity, type BasketLine } from '../lib/basket';
 import { HumanCheck } from './human-check';
@@ -47,11 +47,14 @@ export function OrderCard({
   const [pickupAt, setPickupAt] = useState<string | null>(null);
   const request = JSON.stringify({ lines, pickupAt });
   const { submit } = fetcher;
+  // As text: the page is loaded again after each quote, and the same menu must not ask for another one.
+  const menuNow = useMemo(() => JSON.stringify(menu), [menu]);
   useEffect(() => {
     const body = JSON.parse(request) as { lines: BasketLine[] };
     if (body.lines.length > 0)
       void submit(request, { method: 'post', encType: 'application/json' });
-  }, [request, submit]);
+    // Priced again when the menu changes too: an item in the basket may have sold out meanwhile.
+  }, [request, submit, menuNow]);
 
   const answer = lines.length > 0 ? fetcher.data : undefined;
   const quote = answer?.quote;

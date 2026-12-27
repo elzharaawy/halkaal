@@ -2,7 +2,7 @@ import { schema } from '@tably/db/pg';
 import { newId } from '@tably/domain';
 import * as fc from 'fast-check';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, withTenant, type Db } from '../src/db';
 import { reconcileStock } from '../src/stock/levels';
 import {
@@ -861,6 +861,39 @@ describe('a delivery sent twice (phase 8 slice 1)', () => {
       ]);
     }
     expect(await counts()).toEqual({ receipts: 1, movements: 1, bills: 1 });
+  });
+});
+
+describe('supplier balances', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("calls a bill overdue by the location's day, not the UTC day", async () => {
+    await owned.db
+      .update(schema.locations)
+      .set({ timezone: 'America/New_York' })
+      .where(eq(schema.locations.id, loc));
+    // 9 in the evening of the 9th in New York is already the 10th in UTC
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-10T02:00:00Z') });
+    owner = await loginAs(ctx.app, ORG_A.ownerEmail);
+    const s = await makeSupplier('CleanCo', { expenseOnly: true, paymentTermsDays: 0 });
+    const bill = await ok(
+      await api('POST', `/locations/${loc}/supplier-bills`, owner, {
+        supplierId: s.id,
+        description: 'Sanitiser',
+        amountMinor: 4_500,
+      }),
+      201,
+    );
+    expect(bill).toMatchObject({ dueDate: '2026-12-09', status: 'open' });
+    const overdue = async () =>
+      (await ok(await api('GET', `/businesses/${biz}/supplier-balances`, owner))).balances[0]
+        .overdueBills;
+    expect(await overdue()).toBe(0);
+    vi.setSystemTime(new Date('2026-12-10T14:00:00Z')); // the morning after, there too
+    owner = await loginAs(ctx.app, ORG_A.ownerEmail);
+    expect(await overdue()).toBe(1);
   });
 });
 

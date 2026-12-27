@@ -12,7 +12,7 @@ import {
 } from '@tably/ui';
 import { RotateCcw, ServerOff, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, deviceToken, relayLink } from './api';
+import { api, ApiError, chosenStation, deviceToken, relayLink } from './api';
 import {
   byCourse,
   elapsedSeconds,
@@ -25,6 +25,7 @@ import {
   ticketSubtitle,
   ticketTitle,
   ticketTone,
+  unseenWithoutStation,
   type StationFilter,
   type TicketTone,
 } from './board';
@@ -345,7 +346,11 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   const now = useNow();
   const [board, setBoard] = useState<KitchenBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<StationFilter>('all');
+  const [filter, setFilter] = useState<StationFilter>(chosenStation.get);
+  const choose = (station: StationFilter) => {
+    chosenStation.set(station);
+    setFilter(station);
+  };
   const [bumping, setBumping] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [eightySix, setEightySix] = useState(false);
@@ -444,6 +449,7 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   const active = chips.some((c) => c.value === filter) ? filter : 'all';
   const visible = filterTickets(board.tickets, active);
   const packed = packColumns(visible, columns);
+  const unseen = unseenWithoutStation(board.tickets, active);
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
@@ -461,7 +467,7 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
               key={c.value}
               type="button"
               aria-pressed={active === c.value}
-              onClick={() => setFilter(c.value)}
+              onClick={() => choose(c.value)}
               className={cn(
                 'flex h-7 shrink-0 items-center gap-0.75 rounded-lg px-2 text-title-sm font-semibold transition-colors',
                 active === c.value
@@ -495,6 +501,21 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
           <time className="text-amount-lg font-bold tabular-nums">{clock(now)}</time>
         </div>
       </header>
+
+      {unseen > 0 ? (
+        <button
+          type="button"
+          onClick={() => choose('none')}
+          className="flex h-7 shrink-0 items-center justify-between gap-2 bg-warning-soft px-2 text-left text-title-sm font-semibold text-warning"
+        >
+          <span role="status">
+            {unseen === 1
+              ? '1 ticket without a station is waiting'
+              : `${unseen} tickets without a station are waiting`}
+          </span>
+          <span>Show</span>
+        </button>
+      ) : null}
 
       <main ref={boardRef} className="min-h-0 flex-1 overflow-auto p-2">
         {visible.length === 0 ? (

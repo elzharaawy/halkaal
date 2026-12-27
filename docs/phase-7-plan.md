@@ -450,7 +450,7 @@ accepted it in time) → paid at the till like any order. The steps below are th
    `onSend` hook); only the public storefront and menu are `public, max-age=60`; quotes, checkout and the status page
    are `no-store` (`online-orders.test.ts` > "headers and caching on every public route" walks the OpenAPI document, so a
    new public route must be added there). Storefront pages carry a per-page CSP nonce, so the location page is
-   `private, max-age=60` and the root `private, max-age=300` (the guest's browser only, never a shared cache), the
+   `private, max-age=15` (60 before phase 8) and the root `private, max-age=300` (the guest's browser only, never a shared cache), the
    status page and every quote or checkout answer `no-store`, errors `no-store`; its server adds `nosniff`, frame denial
    and (production) HSTS to static files too. HQ's signed-in answers are `private, no-store` (`requireSignIn`).
    **Load test (done):** `pnpm --filter @tably/api load:test` on its own `tably_load` database; numbers and the first

@@ -503,6 +503,11 @@ and **Ask for leave** on the terminal (from the clock screen, two cards like it)
 **Waiting for approval, nothing is built.** Eight boards for `docs/loyalty-plan.md`: `loyalty`, `loyalty-settings`, `customer-points` (HQ);
 `terminal-loyalty-find`, `terminal-loyalty-reward`, `terminal-loyalty-split`, `terminal-loyalty-refund`, `receipt-loyalty` (terminal).
 
+## Phase 8 (`docs/phase-8-plan.md`)
+
+Built without a mockup: on the kitchen display, a bar under the top bar, only on a screen set to one kitchen, saying how many tickets
+without a station wait (Show opens them).
+
 ## Subscriptions and the storefront (phase 7, `docs/design/07 storefront/`)
 
 Boards (HTML in `source/`, PNG at 2x in `screens/`) drawn in slice 0 of `docs/phase-7-plan.md`. Plan prices on them are

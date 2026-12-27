@@ -6,6 +6,7 @@ import {
   type PairedDevice,
 } from '@tably/domain';
 import { createRelayLink } from '@tably/ui';
+import type { StationFilter } from './board';
 
 /**
  * The kitchen display signs in as a paired device (no staff PIN). Phase 1 calls the cloud API
@@ -37,6 +38,13 @@ export const deviceToken = {
   },
   set: (token: string) => localStorage.setItem(DEVICE_KEY, token),
   clear: () => localStorage.setItem(DEVICE_KEY, ''),
+};
+
+const STATION_KEY = 'tably.kdsStation';
+/** The kitchen this screen shows, kept on the screen: it is still chosen after a reload or a restart. */
+export const chosenStation = {
+  get: (): StationFilter => localStorage.getItem(STATION_KEY) ?? 'all',
+  set: (station: StationFilter) => localStorage.setItem(STATION_KEY, station),
 };
 
 async function request<T>(

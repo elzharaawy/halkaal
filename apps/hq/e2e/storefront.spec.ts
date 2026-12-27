@@ -56,6 +56,46 @@ async function explained(page: Page, check: () => Promise<void>) {
   }
 }
 
+/** A page left open drops an item sold out meanwhile, and an order with it in cannot be placed; without a reload. */
+async function leftOpenDropsSoldOut(page: Page) {
+  const guest = await page.context().newPage();
+  await guest.clock.install();
+  await guest.goto(`${STOREFRONT}/${SLUG}?left-open=1`);
+  const signIn = await (await page.request.post(`${API}/auth/login`, { data: OWNER })).json();
+  const asOwner = { authorization: `Bearer ${signIn.accessToken}` };
+  const { locations } = await (
+    await page.request.get(`${API}/locations`, { headers: asOwner })
+  ).json();
+  const venue = locations.find((l: { name: string }) => l.name === 'Camden High St');
+  const online = await (await page.request.get(`${API}/public/storefronts/${SLUG}/menu`)).json();
+  const soldOut = online.categories[0].items[0] as { id: string; name: string };
+  const setOnSale = async (isAvailable: boolean) => {
+    const done = await page.request.put(
+      `${API}/locations/${venue.id}/items/${soldOut.id}/availability`,
+      { headers: asOwner, data: { isAvailable } },
+    );
+    expect(done.ok(), await done.text()).toBe(true);
+  };
+  const shown = guest.getByTestId('menu-item').filter({ hasText: soldOut.name });
+  await expect(shown).toHaveCount(1);
+  await shown.getByRole('button').click();
+  await guest
+    .getByRole('dialog')
+    .getByRole('button', { name: /^Add to order/ })
+    .click();
+  await expect(guest.getByTestId('total')).toHaveText(/^\$\d+\.\d{2}$/);
+  await setOnSale(false);
+  try {
+    await guest.clock.runFor(31_000);
+    await expect(shown).toHaveCount(0);
+    await expect(guest.getByRole('button', { name: 'Checkout' })).toBeDisabled();
+  } finally {
+    await setOnSale(true);
+  }
+  await guest.getByRole('button', { name: /^One fewer/ }).click();
+  await guest.close();
+}
+
 /** One item into the basket and through checkout (pay at pickup); answers the status page's address. */
 async function placeOrder(page: Page, name: string): Promise<string> {
   // Every quote and checkout answer (a checkout's holds the guest's status link) is never cached.
@@ -178,7 +218,7 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   expect(h['x-content-type-options']).toBe('nosniff');
   expect(h['referrer-policy']).toBe('strict-origin-when-cross-origin');
   // The page carries its own CSP nonce: the guest's browser may keep it, shared caches may not.
-  expect(h['cache-control']).toBe('private, max-age=60');
+  expect(h['cache-control']).toBe('private, max-age=15');
   await expect(page.getByRole('heading', { level: 1, name: "Nonna's Kitchen" })).toBeVisible();
   await expect(page.getByTestId('today')).toHaveText('Open today 00:00 – 12:00, 12:00 – 24:00');
   await expect(page.getByText('Fresh pasta, made every morning')).toBeVisible();
@@ -218,6 +258,8 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
   if (process.env.SIDEBAR_SHOTS)
     await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'table-menu.png') });
   await page.goto(`${STOREFRONT}/${SLUG}`);
+
+  await leftOpenDropsSoldOut(page);
 
   // Slice 4: the basket. An item into it through its dialog, priced by the server with tax; it stays after a reload.
   await page.getByTestId('menu-item').first().getByRole('button').click();
@@ -363,7 +405,7 @@ test('storefront: set up, publish, the guest page with its menu and headers, unp
     .click();
   await page.getByRole('button', { name: 'Unpublish' }).click();
   await expect(page.getByText(/Not published/)).toBeVisible();
-  // Browsers may keep the published page for its 60 s (Cache-Control); a new URL asks the site again.
+  // Browsers may keep the published page for its 15 s (Cache-Control); a new URL asks the site again.
   const gone = await page.goto(`${STOREFRONT}/${SLUG}?after=unpublish`);
   expect(gone?.status()).toBe(404);
   expect(gone!.headers()['cache-control']).toBe('no-store');

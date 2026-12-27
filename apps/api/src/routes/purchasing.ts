@@ -1486,8 +1486,15 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
         const c = req.user;
         if (c.bid !== null && c.bid !== biz.id)
           throw forbidden('No access to this business', 'FORBIDDEN');
-        const bills = await loadBills(tx, eq(supplierBills.businessId, biz.id), () =>
-          new Date().toISOString().slice(0, 10),
+        // A bill is overdue by its own location's day, as on the bills page.
+        const places = await tx
+          .select({ id: locations.id, tz: locations.timezone, rollover: locations.dayRolloverHour })
+          .from(locations)
+          .where(eq(locations.businessId, biz.id));
+        const now = new Date();
+        const today = new Map(places.map((p) => [p.id, tradingDay(now, p.tz, p.rollover)]));
+        const bills = await loadBills(tx, eq(supplierBills.businessId, biz.id), (locationId) =>
+          today.get(locationId)!,
         );
         const map = new Map<string, { owed: number; open: number; overdue: number }>();
         for (const b of bills) {

@@ -101,6 +101,14 @@ test('kitchen display: a sent order shows up, is bumped, recalled, and an item i
   await page.getByRole('button', { name: `Bump ${title}` }).click();
   await expect(ticket).toHaveCount(0);
 
+  // The screen keeps its kitchen after a reload.
+  const station = page.getByRole('navigation', { name: 'Stations' }).getByRole('button').nth(1);
+  await station.click();
+  await expect(station).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await expect(station).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^All \d+/ }).click();
+
   // 86 an item: the POS menu stops offering it; un-86 brings it back.
   await page.getByRole('button', { name: '86 an item' }).click();
   const dialog = page.getByRole('dialog', { name: '86 an item' });

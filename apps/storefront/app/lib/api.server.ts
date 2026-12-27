@@ -35,6 +35,27 @@ export async function loadStorefront(slug: string) {
   return { store: store.data, menu: menu.data };
 }
 
+type Storefront = Awaited<ReturnType<typeof loadStorefront>>;
+const shared = new Map<string, { at: number; found: Promise<Storefront> }>();
+const SHARED_MS = 10_000;
+
+/**
+ * The same for pages already open, which ask every 30 s: guests of one storefront share one read for 10 s. The API's
+ * limit of reads per minute counts this server as one guest, so sixty open menus asking by themselves would use it up
+ * and new guests would get an error.
+ */
+export function sharedStorefront(slug: string): Promise<Storefront> {
+  const now = Date.now();
+  const kept = shared.get(slug);
+  if (kept && now - kept.at < SHARED_MS) return kept.found;
+  // Old ones go here, so made-up addresses do not pile up.
+  for (const [key, { at }] of shared) if (now - at >= SHARED_MS) shared.delete(key);
+  const found = loadStorefront(slug);
+  shared.set(slug, { at: now, found });
+  found.catch(() => shared.delete(slug));
+  return found;
+}
+
 interface Photo {
   type: string;
   data: ArrayBuffer;

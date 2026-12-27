@@ -8,10 +8,11 @@ import { addLine, type BasketLine } from '../lib/basket';
 import { humanSiteKey, loadStorefront, publicApi } from '../lib/api.server';
 import { todayLabel } from '../lib/hours';
 import { useBasket } from '../lib/use-basket';
+import { useLiveMenu } from '../lib/use-live-menu';
 import type { Route } from './+types/store';
 
-/** The location page in the guest's own browser for a minute; never in a shared cache. */
-export const PAGE_CACHE = 'private, max-age=60';
+/** The location page in the guest's own browser for 15 seconds; never in a shared cache. */
+export const PAGE_CACHE = 'private, max-age=15';
 
 export async function loader({ params, request }: Route.LoaderArgs) {
   const found = await loadStorefront(params.slug);
@@ -111,7 +112,8 @@ const anchor = (id: string) => `c-${id}`;
 
 /** The location page (design `store-menu`): menu by category, today's hours. Text is rendered as text, never HTML. */
 export default function Store({ loaderData }: Route.ComponentProps) {
-  const { store, menu, today, humanSiteKey: siteKey, atTable } = loaderData;
+  const { humanSiteKey: siteKey, atTable } = loaderData;
+  const { store, menu, today } = useLiveMenu(loaderData.store.slug, loaderData);
   const [lines, update] = useBasket(store.slug);
   return (
     <div className="min-h-dvh bg-background text-foreground">

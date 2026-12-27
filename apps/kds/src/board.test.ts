@@ -10,7 +10,9 @@ import {
   ticketSubtitle,
   ticketTitle,
   ticketTone,
+  unseenWithoutStation,
 } from './board';
+import { chosenStation } from './api';
 
 const NOW = Date.parse('2026-12-18T14:06:00Z');
 let n = 0;
@@ -77,6 +79,24 @@ describe('stations', () => {
     expect(filterTickets(tickets, grill)).toHaveLength(2);
     expect(filterTickets(tickets, 'none')).toHaveLength(1);
     expect(filterTickets(tickets, bar)).toHaveLength(0);
+  });
+});
+
+describe('a screen set to one kitchen', () => {
+  it('still shows that kitchen after a reload', () => {
+    localStorage.clear();
+    expect(chosenStation.get()).toBe('all');
+    chosenStation.set('grill');
+    expect(chosenStation.get()).toBe('grill');
+    localStorage.clear();
+  });
+
+  it('says how many tickets no kitchen has, unless they are on the screen already', () => {
+    const tickets = [ticket({ stationId: 'grill' }), ticket(), ticket()];
+    expect(unseenWithoutStation(tickets, 'grill')).toBe(2);
+    expect(unseenWithoutStation(tickets, 'all')).toBe(0);
+    expect(unseenWithoutStation(tickets, 'none')).toBe(0);
+    expect(unseenWithoutStation(tickets.slice(0, 1), 'grill')).toBe(0);
   });
 });
 

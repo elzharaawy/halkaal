@@ -396,7 +396,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 /kds/tickets/:id/bump` (idempotent), `POST /kds/recall` (latest bumped ticket back to new), `GET /kds/items` and
   `PUT /kds/items/:id/availability` (86 an item: a location override, so the POS menu drops it at once).
 - Timer colours: warning from `KITCHEN_WARN_MINUTES` (10), danger from `KITCHEN_LATE_MINUTES` (15); tickets under 3 min
-  are blue. Board helpers (filters, column packing, labels) live in `apps/kds/src/board.ts` with unit tests.
+  are blue. The screen keeps its station (`localStorage`) and says when tickets without a station wait. Board helpers (filters, column packing, labels) live in `apps/kds/src/board.ts` with unit tests.
 
 ## Inventory and purchasing (phase 4)
 
@@ -742,6 +742,8 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   (`API_URL`); its server entry sets a per-page nonce CSP (`lib/security.ts`, production builds only), HSTS, no framing.
   HQ `/locations/:id/storefront` (Storefront link on the locations list; `STOREFRONT_URL` for links), "Shown on the
   storefront" on menu items. Pages live at `<storefront site>/<slug>` for now (a per-business subdomain later, §14.17).
+- **An open menu page** reads `/:slug/menu` every 30 s while in view (`useLiveMenu`), through `sharedStorefront` (one API read per storefront per
+  10 s: the API's read limit counts the storefront's server as one guest). A failed read changes nothing on the page.
 - **QR codes** (HQ `/qr-codes`, `lib/qr.ts`, `QrCode` in `@tably/ui`): the location's opens `/<slug>`, a table's
   `/<slug>?table=<table id>`, which shows the menu without a basket (no ordering from the table yet).
 - Slice 4 (`@tably/pos-core` `quote.ts`, `@tably/domain` `storefront-quote.ts`): `quoteOnlineOrder` prices a basket from the
