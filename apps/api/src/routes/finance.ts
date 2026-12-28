@@ -1,5 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
+  accountChangesSchema,
+  CASH_CODES,
+  cashFlowChoices,
   chartOfAccountsSchema,
   createAccountSchema,
   errorResponseSchema,
@@ -11,17 +14,20 @@ import {
   journalQuerySchema,
   journalNoOf,
   journalRef,
-  journalSourceLabel,
+  journalEntryLabel,
   trialBalanceQuerySchema,
   trialBalanceReportSchema,
   updateAccountSchema,
   uuidSchema,
   type CancelKind,
+  type AccountChanges,
+  type CashFlowKind,
   type ChartOfAccounts,
   type FinanceAccount,
   type GeneralLedger,
   type JournalEntryDetail,
   type JournalList,
+  type ManualForm,
   type TrialBalanceReport,
 } from '@tably/domain';
 import {
@@ -38,8 +44,10 @@ import { and2, assertBusinessWide, conflict, isUniqueViolation } from '../authz'
 import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, notFound } from '../errors';
+import { nameOf } from '../finance/bank';
 
 const {
+  accountChanges,
   accounts,
   businesses,
   goodsReceipts,
@@ -74,6 +82,9 @@ const num = (v: unknown): number => Number(v ?? 0);
 
 /** `ILIKE` pattern for words typed by a person: their own `%` and `_` match themselves. */
 const contains = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/** The form that made a manual entry (a balance transfer); null for one typed as a journal, and for every other entry. */
+const ENTRY_FORM = sql<ManualForm | null>`(select r.form from manual_entry_requests r where r.entry_id = ${journalEntries.id} and r.form is not null)`;
 
 const DEBIT = sql<string>`coalesce(sum(${journalLines.debitMinor}), 0)`;
 const CREDIT = sql<string>`coalesce(sum(${journalLines.creditMinor}), 0)`;
@@ -117,6 +128,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         reportGroup: accounts.reportGroup,
         isSystem: accounts.isSystem,
         isActive: accounts.isActive,
+        cashFlow: accounts.cashFlow,
         net: sql<string>`coalesce(sum(${journalLines.debitMinor} - ${journalLines.creditMinor}), 0)`,
         lines: count(journalLines.id),
       })
@@ -132,6 +144,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       .orderBy(asc(accounts.code));
     return rows.map(({ net, ...a }): FinanceAccount => ({
       ...a,
+      cashFlow: a.cashFlow as CashFlowKind | null,
       isBuiltIn: BUILT_IN.has(a.code),
       balanceMinor: lineEffect(a.type, { debitMinor: num(net), creditMinor: 0 }),
     }));
@@ -214,7 +227,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       preHandler: manage,
       schema: {
         tags: ['finance'],
-        summary: 'Rename, group, archive or restore an account',
+        summary: 'Rename, group, archive or restore an account, or say what it is on the cash flow',
         security: bearer,
         params: z.object({ accountId: uuidSchema }),
         body: updateAccountSchema,
@@ -231,6 +244,15 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             `${row.code} ${row.name} is fed only by Tably's own postings: it cannot be renamed or archived`,
             'ACCOUNT_LOCKED',
           );
+        if (patch.cashFlow !== undefined && patch.cashFlow !== row.cashFlow) {
+          if (row.isSystem || CASH_CODES.includes(row.code))
+            throw conflict(
+              `What ${row.code} ${row.name} is on the cash flow statement is fixed`,
+              'ACCOUNT_LOCKED',
+            );
+          if (patch.cashFlow && !cashFlowChoices(row.type).includes(patch.cashFlow))
+            throw new AppError(400, 'NOT_AN_ASSET', 'Only an asset can count as cash');
+        }
         if (patch.isActive === false && row.isActive) {
           if (BUILT_IN.has(row.code))
             throw conflict(
@@ -268,11 +290,70 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             ...(patch.name !== undefined ? { name: patch.name } : {}),
             ...(patch.reportGroup !== undefined ? { reportGroup: patch.reportGroup } : {}),
             ...(patch.isActive !== undefined ? { isActive: patch.isActive } : {}),
+            ...(patch.cashFlow !== undefined ? { cashFlow: patch.cashFlow } : {}),
             updatedAt: new Date(),
           })
           .where(eq(accounts.id, row.id));
+        const [saved] = await tx.select().from(accounts).where(eq(accounts.id, row.id));
+        const changed = (
+          [
+            ['name', row.name, saved!.name],
+            ['report_group', row.reportGroup, saved!.reportGroup],
+            ['cash_flow', row.cashFlow, saved!.cashFlow],
+            ['is_active', String(row.isActive), String(saved!.isActive)],
+          ] as const
+        ).filter(([, before, after]) => before !== after);
+        if (changed.length > 0) {
+          const byName = await nameOf(tx, req.user.sub);
+          await tx.insert(accountChanges).values(
+            changed.map(([field, before, after]) => ({
+              orgId: req.user.org,
+              businessId: row.businessId,
+              accountId: row.id,
+              field,
+              before,
+              after,
+              byMembershipId: req.user.mid,
+              byName,
+            })),
+          );
+        }
         const [account] = await loadAccounts(tx, row.businessId, row.id);
         return account!;
+      }),
+  );
+
+  app.get(
+    '/accounts/:accountId/changes',
+    {
+      preHandler: view,
+      schema: {
+        tags: ['finance'],
+        summary: 'Who changed an account, what and when, newest first',
+        security: bearer,
+        params: z.object({ accountId: uuidSchema }),
+        response: { 200: accountChangesSchema, ...errors },
+      },
+    },
+    async (req): Promise<AccountChanges> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { id } = await requireAccount(tx, req.user, req.params.accountId);
+        const rows = await tx
+          .select()
+          .from(accountChanges)
+          .where(eq(accountChanges.accountId, id))
+          .orderBy(desc(accountChanges.createdAt), desc(accountChanges.id))
+          .limit(20);
+        return {
+          changes: rows.map((r) => ({
+            id: r.id,
+            field: r.field as AccountChanges['changes'][number]['field'],
+            before: r.before,
+            after: r.after,
+            byName: r.byName,
+            at: r.createdAt.toISOString(),
+          })),
+        };
       }),
   );
 
@@ -288,6 +369,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     locationId: journalEntries.locationId,
     locationName: locations.name,
     reversesEntryId: journalEntries.reversesEntryId,
+    form: ENTRY_FORM,
     // How it was cancelled, or what it cancels: the entry changed or deleted, its automatic reversal, and their
     // opposites (at most one request names an entry in any of these ways).
     cancelled: sql<CancelKind | null>`(select r.cancels from manual_entry_requests r
@@ -306,6 +388,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     locationId: string | null;
     locationName: string | null;
     reversesEntryId: string | null;
+    form: ManualForm | null;
     cancelled: CancelKind | null;
     postedAt: Date;
   };
@@ -317,6 +400,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
     description: r.description,
     sourceType: r.sourceType,
     sourceId: r.sourceId,
+    form: r.form,
     locationId: r.locationId,
     locationName: r.locationName,
     totalMinor: num(r.totalMinor),
@@ -471,7 +555,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
   /** "Order #431", "PO-0012", ... read from the record that posted the entry. */
   async function sourceOf(
     tx: Tx,
-    e: { sourceType: string | null; sourceId: string | null },
+    e: Pick<EntryRow, 'sourceType' | 'sourceId' | 'form'>,
   ): Promise<{ label: string; refId: string | null } | null> {
     const { sourceType: type, sourceId: id } = e;
     if (!type || !id) return null;
@@ -499,7 +583,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         .where(eq(goodsReceipts.id, uuid));
       if (r) return { label: `Delivery on PO-${String(r.n).padStart(4, '0')}`, refId: r.poId };
     }
-    return { label: journalSourceLabel(type), refId: id };
+    return { label: journalEntryLabel(e), refId: id };
   }
 
   app.get(
@@ -552,7 +636,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
               .from(journalEntries)
               .where(eq(journalEntries.id, row.reversesEntryId))
           : [];
-        const source = await sourceOf(tx, row);
+        const source = await sourceOf(tx, row as EntryRow);
         const { open, ...history } = await historyOf(tx, row as EntryRow);
         return {
           businessId: row.businessId,
@@ -666,6 +750,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             isSystem: account.isSystem,
             isBuiltIn: BUILT_IN.has(account.code),
             isActive: account.isActive,
+            cashFlow: account.cashFlow as CashFlowKind | null,
           },
           from,
           to,

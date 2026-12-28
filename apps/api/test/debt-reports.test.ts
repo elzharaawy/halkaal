@@ -613,18 +613,28 @@ describe('who may see them', () => {
       buyer: await make('Buyer', ['inventory:manage']),
       reader: await make('Reader', ['reports:read']),
     };
-    const file = readFileSync(
-      new URL('../../../packages/db/migrations/pg/0149_debt_reports.sql', import.meta.url),
-      'utf8',
-    );
+    const statements = (name: string) =>
+      readFileSync(
+        new URL(`../../../packages/db/migrations/pg/${name}.sql`, import.meta.url),
+        'utf8',
+      ).split('--> statement-breakpoint');
+    const given = [
+      ...statements('0149_debt_reports'),
+      // The next slice's permissions, which Bookkeeper has as well; the rest of that file makes a table's rules.
+      ...statements('0151_cash_flow_rules').filter((q) => q.includes('UPDATE roles')),
+    ];
     // Twice: it must not add anything a second time.
-    for (let i = 0; i < 2; i++)
-      for (const s of file.split('--> statement-breakpoint')) await owners.db.execute(sql.raw(s));
+    for (let i = 0; i < 2; i++) for (const q of given) await owners.db.execute(sql.raw(q));
     const of = async (id: string) =>
       (
         await owners.db.select().from(schema.roles).where(eq(schema.roles.id, id))
-      )[0]!.permissions.filter((p) => /customer_ledger|supplier_aging/.test(p));
-    expect(await of(roles.hires.id)).toEqual(['reports:customer_ledger', 'reports:supplier_aging']);
+      )[0]!.permissions.filter((p) => /customer_ledger|supplier_aging|cash_flow|transfer/.test(p));
+    expect(await of(roles.hires.id)).toEqual([
+      'reports:customer_ledger',
+      'reports:supplier_aging',
+      'finance:cash_flow',
+      'finance:transfer',
+    ]);
     expect(await of(roles.desk.id)).toEqual(['reports:customer_ledger']);
     expect(await of(roles.buyer.id)).toEqual(['reports:supplier_aging']);
     expect(await of(roles.reader.id)).toEqual([]);

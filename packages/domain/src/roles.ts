@@ -87,6 +87,16 @@ export const PERMISSION_GROUPS: readonly {
         hint: 'Journal entries typed by hand; whole business only',
       },
       { key: 'finance:close', label: 'Lock and unlock months' },
+      {
+        key: 'finance:cash_flow',
+        label: 'See the cash flow statement',
+        hint: 'Whole business only',
+      },
+      {
+        key: 'finance:transfer',
+        label: 'Transfer balances between accounts',
+        hint: 'Whole business only',
+      },
     ],
   },
   {
@@ -135,6 +145,8 @@ export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'finance:edit_posted': 'finance:view',
   'finance:delete_posted': 'finance:view',
   'finance:close': 'finance:view',
+  'finance:cash_flow': 'finance:view',
+  'finance:transfer': 'finance:view',
 };
 
 /** The permissions with everything they need, in the usual order, each once. */

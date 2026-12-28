@@ -46,6 +46,7 @@ import {
   type ScheduleCadence,
   type ScheduleCovers,
   type SectionReport,
+  type CashFlowReport,
   type SupplierAging,
   type VoidsRefundsReport,
 } from '@tably/domain';
@@ -58,6 +59,7 @@ import {
   reportDocument,
   reportFile,
   salesTaxParts,
+  cashFlowParts,
   supplierAgingParts,
   WHOLE_BUSINESS,
   type ReportParts,
@@ -193,6 +195,8 @@ async function partsFor(
       return get<BalanceSheetReport>(`${biz}/balance-sheet?asOf=${days.to}`, balanceSheetParts);
     case 'sales-tax':
       return get<SalesTaxReport>(`${biz}/sales-tax?month=${days.to.slice(0, 7)}`, salesTaxParts);
+    case 'cash-flow':
+      return get<CashFlowReport>(`${biz}/cash-flow?${q}`, cashFlowParts);
     case 'supplier-aging':
       return get<SupplierAging>(
         `${biz}/supplier-aging?asOf=${days.to}${s.locationId ? `&locationId=${s.locationId}` : ''}`,

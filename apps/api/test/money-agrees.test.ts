@@ -2,6 +2,7 @@ import { schema } from '@tably/db/pg';
 import {
   addDays,
   billTotals,
+  type CashFlowReport,
   newId,
   type CustomerLedger,
   type GuestCredit,
@@ -10,6 +11,7 @@ import {
   type Shift,
   type SupplierAging,
   type SupplierBill,
+  type TransferBalances,
 } from '@tably/domain';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -29,7 +31,8 @@ import {
 /*
  * Discounts, free items, split bills, part refunds, voids, debts paid and given up, and bills from suppliers with their
  * payments and credit notes, in any order: after every step the sales report, the ledger, the drawer, what each guest
- * owes and what is owed to suppliers must say the same, to the cent.
+ * owes and what is owed to suppliers must say the same, to the cent; and the cash flow statement explains every change of
+ * the cash accounts, balance transfers and entries typed by hand among them.
  */
 
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
@@ -132,6 +135,49 @@ const balances = async () => {
   const by = new Map(rows.map((r) => [r.code, Number(r.net)]));
   return (code: string) => by.get(code) ?? 0;
 };
+/** Savings counts as cash: chosen for the account. The others are always cash. */
+const CASH = ['1000', '1010', '1020', '1100', '1110'];
+
+/** The cash flow statement against the cash accounts: as a whole, for the venue, and day after day. */
+async function cashAgrees(step: string) {
+  const held = async (upTo: string, venue: string | null) =>
+    Number(
+      (
+        await owners.db.execute<{ net: string }>(sql`
+          select coalesce(sum(l.debit_minor - l.credit_minor), 0) as net from journal_lines l
+          join journal_entries e on e.id = l.entry_id join accounts a on a.id = l.account_id
+          where a.business_id = ${biz} and a.code in ${CASH} and e.entry_date <= ${upTo}
+            and (${venue}::uuid is null or e.location_id = ${venue})`)
+      ).rows[0]!.net,
+    );
+  const changes: number[] = [];
+  const yesterday = addDays(today, -1);
+  for (const [from, to, venue] of [
+    [addDays(today, -45), yesterday, null],
+    [today, today, null],
+    [addDays(today, -45), today, null],
+    [addDays(today, -45), today, loc],
+  ] as const) {
+    const at = `${step}, cash ${from} to ${to}${venue ? ' at the venue' : ''}`;
+    const r = await ok<CashFlowReport>(
+      api(
+        'GET',
+        `/businesses/${biz}/cash-flow?from=${from}&to=${to}${venue ? `&locationId=${venue}` : ''}`,
+        owner,
+      ),
+    );
+    const lines = r.sections.flatMap((s) => s.lines).reduce((n, l) => n + l.amountMinor, 0);
+    expect(r.opening.totalMinor, at).toBe(await held(addDays(from, -1), venue));
+    expect(r.closing.totalMinor, at).toBe(await held(to, venue));
+    expect(r.opening.totalMinor + lines, at).toBe(r.closing.totalMinor);
+    expect(r.inMinor - r.outMinor, at).toBe(lines);
+    expect(r.matches, at).toBe(true);
+    changes.push(lines, r.noVenue.changeMinor);
+  }
+  const [before, , now, , all, noVenue, here] = changes as [number, ...number[]];
+  expect(before + now!, step).toBe(all);
+  expect(here! + noVenue!, step).toBe(all);
+}
 const credit = () =>
   ok<GuestCredit>(api('GET', `/businesses/${biz}/guest-credit?filter=all`, owner));
 const range = () => `from=${today}&to=${today}`;
@@ -205,6 +251,7 @@ async function everythingAgrees(step: string) {
           .map((r) => [r.customerId, r.owedMinor]),
       ),
     );
+  await cashAgrees(step);
   const expected = x.shift.expectedMinor as number;
   // Cash of bills not closed yet is in the drawer, not in the books.
   const [open] = (
@@ -492,6 +539,7 @@ describe('any order of things', () => {
   }
   /** What a step may answer when it asks for something the rules refuse. */
   const REFUSALS = [
+    'NOTHING_TO_MOVE',
     'ALREADY_REFUNDED',
     'CREDIT_EXISTS',
     'PAYMENT_EXISTS',
@@ -513,6 +561,30 @@ describe('any order of things', () => {
     'keeps the books, the reports and the balances together (%i)',
     async (seed) => {
       const { upTo, one } = dice(seed);
+      const more = new Map<string, string>();
+      for (const [code, name, type, cashFlow] of [
+        ['1110', 'Savings account', 'asset', 'cash'],
+        ['1500', 'Kitchen equipment', 'asset', 'investing'],
+        ['2500', 'Bank loan', 'liability', 'financing'],
+      ] as const) {
+        const a = await post<{ id: string }>(
+          `/businesses/${biz}/accounts`,
+          { code, name, type },
+          owner,
+        );
+        more.set(code, a.id);
+        await ok(
+          ctx.app.inject({
+            method: 'PATCH',
+            url: `/api/v1/accounts/${a.id}`,
+            headers: bearer(owner),
+            payload: { cashFlow },
+          }),
+        );
+      }
+      const transferable = () =>
+        ok<TransferBalances>(api('GET', `/businesses/${biz}/transfer-balances`, owner));
+      for (const a of (await transferable()).accounts) more.set(a.code, a.id);
       const bills: string[] = [];
       const entries: string[] = [];
       const owing: SupplierBill[] = [];
@@ -702,6 +774,65 @@ describe('any order of things', () => {
           );
           expect(await owes(guest)).toBe(before);
         },
+        // Typed by hand: money put in, a loan, equipment bought, savings.
+        journal: async () => {
+          const [debit, credited] = one([
+            ['1100', '3000'],
+            ['1100', '2500'],
+            ['1500', '1100'],
+            ['1110', '1100'],
+            ['3900', '3000'],
+          ] as const);
+          const amountMinor = 1 + upTo(50_000);
+          await post(
+            `/businesses/${biz}/manual-entries`,
+            {
+              entryDate: addDays(today, one([0, 0, -1, -40])),
+              description: 'By hand',
+              locationId: one([null, loc]),
+              submit: true,
+              lines: [
+                { accountId: more.get(debit), debitMinor: amountMinor, creditMinor: 0 },
+                { accountId: more.get(credited), debitMinor: 0, creditMinor: amountMinor },
+              ],
+            },
+            owner,
+          );
+        },
+        // Whole balances or parts, sent twice as often as not: the second time nothing moves.
+        transfer: async () => {
+          const b = await transferable();
+          const some = b.accounts.filter((a) => a.balanceMinor !== 0);
+          if (!some.length) return;
+          const first = one(some);
+          const to = one(b.accounts.filter((a) => a.type === first.type && a.id !== first.id));
+          const from = some.filter(
+            (a) => a.id === first.id || (a.type === first.type && a.id !== to.id && upTo(2)),
+          );
+          const form = {
+            id: newId(),
+            entryDate: b.asOf,
+            locationId: null,
+            from: from.map((a) => ({
+              accountId: a.id,
+              balanceMinor: a.balanceMinor,
+              amountMinor: upTo(2) ? Math.abs(a.balanceMinor) : 1 + upTo(Math.abs(a.balanceMinor)),
+            })),
+            to: { accountId: to.id, balanceMinor: to.balanceMinor },
+            reason: 'Tidying up',
+          };
+          const send = () => api('POST', `/businesses/${biz}/transfers`, owner, form);
+          if (!(await attempt(send()))) return;
+          for (let times = upTo(2); times > 0; times--) expect((await send()).statusCode).toBe(200);
+          const after = new Map((await transferable()).accounts.map((a) => [a.id, a.balanceMinor]));
+          let moved = 0;
+          for (const f of form.from) {
+            const left = f.balanceMinor - Math.sign(f.balanceMinor) * f.amountMinor;
+            expect(after.get(f.accountId)).toBe(left);
+            moved += f.balanceMinor - left;
+          }
+          expect(after.get(to.id)).toBe(to.balanceMinor + moved);
+        },
         undo: async () => {
           const id = entries.pop();
           if (id)
@@ -725,6 +856,9 @@ describe('any order of things', () => {
           'supplierBill',
           'settleBill',
           'settleBill',
+          'journal',
+          'transfer',
+          'transfer',
         ]);
         done.push(name);
         await steps[name]!();

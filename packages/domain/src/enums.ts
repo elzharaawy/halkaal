@@ -53,6 +53,10 @@ export const PERMISSIONS = [
   /** Delete a posted manual entry: the opposite entry (owners only). */
   'finance:delete_posted',
   'finance:close',
+  /** The cash flow statement (docs/phase-9-plan.md §5). */
+  'finance:cash_flow',
+  /** Move what accounts hold to another account. */
+  'finance:transfer',
   'payroll:run',
   'time:approve',
   'staff:schedule',

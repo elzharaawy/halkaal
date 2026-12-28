@@ -386,6 +386,20 @@ export const HQ_PAGES = [
     businessWide: true,
   },
   {
+    key: 'cash-flow',
+    label: 'Cash flow',
+    path: '/finance/cash-flow',
+    permissions: ['finance:cash_flow'],
+    businessWide: true,
+  },
+  {
+    key: 'transfer',
+    label: 'Transfer balances',
+    path: '/finance/transfer',
+    permissions: ['finance:transfer'],
+    businessWide: true,
+  },
+  {
     key: 'bank',
     label: 'Bank & payouts',
     path: '/finance/bank',

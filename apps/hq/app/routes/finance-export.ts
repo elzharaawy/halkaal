@@ -8,6 +8,7 @@ import {
 } from '@tably/domain';
 import {
   balanceSheetParts,
+  cashFlowParts,
   dayText,
   periodText,
   profitLossParts,
@@ -17,6 +18,7 @@ import {
 import { journalTables, ledgerTables, trialBalanceTables } from '../lib/finance';
 import {
   loadBalanceSheet,
+  loadCashFlow,
   loadChart,
   loadEveryEntry,
   loadExpenses,
@@ -34,7 +36,7 @@ const placeOf = (f: { locationId: string; choices: readonly { id: string; name: 
 
 /**
  * The finance pages as files, with the page's own query
- * (`/finance/export/expenses|journal|ledger|trial-balance|profit-loss|balance-sheet|sales-tax|month-journal`), and the
+ * (`/finance/export/expenses|journal|ledger|trial-balance|profit-loss|balance-sheet|cash-flow|sales-tax|month-journal`), and the
  * CSV QuickBooks Online imports (`quickbooks`).
  */
 export async function loader({ request, params, context }: Route.LoaderArgs) {
@@ -123,6 +125,15 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
         ...balanceSheetParts(report),
         businessId,
         fileName: `balance-sheet-${report.asOf}`,
+      });
+    }
+    case 'cash-flow': {
+      const { report, ...f } = await loadCashFlow(request, context);
+      return reportDownload(request, context, {
+        ...cashFlowParts(report),
+        businessId: f.businessId,
+        locationId: f.locationId,
+        fileName: `cash-flow-${report.from}-to-${report.to}`,
       });
     }
     case 'sales-tax': {

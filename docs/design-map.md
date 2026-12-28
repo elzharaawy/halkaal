@@ -601,3 +601,13 @@ Finance. Not drawn: the note naming venues whose Relay is behind, and a Statemen
 | `customer-statement` | hq  | `/customers/:id/statement`; Print opens it as a PDF  |
 | `supplier-aging`     | hq  | `/reports/supplier-aging`, tab By age                |
 | `supplier-payments`  | hq  | `/reports/supplier-aging?tab=payments`, tab Payments |
+
+Slice 2, built 2026-12-28. Two differences on purpose: the days are the range chips the other finance pages have, and the cash accounts are chips to
+click on and off instead of a list. Not drawn: the reasons a transfer cannot be sent (locked month, accounts that cancel out, less held today):
+
+| Image               | App | Route / screen                                                         |
+| ------------------- | --- | ---------------------------------------------------------------------- |
+| `cash-flow`         | hq  | `/finance/cash-flow`                                                   |
+| `cash-flow-line`    | hq  | `/finance/cash-flow/line?line=`                                        |
+| `balance-transfer`  | hq  | `/finance/transfer`; a button on `/finance/journal`                    |
+| `account-cash-flow` | hq  | `/finance/accounts?account=`: "In the cash flow", and who changed what |

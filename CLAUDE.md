@@ -602,7 +602,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Operations reports** (slice 3, `routes/operations-reports.ts`, maths in `@tably/domain` `operations-reports.ts`):
   `GET /businesses/:id/kitchen-times|covers|voids-refunds`, on demand from tickets, orders, voided lines and refunds
   (each by its own trading day). HQ `/reports/operations`, `/kitchen`, `/voids`, CSV at `/reports/operations/export/:report`.
-- **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only** (and `finance:approve`, `finance:edit_posted`, `finance:delete_posted`, slice 5; `finance:close`, slice 8); owners and the
+- **Finance** (slice 4, `routes/finance.ts`): `finance:view` / `finance:manage`, **business-wide only** (and `finance:approve`, `finance:edit_posted`, `finance:delete_posted`, slice 5; `finance:close`, slice 8; `finance:cash_flow`, `finance:transfer`, phase 9); owners and the
   **bookkeeper** role (all but `finance:delete_posted`, + `reports:read`; only `finance:manage` may grant it). `accounts.report_group`, `accounts.is_system`
   (`SYSTEM_ACCOUNT_CODES` 1010, 1020, 1050, 1200-1220, 2200: no rename, archive or manual lines); starter-chart codes are never
   archived (Tably posts to them by code); archive needs a zero balance and no category / open order using it. A trigger
@@ -634,6 +634,15 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   account code (4 / 5 / 6-7 / 8-9), `report_group` merges accounts into one line. No year-end entry: earlier years'
   "Retained earnings" and "Current year result" are computed from `businesses.fiscal_year_start_month`. HQ
   `/finance/profit-loss|balance-sheet` (`StatementTable`, `lib/statements.ts`).
+- **Cash flow** (`routes/cash-flow.ts`, `finance/cash-flow.ts`, `@tably/ledger` `cash-flow.ts`, `@tably/domain` `cash-flow.ts`; HQ `/finance/cash-flow`, `/line`;
+  `finance:cash_flow`, whole business): direct method, read from the journal: each line is the account on the other side of the cash. Cash = 1000,
+  1010 (on its own line), 1020, 1100 and assets marked `accounts.cash_flow = 'cash'`; `cashFlowKindOf` decides. 1050 is two lines by the entry's source (`:charged` for
+  `order` / `refund`, else `:paid`). Marking an account changes past statements, never the books; the built-in cash and system accounts are fixed (409
+  `ACCOUNT_LOCKED`). Who changed an account: `account_changes` (insert-only), `GET /accounts/:id/changes`.
+- **Balance transfers** (`POST /businesses/:id/transfers`, `@tably/ledger` `transfer.ts`, HQ `/finance/transfer`, `finance:transfer`): a manual entry with
+  `manual_entry_requests.form = 'transfer'`, so Change and Delete work as for the others. Balance sheet accounts of one type, never `NO_TRANSFER_CODES` (accounts a
+  record stands behind: **a new account of that kind joins the list**). The balances seen go back with the form (409 `BALANCES_CHANGED`); same id = posted once
+  (409 `TRANSFER_EXISTS`). It holds its accounts and gives up after 0.4 s (409 `BOOKS_BUSY`), so a sale never loses to it.
 - **Bank and clearing** (slice 7, `routes/bank.ts`, reads in `finance/bank.ts`, builders in `@tably/ledger` `bank.ts`): closing a
   drawer moves its takings (count less float) 1000 → **1020 Cash in transit** (`postDrawerClose`, source `shift_takings`). A drawer
   that ends below its float takes from 1020 only what waits there and stays short in 1000, made good by the next close (`drawerHandover`); a

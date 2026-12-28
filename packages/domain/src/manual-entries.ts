@@ -65,6 +65,10 @@ const REVERSES_LATER = {
   path: ['autoReverseOn'],
 };
 
+/** Forms that make a manual entry of their own (null = typed as a journal). */
+export const MANUAL_FORMS = ['transfer'] as const;
+export type ManualForm = (typeof MANUAL_FORMS)[number];
+
 export const manualEntryInputSchema = manualEntryFields
   /** false = keep as a draft; true = post. */
   .extend({ submit: z.boolean() })
@@ -102,6 +106,7 @@ export const manualEntrySchema = z.object({
   id: uuidSchema,
   businessId: uuidSchema,
   kind: z.enum(MANUAL_ENTRY_KINDS),
+  form: z.enum(MANUAL_FORMS).nullable(),
   status: z.enum(MANUAL_ENTRY_STATUSES),
   entryDate: day,
   description: z.string(),

@@ -131,8 +131,11 @@ export const NAV: readonly Module[] = [
     icon: Landmark,
     items: [
       'expenses',
-      { label: 'Books', pages: ['accounts', 'journal', 'general-ledger', 'trial-balance'] },
-      { label: 'Statements', pages: ['profit-loss', 'balance-sheet'] },
+      {
+        label: 'Books',
+        pages: ['accounts', 'journal', 'general-ledger', 'trial-balance', 'transfer'],
+      },
+      { label: 'Statements', pages: ['profit-loss', 'balance-sheet', 'cash-flow'] },
       { label: 'Bank, tax & tips', pages: ['bank', 'bank-match', 'sales-tax', 'tips'] },
       'month-end',
     ],
@@ -168,6 +171,8 @@ export const NAV: readonly Module[] = [
 
 /** Other words people type for a page. */
 const KEYWORDS: Partial<Record<HqPageKey, string>> = {
+  'cash-flow': 'cash in out money statement bank opening closing',
+  transfer: 'quick transfer move balances between accounts equity',
   overview: 'overview home',
   'live-floor': 'live monitor tables seated covers bill requested move table',
   'live-shifts': 'cash drawer cash-up till float over short',

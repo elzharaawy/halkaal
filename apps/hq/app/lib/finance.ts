@@ -2,6 +2,7 @@ import {
   ACCOUNT_TYPE_LABEL,
   dayCell,
   filesTotal,
+  journalEntryLabel,
   journalSourceLabel,
   moneyCell,
   rowOf,
@@ -192,7 +193,7 @@ export function journalTables(j: JournalList): ReportTable[] {
           rowOf(
             dayCell(e.entryDate),
             e.ref,
-            journalSourceLabel(e.sourceType),
+            journalEntryLabel(e),
             e.description,
             e.locationName ?? '',
             moneyCell(e.totalMinor),

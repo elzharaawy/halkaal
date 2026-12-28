@@ -142,6 +142,8 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'trial-balance': [`/businesses/${biz}/trial-balance?asOf=2026-12-07`],
   'profit-loss': [`/businesses/${biz}/profit-loss?${days}`],
   'balance-sheet': [`/businesses/${biz}/balance-sheet?asOf=2026-12-07`],
+  'cash-flow': [`/businesses/${biz}/cash-flow?from=2026-12-01&to=2026-12-07`],
+  transfer: [`/businesses/${biz}/transfer-balances`],
   bank: [`/businesses/${biz}/bank`],
   'bank-match': [`/businesses/${biz}/bank-match`],
   'sales-tax': [`/businesses/${biz}/sales-tax?month=2026-11`],
@@ -206,7 +208,8 @@ describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
     expect(await finance('location manager')).toEqual(['supplier-aging']);
     expect(await cards('manager')).toContain('inventory');
     const books = await cards('bookkeeper');
-    expect(books.filter((s) => s === 'finance')).toHaveLength(5);
+    expect(books.filter((s) => s === 'finance')).toHaveLength(6);
+    expect(await finance('bookkeeper')).toContain('cash-flow');
     expect(books).not.toContain('inventory');
   });
 

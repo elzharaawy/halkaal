@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { openPage } from './nav';
 
@@ -5,6 +6,12 @@ const OWNER = {
   email: 'owner@harbour.test',
   password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
 };
+
+/** Pictures to look at: only when SIDEBAR_SHOTS names a folder. */
+async function shot(page: Page, name: string) {
+  const dir = process.env.SIDEBAR_SHOTS;
+  if (dir) await page.screenshot({ path: path.join(dir, `${name}.png`), fullPage: true });
+}
 
 async function signIn(page: Page) {
   await page.goto('/login');
@@ -197,4 +204,108 @@ test('finance: profit and loss and balance sheet', async ({ page }) => {
   await expect(page.getByText(/^Assets equal liabilities plus equity/)).toBeVisible();
   await page.getByRole('button', { name: 'Show' }).click();
   await expect(page.getByText('Assets equal liabilities plus equity on both dates.')).toBeVisible();
+});
+
+// Phase 9 slice 2: money put in shows on the cash flow statement down to its entry; a transfer goes from its preview to the
+// journal; what an account counts as is chosen on it, and who did so is kept. The books end as they began.
+test('finance: cash flow, a balance transfer and what counts as cash', async ({ page }) => {
+  await signIn(page);
+  const main = page.getByRole('main');
+  const title = page.getByRole('heading', { name: /^JE-\d{6}$/ });
+  const takeOut = async () => {
+    await page.getByRole('button', { name: 'Delete' }).click();
+    const dialog = page.getByRole('dialog', { name: /^Delete JE-/ });
+    await dialog.getByLabel('Reason').fill('E2E clean up');
+    await dialog.getByLabel(/^Take .* out of the books/).check();
+    await dialog.getByRole('button', { name: 'Delete entry' }).click();
+    await expect(main.getByRole('status', { name: 'Deleted' })).toBeVisible();
+  };
+
+  await page.goto('/finance/journal/new');
+  await page.getByLabel('Reference').fill('E2E money put in');
+  const debit = page.getByLabel('Account of line 1');
+  const bank = await debit.locator('option', { hasText: /^1100 / }).textContent();
+  await debit.selectOption({ label: bank! });
+  await page.getByLabel('Debit of line 1').fill('700.10');
+  await page.getByLabel('Account of line 2').selectOption({ label: '3900 Opening Balance Equity' });
+  await page.getByLabel('Credit of line 2').fill('700.10');
+  await page.getByRole('button', { name: 'Post journal' }).click();
+  await expect(title).toBeVisible();
+  const putIn = (await title.textContent())!;
+  const putInUrl = page.url();
+
+  await openPage(page, 'Finance', 'Cash flow', 'Statements');
+  await expect(page.getByRole('heading', { name: 'Cash flow' })).toBeVisible();
+  await expect(page.getByText(/^Opening cash and every line add up to/)).toBeVisible();
+  const statement = page.getByRole('region', { name: 'Statement' });
+  await expect(statement.getByRole('cell', { name: 'Card payments not yet paid out' })).toHaveCount(
+    2,
+  );
+  // Nine tabs in a row: the page is no wider than a laptop's screen.
+  expect(
+    await page.evaluate(() => {
+      const { scrollWidth, clientWidth } = document.documentElement;
+      return scrollWidth - clientWidth;
+    }),
+  ).toBe(0);
+  await shot(page, 'cash-flow');
+  await statement.getByRole('link', { name: '3900 Opening Balance Equity' }).click();
+  await expect(
+    page.getByRole('heading', { name: '3900 Opening Balance Equity' }).first(),
+  ).toBeVisible();
+  const row = page
+    .getByRole('region', { name: 'Entries' })
+    .getByRole('row')
+    .filter({ hasText: putIn });
+  await expect(row).toContainText('$700.10');
+  await shot(page, 'cash-flow-line');
+  await row.getByRole('link', { name: putIn }).click();
+  await expect(page.getByRole('heading', { name: putIn })).toBeVisible();
+
+  // The transfer: chosen, looked at, posted.
+  await openPage(page, 'Finance', 'Transfer balances', 'Books');
+  await page.getByLabel('Kind').selectOption('equity');
+  await page.getByRole('checkbox', { name: /3900/ }).check();
+  await page.getByLabel(/^Move from /).fill('700.10');
+  const to = page.getByLabel('To', { exact: true });
+  const equity = await to.locator('option', { hasText: /^3000 / }).getAttribute('value');
+  await to.selectOption(equity!);
+  const preview = page.getByRole('region', { name: 'What will post' });
+  await expect(preview.getByRole('row', { name: /3900/ })).toBeVisible();
+  await expect(preview.getByRole('row', { name: /3000/ })).toBeVisible();
+  const send = preview.getByRole('button', { name: 'Transfer $700.10' });
+  await expect(send).toBeDisabled();
+  await page.getByLabel('Why').fill('E2E opening balances sorted');
+  await shot(page, 'transfer');
+  await send.click();
+  await expect(title).toBeVisible();
+  await expect(main.getByText('Balance transfer').first()).toBeVisible();
+  await expect(main.getByText(/E2E opening balances sorted/).first()).toBeVisible();
+  await takeOut();
+  await page.goto(putInUrl);
+  await takeOut();
+
+  // What an account counts as.
+  await page.goto('/finance/accounts');
+  await main.getByRole('link', { name: /^3000 / }).click();
+  const kind = page.getByLabel('In the cash flow');
+  await expect(kind).toHaveValue('');
+  await expect(kind.locator('option', { hasText: 'Counts as cash' })).toHaveCount(0);
+  for (const value of ['operating', '']) {
+    await kind.selectOption(value);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(
+      main
+        .getByRole('listitem')
+        .filter({
+          hasText: value ? 'Cash flow: Financing → Operating' : 'Cash flow: Operating → Financing',
+        })
+        .first(),
+    ).toBeVisible();
+  }
+  await shot(page, 'account-cash-flow');
+  // Always cash: nothing to choose.
+  await main.getByRole('link', { name: /^1100 / }).click();
+  await expect(main.getByText('Counts as cash')).toBeVisible();
+  await expect(kind).toHaveCount(0);
 });

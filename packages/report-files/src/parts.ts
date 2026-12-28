@@ -1,4 +1,6 @@
 import {
+  cashFlowTables,
+  type CashFlowReport,
   balanceSheetTables,
   INVENTORY_REPORT_TABS,
   inventoryTables,
@@ -79,6 +81,16 @@ export const balanceSheetParts = (report: BalanceSheetReport): ReportParts => ({
   location: WHOLE_BUSINESS,
   period: `As of ${dayText(report.asOf)}`,
   tables: balanceSheetTables(report),
+});
+
+export const cashFlowParts = (report: CashFlowReport): ReportParts => ({
+  title: 'Cash flow',
+  location: report.locationName ?? WHOLE_BUSINESS,
+  period: periodText(report.from, report.to),
+  filters: report.accounts
+    .filter((a) => !a.included)
+    .map((a) => `Not counted as cash: ${a.code} ${a.name}`),
+  tables: cashFlowTables(report),
 });
 
 export const salesTaxParts = (report: SalesTaxReport): ReportParts => ({

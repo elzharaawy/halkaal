@@ -3,8 +3,15 @@ import {
   ACCOUNT_TYPE_LABEL,
   ACCOUNT_TYPES,
   addDays,
+  CASH_CODES,
+  CASH_FLOW_LABEL,
+  cashFlowChoices,
+  cashFlowKindOf,
+  defaultCashFlow,
   normalBalance,
+  type AccountChanges,
   type AccountType,
+  type CashFlowKind,
   type FinanceAccount,
   type GeneralLedger,
 } from '@tably/domain';
@@ -38,6 +45,7 @@ import {
   type ActionResult,
 } from '../components/bits';
 import { FinanceBar } from '../components/finance-bar';
+import { useClock } from '../components/location-clock';
 import { selectClass } from '../components/po-form';
 import { useQueryLink } from '../components/sales-report-bar';
 import { api, apiOrThrow } from '../lib/api.server';
@@ -69,8 +77,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         )
       ).rows.slice(0, 5)
     : [];
+  const changes = selected
+    ? (await apiOrThrow<AccountChanges>(context, `/accounts/${selected.id}/changes`)).changes
+    : [];
   return {
     businessId: f.businessId,
+    changes,
     today: f.today,
     accounts: chart.accounts,
     showArchived,
@@ -102,6 +114,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
             body: {
               ...(form.has('name') ? { name: text(form, 'name') } : {}),
               reportGroup: text(form, 'reportGroup'),
+              ...(form.has('cashFlow') ? { cashFlow: text(form, 'cashFlow') || null } : {}),
             },
           })
         : intent === 'archive' || intent === 'restore'
@@ -185,12 +198,56 @@ function statusOf(a: FinanceAccount) {
   return null;
 }
 
+const CHANGED: Record<AccountChanges['changes'][number]['field'], string> = {
+  name: 'Name',
+  report_group: 'Report group',
+  cash_flow: 'Cash flow',
+  is_active: 'Status',
+};
+
+/** Who changed the account, and when. */
+function Changes({
+  account: a,
+  changes,
+}: {
+  account: FinanceAccount;
+  changes: AccountChanges['changes'];
+}) {
+  const clock = useClock();
+  if (changes.length === 0) return null;
+  const shown = (field: (typeof changes)[number]['field'], v: string | null) =>
+    field === 'cash_flow'
+      ? CASH_FLOW_LABEL[(v as CashFlowKind | null) ?? defaultCashFlow(a)]
+      : field === 'is_active'
+        ? v === 'true'
+          ? 'Active'
+          : 'Archived'
+        : (v ?? 'none');
+  return (
+    <div className="grid gap-0.5 border-t pt-2 text-body">
+      <h3 className="font-semibold">Changes</h3>
+      <ul className="grid gap-0.5 text-muted-foreground">
+        {changes.slice(0, 5).map((c) => (
+          <li key={c.id}>
+            {CHANGED[c.field]}: {shown(c.field, c.before)} → {shown(c.field, c.after)}
+            <span className="block text-body-sm">
+              {c.byName}, {clock.dateTime(c.at)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function AccountPanel({
   account: a,
   recent,
+  changes,
   canManage,
 }: {
   account: FinanceAccount;
+  changes: AccountChanges['changes'];
   recent: GeneralLedger['rows'];
   canManage: boolean;
 }) {
@@ -212,6 +269,7 @@ function AccountPanel({
             ['Normal balance', normalBalance(a.type) === 'debit' ? 'Debit' : 'Credit'],
             ['Balance', balance(a.balanceMinor)],
             ['Report group', a.reportGroup ?? '–'],
+            ['In the cash flow', CASH_FLOW_LABEL[cashFlowKindOf(a)]],
           ].map(([k, v]) => (
             <div key={k} className="flex justify-between gap-2">
               <dt className="text-muted-foreground">{k}</dt>
@@ -268,6 +326,27 @@ function AccountPanel({
               name="reportGroup"
               defaultValue={a.reportGroup ?? ''}
             />
+            {a.isSystem || CASH_CODES.includes(a.code) ? null : (
+              <Field
+                label="In the cash flow"
+                htmlFor="edit-cash-flow"
+                hint="Changes past statements too, never the books."
+              >
+                <select
+                  id="edit-cash-flow"
+                  name="cashFlow"
+                  className={selectClass}
+                  defaultValue={a.cashFlow ?? ''}
+                >
+                  <option value="">As usual ({CASH_FLOW_LABEL[defaultCashFlow(a)]})</option>
+                  {cashFlowChoices(a.type).map((k) => (
+                    <option key={k} value={k}>
+                      {CASH_FLOW_LABEL[k]}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
             {save.data && !save.data.ok ? <FormError message={save.data.error} /> : null}
             <div className="flex items-center gap-1">
               <Button type="submit" variant="outline" disabled={save.state !== 'idle'}>
@@ -293,13 +372,14 @@ function AccountPanel({
             </Button>
           </toggle.Form>
         ) : null}
+        <Changes account={a} changes={changes} />
       </CardContent>
     </Card>
   );
 }
 
 export default function ChartOfAccountsPage({ loaderData }: Route.ComponentProps) {
-  const { businessId, today, accounts, showArchived, selected, recent } = loaderData;
+  const { businessId, today, accounts, showArchived, selected, recent, changes } = loaderData;
   const canManage = usePermissions().includes('finance:manage');
   const link = useQueryLink();
   const archived = accounts.filter((a) => !a.isActive).length;
@@ -353,7 +433,12 @@ export default function ChartOfAccountsPage({ loaderData }: Route.ComponentProps
           </Table>
         </Card>
         {selected ? (
-          <AccountPanel account={selected} recent={recent} canManage={canManage} />
+          <AccountPanel
+            account={selected}
+            recent={recent}
+            changes={changes}
+            canManage={canManage}
+          />
         ) : (
           <Card>
             <CardContent className="pt-2 text-body text-muted-foreground">

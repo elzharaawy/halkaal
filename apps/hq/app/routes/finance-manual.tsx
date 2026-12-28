@@ -45,7 +45,9 @@ export const handle: PageHandle = {
       ? { change: 'Opposite of a changed entry', delete: 'Opposite of a deleted entry' }[m.cancels]
       : m.kind === 'reversal'
         ? 'Reversal'
-        : 'Manual entry';
+        : m.form === 'transfer'
+          ? 'Balance transfer'
+          : 'Manual entry';
     return m.entry ? `${what} ${m.entry.ref}` : what;
   },
 };

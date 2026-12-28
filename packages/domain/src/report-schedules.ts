@@ -39,6 +39,7 @@ export function reportPermission(key: ReportKey): Permission {
   if (key === 'table-orders') return 'reports:table_orders';
   if (key === 'customer-ledger') return 'reports:customer_ledger';
   if (key === 'supplier-aging') return 'reports:supplier_aging';
+  if (key === 'cash-flow') return 'finance:cash_flow';
   if (section === 'finance') return 'finance:view';
   return section === 'inventory' ? 'inventory:view' : 'reports:read';
 }

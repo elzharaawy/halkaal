@@ -12,6 +12,15 @@ CRM). Every name and amount is made up.
 | `supplier-aging`     | HQ › Reports › Finance › Supplier bills by age: five groups, on any day, against 2300      |
 | `supplier-payments`  | Its second tab: payments by bank or from the drawer, credit notes apart                    |
 
+**Slice 2 (§5), built 2026-12-28.**
+
+| PNG | Screen |
+| --- | --- |
+| `cash-flow` | HQ › Finance › Cash flow: opening cash, three parts, closing cash, against the books |
+| `cash-flow-line` | One line's entries, with what each did to cash |
+| `balance-transfer` | HQ › Finance › Transfer balances: accounts, amounts, destination, what will post |
+| `account-cash-flow` | An account in the chart: what it counts as in the cash flow, and its changes |
+
 ## Files
 
 `screens/`: one PNG per board at 2x. `source/`: its static HTML, generated. `tools/`: change a board in `boards-slice-*.mjs`, then run

@@ -3,7 +3,7 @@ import { Button, cn, TabNav, tabNavItemActiveClass, tabNavItemClass } from '@tab
 import type { ReactNode } from 'react';
 import { Form, Link, useSearchParams } from 'react-router';
 import { FINANCE_RANGES, type FinanceRange } from '../lib/finance';
-import { PageHeader } from './bits';
+import { PageHeader, usePermissions } from './bits';
 import { ExportMenu } from './export-menu';
 import { selectClass } from './po-form';
 import { QuerySelect, useQueryLink } from './sales-report-bar';
@@ -16,6 +16,7 @@ export const FINANCE_TABS = [
   { label: 'Trial balance', to: '/finance/trial-balance' },
   { label: 'Profit & loss', to: '/finance/profit-loss' },
   { label: 'Balance sheet', to: '/finance/balance-sheet' },
+  { label: 'Cash flow', to: '/finance/cash-flow', needs: 'finance:cash_flow' },
   { label: 'Expenses', to: '/finance/expenses' },
   { label: 'Bank, tax & tips', to: '/finance/bank' },
 ] as const;
@@ -53,6 +54,7 @@ export function FinanceBar({
 }) {
   const [params] = useSearchParams();
   const link = useQueryLink();
+  const permissions = usePermissions();
   // Tabs keep the location and the range, not page-specific filters.
   const keep = new URLSearchParams();
   for (const k of ['location', 'range', 'from', 'to'])
@@ -88,8 +90,12 @@ export function FinanceBar({
           </>
         }
       />
-      <TabNav label="Finance">
-        {FINANCE_TABS.map((t) => (
+      {/* Nine tabs: smaller on a laptop so that they fit, sideways on anything narrower. */}
+      <TabNav
+        label="Finance"
+        className="max-2xl:gap-2 max-2xl:[&>*]:text-body max-xl:overflow-x-auto max-xl:overflow-y-hidden max-xl:[&>*]:mb-0"
+      >
+        {FINANCE_TABS.filter((t) => !('needs' in t) || permissions.includes(t.needs)).map((t) => (
           <Link
             key={t.label}
             to={t.to + kept}

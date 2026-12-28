@@ -235,6 +235,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
       id: row.id,
       businessId: row.businessId,
       kind: row.kind as ManualEntry['kind'],
+      form: row.form as ManualEntry['form'],
       status: row.status as ManualEntry['status'],
       entryDate: row.entryDate,
       description: row.description,

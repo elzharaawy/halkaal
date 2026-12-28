@@ -38,6 +38,7 @@ const PAGES: [string, boolean][] = [
   ['/reports/items-without-cost', true],
   ['/finance/profit-loss', true],
   ['/finance/balance-sheet', true],
+  ['/finance/cash-flow', true],
   ['/finance/sales-tax', true],
   ['/finance/journal', false],
   ['/finance/ledger', false],

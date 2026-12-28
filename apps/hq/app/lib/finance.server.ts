@@ -2,7 +2,10 @@ import {
   addMonths,
   LEDGER_EXPORT_ROWS,
   tradingDay,
+  type CashFlowEntries,
+  type CashFlowReport,
   type ChartOfAccounts,
+  type TransferBalances,
   type ExpenseList,
   type GeneralLedger,
   type JournalList,
@@ -202,6 +205,52 @@ export async function loadBalanceSheet(request: Request, context: Ctx) {
     `/businesses/${f.businessId}/balance-sheet?${api.toString()}`,
   );
   return { ...f, report, asOf, compareTo };
+}
+
+/** What the cash flow pages ask the API: days, location, the cash accounts left out. */
+function cashFlowQuery(f: Awaited<ReturnType<typeof financeQuery>>) {
+  const api = new URLSearchParams({ from: f.from, to: f.to });
+  if (f.locationId !== 'all') api.set('locationId', f.locationId);
+  const without = f.query.get('without');
+  if (without) api.set('without', without);
+  return api;
+}
+
+/** The cash flow statement (`/finance/cash-flow`). */
+export async function loadCashFlow(request: Request, context: Ctx) {
+  const f = await financeQuery(request, context);
+  const report = await apiOrThrow<CashFlowReport>(
+    context,
+    `/businesses/${f.businessId}/cash-flow?${cashFlowQuery(f).toString()}`,
+  );
+  return { ...f, report };
+}
+
+/** The entries behind one of its lines (`/finance/cash-flow/line?line=`). */
+export async function loadCashFlowLine(request: Request, context: Ctx) {
+  const f = await financeQuery(request, context);
+  const api = cashFlowQuery(f);
+  api.set('line', f.query.get('line') ?? '');
+  api.set('offset', String(Math.max(0, Number(f.query.get('offset')) || 0)));
+  const report = await apiOrThrow<CashFlowEntries>(
+    context,
+    `/businesses/${f.businessId}/cash-flow/entries?${api.toString()}`,
+  );
+  return { report, locationName: f.choices.find((l) => l.id === f.locationId)?.name ?? null };
+}
+
+/** The accounts a balance transfer may move, as of `asOf` (default today), for all or for one location. */
+export async function loadTransfer(request: Request, context: Ctx) {
+  const f = await financeQuery(request, context);
+  const api = new URLSearchParams();
+  const asOf = f.query.get('asOf');
+  if (asOf && ISO_DAY.test(asOf)) api.set('asOf', asOf);
+  if (f.locationId !== 'all') api.set('locationId', f.locationId);
+  const balances = await apiOrThrow<TransferBalances>(
+    context,
+    `/businesses/${f.businessId}/transfer-balances?${api.toString()}`,
+  );
+  return { balances, choices: f.choices };
 }
 
 /** The month asked for (`?month=2026-11`), by default the one before this: the one due, or to be closed. */

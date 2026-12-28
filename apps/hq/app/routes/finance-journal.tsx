@@ -1,6 +1,6 @@
 import {
   CANCEL_LABEL,
-  journalSourceLabel,
+  journalEntryLabel,
   MANUAL_STATUS_LABEL,
   type ManualEntryList,
 } from '@tably/domain';
@@ -48,7 +48,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
 export default function JournalPage({ loaderData }: Route.ComponentProps) {
   const { journal: j, range, locationId, choices, search, open, showCancelled } = loaderData;
-  const canManage = usePermissions().includes('finance:manage');
+  const permissions = usePermissions();
+  const canManage = permissions.includes('finance:manage');
+  const canTransfer = permissions.includes('finance:transfer');
   const [params] = useSearchParams();
   const link = useQueryLink();
   const navigate = useNavigate();
@@ -62,6 +64,11 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
         range={{ range, from: j.from, to: j.to }}
         actions={
           <div className="flex items-center gap-1">
+            {canTransfer ? (
+              <Button asChild variant="outline">
+                <Link to="/finance/transfer">Transfer balances</Link>
+              </Button>
+            ) : null}
             {canManage ? (
               <Button asChild>
                 <Link to="/finance/journal/new">
@@ -177,7 +184,7 @@ export default function JournalPage({ loaderData }: Route.ComponentProps) {
                 </TableCell>
                 <TableCell>
                   <StatusPill tone={sourceTone(e.sourceType)}>
-                    {e.reversesEntryId ? 'Reversal' : journalSourceLabel(e.sourceType)}
+                    {e.reversesEntryId ? 'Reversal' : journalEntryLabel(e)}
                   </StatusPill>
                   {e.cancelled ? (
                     <StatusPill className="ml-0.5">{CANCEL_LABEL[e.cancelled]}</StatusPill>

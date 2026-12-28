@@ -3,15 +3,15 @@
 One short report per slice of `docs/phase-9-plan.md`. If work stops, continue from the first slice that is not marked done. A slice starts only after the
 owner's yes.
 
-| Slice | What                                      | State                |
-| ----- | ----------------------------------------- | -------------------- |
-| 1     | Customer ledger, supplier bills by age    | Done                 |
-| 2     | Cash flow statement, balance transfer     | Next                 |
-| 3     | Write-off register, kitchen reprint audit | Waits for a yes      |
-| 4     | Invoices and quotations                   | Waits for a yes      |
-| 5     | Second currency on printed bills          | Waits for a yes      |
-| 6     | Staff credit, credit transfers            | Waits for a decision |
-| 7     | Fixed assets                              | Waits for a yes      |
+| Slice | What                                      | State                 |
+| ----- | ----------------------------------------- | --------------------- |
+| 1     | Customer ledger, supplier bills by age    | Done                  |
+| 2     | Cash flow statement, balance transfer     | Done                  |
+| 3     | Write-off register, kitchen reprint audit | Next: waits for a yes |
+| 4     | Invoices and quotations                   | Waits for a yes       |
+| 5     | Second currency on printed bills          | Waits for a yes       |
+| 6     | Staff credit, credit transfers            | Waits for a decision  |
+| 7     | Fixed assets                              | Waits for a yes       |
 
 ## Slice 1: customer ledger, and supplier bills by age
 
@@ -40,3 +40,33 @@ Finance group of its own now, and a manager sees exactly these two finance repor
 - The books are compared only over all locations, and for suppliers only for people who may see the books.
 - A bookkeeper sees both reports but cannot open a customer or change a bill.
 - The customer ledger is never e-mailed: it holds guests' names.
+
+## Slice 2: cash flow statement, and balance transfer
+
+**What works.** One statement that says why there is more or less cash than at the start of any days: opening cash, operating, investing and financing,
+closing cash, for all locations or one. Card payments not yet paid out are cash on a line of their own. Every line opens its entries, and an entry the
+journal. The page says whether it adds up to the cash accounts in the books. A form moves whole balances or parts from one or more accounts to another
+of the same type, shows both sides before it posts, and can be changed or deleted from the journal like any manual entry.
+
+**Where.** Finance > Statements > Cash flow (`/finance/cash-flow`, also on the report hub; Export, Print, by e-mail on a schedule). Finance > Books >
+Transfer balances (`/finance/transfer`, and a button on the journal). What an account counts as: Finance > Chart of accounts, "In the cash flow".
+
+**Permissions.** `finance:cash_flow` and `finance:transfer` (whole business only): owners and bookkeepers. Roles of the business's own get the first when
+they may see the books, the second when they may write in them.
+
+**Migrations.** `0150_cash_flow`: `accounts.cash_flow`, `manual_entry_requests.form` (both empty for what exists) and the table `account_changes` (who changed
+an account, insert-only). `0151_cash_flow_rules`: its rules and the two permissions. No entry or balance changes.
+
+**Tests.** Typecheck and lint clean; unit tests pass; API 774 of 774 (`cash-flow.test.ts` is new; `money-agrees` now posts entries by hand and random
+transfers too, some sent twice, and compares the cash flow with the cash accounts by day, for the venue and for entries of no location after every random
+step); `pnpm test:e2e:fresh` 78 of 78. One slice 1 test was brought up to date: it replays the permissions of both migrations, as an upgrade does. After
+the full run the finance tabs were made to fit a laptop's screen; the browser tests that open finance pages were run again and pass.
+
+**Decisions**
+
+- The cash flow posts nothing. A transfer posts one manual entry, by the form's own id: sent twice, it counts once.
+- When a balance changed since the page was opened, nothing moves and the new balances are shown.
+- When something else is posting to the same accounts at that moment, the transfer gives way and asks to be sent again; a sale never waits for long or fails.
+- The drawer, card money, cash in transit, guests' accounts, stock, tips, sales tax, supplier bills and payroll accounts cannot be transferred: a record
+  stands behind each.
+- An account left out for one look counts as any other account: money moved to it shows as a line.

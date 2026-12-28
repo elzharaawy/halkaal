@@ -391,10 +391,16 @@ export const accounts = pgTable(
     /** Fed only by Tably's own flows (phase 5 decision 5): no manual lines, no rename or archive. */
     isSystem: boolean('is_system').notNull().default(false),
     isActive: boolean('is_active').notNull().default(true),
+    /** What it is on the cash flow statement: cash, operating, investing or financing; null = by its type. */
+    cashFlow: text('cash_flow'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
+    check(
+      'accounts_cash_flow_check',
+      sql`${t.cashFlow} is null or ${t.cashFlow} in ('operating', 'investing', 'financing') or (${t.cashFlow} = 'cash' and ${t.type} = 'asset')`,
+    ),
     unique('accounts_business_code_unique').on(t.businessId, t.code),
     unique('accounts_id_org_unique').on(t.id, t.orgId),
     foreignKey({
@@ -402,6 +408,41 @@ export const accounts = pgTable(
       columns: [t.businessId, t.orgId],
       foreignColumns: [businesses.id, businesses.orgId],
     }),
+  ],
+);
+
+/** Every change of an account: which, what, who and when. Insert-only. */
+export const accountChanges = pgTable(
+  'account_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    accountId: uuid('account_id').notNull(),
+    field: text('field').notNull(),
+    before: text('before'),
+    after: text('after'),
+    byMembershipId: uuid('by_membership_id').notNull(),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('account_changes_account_idx').on(t.accountId, t.createdAt),
+    businessFk('account_changes_business_fk', t),
+    foreignKey({
+      name: 'account_changes_account_fk',
+      columns: [t.accountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+    foreignKey({
+      name: 'account_changes_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'account_changes_field_check',
+      sql`${t.field} in ('name', 'report_group', 'cash_flow', 'is_active')`,
+    ),
   ],
 );
 
@@ -3168,6 +3209,8 @@ export const manualEntryRequests = pgTable(
     locationId: uuid('location_id'),
     /** `entry` or `reversal` (of `reverses_entry_id`). */
     kind: text('kind').notNull().default('entry'),
+    /** The form that made it: null = typed as a journal entry, `transfer` = a balance transfer. */
+    form: text('form'),
     /** draft, pending (left from when entries over $500 waited for approval), posted, rejected, withdrawn. */
     status: text('status').notNull().default('draft'),
     entryDate: date('entry_date', { mode: 'string' }).notNull(),
@@ -3220,6 +3263,10 @@ export const manualEntryRequests = pgTable(
     check(
       'manual_entry_requests_status',
       sql`${t.status} IN ('draft', 'pending', 'posted', 'rejected', 'withdrawn')`,
+    ),
+    check(
+      'manual_entry_requests_form',
+      sql`${t.form} IS NULL OR (${t.form} = 'transfer' AND ${t.kind} = 'entry')`,
     ),
     check('manual_entry_requests_kind', sql`${t.kind} IN ('entry', 'reversal')`),
     check(
@@ -4807,6 +4854,7 @@ export const TENANT_TABLES = [
   'storefront_hours',
   'online_orders',
   'storefront_changes',
+  'account_changes',
   'table_codes',
   'table_requests',
   'subscription_changes',

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { CANCEL_KINDS } from './manual-entries';
+import { CASH_FLOW_KINDS } from './cash-flow';
+import { CANCEL_KINDS, MANUAL_FORMS } from './manual-entries';
 import { ACCOUNT_TYPES, type AccountType } from './enums';
 import { uuidSchema } from './schemas';
 
@@ -98,6 +99,12 @@ export const JOURNAL_SOURCE_LABEL: Record<string, string> = {
 export const journalSourceLabel = (type: string | null): string =>
   type === null ? 'Manual' : (JOURNAL_SOURCE_LABEL[type] ?? type.replace(/_/g, ' '));
 
+/** What an entry is called in the journal: one made by a form of its own says so. */
+export const journalEntryLabel = (e: {
+  sourceType: string | null;
+  form: (typeof MANUAL_FORMS)[number] | null;
+}): string => (e.form === 'transfer' ? 'Balance transfer' : journalSourceLabel(e.sourceType));
+
 // ─── Chart of accounts ───────────────────────────────────────────────────────
 
 export const financeAccountSchema = z.object({
@@ -111,6 +118,8 @@ export const financeAccountSchema = z.object({
   /** Tably posts to it by code (the starter chart): it cannot be archived. */
   isBuiltIn: z.boolean(),
   isActive: z.boolean(),
+  /** What it is on the cash flow statement; null = by its type. */
+  cashFlow: z.enum(CASH_FLOW_KINDS).nullable(),
   /** All-time balance on the account's normal side (positive = normal). */
   balanceMinor: z.number().int(),
   lines: z.number().int(),
@@ -148,8 +157,25 @@ export const updateAccountSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   reportGroup: reportGroup.optional(),
   isActive: z.boolean().optional(),
+  cashFlow: z.enum(CASH_FLOW_KINDS).nullable().optional(),
 });
 export type UpdateAccount = z.infer<typeof updateAccountSchema>;
+
+export const ACCOUNT_CHANGE_FIELDS = ['name', 'report_group', 'cash_flow', 'is_active'] as const;
+export const accountChangesSchema = z.object({
+  /** Newest first. */
+  changes: z.array(
+    z.object({
+      id: uuidSchema,
+      field: z.enum(ACCOUNT_CHANGE_FIELDS),
+      before: z.string().nullable(),
+      after: z.string().nullable(),
+      byName: z.string(),
+      at: z.string(),
+    }),
+  ),
+});
+export type AccountChanges = z.infer<typeof accountChangesSchema>;
 
 // ─── Journal ─────────────────────────────────────────────────────────────────
 
@@ -181,6 +207,8 @@ export const journalEntryRowSchema = z.object({
   description: z.string(),
   sourceType: z.string().nullable(),
   sourceId: z.string().nullable(),
+  /** The form that made a manual entry; null = typed as a journal. */
+  form: z.enum(MANUAL_FORMS).nullable(),
   locationId: uuidSchema.nullable(),
   locationName: z.string().nullable(),
   /** Total of the debits (= the credits). */

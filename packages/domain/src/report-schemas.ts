@@ -162,6 +162,14 @@ export const REPORTS = [
     built: true,
   },
   {
+    key: 'cash-flow',
+    section: 'finance',
+    name: 'Cash flow',
+    sub: 'Why cash went up or down',
+    path: '/finance/cash-flow',
+    built: true,
+  },
+  {
     key: 'labour',
     section: 'staff',
     name: 'Labour',

@@ -1,6 +1,6 @@
 import {
   CANCEL_LABEL,
-  journalSourceLabel,
+  journalEntryLabel,
   type CancelledEntry,
   type JournalEntryDetail,
 } from '@tably/domain';
@@ -162,11 +162,9 @@ export default function JournalEntryPage({ loaderData }: Route.ComponentProps) {
             <dl className="divide-y divide-border">
               <Fact label="Date">{day(e.entryDate)}</Fact>
               <Fact label="Source">
-                <StatusPill tone={sourceTone(e.sourceType)}>
-                  {journalSourceLabel(e.sourceType)}
-                </StatusPill>
+                <StatusPill tone={sourceTone(e.sourceType)}>{journalEntryLabel(e)}</StatusPill>
               </Fact>
-              {d.source && (path || d.source.label !== journalSourceLabel(e.sourceType)) ? (
+              {d.source && (path || d.source.label !== journalEntryLabel(e)) ? (
                 <Fact label="From">
                   {path ? (
                     <Link to={path} className="text-primary hover:underline">

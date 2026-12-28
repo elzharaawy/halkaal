@@ -152,6 +152,7 @@ describe('sending scheduled reports', () => {
     'waste',
     'profit-loss',
     'balance-sheet',
+    'cash-flow',
     'sales-tax',
   ])('%s can be scheduled and arrives as a CSV', async (reportKey) => {
     const s = await ok(
