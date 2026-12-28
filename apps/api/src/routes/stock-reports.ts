@@ -260,6 +260,8 @@ export const stockReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           join journal_lines jl on jl.entry_id = je.id
           join accounts a on a.id = jl.account_id
           where je.location_id = ${loc.id} and a.type = 'revenue'
+            -- Invoices take no stock: without them the share of sales stays that of what the kitchen made.
+            and coalesce(je.source_type, '') not in ('invoice', 'credit_note')
             and je.entry_date between ${fromDay} and ${toDay}`);
 
         const noRecipe = await tx.execute<{ n: string }>(sql`

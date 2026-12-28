@@ -67,7 +67,7 @@ export function FormError({ message }: { message?: string | null }) {
 
 /** Result shape returned by every HQ action. */
 export type ActionResult =
-  { ok: true; message?: string; code?: string } | { ok: false; error: string };
+  { ok: true; message?: string; code?: string } | { ok: false; error: string; code?: string };
 
 export const fail = (error: string): ActionResult => ({ ok: false, error });
 
@@ -147,6 +147,7 @@ export function SettingsTabs() {
   const tabs = [
     { to: '/settings', label: 'Taxes & currency', permission: 'business:manage', end: true },
     { to: '/settings/receipts', label: 'Receipts', permission: 'business:manage' },
+    { to: '/settings/invoices', label: 'Invoices', permission: 'business:manage' },
     { to: '/locations', label: 'Locations', permission: 'location:manage' },
     {
       to: '/settings/inventory-method',

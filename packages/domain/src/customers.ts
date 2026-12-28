@@ -29,12 +29,13 @@ export const DELETED_CUSTOMER = 'Deleted customer';
 
 /** What was put on an account for one bill. */
 export interface CreditBill {
+  /** The bill; for an invoice, the invoice's id. */
   readonly orderId: string;
   /** When it was put on the account, and the day it is due. */
   readonly at: string;
   readonly dueOn: string;
   readonly chargedMinor: number;
-  /** Given back to the account by refunds of the bill. */
+  /** Given back to the account by refunds of the bill, or by credit notes. */
   readonly refundedMinor: number;
 }
 
@@ -256,7 +257,7 @@ export type RelayCustomer = NonNullable<RelayCustomers['data']>['customers'][num
 
 // ─── HQ: customers ───────────────────────────────────────────────────────────
 
-export const customerInputSchema = z.object({
+const customerFields = z.object({
   name: customerNameSchema,
   isCompany: z.boolean().default(false),
   phone: phoneSchema.nullish(),
@@ -264,12 +265,22 @@ export const customerInputSchema = z.object({
   note: z.string().trim().max(500).nullish(),
   /** They agreed to offers by e-mail; the day they said so is kept. */
   offersOk: z.boolean().default(false),
+  /** For invoices. Left out: stays as it is. */
+  billingAddress: z.string().trim().max(300).nullish(),
+  taxNumber: z.string().trim().max(40).nullish(),
+  /** Why they pay no sales tax (a school, a reseller), with their certificate's number: both, or neither. */
+  exemptReason: z.string().trim().max(100).nullish(),
+  exemptCertificate: z.string().trim().max(60).nullish(),
 });
+const bothOrNeither = (c: { exemptReason?: string | null; exemptCertificate?: string | null }) =>
+  !c.exemptReason === !c.exemptCertificate;
+const BOTH = 'Give the reason and the number of the certificate, or neither';
+export const customerInputSchema = customerFields.refine(bothOrNeither, BOTH);
 export type CustomerInput = z.infer<typeof customerInputSchema>;
 /** Adding someone needs their word that their details may be kept. */
-export const newCustomerSchema = customerInputSchema.extend({
-  consent: consentSchema,
-});
+export const newCustomerSchema = customerFields
+  .extend({ consent: consentSchema })
+  .refine(bothOrNeither, BOTH);
 
 export const CUSTOMER_FILTERS = ['all', 'recent', 'lapsed', 'credit'] as const;
 export type CustomerFilter = (typeof CUSTOMER_FILTERS)[number];
@@ -330,8 +341,10 @@ export const customersSchema = z.object({
 export type Customers = z.infer<typeof customersSchema>;
 
 const creditBillViewSchema = z.object({
-  orderId: uuidSchema,
-  orderNumber: z.number().int(),
+  /** The bill, or (null) the invoice below. */
+  orderId: uuidSchema.nullable(),
+  orderNumber: z.number().int().nullable(),
+  invoice: z.object({ id: uuidSchema, number: z.string() }).nullable(),
   day: day,
   locationName: z.string(),
   dueOn: day,
@@ -383,6 +396,12 @@ export const customerDetailSchema = customerRowSchema.extend({
   today: day,
   note: z.string().nullable(),
   offersOkOn: day.nullable(),
+  billingAddress: z.string().nullable(),
+  taxNumber: z.string().nullable(),
+  /** Why they pay no sales tax, and who said so. */
+  exempt: z
+    .object({ reason: z.string(), certificate: z.string(), byName: z.string(), at: z.string() })
+    .nullable(),
   addedByName: z.string(),
   bills: z.array(
     z.object({
@@ -431,6 +450,9 @@ const mergeSideSchema = z.object({
   phone: z.string().nullable(),
   email: z.string().nullable(),
   note: z.string().nullable(),
+  billingAddress: z.string().nullable(),
+  taxNumber: z.string().nullable(),
+  exempt: z.object({ reason: z.string(), certificate: z.string() }).nullable(),
   since: day,
   offersOkOn: day.nullable(),
   visits: z.number().int(),
@@ -463,6 +485,12 @@ export function mergeDetails(keep: MergeSide, other: MergeSide) {
   if (keep.phone && other.phone && phoneKey(keep.phone) !== phoneKey(other.phone))
     drop('Phone', other.phone);
   if (keep.email && other.email && keep.email !== other.email) drop('E-mail', other.email);
+  if (keep.billingAddress && other.billingAddress && keep.billingAddress !== other.billingAddress)
+    drop('Billing address', other.billingAddress);
+  if (keep.taxNumber && other.taxNumber && keep.taxNumber !== other.taxNumber)
+    drop('Tax number', other.taxNumber);
+  if (keep.exempt && other.exempt && keep.exempt.certificate !== other.exempt.certificate)
+    drop('No sales tax', `${other.exempt.reason}, ${other.exempt.certificate}`);
   let note = keep.note ?? other.note;
   if (keep.note && other.note && keep.note !== other.note) {
     const both = `${keep.note}\n${other.note}`;
@@ -476,6 +504,9 @@ export function mergeDetails(keep: MergeSide, other: MergeSide) {
       phone: keep.phone ?? other.phone,
       email: keep.email ?? other.email,
       note,
+      billingAddress: keep.billingAddress ?? other.billingAddress,
+      taxNumber: keep.taxNumber ?? other.taxNumber,
+      exempt: keep.exempt ?? other.exempt,
       since: keep.since < other.since ? keep.since : other.since,
       // Their yes to offers was for one address: it goes where the address goes.
       offersOkOn: keep.email ? keep.offersOkOn : other.offersOkOn,

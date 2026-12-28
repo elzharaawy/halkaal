@@ -39,7 +39,7 @@ const bearer = [{ bearerAuth: [] }];
 
 type Place = typeof locations.$inferSelect;
 
-/** Revenue of the sale and refund entries per location and trading day (what the books say was sold). */
+/** Revenue of the entries of sales and refunds, invoices and credit notes, per location and trading day (what the books say was sold). */
 async function salesByDay(tx: Tx, businessId: string, places: Place[], from: string, to: string) {
   const out = new Map<string, number>();
   if (places.length === 0) return out;
@@ -54,7 +54,7 @@ async function salesByDay(tx: Tx, businessId: string, places: Place[], from: str
     join journal_lines jl on jl.entry_id = je.id
     join accounts a on a.id = jl.account_id
     where je.business_id = ${businessId}
-      and je.source_type in ('order', 'refund')
+      and je.source_type in ('order', 'refund', 'invoice', 'credit_note')
       and a.type = 'revenue'
       and je.location_id in (${ids})
       and je.entry_date between ${from} and ${to}

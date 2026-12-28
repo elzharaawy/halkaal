@@ -78,6 +78,7 @@ export const HQ_PAGES = [
     path: '/guest-credit',
     permissions: ['customers:manage'],
   },
+  { key: 'invoices', label: 'Invoices', path: '/invoices', permissions: ['invoices:view'] },
   // Menus
   {
     key: 'menu-items',
@@ -517,6 +518,13 @@ export const HQ_PAGES = [
     key: 'receipts',
     label: 'Receipts',
     path: '/settings/receipts',
+    permissions: ['business:manage'],
+    businessWide: true,
+  },
+  {
+    key: 'invoice-settings',
+    label: 'Invoices',
+    path: '/settings/invoices',
     permissions: ['business:manage'],
     businessWide: true,
   },

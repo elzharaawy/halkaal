@@ -6,6 +6,7 @@ import {
   dashboardDays,
   daysBetween,
   RELAY_OFFLINE_AFTER_MS,
+  tillNetOf,
   tradingDay,
   type Dashboard,
   type DashboardRange,
@@ -145,7 +146,10 @@ export async function dashboardSales(
 
   const current: SalesSummary[] = [];
   const items = [];
-  const byDay = new Map<string, { netMinor: number; covers: number; orders: number }>();
+  const byDay = new Map<
+    string,
+    { netMinor: number; tillMinor: number; covers: number; orders: number }
+  >();
   for (const same of groupBy(plans, (p) => `${p.today}|${p.from}|${p.to}`)) {
     const p = same[0]!;
     const scope = { businessId, locations: same.map((x) => x.loc) };
@@ -155,10 +159,11 @@ export async function dashboardSales(
     const trendFrom = addDays(p.today, -DASHBOARD_TREND_DAYS);
     const trendTo = addDays(p.today, -1);
     for (const day of daysBetween(trendFrom, trendTo))
-      if (!byDay.has(day)) byDay.set(day, { netMinor: 0, covers: 0, orders: 0 });
+      if (!byDay.has(day)) byDay.set(day, { netMinor: 0, tillMinor: 0, covers: 0, orders: 0 });
     for (const r of await loadRollups(tx, { ...scope, from: trendFrom, to: trendTo })) {
       const d = byDay.get(r.day)!;
       d.netMinor += r.data.summary.netMinor;
+      d.tillMinor += tillNetOf(r.data.summary);
       d.covers += r.data.summary.totals.covers;
       d.orders += r.data.summary.totals.orders;
     }
@@ -220,7 +225,7 @@ export async function dashboardSales(
         day,
         netMinor: d.netMinor,
         covers: d.covers,
-        averageOrderMinor: d.orders ? Math.round(d.netMinor / d.orders) : 0,
+        averageOrderMinor: d.orders ? Math.round(d.tillMinor / d.orders) : 0,
       })),
     topItems: top.map((i) => ({
       name: (i.menuItemId && nameOf.get(i.menuItemId)) || i.name,

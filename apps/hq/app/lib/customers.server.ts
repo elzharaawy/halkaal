@@ -104,7 +104,13 @@ export async function customerAction(
         email: text(form, 'email') || null,
         note: text(form, 'note') || null,
         offersOk: form.get('offersOk') === 'on',
+        billingAddress: text(form, 'billingAddress') || null,
+        taxNumber: text(form, 'taxNumber') || null,
+        exemptReason: text(form, 'exemptReason') || null,
+        exemptCertificate: text(form, 'exemptCertificate') || null,
       };
+      if (!body.exemptReason !== !body.exemptCertificate)
+        return fail('Give the reason and the number of the certificate, or neither');
       if (intent === 'edit') return send(context, `/customers/${id}`, body, 'PUT');
       if (form.get('consent') !== 'on')
         return fail('Ask the customer first: their details are kept only if they agree');

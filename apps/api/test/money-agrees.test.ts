@@ -6,8 +6,13 @@ import {
   newId,
   type CustomerLedger,
   type GuestCredit,
+  type Invoice,
+  type InvoiceList,
   type Order,
+  type ProfitLoss,
   type SalesSummary,
+  type SalesTaxReport,
+  type SectionReport,
   type Shift,
   type SupplierAging,
   type SupplierBill,
@@ -31,7 +36,7 @@ import {
 
 /*
  * Discounts, free items, split bills, part refunds, voids, debts paid and given up, and bills from suppliers with their
- * payments and credit notes, in any order: after every step the sales report, the ledger, the drawer, what each guest
+ * payments and credit notes, and invoices typed, issued, corrected and withdrawn, in any order: after every step the sales report, the ledger, the drawer, what each guest
  * owes and what is owed to suppliers must say the same, to the cent; and the cash flow statement explains every change of
  * the cash accounts, balance transfers and entries typed by hand among them.
  */
@@ -57,6 +62,7 @@ let items: string[];
 let guests: string[];
 let supplier: string;
 let billAccounts: string[];
+let taxRate: string;
 let today: string;
 
 const api = (method: 'GET' | 'POST' | 'PUT', url: string, token: string, body?: unknown) =>
@@ -99,6 +105,7 @@ beforeEach(async () => {
   const id = async (url: string, body: unknown) =>
     (await post<{ id: string }>(url, body, owner)).id;
   const tax = await id(`/businesses/${biz}/tax-categories`, { name: 'Tax', ratePpm: 88_750 });
+  taxRate = tax;
   const food = await id(`/businesses/${biz}/menu-categories`, { name: 'Food' });
   items = [];
   // Prices whose tax and shares do not come out even.
@@ -235,6 +242,26 @@ async function debtsAgree(day: string, step: string) {
   return ledger;
 }
 
+/** Sales of a span against the profit and loss and account 2100, and the same by part of the venue. */
+async function salesAgree(from: string, to: string, step: string) {
+  const at = `${step}, sales ${from} to ${to}`;
+  const q = `from=${from}&to=${to}`;
+  const { current, matchesLedger } = await ok<{ current: SalesSummary; matchesLedger: boolean }>(
+    api('GET', `/businesses/${biz}/sales-summary?${q}`, owner),
+  );
+  expect(matchesLedger, at).toBe(true);
+  const pl = await ok<ProfitLoss>(api('GET', `/businesses/${biz}/profit-loss?${q}`, owner));
+  expect(current.netMinor, at).toBe(pl.revenueMinor[0]);
+  const sections = await ok<SectionReport>(
+    api('GET', `/businesses/${biz}/sales-sections?${q}`, owner),
+  );
+  expect([sections.netMinor, sections.taxMinor], at).toEqual([current.netMinor, current.taxMinor]);
+  const taxes = await ok<SalesTaxReport>(
+    api('GET', `/businesses/${biz}/sales-tax?month=${to.slice(0, 7)}`, owner),
+  );
+  expect(taxes.matchesLedger, at).toBe(true);
+}
+
 async function everythingAgrees(step: string) {
   const [books, owed, sales, discounts, paid, x, suppliers] = [
     await balances(),
@@ -267,6 +294,16 @@ async function everythingAgrees(step: string) {
   });
   // The same on a day gone by, and every guest as on the credit page (which counts bills still open too).
   for (const n of [-40, -1]) await debtsAgree(addDays(today, n), step);
+  await salesAgree(addDays(today, -45), addDays(today, -1), step);
+  await salesAgree(addDays(today, -45), today, step);
+  // What is still owed on invoices, and on bills: together what the credit page says.
+  const invoices = await ok<InvoiceList>(
+    api('GET', `/businesses/${biz}/invoices?from=${addDays(today, -45)}&to=${today}`, owner),
+  );
+  expect(
+    invoices.rows.reduce((n, i) => n + (i.kind === 'sale' ? (i.leftMinor ?? 0) : 0), 0),
+    step,
+  ).toBe(invoices.tiles.toPayMinor);
   const ledger = await debtsAgree(today, step);
   expect(ledger.onOpenBillsMinor, step).toBe(owed.onOpenBillsMinor);
   if (ledger.onOpenBillsMinor === 0)
@@ -567,6 +604,7 @@ describe('any order of things', () => {
   const REFUSALS = [
     'NOTHING_TO_MOVE',
     'ALREADY_REFUNDED',
+    'ALREADY_INVOICED',
     'ALREADY_WAITING',
     'CREDIT_EXISTS',
     'PAYMENT_EXISTS',
@@ -577,6 +615,7 @@ describe('any order of things', () => {
     'MORE_THAN_LINE',
     'MORE_THAN_OWED',
     'NOTHING_LEFT',
+    'NOTHING_ON_ACCOUNT',
     'NOTHING_TO_REFUND',
     'NOT_ENOUGH_CASH',
     'NOT_ON_ACCOUNT',
@@ -614,11 +653,15 @@ describe('any order of things', () => {
       for (const a of (await transferable()).accounts) more.set(a.code, a.id);
       // Typed by hand, and never transferred: write-offs count here too.
       const chart = await ok(api('GET', `/businesses/${biz}/accounts`, owner));
-      more.set('6600', chart.accounts.find((a: { code: string }) => a.code === '6600').id);
+      for (const code of ['6600', '4000', '4020'])
+        more.set(code, chart.accounts.find((a: { code: string }) => a.code === code).id);
       const bills: string[] = [];
       const entries: string[] = [];
       const asked: string[] = [];
       const owing: SupplierBill[] = [];
+      const issued: string[] = [];
+      const documents: string[] = [];
+      const invoiceOf = (id: string) => ok<Invoice>(api('GET', `/invoices/${id}`, owner));
       const done: string[] = [];
       const attempt = async (res: ReturnType<typeof api>) => {
         const r = await res;
@@ -816,6 +859,108 @@ describe('any order of things', () => {
                   }),
             );
         },
+        // A typed invoice: the draft moves nothing, issuing posts it once however often it is sent.
+        invoice: async () => {
+          const lines = Array.from({ length: 1 + upTo(4) }, (_, i) => ({
+            description: `Line ${i + 1}`,
+            accountId: more.get(one(['4000', '4020']))!,
+            qtyMilli: 1 + upTo(20_000),
+            unitPriceMinor: 100 + upTo(3_000),
+            ...(upTo(2) ? { discountPpm: 1_000 * upTo(900) } : {}),
+            taxCategoryId: one([null, taxRate]),
+          }));
+          const before = await balances();
+          const guest = guests[upTo(2)]!;
+          const body = {
+            id: newId(),
+            kind: 'sale',
+            customerId: guest,
+            locationId: loc,
+            theirOrderNo: null,
+            dueDays: null,
+            note: null,
+            noTax: false,
+            lines,
+          };
+          const send = () => api('POST', `/businesses/${biz}/invoices`, owner, body);
+          const first = await send();
+          if (first.statusCode === 400)
+            return void expect(first.json().error.code).toBe('NOTHING_TO_INVOICE');
+          const d = await ok<Invoice>(send());
+          expect((await balances())('1050')).toBe(before('1050'));
+          if (upTo(5) === 0) return void (await post(`/invoices/${d.id}/discard`, {}, owner));
+          const day = addDays(today, one([0, 0, -1, -40]));
+          const dueOn = addDays(day, one([0, 14, 30]));
+          for (let times = 1 + upTo(2); times > 0; times--)
+            await post(
+              `/invoices/${d.id}/issue`,
+              {
+                version: d.version,
+                day,
+                dueOn,
+              },
+              owner,
+            );
+          expect((await balances())('1050')).toBe(before('1050') + d.totalMinor);
+          issued.push(d.id);
+        },
+        creditNote: async () => {
+          if (!issued.length) return;
+          const i = await invoiceOf(one(issued));
+          const line = one(i.lines);
+          const form = {
+            id: newId(),
+            day: one([today, i.day!]),
+            reason: 'Agreed afterwards',
+            lines: upTo(3)
+              ? [{ lineId: line.id, qtyMilli: 1 + upTo(line.qtyMilli - line.creditedQtyMilli + 9) }]
+              : null,
+          };
+          for (let times = 1 + upTo(2); times > 0; times--)
+            await attempt(api('POST', `/invoices/${i.id}/credit-notes`, owner, form));
+          expect((await invoiceOf(i.id)).creditedMinor).toBeLessThanOrEqual(i.totalMinor);
+        },
+        // Bills already on an account, on paper: no figure may move.
+        document: async () => {
+          const guest = guests[upTo(2)]!;
+          const { bills: open } = await ok<{ bills: { orderId: string }[] }>(
+            api('GET', `/customers/${guest}/uninvoiced-bills`, owner),
+          );
+          const before = await owners.db.execute(sql`select count(*) as n from journal_entries`);
+          if (documents.length && upTo(3) === 0) {
+            const gone = documents.pop()!;
+            await post(`/invoices/${gone}/withdraw`, { reason: 'Wrong month' }, owner);
+          } else if (open.length) {
+            const d = await post<Invoice>(
+              `/businesses/${biz}/invoices`,
+              {
+                id: newId(),
+                kind: 'bills',
+                customerId: guest,
+                locationId: loc,
+                theirOrderNo: null,
+                dueDays: null,
+                note: null,
+                orderIds: open.slice(0, 1 + upTo(open.length)).map((b) => b.orderId),
+              },
+              owner,
+            );
+            const i = await post<Invoice>(
+              `/invoices/${d.id}/issue`,
+              {
+                version: d.version,
+                day: today,
+                dueOn: today,
+              },
+              owner,
+            );
+            expect(i.netMinor + i.taxMinor).toBe(i.totalMinor);
+            documents.push(i.id);
+          }
+          expect(
+            (await owners.db.execute(sql`select count(*) as n from journal_entries`)).rows,
+          ).toEqual(before.rows);
+        },
         // The guest was listed twice: either copy is kept, and the bills stay as they were written.
         merge: async () => {
           const guest = upTo(2);
@@ -895,7 +1040,7 @@ describe('any order of things', () => {
             );
         },
       };
-      for (let i = 0; i < 30; i++) {
+      for (let i = 0; i < 36; i++) {
         const name = one([
           'sell',
           'sell',
@@ -916,6 +1061,11 @@ describe('any order of things', () => {
           'journal',
           'transfer',
           'transfer',
+          'invoice',
+          'invoice',
+          'creditNote',
+          'creditNote',
+          'document',
         ]);
         done.push(name);
         await steps[name]!();
@@ -928,8 +1078,20 @@ describe('any order of things', () => {
         const back = await refund(o, { method: 'card' });
         if (back.statusCode >= 300) await ok(refund(o, { method: 'account' }));
       }
+      for (const id of issued)
+        if ((await invoiceOf(id)).creditedMinor < (await invoiceOf(id)).totalMinor)
+          await post(
+            `/invoices/${id}/credit-notes`,
+            { id: newId(), day: today, reason: 'All of it', lines: null },
+            owner,
+          );
       const { books } = await everythingAgrees(`seed ${seed}, all refunded`);
-      expect([books('4000'), books('4900'), books('2100')]).toEqual([0, 0, 0]);
+      expect([books('4000'), books('4020'), books('4900'), books('2100')]).toEqual([0, 0, 0, 0]);
+      // Numbers without a gap, over both kinds.
+      const { rows: numbers } = await owners.db.execute<{ number: number }>(
+        sql`select number from invoices where number is not null order by number`,
+      );
+      expect(numbers.map((n) => Number(n.number))).toEqual(numbers.map((_, i) => i + 1));
       const given = await owners.db.execute<{ customer_id: string; method: string; n: string }>(sql`
       select p.order_id, p.method, coalesce(c.merged_into_id, c.id) as customer_id,
         sum(case when kind = 'refund' then -amount_minor else amount_minor end) as n
@@ -938,5 +1100,7 @@ describe('any order of things', () => {
         sum(case when kind = 'refund' then -amount_minor else amount_minor end) <> 0`);
       expect(given.rows, 'an account given back more or less than was put on it').toEqual([]);
     },
+    // Every step compares every report with the books.
+    180_000,
   );
 });

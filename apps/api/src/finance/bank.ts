@@ -192,6 +192,17 @@ export async function taxReport(tx: Tx, b: LoadedBusiness, month: string): Promi
     refundedMinor: sum((r) => r.refundedMinor),
     netTaxMinor,
     refunds: lines.refunds,
+    ...(lines.creditNotes ? { creditNotes: lines.creditNotes } : {}),
+    ...(lines.exempt.length
+      ? {
+          exempt: lines.exempt
+            .map((e) => ({
+              ...e,
+              locationName: b.places.find((p) => p.id === e.locationId)?.name ?? '',
+            }))
+            .sort((x, y) => x.locationName.localeCompare(y.locationName)),
+        }
+      : {}),
     paidMinor,
     dueMinor: netTaxMinor - paidMinor,
     matchesLedger: books.taxMinor === netTaxMinor,

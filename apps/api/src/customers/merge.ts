@@ -26,12 +26,30 @@ export type CustomerDb = typeof customers.$inferSelect;
 export type Visits = { visits: number; spentMinor: number; lastVisitOn: string } | undefined;
 type VisitsOf = (id: string) => Promise<Visits>;
 
+/** Why a customer pays no sales tax, or null. */
+export const exemptionOf = (c: CustomerDb) =>
+  c.exemptReason && c.exemptCertificate
+    ? { reason: c.exemptReason, certificate: c.exemptCertificate }
+    : null;
+/** For invoices, all gone: they were merged or deleted. */
+export const NO_INVOICE_DETAILS = {
+  billingAddress: null,
+  taxNumber: null,
+  exemptReason: null,
+  exemptCertificate: null,
+  exemptByName: null,
+  exemptAt: null,
+} as const;
+
 const sideOf = (c: CustomerDb, seen: Visits, account: Account | undefined): MergeSide => ({
   name: c.name,
   isCompany: c.isCompany,
   phone: c.phone,
   email: c.email,
   note: c.note,
+  billingAddress: c.billingAddress,
+  taxNumber: c.taxNumber,
+  exempt: exemptionOf(c),
   since: c.consentOn,
   offersOkOn: c.offersOkOn,
   visits: seen?.visits ?? 0,
@@ -157,12 +175,27 @@ export async function mergeCustomers(
       email: null,
       note: null,
       offersOkOn: null,
+      ...NO_INVOICE_DETAILS,
     })
     .where(eq(customers.id, other.id));
-  const { phone, email, note, since, offersOkOn } = preview.after;
+  const { phone, email, note, since, offersOkOn, billingAddress, taxNumber } = preview.after;
+  // Whose word it is stays with it.
+  const said = keep.exemptReason ? keep : other;
   await tx
     .update(customers)
-    .set({ phone, email, note, consentOn: since, offersOkOn })
+    .set({
+      phone,
+      email,
+      note,
+      consentOn: since,
+      offersOkOn,
+      billingAddress,
+      taxNumber,
+      exemptReason: said.exemptReason,
+      exemptCertificate: said.exemptCertificate,
+      exemptByName: said.exemptByName,
+      exemptAt: said.exemptAt,
+    })
     .where(eq(customers.id, keep.id));
   await tx.insert(customerMerges).values({
     orgId: keep.orgId,

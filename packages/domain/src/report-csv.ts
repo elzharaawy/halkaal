@@ -15,6 +15,7 @@ import {
 } from './quantity';
 import {
   SALES_CHANNEL_LABEL,
+  tillNetOf,
   type MenuClass,
   type SalesItemsReport,
   type SalesReport,
@@ -145,6 +146,7 @@ export function salesTables(report: SalesReport): ReportTable[] {
           moneyCell((s.totals.discountsMinor ?? 0) - (s.totals.refunds.discountMinor ?? 0)),
         ),
         rowOf('Refunds (net)', moneyCell(-s.totals.refunds.netMinor)),
+        ...(s.invoices ? [rowOf('Invoices (net)', moneyCell(s.netMinor - tillNetOf(s)))] : []),
         rowOf('Net sales', moneyCell(s.netMinor)),
         rowOf('Sales tax', moneyCell(s.taxMinor)),
         rowOf('Tips', moneyCell(s.tipsMinor)),
@@ -835,6 +837,9 @@ export function salesTaxTables(r: SalesTaxReport): ReportTable[] {
           rowOf(`${x.name} ${formatRate(x.ratePpm)}`, x.locationName, ...cells(x)),
         ),
         totalRow('Total', '', ...cells(r)),
+        ...(r.exempt ?? []).map((x) =>
+          rowOf('Exempt customers, no tax', x.locationName, moneyCell(x.netMinor), '', '', ''),
+        ),
         rowOf('Paid', '', '', '', '', moneyCell(r.paidMinor)),
         totalRow('Due', '', '', '', '', moneyCell(r.dueMinor)),
       ],

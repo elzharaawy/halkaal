@@ -13,6 +13,8 @@ import {
   journalListSchema,
   journalQuerySchema,
   journalNoOf,
+  creditNoteNo,
+  invoiceNo,
   journalRef,
   journalEntryLabel,
   trialBalanceQuerySchema,
@@ -50,7 +52,9 @@ const {
   accountChanges,
   accounts,
   businesses,
+  creditNotes,
   goodsReceipts,
+  invoices,
   journalEntries,
   journalLines,
   locations,
@@ -574,6 +578,25 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         .innerJoin(orders, eq(orders.id, payments.orderId))
         .where(eq(payments.id, uuid));
       if (r) return { label: `Refund on order #${r.n}`, refId: r.orderId };
+    }
+    if (type === 'invoice' && uuid) {
+      const [i] = await tx
+        .select({ n: invoices.number })
+        .from(invoices)
+        .where(eq(invoices.id, uuid));
+      if (i?.n) return { label: `Invoice ${invoiceNo(i.n)}`, refId: uuid };
+    }
+    if (type === 'credit_note' && uuid) {
+      const [n] = await tx
+        .select({ no: creditNotes.number, invoiceId: creditNotes.invoiceId, of: invoices.number })
+        .from(creditNotes)
+        .innerJoin(invoices, eq(invoices.id, creditNotes.invoiceId))
+        .where(eq(creditNotes.id, uuid));
+      if (n)
+        return {
+          label: `Credit note ${creditNoteNo(n.no)} for ${invoiceNo(n.of!)}`,
+          refId: n.invoiceId,
+        };
     }
     if (type === 'goods_receipt' && uuid) {
       const [r] = await tx

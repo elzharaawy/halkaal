@@ -1,4 +1,5 @@
 import {
+  ORDER_CHANNELS,
   ORDER_LIST_STATUS_LABEL,
   ORDER_LIST_STATUSES,
   ORDER_TYPE_LABEL,
@@ -101,7 +102,7 @@ export default function OrdersPage({ loaderData }: Route.ComponentProps) {
           value={filters.channel ?? ''}
           options={[
             { value: '', label: 'All channels' },
-            ...Object.entries(SALES_CHANNEL_LABEL).map(([value, label]) => ({ value, label })),
+            ...ORDER_CHANNELS.map((value) => ({ value, label: SALES_CHANNEL_LABEL[value] })),
           ]}
         />
         <QuerySelect

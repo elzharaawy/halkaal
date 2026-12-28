@@ -51,6 +51,7 @@ export function sourceTone(
 ): 'neutral' | 'danger' | 'info' | 'warning' | 'success' {
   switch (type) {
     case 'refund':
+    case 'credit_note':
     case 'stock_waste':
     case 'stock_shortfall':
       return 'danger';
@@ -83,6 +84,10 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
     case 'refund':
       day.set('kind', 'refund');
       return `/reports/operations/voids?${day.toString()}`;
+    // A credit note's record is the invoice it corrects.
+    case 'invoice':
+    case 'credit_note':
+      return source.refId ? `/invoices/${source.refId}` : '/invoices';
     case 'goods_receipt':
       return source.refId ? `/purchasing/${source.refId}` : '/purchasing';
     case 'supplier_bill':

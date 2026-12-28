@@ -47,6 +47,16 @@ function rowsFor(today: string): { label: string; show: (s: MergeSide) => ReactN
       label: 'Note',
       show: (s) => (s.note ? <span className="whitespace-pre-line">{s.note}</span> : none),
     },
+    {
+      label: 'Billing address',
+      show: (s) =>
+        s.billingAddress ? <span className="whitespace-pre-line">{s.billingAddress}</span> : none,
+    },
+    { label: 'Tax number', show: (s) => s.taxNumber ?? none },
+    {
+      label: 'Pays no sales tax',
+      show: (s) => (s.exempt ? `${s.exempt.reason}, ${s.exempt.certificate}` : 'No'),
+    },
     { label: 'Customer since', show: (s) => day(s.since) },
     { label: 'Paid bills', show: (s) => s.visits },
     { label: 'Spent before tax', show: (s) => formatMoney(s.spentMinor) },

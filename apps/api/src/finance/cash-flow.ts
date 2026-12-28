@@ -24,8 +24,8 @@ const list = (ids: readonly string[]) =>
     sql`, `,
   );
 const num = (v: unknown) => Number(v ?? 0);
-/** Sales and refunds put money on guests' accounts; everything else on 1050 is a guest paying. */
-const BY_SALE = sql`coalesce(e.source_type in ('order', 'refund'), false)`;
+/** Sales and invoices put money on guests' accounts, refunds and credit notes take it off; the rest on 1050 is a guest paying. */
+const BY_SALE = sql`coalesce(e.source_type in ('order', 'refund', 'invoice', 'credit_note'), false)`;
 
 async function setup(tx: Tx, businessId: string, q: CashFlowQuery) {
   if (q.from > q.to) throw new AppError(400, 'BAD_RANGE', 'The range ends before it starts');

@@ -3,6 +3,7 @@ import {
   addDays,
   creditAging,
   creditHold,
+  invoiceNo,
   settleCredit,
   tradingDay,
   type CreditAging,
@@ -19,14 +20,16 @@ import { notFound } from '../errors';
 
 /*
  * What guests owe. Nothing is stored but the bills put on an account (`payments` of method `account`), the refunds given
- * back to it and `guest_credit_entries` (payments, write-offs and credit paid back): the balance, what is left of each bill and whether the
+ * back to it, typed invoices with their credit notes and `guest_credit_entries` (payments, write-offs and credit paid back): the balance, what is left of each bill and whether the
  * account is on hold are worked out here, for HQ, the tills and the Relays alike.
  */
 
 const { businesses, customers, guestAccounts, locations } = schema;
 
 export interface AccountBill extends CreditBill {
-  orderNumber: number;
+  /** Null for a typed invoice; `orderId` is then the invoice's id. */
+  orderNumber: number | null;
+  invoice: { id: string; number: string } | null;
   day: string;
   locationName: string;
   /** The bill is still open (part of it on the account): not in the books until it closes. */
@@ -164,6 +167,26 @@ export async function loadAccounts(
     join locations l on l.id = p.location_id
     where p.business_id = ${businessId} and p.method = 'account' ${only}
     group by 1, p.order_id, o.order_number, o.trading_day, o.status, l.name`);
+  // A typed invoice is on the account like a bill. One for bills already there adds nothing.
+  const invoiced = await tx.execute<{
+    customer_id: string;
+    id: string;
+    number: number;
+    day: string;
+    location_name: string;
+    at: string;
+    due_on: string;
+    charged: string;
+    refunded: string;
+  }>(sql`
+    select ${whose} as customer_id, i.id, i.number, i.entry_date::text as day, l.name as location_name,
+      to_char(i.issued_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at, i.due_on::text as due_on,
+      i.total_minor as charged,
+      coalesce((select sum(n.total_minor) from credit_notes n where n.invoice_id = i.id), 0) as refunded
+    from invoices i
+    join customers c on c.id = i.customer_id
+    join locations l on l.id = i.location_id
+    where i.business_id = ${businessId} and i.kind = 'sale' and i.status = 'issued' ${only}`);
   const paid = await tx.execute<{
     customer_id: string;
     amount: string;
@@ -178,11 +201,16 @@ export async function loadAccounts(
     group by 1`);
   const paidBy = new Map(paid.rows.map((p) => [p.customer_id, p]));
   const billsOf = new Map<string, Omit<AccountBill, 'leftMinor'>[]>();
-  for (const c of charged.rows) {
-    const list = billsOf.get(c.customer_id) ?? [];
-    list.push({
+  const add = (customerId: string, bill: Omit<AccountBill, 'leftMinor'>) => {
+    const list = billsOf.get(customerId);
+    if (list) list.push(bill);
+    else billsOf.set(customerId, [bill]);
+  };
+  for (const c of charged.rows)
+    add(c.customer_id, {
       orderId: c.order_id,
       orderNumber: c.order_number,
+      invoice: null,
       day: c.day,
       locationName: c.location_name,
       at: c.at,
@@ -192,8 +220,20 @@ export async function loadAccounts(
       billOpen: c.status === 'open',
       approvedByName: c.approved_by_name,
     });
-    billsOf.set(c.customer_id, list);
-  }
+  for (const i of invoiced.rows)
+    add(i.customer_id, {
+      orderId: i.id,
+      orderNumber: null,
+      invoice: { id: i.id, number: invoiceNo(i.number) },
+      day: i.day,
+      locationName: i.location_name,
+      at: i.at,
+      dueOn: i.due_on,
+      chargedMinor: Number(i.charged),
+      refundedMinor: Number(i.refunded),
+      billOpen: false,
+      approvedByName: null,
+    });
   return new Map(
     rows.map((a) => {
       const given = paidBy.get(a.customerId);

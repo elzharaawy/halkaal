@@ -1079,6 +1079,20 @@
       "when": 1798458623392,
       "tag": "0153_write_offs_reprints_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1798471461524,
+      "tag": "0154_invoices",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1798471469866,
+      "tag": "0155_invoices_rules",
+      "breakpoints": true
     }
   ]
 }

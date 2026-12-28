@@ -34,6 +34,23 @@ CRM). Every name and amount is made up.
 | `terminal-print-again` | The till: printing a ticket again, with a reason |
 | `kitchen-reprint-paper` | What comes out of the kitchen printer |
 
+**Slice 4 (§7), drawn 2026-12-28.** 4a = invoices, built 2026-12-28; 4b = quotations, not built.
+
+| PNG | Part | Screen |
+| --- | --- | --- |
+| `invoices` | 4a | `/invoices`: drafts, to be paid, late, paid |
+| `invoice-new` | 4a | `/invoices/new`: work outside the till, typed in lines |
+| `invoice-bills` | 4a | `/invoices/new`: bills already on the account; posts nothing |
+| `invoice-issue` | 4a | The dialog before issuing: number, days, what posts |
+| `invoice` | 4a | `/invoices/:id`: issued, its credit note and e-mails |
+| `invoice-credit` | 4a | `/invoices/:id`: the credit note dialog |
+| `invoice-paper` | 4a | The PDF a customer gets |
+| `invoice-settings` | 4a | `/settings/invoices`: how to pay, numbers, changes |
+| `sales-invoices` | 4a | `/reports/sales`: the Invoices channel |
+| `quotations` | 4b | `/quotations` |
+| `quotation-guest` | 4b | Storefront `/q/<token>`: the customer answers |
+| `quotation-yes` | 4b | `/quotations/:id` after a yes |
+
 ## Files
 
 `screens/`: one PNG per board at 2x. `source/`: its static HTML, generated. `tools/`: change a board in `boards-slice-*.mjs`, then run

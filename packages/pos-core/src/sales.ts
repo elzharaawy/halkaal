@@ -1,10 +1,11 @@
 import {
   methodsShown,
-  SALES_CHANNELS,
+  ORDER_CHANNELS,
+  tillNetOf,
   chargedQuantity,
   type ItemSales,
   type ModifierSales,
-  type SalesChannel,
+  type OrderChannel,
   type StaffSales,
   type Order,
   type OrderLine,
@@ -86,14 +87,14 @@ export interface ReportSale {
   readonly day: string;
   readonly hour: number;
   /** Default `venue`. */
-  readonly channel?: SalesChannel;
+  readonly channel?: OrderChannel;
 }
 
 /** A refund in the report: the day of its reversing entry and what it gave back per line. */
 export interface ReportRefund {
   readonly day: string;
   /** The channel of the refunded order (default `venue`). */
-  readonly channel?: SalesChannel;
+  readonly channel?: OrderChannel;
   readonly method: PaymentMethod;
   readonly amountMinor: number;
   readonly tipMinor: number;
@@ -112,6 +113,14 @@ export interface ReportRefund {
   }[];
 }
 
+/** A typed invoice, or (below zero) a credit note, on the day of its entry. */
+export interface ReportInvoice {
+  readonly day: string;
+  readonly creditNote: boolean;
+  readonly netMinor: number;
+  readonly taxMinor: number;
+}
+
 export interface ReportCategory {
   readonly id: string | null;
   readonly name: string;
@@ -119,15 +128,17 @@ export interface ReportCategory {
 
 /**
  * The sales summary of a period. Net, tax and tips after refunds equal the sale and refund entries of the same
- * days (invariant 2): `days` lists every day of the period so the chart has no gaps.
+ * days (invariant 2): `days` lists every day of the period so the chart has no gaps. Invoices count in net and tax, on a
+ * channel of their own; orders, averages, hours, categories and payments are the till's.
  */
 export function salesSummary(input: {
   sales: readonly ReportSale[];
   refunds: readonly ReportRefund[];
+  invoices?: readonly ReportInvoice[];
   days: readonly string[];
   categoryOf: (menuItemId: string | null) => ReportCategory;
 }): SalesSummary {
-  const { sales, refunds } = input;
+  const { sales, refunds, invoices = [] } = input;
   const totals = salesTotals({
     paid: sales.map((s) => s.order),
     money: [
@@ -168,7 +179,7 @@ export function salesSummary(input: {
   };
 
   const byChannel = new Map(
-    SALES_CHANNELS.map((channel) => [channel, { channel, orders: 0, netMinor: 0, taxMinor: 0 }]),
+    ORDER_CHANNELS.map((channel) => [channel, { channel, orders: 0, netMinor: 0, taxMinor: 0 }]),
   );
   for (const { order, channel } of sales) {
     const c = byChannel.get(channel ?? 'venue')!;
@@ -215,13 +226,19 @@ export function salesSummary(input: {
     }
   }
 
-  const netMinor = totals.netSalesMinor - totals.refunds.netMinor;
+  const invoiced = { netMinor: 0, taxMinor: 0 };
+  for (const i of invoices) {
+    invoiced.netMinor += i.netMinor;
+    invoiced.taxMinor += i.taxMinor;
+    dayOf(i.day).netMinor += i.netMinor;
+  }
+  const tillNet = totals.netSalesMinor - totals.refunds.netMinor;
   return {
     totals,
-    netMinor,
-    taxMinor: totals.taxMinor - totals.refunds.taxMinor,
+    netMinor: tillNet + invoiced.netMinor,
+    taxMinor: totals.taxMinor - totals.refunds.taxMinor + invoiced.taxMinor,
     tipsMinor: totals.tipsMinor - totals.refunds.tipMinor,
-    averageOrderMinor: totals.orders ? Math.round(netMinor / totals.orders) : 0,
+    averageOrderMinor: totals.orders ? Math.round(tillNet / totals.orders) : 0,
     byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
     byHour: [...byHour.values()].sort((a, b) => a.hour - b.hour),
     byCategory: [...byCategory.values()]
@@ -231,7 +248,18 @@ export function salesSummary(input: {
         grossMinor: c.netMinor + c.taxMinor,
       }))
       .sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name)),
-    byChannel: [...byChannel.values()].map((c) => ({ ...c, grossMinor: c.netMinor + c.taxMinor })),
+    byChannel: [
+      ...byChannel.values(),
+      ...(invoices.length ? [{ channel: 'invoice' as const, orders: 0, ...invoiced }] : []),
+    ].map((c) => ({ ...c, grossMinor: c.netMinor + c.taxMinor })),
+    ...(invoices.length
+      ? {
+          invoices: {
+            issued: invoices.filter((i) => !i.creditNote).length,
+            creditNotes: invoices.filter((i) => i.creditNote).length,
+          },
+        }
+      : {}),
   };
 }
 
@@ -485,12 +513,13 @@ export function mergeSummaries(
     } else byDay.set(d.day, { ...d });
   }
   const netMinor = sum(parts, (p) => p.netMinor);
+  const invoices = parts.flatMap((p) => p.invoices ?? []);
   return {
     totals,
     netMinor,
     taxMinor: sum(parts, (p) => p.taxMinor),
     tipsMinor: sum(parts, (p) => p.tipsMinor),
-    averageOrderMinor: orders ? Math.round(netMinor / orders) : 0,
+    averageOrderMinor: orders ? Math.round(sum(parts, tillNetOf) / orders) : 0,
     byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
     byHour: addBy(
       parts.flatMap((p) => p.byHour),
@@ -511,15 +540,25 @@ export function mergeSummaries(
         a.grossMinor += b.grossMinor;
       },
     ).sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name)),
-    byChannel: SALES_CHANNELS.map((channel) => {
-      const of = parts.flatMap((p) => (p.byChannel ?? []).filter((c) => c.channel === channel));
-      return {
-        channel,
-        orders: sum(of, (c) => c.orders),
-        netMinor: sum(of, (c) => c.netMinor),
-        taxMinor: sum(of, (c) => c.taxMinor),
-        grossMinor: sum(of, (c) => c.grossMinor),
-      };
-    }),
+    byChannel: [...ORDER_CHANNELS, ...(invoices.length ? (['invoice'] as const) : [])].map(
+      (channel) => {
+        const of = parts.flatMap((p) => (p.byChannel ?? []).filter((c) => c.channel === channel));
+        return {
+          channel,
+          orders: sum(of, (c) => c.orders),
+          netMinor: sum(of, (c) => c.netMinor),
+          taxMinor: sum(of, (c) => c.taxMinor),
+          grossMinor: sum(of, (c) => c.grossMinor),
+        };
+      },
+    ),
+    ...(invoices.length
+      ? {
+          invoices: {
+            issued: sum(invoices, (i) => i.issued),
+            creditNotes: sum(invoices, (i) => i.creditNotes),
+          },
+        }
+      : {}),
   };
 }

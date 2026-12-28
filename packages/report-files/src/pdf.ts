@@ -18,11 +18,11 @@ import {
  * and Vietnamese); a script it lacks (Arabic, Chinese, emoji) shows as empty boxes.
  */
 
-const INK = '#0F172A';
-const MUTED = '#64748B';
-const LINE = '#E2E8F0';
+export const INK = '#0F172A';
+export const MUTED = '#64748B';
+export const LINE = '#E2E8F0';
 const HEAD = '#F1F5F9';
-const MARGIN = 40;
+export const MARGIN = 40;
 const FOOTER = 28;
 const PAD = 5;
 /** More columns than this read better on a page turned sideways. */
@@ -118,21 +118,24 @@ interface Row {
   kind: 'row' | 'heading' | 'total' | 'head';
 }
 
-/** The report as a PDF file. */
-export async function reportPdf(report: ReportDocument): Promise<Uint8Array> {
-  const tables = fileTables(report);
-  const madeAt = report.madeAt ?? new Date();
+/** A page to write on: the font, its ruler, and `finish` for the file. */
+export function startPdf(o: {
+  layout: 'landscape' | 'portrait';
+  title: string;
+  author: string;
+  madeAt: Date;
+}) {
   const doc = new PDFDocument({
     size: 'LETTER',
-    layout: tables.some((t) => columnsOf(t) > PORTRAIT_COLUMNS) ? 'landscape' : 'portrait',
+    layout: o.layout,
     margin: 0,
     bufferPages: true,
     autoFirstPage: true,
     info: {
-      Title: clean(`${report.title}, ${report.location}, ${report.period}`),
-      Author: clean(report.business),
+      Title: clean(o.title),
+      Author: clean(o.author),
       Creator: 'Tably',
-      CreationDate: madeAt,
+      CreationDate: o.madeAt,
     },
   });
   const chunks: Buffer[] = [];
@@ -145,10 +148,6 @@ export async function reportPdf(report: ReportDocument): Promise<Uint8Array> {
   doc.registerFont('regular', regular);
   doc.registerFont('bold', bold);
   const ruler = new Ruler(doc);
-  const full = doc.page.width - 2 * MARGIN;
-  const bottom = doc.page.height - MARGIN - FOOTER;
-  let y = MARGIN;
-
   const write = (
     text: string,
     x: number,
@@ -160,6 +159,28 @@ export async function reportPdf(report: ReportDocument): Promise<Uint8Array> {
       .fontSize(o.size)
       .fillColor(o.color ?? INK)
       .text(text, x, top, { ...SHAPING, lineBreak: false });
+  const finish = async () => {
+    doc.end();
+    await done;
+    return new Uint8Array(Buffer.concat(chunks));
+  };
+  return { doc, ruler, write, clean, finish };
+}
+
+/** The report as a PDF file. */
+export async function reportPdf(report: ReportDocument): Promise<Uint8Array> {
+  const tables = fileTables(report);
+  const madeAt = report.madeAt ?? new Date();
+  const { doc, ruler, write, finish } = startPdf({
+    layout: tables.some((t) => columnsOf(t) > PORTRAIT_COLUMNS) ? 'landscape' : 'portrait',
+    title: `${report.title}, ${report.location}, ${report.period}`,
+    author: report.business,
+    madeAt,
+  });
+  const full = doc.page.width - 2 * MARGIN;
+  const bottom = doc.page.height - MARGIN - FOOTER;
+  let y = MARGIN;
+
   const paragraph = (
     text: string,
     width: number,
@@ -299,9 +320,7 @@ export async function reportPdf(report: ReportDocument): Promise<Uint8Array> {
     });
     write(end, doc.page.width - MARGIN - width, at, { size: 8, color: MUTED });
   }
-  doc.end();
-  await done;
-  return new Uint8Array(Buffer.concat(chunks));
+  return finish();
 }
 
 /**

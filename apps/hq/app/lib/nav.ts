@@ -68,7 +68,7 @@ export const NAV: readonly Module[] = [
     key: 'customers',
     label: 'Customers',
     icon: BookUser,
-    items: ['customers', 'customer-segments', 'guest-credit'],
+    items: ['customers', 'customer-segments', 'guest-credit', 'invoices'],
   },
   {
     key: 'inventory',
@@ -163,6 +163,7 @@ export const NAV: readonly Module[] = [
     items: [
       'settings',
       'receipts',
+      'invoice-settings',
       'locations',
       'storefront',
       'labour-rules',
@@ -193,6 +194,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   customers: 'crm guests regulars contacts loyalty visits',
   'customer-segments': 'groups crm regulars vip lapsed marketing offers consent',
   'guest-credit': 'house account tab debt owes receivable pay later limit',
+  invoices: 'billing catering credit note customers owe receivable pdf',
   'inventory-dashboard': 'stock overview value low suppliers orders',
   'inventory-closing': 'end of day count station kitchen close',
   'stock-items': 'ingredients low stock',
@@ -232,6 +234,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   printers: 'receipt printer kitchen tickets test print escpos epson paper',
   receipts: 'receipt logo footer address tax number bill printing',
   settings: 'business name tax id company',
+  'invoice-settings': 'bank details how to pay invoice number terms due days',
   'inventory-method': 'accounting cost of sales recipe simple audit food cost',
   locations: 'venues time zone',
   storefront: 'website pickup hours',

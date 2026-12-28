@@ -41,6 +41,7 @@ import {
   type CreditAccountRow,
   type CurrencyCode,
   type CustomerDetail,
+  type CustomerInput,
   type CustomerRow,
   type Customers,
   type GuestCredit,
@@ -74,7 +75,13 @@ import {
   summaryOf,
   type Account,
 } from '../customers/accounts';
-import { mergeCustomers, previewMerge, type CustomerDb } from '../customers/merge';
+import {
+  exemptionOf,
+  mergeCustomers,
+  NO_INVOICE_DETAILS,
+  previewMerge,
+  type CustomerDb,
+} from '../customers/merge';
 import {
   agree,
   askWriteOff,
@@ -98,6 +105,7 @@ import { AppError, forbidden, notFound } from '../errors';
 import { namedAccount } from '../finance/payables';
 import { balanceOf, lockBank, nameOf } from '../finance/bank';
 import { assertVenue } from '../head-office';
+import { billsOnInvoices, forgetOnInvoices } from '../invoices/customer';
 import type { LedgerService } from '../ledger/ledger-service';
 import { loadOrders } from './orders';
 import { placesOf } from './reports';
@@ -200,6 +208,26 @@ const rowDto = (
   lastVisitOn: seen?.lastVisitOn ?? null,
   credit: account ? summaryOf(account) : null,
 });
+
+/** What invoices need, as the form gave it: what it left out stays. Who said that no sales tax is due is kept. */
+async function invoiceDetails(tx: Tx, c: AccessClaims, b: CustomerInput, now?: CustomerDb) {
+  const given = b.exemptReason !== undefined || b.exemptCertificate !== undefined;
+  const [reason, certificate] = [blank(b.exemptReason), blank(b.exemptCertificate)];
+  const same =
+    reason === (now?.exemptReason ?? null) && certificate === (now?.exemptCertificate ?? null);
+  return {
+    ...(b.billingAddress !== undefined ? { billingAddress: blank(b.billingAddress) } : {}),
+    ...(b.taxNumber !== undefined ? { taxNumber: blank(b.taxNumber) } : {}),
+    ...(given && !same
+      ? {
+          exemptReason: reason,
+          exemptCertificate: certificate,
+          exemptByName: reason ? await nameOf(tx, c.sub) : null,
+          exemptAt: reason ? new Date() : null,
+        }
+      : {}),
+  };
+}
 
 const CREDIT_RECORDS = {
   payment: { noun: 'payment', sourceType: 'guest_credit_payment' },
@@ -474,6 +502,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
             consentOn: today,
             offersOkOn: b.offersOk && email ? today : null,
             addedByName: await nameOf(tx, req.user.sub),
+            ...(await invoiceDetails(tx, req.user, b)),
           })
           .returning({ id: customers.id });
         return row!;
@@ -527,6 +556,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           .from(guestCreditEntries)
           .where(inArray(guestCreditEntries.customerId, ids))
           .orderBy(desc(guestCreditEntries.entryDate), desc(guestCreditEntries.createdAt));
+        const onInvoice = await billsOnInvoices(tx, ids);
         const names = await tx
           .select({ id: locations.id, name: locations.name })
           .from(locations)
@@ -558,6 +588,15 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           today,
           note: c.note,
           offersOkOn: c.offersOkOn,
+          billingAddress: c.billingAddress,
+          taxNumber: c.taxNumber,
+          exempt: c.exemptAt
+            ? {
+                ...exemptionOf(c)!,
+                byName: c.exemptByName ?? '',
+                at: c.exemptAt.toISOString(),
+              }
+            : null,
           addedByName: c.addedByName,
           bills: bills.map((o) => ({
             orderId: o.id,
@@ -584,8 +623,9 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
                 openedByName: account.openedByName,
                 held: account.held ? { ...account.held, at: account.held.at.toISOString() } : null,
                 bills: account.bills.map((b) => ({
-                  orderId: b.orderId,
+                  orderId: b.invoice ? null : b.orderId,
                   orderNumber: b.orderNumber,
+                  invoice: b.invoice ?? onInvoice.get(b.orderId) ?? null,
                   day: b.day,
                   locationName: b.locationName,
                   dueOn: b.dueOn,
@@ -667,6 +707,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
                   ? c.offersOkOn
                   : await businessDay(tx, c.businessId)
                 : null,
+            ...(await invoiceDetails(tx, req.user, b, c)),
           })
           .where(eq(customers.id, c.id));
         return { id: c.id };
@@ -716,6 +757,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           .for('update');
         for (const r of asked)
           await refuseRequest(tx, req.user, r, 'withdrawn', 'The customer was deleted');
+        await forgetOnInvoices(tx, req.user, ids);
         // Nothing more goes on the account.
         await tx
           .update(guestAccounts)
@@ -730,6 +772,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
             email: null,
             note: null,
             offersOkOn: null,
+            ...NO_INVOICE_DETAILS,
             erasedAt: new Date(),
           })
           .where(inArray(customers.id, ids));

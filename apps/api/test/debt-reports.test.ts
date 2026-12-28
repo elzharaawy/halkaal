@@ -622,8 +622,8 @@ describe('who may see them', () => {
     const given = [
       ...statements('0149_debt_reports'),
       // The next slices' permissions, which Bookkeeper has as well; the rest of those files makes tables' rules.
-      ...['0151_cash_flow_rules', '0153_write_offs_reprints_rules'].flatMap((name) =>
-        statements(name).filter((q) => q.includes('UPDATE roles')),
+      ...['0151_cash_flow_rules', '0153_write_offs_reprints_rules', '0155_invoices_rules'].flatMap(
+        (name) => statements(name).filter((q) => q.includes('UPDATE roles')),
       ),
     ];
     // Twice: it must not add anything a second time.

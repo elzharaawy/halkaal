@@ -1,9 +1,11 @@
 import {
+  canOpenPage,
   CREDIT_PAYMENT_LABEL,
   CREDIT_PAYMENT_METHODS,
   CREDIT_PAYOUT_LABEL,
   CREDIT_PAYOUT_METHODS,
   daysLate,
+  hqPage,
   newId,
   planCreditPayment,
   type CreditPaymentMethod,
@@ -35,28 +37,33 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useFetcher } from 'react-router';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
 import { day } from '../lib/reports';
-import { Field, FormError, TextField, useDialogState, type ActionResult } from './bits';
+import { Field, FormError, TextField, useDialogState, useViewer, type ActionResult } from './bits';
 import { DialogButtons } from './money-bar';
 import { selectClass } from './po-form';
 import { useQueryLink } from './sales-report-bar';
 
 export function CustomerTabs() {
+  const viewer = useViewer();
   return (
     <TabNav label="Customer sections">
       {[
-        { to: '/customers', label: 'Customers' },
-        { to: '/customers/segments', label: 'Segments', end: false },
-        { to: '/guest-credit', label: 'Guest credit' },
-      ].map((t) => (
-        <NavLink
-          key={t.to}
-          to={t.to}
-          end={t.end ?? true}
-          className={({ isActive }) => cn(tabNavItemClass, isActive && tabNavItemActiveClass)}
-        >
-          {t.label}
-        </NavLink>
-      ))}
+        { page: 'customers' as const, end: true },
+        { page: 'customer-segments' as const },
+        { page: 'guest-credit' as const, end: true },
+        { page: 'invoices' as const },
+      ]
+        .filter((t) => canOpenPage(hqPage(t.page), viewer))
+        .map((t) => ({ to: hqPage(t.page).path, label: hqPage(t.page).label, end: t.end ?? false }))
+        .map((t) => (
+          <NavLink
+            key={t.to}
+            to={t.to}
+            end={t.end}
+            className={({ isActive }) => cn(tabNavItemClass, isActive && tabNavItemActiveClass)}
+          >
+            {t.label}
+          </NavLink>
+        ))}
     </TabNav>
   );
 }
@@ -131,7 +138,16 @@ function Tick({
 
 type Editable = Pick<
   CustomerDetail,
-  'id' | 'name' | 'isCompany' | 'phone' | 'email' | 'note' | 'offersOkOn'
+  | 'id'
+  | 'name'
+  | 'isCompany'
+  | 'phone'
+  | 'email'
+  | 'note'
+  | 'offersOkOn'
+  | 'billingAddress'
+  | 'taxNumber'
+  | 'exempt'
 >;
 
 /** Add a customer, or change one's details. */
@@ -207,6 +223,58 @@ export function CustomerForm({
             maxLength={500}
             autoComplete="off"
           />
+          <details
+            className="rounded-md border px-1.5 py-1"
+            open={!!(customer?.billingAddress ?? customer?.taxNumber ?? customer?.exempt)}
+          >
+            <summary className="cursor-pointer text-body font-medium">For invoices</summary>
+            <div className="grid gap-2 pb-0.5 pt-1.5">
+              <Field label="Billing address" htmlFor="customer-address">
+                <textarea
+                  id="customer-address"
+                  name="billingAddress"
+                  rows={3}
+                  maxLength={300}
+                  defaultValue={customer?.billingAddress ?? ''}
+                  className="w-full rounded-md border bg-surface px-1.5 py-1 text-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                />
+              </Field>
+              <TextField
+                id="customer-tax-number"
+                name="taxNumber"
+                label="Their tax number"
+                defaultValue={customer?.taxNumber ?? ''}
+                maxLength={40}
+                autoComplete="off"
+              />
+              <fieldset className="grid gap-1">
+                <legend className="pb-0.5 text-body font-medium">Pays no sales tax</legend>
+                <p className="text-body-sm text-muted-foreground">
+                  Only with their exemption certificate. Both are printed on the invoice. Bills at
+                  the till are always taxed.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <TextField
+                    id="customer-exempt-reason"
+                    name="exemptReason"
+                    label="Reason"
+                    placeholder="School, reseller…"
+                    defaultValue={customer?.exempt?.reason ?? ''}
+                    maxLength={100}
+                    autoComplete="off"
+                  />
+                  <TextField
+                    id="customer-exempt-certificate"
+                    name="exemptCertificate"
+                    label="Certificate number"
+                    defaultValue={customer?.exempt?.certificate ?? ''}
+                    maxLength={60}
+                    autoComplete="off"
+                  />
+                </div>
+              </fieldset>
+            </div>
+          </details>
           <Tick
             name="offersOk"
             label="They want offers by e-mail"
@@ -482,9 +550,9 @@ export function PaymentDialog({
                 </TableHeader>
                 <TableBody>
                   {plan.map((b) => (
-                    <TableRow key={b.orderId} className="tabular-nums [&>td]:py-1">
+                    <TableRow key={b.orderId ?? b.invoice?.id} className="tabular-nums [&>td]:py-1">
                       <TableCell>
-                        #{b.orderNumber}, {day(b.day)}
+                        {b.invoice?.number ?? `#${b.orderNumber}`}, {day(b.day)}
                       </TableCell>
                       <TableCell className={b.daysLate > 0 ? 'text-danger' : undefined}>
                         {day(b.dueOn)}
@@ -696,7 +764,7 @@ export function DeleteCustomer({
       </ModalTrigger>
       <ModalContent
         title={`Delete ${name}?`}
-        description="Their name, phone, e-mail and note are removed for good. Bills and amounts stay in the books under “Deleted customer”."
+        description="Their name, phone, e-mail, address and note are removed for good. Bills and amounts stay in the books under “Deleted customer”. Invoices already issued keep the name and address printed on them."
       >
         <fetcher.Form method="post" className="grid gap-2">
           <input type="hidden" name="intent" value="delete" />

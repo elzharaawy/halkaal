@@ -18,11 +18,11 @@ built because of this list; it is for choosing what comes next.
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
 | CRM & Loyalty        | 5       | 3      | 0            | 2       | 0          |
 | Services             | 2       | 0      | 0            | 0       | 2          |
-| Finance              | 37      | 18     | 5            | 3       | 11         |
+| Finance              | 37      | 23     | 2            | 2       | 10         |
 | Human Resources      | 8       | 8      | 0            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 8      | 1            | 2       | 3          |
-| **Total**            | **119** | **69** | **13**       | **13**  | **24**     |
+| **Total**            | **119** | **74** | **10**       | **12**  | **23**     |
 
 ## Overview
 
@@ -131,8 +131,8 @@ built because of this list; it is for choosing what comes next.
 | Payables › AP Aging                                | `reports/financial/payables`             | Built        | `/reports/supplier-aging`                              | Not due, 1–30, 31–60, 61–90 and over 90 days late, on any day, compared with 2300                    |
 | Payables › Expenses                                | `accounting/expenses`                    | Built        | `/finance/expenses`                                    | Everything on the expense accounts, cost of sales aside                                              |
 | Payables › Record Expense                          | `accounting/expenses/new`                | Built        | `/finance/expenses`                                    | With a receipt photo; paid from the bank or the open drawer                                          |
-| Receivables › Quotations                           | `accounting/quotations`                  | Not needed   | —                                                      | Guests pay at the till. Revisit with catering                                                        |
-| Receivables › Invoices                             | `accounting/invoices`                    | Missing      | —                                                      | Bills go on an account; no separate invoices and no monthly statements yet                           |
+| Receivables › Quotations                           | `accounting/quotations`                  | Missing      | —                                                      | Planned: `docs/phase-9-plan.md` §7.2 (slice 4b)                                                      |
+| Receivables › Invoices                             | `accounting/invoices`                    | Built        | `/invoices`                                            | Typed, or for bills on an account; PDF, e-mail, credit notes. No monthly statements                  |
 | Receivables › Customer Ledger                      | `reports/financial/customer-ledger`      | Built        | `/reports/customer-ledger`, `/customers/:id/statement` | Any days, compared with 1050; a statement to print                                                   |
 | Receivables › Credit Balance                       | `reports/financial/credit-balance`       | Built        | `/guest-credit`                                        | By how late it is, compared with the books                                                           |
 | Receivables › Employee A/R                         | `reports/financial/employee-ar`          | Not needed   | —                                                      | Decided 2026-12-24: no staff credit taken off wages                                                  |

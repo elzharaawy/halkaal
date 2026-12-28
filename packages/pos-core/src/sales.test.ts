@@ -9,6 +9,7 @@ import {
   salesByStaff,
   salesSummary,
   salesTotals,
+  type ReportInvoice,
   type ReportRefund,
   type ReportSale,
 } from './sales';
@@ -358,5 +359,52 @@ describe('rollups (invariant 3)', () => {
         },
       ),
     );
+  });
+});
+
+describe('typed invoices in the sales', () => {
+  const days = ['2026-12-01', '2026-12-02'];
+  const till = order('a', [line('a1', PIZZA, 2, 1500)], 'cash', 0);
+  const of = (invoices: ReportInvoice[], day = '2026-12-01') =>
+    salesSummary({
+      sales: [{ order: till, day, hour: 20 }],
+      refunds: [],
+      invoices,
+      days,
+      categoryOf,
+    });
+  const issued = { day: '2026-12-01', creditNote: false, netMinor: 97_000, taxMinor: 6_390 };
+  const back = { day: '2026-12-02', creditNote: true, netMinor: -9_000, taxMinor: -799 };
+
+  it('count in net and tax on a line of their own, never in what counts bills', () => {
+    const without = of([]);
+    const s = of([issued, back]);
+    expect(s.netMinor).toBe(without.netMinor + 88_000);
+    expect(s.taxMinor).toBe(without.taxMinor + 5_591);
+    expect(s.byChannel.at(-1)).toEqual({
+      channel: 'invoice',
+      orders: 0,
+      netMinor: 88_000,
+      taxMinor: 5_591,
+      grossMinor: 93_591,
+    });
+    expect(s.invoices).toEqual({ issued: 1, creditNotes: 1 });
+    expect(s.byChannel.reduce((n, c) => n + c.netMinor, 0)).toBe(s.netMinor);
+    expect(s.byDay.map((d) => d.netMinor)).toEqual([3_000 + 97_000, -9_000]);
+    for (const key of ['totals', 'averageOrderMinor', 'byHour', 'byCategory'] as const)
+      expect(s[key]).toEqual(without[key]);
+  });
+
+  it('leave a report without them as it was', () => {
+    expect(of([])).not.toHaveProperty('invoices');
+    expect(of([]).byChannel.map((c) => c.channel)).toEqual(['venue', 'online']);
+  });
+
+  it('add up over days and locations', () => {
+    const merged = mergeSummaries([of([issued]), of([]), of([back])], days);
+    expect(merged.invoices).toEqual({ issued: 1, creditNotes: 1 });
+    expect(merged.netMinor).toBe(3 * 3_000 + 88_000);
+    expect(merged.averageOrderMinor).toBe(3_000);
+    expect(merged.byChannel.find((c) => c.channel === 'invoice')!.netMinor).toBe(88_000);
   });
 });

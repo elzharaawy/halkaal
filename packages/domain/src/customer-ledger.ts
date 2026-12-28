@@ -18,7 +18,15 @@ import { uuidSchema } from './schemas';
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
 const minor = z.number().int();
 
-export const LEDGER_KINDS = ['bill', 'refund', 'payment', 'write_off', 'payout'] as const;
+export const LEDGER_KINDS = [
+  'bill',
+  'refund',
+  'invoice',
+  'credit_note',
+  'payment',
+  'write_off',
+  'payout',
+] as const;
 export type LedgerKind = (typeof LEDGER_KINDS)[number];
 
 export interface LedgerMovement {
@@ -28,9 +36,10 @@ export interface LedgerMovement {
   readonly amountMinor: number;
 }
 
-/** What a movement does to what is owed: bills and credit paid back add to it, the rest takes off. */
+const ADDS: readonly LedgerKind[] = ['bill', 'invoice', 'payout'];
+/** What a movement does to what is owed: bills, invoices and credit paid back add to it, the rest takes off. */
 export const ledgerEffect = (m: LedgerMovement): number =>
-  m.kind === 'bill' || m.kind === 'payout' ? m.amountMinor : 0 - m.amountMinor;
+  ADDS.includes(m.kind) ? m.amountMinor : 0 - m.amountMinor;
 
 export const ledgerSumsSchema = z.object({
   openingMinor: minor,
@@ -47,6 +56,8 @@ export type LedgerSums = z.infer<typeof ledgerSumsSchema>;
 const COLUMN = {
   bill: 'chargedMinor',
   refund: 'refundedMinor',
+  invoice: 'chargedMinor',
+  credit_note: 'refundedMinor',
   payment: 'paidMinor',
   write_off: 'writtenOffMinor',
   payout: 'paidBackMinor',
@@ -120,6 +131,10 @@ export const statementMovementSchema = z.object({
   undo: z.boolean(),
   orderId: uuidSchema.nullable(),
   orderNumber: z.number().int().nullable(),
+  /** The invoice, or the one a credit note corrects. */
+  invoiceId: uuidSchema.nullable(),
+  /** The number of the invoice or credit note itself. */
+  invoiceNumber: z.string().nullable(),
   locationName: z.string().nullable(),
   method: z.enum(CREDIT_PAYMENT_METHODS).nullable(),
   reason: z.string().nullable(),
@@ -156,6 +171,8 @@ const PAID_BY: Record<CreditPaymentMethod, string> = {
 export function movementTitle(m: StatementMovement): string {
   if (m.kind === 'bill') return `Bill #${m.orderNumber}`;
   if (m.kind === 'refund') return `Refund of bill #${m.orderNumber}`;
+  if (m.kind === 'invoice') return `Invoice ${m.invoiceNumber}`;
+  if (m.kind === 'credit_note') return `Credit note ${m.invoiceNumber}`;
   if (m.kind === 'payment') return m.undo ? 'Payment undone' : PAID_BY[m.method ?? 'bank'];
   if (m.kind === 'write_off') return m.undo ? 'Write-off undone' : 'Written off';
   return m.undo

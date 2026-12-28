@@ -143,6 +143,8 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
         let matchesSales: boolean | null = null;
         if (filters.length === 0) {
           const s = await loadSalesSummary(tx, { businessId, locations: places, from, to });
+          // An invoice is paid later, on the customer's account.
+          const invoiced = s.byChannel?.find((c) => c.channel === 'invoice')?.grossMinor ?? 0;
           const taken = (rows: readonly PaymentTotal[]) =>
             rows.reduce((n, t) => n + netTaken(t), 0);
           matchesSales =
@@ -156,7 +158,7 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
                 (back?.count ?? 0) === t.refunds &&
                 (back?.amountMinor ?? 0) === t.refundedMinor
               );
-            }) && taken(totals) === s.netMinor + s.taxMinor + s.tipsMinor;
+            }) && taken(totals) === s.netMinor + s.taxMinor + s.tipsMinor - invoiced;
         }
         return {
           businessId,

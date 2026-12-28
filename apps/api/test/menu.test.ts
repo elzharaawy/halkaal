@@ -98,7 +98,7 @@ describe('menu builder', () => {
     };
     const byCode = (code: string) => accounts.find((a) => a.code === code)!;
     const wine = await create(`/businesses/${biz}/accounts`, {
-      code: '4020',
+      code: '4025',
       name: 'Wine sales',
       type: 'revenue',
     });
@@ -115,7 +115,8 @@ describe('menu builder', () => {
     expect(menu.revenueAccounts).toEqual([
       { id: byCode('4000').id, code: '4000', name: 'Food sales' },
       { id: byCode('4010').id, code: '4010', name: 'Beverage sales' },
-      { id: wine.id, code: '4020', name: 'Wine sales' },
+      { id: byCode('4020').id, code: '4020', name: 'Catering and invoices' },
+      { id: wine.id, code: '4025', name: 'Wine sales' },
     ]);
 
     const drinks = await create(`/businesses/${biz}/menu-categories`, {

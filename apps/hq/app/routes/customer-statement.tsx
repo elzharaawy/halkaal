@@ -42,7 +42,9 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
 export default function CustomerStatementPage({ loaderData }: Route.ComponentProps) {
   const { report: s, range } = loaderData;
   const [params] = useSearchParams();
-  const canOpen = usePermissions().includes('customers:manage');
+  const permissions = usePermissions();
+  const canOpen = permissions.includes('customers:manage');
+  const mayOpenInvoices = permissions.includes('invoices:view');
   return (
     <div className="grid gap-3">
       <PageHeader
@@ -117,7 +119,16 @@ export default function CustomerStatementPage({ loaderData }: Route.ComponentPro
                 <TableRow key={i}>
                   <TableCell>{day(m.day)}</TableCell>
                   <TableCell>
-                    <OrderLink id={m.orderId}>{movementTitle(m)}</OrderLink>
+                    {m.invoiceId && mayOpenInvoices ? (
+                      <Link
+                        to={`/invoices/${m.invoiceId}`}
+                        className="text-primary hover:underline"
+                      >
+                        {movementTitle(m)}
+                      </Link>
+                    ) : (
+                      <OrderLink id={m.orderId}>{movementTitle(m)}</OrderLink>
+                    )}
                     {detail.length ? (
                       <span className="block text-body-sm text-muted-foreground">
                         {detail.join(' · ')}

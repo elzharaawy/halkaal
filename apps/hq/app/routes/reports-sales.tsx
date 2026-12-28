@@ -1,4 +1,4 @@
-import { SALES_CHANNEL_LABEL, type SalesReport } from '@tably/domain';
+import { SALES_CHANNEL_LABEL, tillNetOf, type SalesReport } from '@tably/domain';
 import {
   Button,
   Card,
@@ -18,6 +18,7 @@ import { AlertTriangle, Check } from 'lucide-react';
 import { Link } from 'react-router';
 import { HourBars } from '../components/hour-bars';
 import { SalesReportBar, useQueryLink } from '../components/sales-report-bar';
+import { countOf } from '../lib/invoices';
 import { formatMoney } from '../lib/money';
 import { day, pct } from '../lib/reports';
 import { categoryRows, change, changeLabel, daysLabel, salesMoney } from '../lib/sales-report';
@@ -72,7 +73,12 @@ export default function SalesSummaryPage({ loaderData }: Route.ComponentProps) {
         }
       />
 
-      <div className="grid gap-2 md:grid-cols-3 xl:grid-cols-5">
+      <div
+        className={cn(
+          'grid gap-2 md:grid-cols-3',
+          s.invoices ? 'xl:grid-cols-6' : 'xl:grid-cols-5',
+        )}
+      >
         <StatTile
           label="Net sales"
           value={salesMoney(s.netMinor)}
@@ -116,6 +122,16 @@ export default function SalesSummaryPage({ loaderData }: Route.ComponentProps) {
           value={formatMoney(s.totals.refunds.amountMinor)}
           detail={`${s.totals.refunds.count} ${s.totals.refunds.count === 1 ? 'refund' : 'refunds'} · ${pct(s.totals.refunds.netMinor, s.totals.netSalesMinor)} of net`}
         />
+        {s.invoices ? (
+          <StatTile
+            label="Invoices"
+            value={salesMoney(s.netMinor - tillNetOf(s))}
+            detail={[
+              countOf(s.invoices.issued, 'invoice'),
+              ...(s.invoices.creditNotes ? [countOf(s.invoices.creditNotes, 'credit note')] : []),
+            ].join(', ')}
+          />
+        ) : null}
       </div>
 
       <div className="grid gap-2 xl:grid-cols-[minmax(0,1fr)_372px]">
@@ -270,7 +286,9 @@ function Channels({ report }: { report: SalesReport }) {
                 <span>
                   {SALES_CHANNEL_LABEL[c.channel]}{' '}
                   <span className="text-muted-foreground">
-                    · {c.orders.toLocaleString('en-US')} {c.orders === 1 ? 'order' : 'orders'}
+                    {c.channel === 'invoice'
+                      ? '· outside the till'
+                      : `· ${c.orders.toLocaleString('en-US')} ${c.orders === 1 ? 'order' : 'orders'}`}
                   </span>
                 </span>
                 <span className="tabular-nums">{salesMoney(c.netMinor)}</span>

@@ -35,6 +35,7 @@ import {
 import { QuerySelect } from '../components/sales-report-bar';
 import { send, text, undo } from '../lib/bank.server';
 import { financeQuery, loadSalesTax } from '../lib/finance.server';
+import { countOf } from '../lib/invoices';
 import { formatMoney, parseMajor, toMajor } from '../lib/money';
 import { day, money } from '../lib/reports';
 import type { PageHandle } from './app-layout';
@@ -170,7 +171,10 @@ export default function SalesTaxPage({ loaderData }: Route.ComponentProps) {
         <StatTile
           label="Given back on refunds"
           value={money(-r.refundedMinor || 0)}
-          detail={`${r.refunds} refund${r.refunds === 1 ? '' : 's'}`}
+          detail={[
+            countOf(r.refunds, 'refund'),
+            ...(r.creditNotes ? [countOf(r.creditNotes, 'credit note')] : []),
+          ].join(', ')}
         />
         <StatTile
           label={`Due for ${name}`}
@@ -208,6 +212,16 @@ export default function SalesTaxPage({ loaderData }: Route.ComponentProps) {
                 {money(-x.refundedMinor || 0)}
               </TableCell>
               <TableCell className="text-right tabular-nums">{money(x.netTaxMinor)}</TableCell>
+            </TableRow>
+          ))}
+          {(r.exempt ?? []).map((x) => (
+            <TableRow key={`exempt|${x.locationId}`}>
+              <TableCell>Invoices without tax: customers who pay none</TableCell>
+              <TableCell>{x.locationName}</TableCell>
+              <TableCell className="text-right tabular-nums text-muted-foreground">
+                {money(x.netMinor)}, not taxable
+              </TableCell>
+              <TableCell colSpan={3} />
             </TableRow>
           ))}
           <TableRow className="font-semibold">

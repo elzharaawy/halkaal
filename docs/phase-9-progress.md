@@ -3,15 +3,16 @@
 One short report per slice of `docs/phase-9-plan.md`. If work stops, continue from the first slice that is not marked done. A slice starts only after the
 owner's yes.
 
-| Slice | What                                      | State                 |
-| ----- | ----------------------------------------- | --------------------- |
-| 1     | Customer ledger, supplier bills by age    | Done                  |
-| 2     | Cash flow statement, balance transfer     | Done                  |
-| 3     | Write-off register, kitchen reprint audit | Done                  |
-| 4     | Invoices and quotations                   | Next: waits for a yes |
-| 5     | Second currency on printed bills          | Waits for a yes       |
-| 6     | Staff credit, credit transfers            | Waits for a decision  |
-| 7     | Fixed assets                              | Waits for a yes       |
+| Slice | What                                      | State                        |
+| ----- | ----------------------------------------- | ---------------------------- |
+| 1     | Customer ledger, supplier bills by age    | Done                         |
+| 2     | Cash flow statement, balance transfer     | Done                         |
+| 3     | Write-off register, kitchen reprint audit | Done                         |
+| 4a    | Invoices                                  | Done                         |
+| 4b    | Quotations                                | Written out; waits for a yes |
+| 5     | Second currency on printed bills          | Waits for a yes              |
+| 6     | Staff credit, credit transfers            | Waits for a decision         |
+| 7     | Fixed assets                              | Waits for a yes              |
 
 ## Slice 1: customer ledger, and supplier bills by age
 
@@ -86,7 +87,8 @@ on both; reprints can be e-mailed on a schedule.
 the first when they may write off debts or hire a bookkeeper, the second when they may void. Asking is `customers:manage`, agreeing `customers:write_off`.
 
 **Migrations.** `0152_write_offs_reprints`: the tables `write_off_requests` and `kitchen_reprints`, and who undid a guest credit record.
-`0153_write_offs_reprints_rules`: their rules and the two permissions. No entry or balance changes. Not rehearsed on a live backup yet.
+`0153_write_offs_reprints_rules`: their rules and the two permissions. No entry or balance changes. Rehearsed on 2026-12-28 on a copy of the live backup: 152 → 154, only those changes, and
+every report equals the books.
 
 **Relay.** 0.1.10 is prepared with table orders and reprints, not released. Older ones go on working; the page names those venues.
 
@@ -102,3 +104,36 @@ The browser test that wrote off a debt in one step now has a manager ask and an 
 - Deleting a customer takes their waiting request back.
 - A reprint is a record of its own: it changes nothing on the order, and holds no guest name or note.
 - An older cloud sets a reprint aside instead of losing it, so the API is published before the Relay.
+
+## Slice 4a: invoices
+
+**What works.** Two kinds of invoice. For work outside the till (catering, room hire): typed in lines, a draft first, and issuing it puts the sale and its tax in the books once. For
+bills already on a customer's account: a list for the customer that posts nothing. Both are a PDF to download or send by e-mail. Payments are recorded on the customer's
+page as before and go to the oldest due first, so an invoice shows by itself whether it is paid or late. A credit note gives back all or part of a typed invoice.
+Customers who pay no sales tax can be marked, with the reason and certificate number on the invoice.
+
+**Where.** Customers > Invoices (`/invoices`, Export and Print), "New invoice" there and on the customer's page. How to pay, terms and numbers: Settings > Invoices. Billing address,
+tax number and "pays no sales tax": the customer's Edit form. In the reports: an "Invoices" line in the sales summary, exempt sales on the sales tax page.
+
+**Permissions.** `invoices:view`: owners, managers, bookkeepers. `invoices:manage`: owners, managers (a venue's manager for their venue). `invoices:credit`: owners. The settings are
+`business:manage`: owners. Roles of the business's own get the first two when they may change customers, the third when they may write off debts.
+
+**Migrations.** `0154_invoices`: eight new tables, and on customers the billing address, tax number and exemption (empty for everybody). `0155_invoices_rules`: their rules, account 4020 where
+that code is free, a settings row per business and the three permissions. No entry, bill or balance changes. **Not rehearsed on a live backup yet.**
+
+**Tests.** Typecheck and lint clean; unit tests pass; API 828 of 828 (`invoices.test.ts` is new; `money-agrees` now drafts, issues, credits, pays and withdraws invoices at random and
+compares sales with the profit and loss and customers with 1050 after every step); `pnpm test:e2e:fresh` 79 of 79 (`invoices.spec.ts` is new). Two tests were brought up to
+date: one made an account of its own with the code 4020, one replays the permissions of every migration, as an upgrade does. The random money test has 3 minutes instead of 30 seconds, because it does more.
+
+**Decisions**
+
+- Numbers start at INV-000001 and have no gaps, also when many are issued at once and some fail. The owner may change the first number until the first invoice is issued.
+- Typed invoices count in net sales, tax and total, on their own line. Orders, average bill, hours, items, staff and a customer's visits and spending stay the till's.
+- Typed invoices take no stock, so they are left out of the inventory report's food cost.
+- A credit note is dated today or any day since the invoice, never in a locked month.
+- An invoice for bills can be withdrawn with a reason. It keeps its number.
+- Many states tax by the place of delivery. Tably does not work that out, and the form says to ask the accountant.
+
+**For the accountant to confirm**
+
+- Issued invoices keep the customer's name and address after the customer is deleted. E-mail addresses they were sent to are removed.

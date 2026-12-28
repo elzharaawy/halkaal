@@ -16,10 +16,12 @@ import {
   WASTE_REASONS,
   type DayRollup,
   type GivenDiscount,
+  type InvoicePrinted,
   type RelayPrinter,
   type RelayPrinterSettings,
   type RelaySoftware,
   type SegmentRules,
+  type TaxPart,
 } from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import {
@@ -682,6 +684,14 @@ export const customers = pgTable(
     /** The day they agreed that their details are kept, and (when they did) to offers by e-mail. */
     consentOn: date('consent_on', { mode: 'string' }).notNull(),
     offersOkOn: date('offers_ok_on', { mode: 'string' }),
+    /** For invoices. */
+    billingAddress: text('billing_address'),
+    taxNumber: text('tax_number'),
+    /** Why they pay no sales tax, their certificate's number, and who said so. Nobody is exempt until somebody does. */
+    exemptReason: text('exempt_reason'),
+    exemptCertificate: text('exempt_certificate'),
+    exemptByName: text('exempt_by_name'),
+    exemptAt: timestamp('exempt_at', { withTimezone: true }),
     addedByName: text('added_by_name').notNull(),
     erasedAt: timestamp('erased_at', { withTimezone: true }),
     /**
@@ -710,7 +720,13 @@ export const customers = pgTable(
       .where(sql`${t.mergedIntoId} is not null`),
     check(
       'customers_erased_check',
-      sql`${t.erasedAt} is null or (${t.phone} is null and ${t.email} is null and ${t.note} is null and ${t.offersOkOn} is null)`,
+      sql`${t.erasedAt} is null or (${t.phone} is null and ${t.email} is null and ${t.note} is null and ${t.offersOkOn} is null
+        and ${t.billingAddress} is null and ${t.taxNumber} is null and ${t.exemptReason} is null)`,
+    ),
+    check(
+      'customers_exempt_check',
+      sql`(${t.exemptReason} is null) = (${t.exemptCertificate} is null)
+        and (${t.exemptReason} is null) = (${t.exemptByName} is null) and (${t.exemptReason} is null) = (${t.exemptAt} is null)`,
     ),
     index('customers_business_idx').on(t.businessId, t.name),
   ],
@@ -4862,7 +4878,360 @@ export const kitchenReprints = pgTable(
   ],
 );
 
+// ─── invoices (docs/phase-9-plan.md §7) ──────────────────────────────────────
+
+/** How a business's invoices look and are numbered. The last numbers are taken here, last thing in the issuing transaction. */
+export const invoiceSettings = pgTable(
+  'invoice_settings',
+  {
+    businessId: uuid('business_id').primaryKey(),
+    orgId: orgId(),
+    howToPay: text('how_to_pay'),
+    /** For new invoices; null = as many days as the customer's account has. */
+    dueDays: integer('due_days'),
+    /** Proposed on each line. */
+    accountId: uuid('account_id'),
+    /** Fixed once an invoice was issued. */
+    firstNumber: integer('first_number').notNull().default(1),
+    lastInvoiceNo: integer('last_invoice_no'),
+    lastCreditNo: integer('last_credit_no'),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    businessFk('invoice_settings_business_fk', t),
+    foreignKey({
+      name: 'invoice_settings_account_fk',
+      columns: [t.accountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+    check(
+      'invoice_settings_numbers_check',
+      sql`${t.firstNumber} >= 1 and coalesce(${t.lastInvoiceNo}, ${t.firstNumber}) >= ${t.firstNumber}
+        and coalesce(${t.lastCreditNo}, 1) >= 1`,
+    ),
+    check('invoice_settings_due_check', sql`coalesce(${t.dueDays}, 0) between 0 and 365`),
+  ],
+);
+
+/** Who changed how to pay (a common fraud), the terms or the first number. Insert-only. */
+export const invoiceSettingsChanges = pgTable(
+  'invoice_settings_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    what: text('what').notNull(),
+    before: text('before'),
+    after: text('after'),
+    byUserId: uuid('by_user_id')
+      .notNull()
+      .references(() => users.id),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('invoice_settings_changes_business_fk', t),
+    index('invoice_settings_changes_business_idx').on(t.businessId, t.createdAt),
+  ],
+);
+
+/**
+ * An invoice. `sale`: typed lines for work outside the till, and issuing posts the sale (the entry's source is this row).
+ * `bills`: bills already on the customer's account, on paper; it posts nothing. A draft can change or be thrown away; once
+ * issued a row never changes, but that one for bills can be withdrawn.
+ */
+export const invoices = pgTable(
+  'invoices',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    /** As it was made: after a merge it is the kept customer's (`customers.merged_into_id`). */
+    customerId: uuid('customer_id').notNull(),
+    kind: text('kind', { enum: ['sale', 'bills'] }).notNull(),
+    status: text('status', { enum: ['draft', 'issued', 'discarded', 'withdrawn'] })
+      .notNull()
+      .default('draft'),
+    version: integer('version').notNull().default(1),
+    number: integer('number'),
+    entryDate: date('entry_date', { mode: 'string' }),
+    dueOn: date('due_on', { mode: 'string' }),
+    dueDays: integer('due_days'),
+    theirOrderNo: text('their_order_no'),
+    note: text('note'),
+    noTax: boolean('no_tax').notNull().default(false),
+    /** Copied from the customer when it was issued. */
+    exemptReason: text('exempt_reason'),
+    exemptCertificate: text('exempt_certificate'),
+    netMinor: minor('net_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    /** Lines, or bills. */
+    lineCount: integer('line_count').notNull(),
+    /** Names, addresses and terms as they were when it was issued. */
+    printed: jsonb('printed').$type<InvoicePrinted>(),
+    /** Of the form that made it: the same one sent twice is one draft. */
+    formHash: text('form_hash').notNull(),
+    createdByUserId: uuid('created_by_user_id')
+      .notNull()
+      .references(() => users.id),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedByName: text('updated_by_name').notNull(),
+    updatedAt: updatedAt(),
+    issuedByUserId: uuid('issued_by_user_id').references(() => users.id),
+    issuedByName: text('issued_by_name'),
+    issuedAt: timestamp('issued_at', { withTimezone: true }),
+    /** Thrown away as a draft, or withdrawn. */
+    closedByName: text('closed_by_name'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    closedReason: text('closed_reason'),
+  },
+  (t) => [
+    unique('invoices_id_org_unique').on(t.id, t.orgId),
+    unique('invoices_number_unique').on(t.businessId, t.number),
+    businessFk('invoices_business_fk', t),
+    locationFk('invoices_location_fk', t),
+    customerFk('invoices_customer_fk', t),
+    index('invoices_customer_idx').on(t.customerId),
+    index('invoices_day_idx').on(t.businessId, t.entryDate),
+    check('invoices_kind_check', sql`${t.kind} in ('sale', 'bills')`),
+    check(
+      'invoices_status_check',
+      sql`${t.status} in ('draft', 'issued', 'discarded') or (${t.status} = 'withdrawn' and ${t.kind} = 'bills')`,
+    ),
+    check(
+      'invoices_issued_check',
+      sql`(${t.status} in ('issued', 'withdrawn')) = (${t.number} is not null)
+        and (${t.number} is null) = (${t.entryDate} is null) and (${t.number} is null) = (${t.dueOn} is null)
+        and (${t.number} is null) = (${t.printed} is null) and (${t.number} is null) = (${t.issuedAt} is null)
+        and (${t.number} is null) = (${t.issuedByName} is null) and ${t.dueOn} >= ${t.entryDate}`,
+    ),
+    check(
+      'invoices_closed_check',
+      sql`(${t.status} in ('discarded', 'withdrawn')) = (${t.closedAt} is not null)
+        and (${t.closedAt} is null) = (${t.closedByName} is null)
+        and (${t.status} <> 'withdrawn' or ${t.closedReason} is not null)`,
+    ),
+    check(
+      'invoices_exempt_check',
+      sql`(${t.exemptReason} is null) = (${t.exemptCertificate} is null) and (${t.exemptReason} is null or ${t.noTax})
+        and (${t.number} is null or ${t.noTax} = (${t.exemptReason} is not null))
+        and (not ${t.noTax} or (${t.kind} = 'sale' and ${t.taxMinor} = 0))`,
+    ),
+    check(
+      'invoices_totals_check',
+      sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} > 0 and ${t.totalMinor} = ${t.netMinor} + ${t.taxMinor}`,
+    ),
+    check(
+      'invoices_terms_check',
+      sql`coalesce(${t.dueDays}, 0) between 0 and 365 and ${t.lineCount} between 1 and 200`,
+    ),
+  ],
+);
+
+const invoiceFk = (name: string, t: { invoiceId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.invoiceId, t.orgId],
+    foreignColumns: [invoices.id, invoices.orgId],
+  });
+
+/** What a typed invoice is made of; written again as a whole while it is a draft, fixed after. They add up to it (trigger). */
+export const invoiceLines = pgTable(
+  'invoice_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    invoiceId: uuid('invoice_id').notNull(),
+    lineNo: integer('line_no').notNull(),
+    description: text('description').notNull(),
+    /** The revenue account it sells to. */
+    accountId: uuid('account_id').notNull(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    unitPriceMinor: minor('unit_price_minor').notNull(),
+    /** The discount as typed in %; null when typed as an amount, or none. */
+    discountPpm: integer('discount_ppm'),
+    discountMinor: minor('discount_minor').notNull(),
+    /** As it was chosen: another rate or name later changes nothing here. An exempt customer pays none all the same. */
+    taxCategoryId: uuid('tax_category_id'),
+    taxName: text('tax_name'),
+    taxRatePpm: integer('tax_rate_ppm').notNull(),
+    netMinor: minor('net_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    totalMinor: minor('total_minor').notNull(),
+  },
+  (t) => [
+    unique('invoice_lines_no_unique').on(t.invoiceId, t.lineNo),
+    unique('invoice_lines_id_org_unique').on(t.id, t.orgId),
+    invoiceFk('invoice_lines_invoice_fk', t),
+    foreignKey({
+      name: 'invoice_lines_account_fk',
+      columns: [t.accountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+    foreignKey({
+      name: 'invoice_lines_tax_fk',
+      columns: [t.taxCategoryId, t.orgId],
+      foreignColumns: [taxCategories.id, taxCategories.orgId],
+    }),
+    check('invoice_lines_no_check', sql`${t.lineNo} between 1 and 100`),
+    check('invoice_lines_qty_check', sql`${t.qtyMilli} > 0`),
+    check(
+      'invoice_lines_amounts_check',
+      sql`${t.unitPriceMinor} >= 0 and ${t.discountMinor} >= 0 and ${t.netMinor} >= 0 and ${t.taxMinor} >= 0
+        and ${t.totalMinor} = ${t.netMinor} + ${t.taxMinor}`,
+    ),
+    check(
+      'invoice_lines_rates_check',
+      sql`${t.taxRatePpm} between 0 and 1000000 and coalesce(${t.discountPpm}, 0) between 0 and 1000000`,
+    ),
+    index('invoice_lines_account_idx').on(t.accountId),
+  ],
+);
+
+/** The bills on an invoice for bills, with what of each was on the account when it was issued. */
+export const invoiceBills = pgTable(
+  'invoice_bills',
+  {
+    invoiceId: uuid('invoice_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    orgId: orgId(),
+    customerId: uuid('customer_id').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    locationName: text('location_name').notNull(),
+    dueOn: date('due_on', { mode: 'string' }).notNull(),
+    netMinor: minor('net_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    taxes: jsonb('taxes').$type<TaxPart[]>().notNull(),
+    /** On an issued invoice that was not withdrawn: a bill is on one of those at a time. */
+    live: boolean('live').notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ name: 'invoice_bills_pk', columns: [t.invoiceId, t.orderId] }),
+    invoiceFk('invoice_bills_invoice_fk', t),
+    foreignKey({
+      name: 'invoice_bills_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    customerFk('invoice_bills_customer_fk', t),
+    uniqueIndex('invoice_bills_live_unique')
+      .on(t.orderId, t.customerId)
+      .where(sql`${t.live}`),
+    check(
+      'invoice_bills_amounts_check',
+      sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} > 0 and ${t.totalMinor} = ${t.netMinor} + ${t.taxMinor}`,
+    ),
+  ],
+);
+
+/** Takes back all or part of a typed invoice, never more than it (trigger). Insert-only; its entry's source is this row. */
+export const creditNotes = pgTable(
+  'credit_notes',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    invoiceId: uuid('invoice_id').notNull(),
+    number: integer('number').notNull(),
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    reason: text('reason').notNull(),
+    netMinor: minor('net_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    lineCount: integer('line_count').notNull(),
+    byUserId: uuid('by_user_id')
+      .notNull()
+      .references(() => users.id),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('credit_notes_id_org_unique').on(t.id, t.orgId),
+    unique('credit_notes_number_unique').on(t.businessId, t.number),
+    businessFk('credit_notes_business_fk', t),
+    invoiceFk('credit_notes_invoice_fk', t),
+    index('credit_notes_invoice_idx').on(t.invoiceId),
+    check(
+      'credit_notes_amounts_check',
+      sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} > 0 and ${t.totalMinor} = ${t.netMinor} + ${t.taxMinor}`,
+    ),
+  ],
+);
+
+export const creditNoteLines = pgTable(
+  'credit_note_lines',
+  {
+    creditNoteId: uuid('credit_note_id').notNull(),
+    invoiceLineId: uuid('invoice_line_id').notNull(),
+    orgId: orgId(),
+    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+    netMinor: minor('net_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'credit_note_lines_pk', columns: [t.creditNoteId, t.invoiceLineId] }),
+    foreignKey({
+      name: 'credit_note_lines_note_fk',
+      columns: [t.creditNoteId, t.orgId],
+      foreignColumns: [creditNotes.id, creditNotes.orgId],
+    }),
+    foreignKey({
+      name: 'credit_note_lines_line_fk',
+      columns: [t.invoiceLineId, t.orgId],
+      foreignColumns: [invoiceLines.id, invoiceLines.orgId],
+    }),
+    index('credit_note_lines_line_idx').on(t.invoiceLineId),
+    check(
+      'credit_note_lines_amounts_check',
+      sql`${t.qtyMilli} > 0 and ${t.netMinor} >= 0 and ${t.taxMinor} >= 0`,
+    ),
+  ],
+);
+
+/** An invoice or credit note sent by e-mail: to whom, by whom. The address goes when the customer's details are deleted. */
+export const invoiceMails = pgTable(
+  'invoice_mails',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    invoiceId: uuid('invoice_id').notNull(),
+    creditNoteId: uuid('credit_note_id'),
+    toAddress: text('to_address'),
+    status: text('status', { enum: ['sending', 'sent', 'failed'] })
+      .notNull()
+      .default('sending'),
+    byUserId: uuid('by_user_id')
+      .notNull()
+      .references(() => users.id),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    invoiceFk('invoice_mails_invoice_fk', t),
+    foreignKey({
+      name: 'invoice_mails_credit_note_fk',
+      columns: [t.creditNoteId, t.orgId],
+      foreignColumns: [creditNotes.id, creditNotes.orgId],
+    }),
+    index('invoice_mails_invoice_idx').on(t.invoiceId),
+    check('invoice_mails_status_check', sql`${t.status} in ('sending', 'sent', 'failed')`),
+  ],
+);
+
 export const TENANT_TABLES = [
+  'invoices',
+  'invoice_lines',
+  'invoice_bills',
+  'credit_notes',
+  'credit_note_lines',
+  'invoice_mails',
+  'invoice_settings',
+  'invoice_settings_changes',
   'write_off_requests',
   'kitchen_reprints',
   'inventory_method_changes',

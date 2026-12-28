@@ -183,10 +183,10 @@ function Credit({ customer: c }: { customer: CustomerDetail }) {
   const bills = c.account.bills;
   return (
     <>
-      <Table aria-label="Bills on the account">
+      <Table aria-label="Bills and invoices on the account">
         <TableHeader>
           <TableRow>
-            <TableHead>Bill</TableHead>
+            <TableHead>Bill or invoice</TableHead>
             <TableHead>Where</TableHead>
             <TableHead>Due</TableHead>
             <TableHead className="text-right">On the account</TableHead>
@@ -196,9 +196,16 @@ function Credit({ customer: c }: { customer: CustomerDetail }) {
         <TableBody>
           {bills.length === 0 ? <Empty span={5}>Nothing was put on it yet.</Empty> : null}
           {bills.map((b) => (
-            <TableRow key={b.orderId} className="tabular-nums">
+            <TableRow key={b.orderId ?? b.invoice?.id} className="tabular-nums">
               <TableCell className="whitespace-nowrap">
-                <OrderLink id={b.orderId}>#{b.orderNumber}</OrderLink>, {day(b.day)}
+                {b.invoice ? (
+                  <Link to={`/invoices/${b.invoice.id}`} className="text-primary hover:underline">
+                    {b.invoice.number}
+                  </Link>
+                ) : (
+                  <OrderLink id={b.orderId}>#{b.orderNumber}</OrderLink>
+                )}
+                , {day(b.day)}
                 {b.approvedByName ? (
                   <span className="block text-body-sm text-muted-foreground">
                     Approved by {b.approvedByName}
@@ -211,7 +218,7 @@ function Credit({ customer: c }: { customer: CustomerDetail }) {
                 {formatMoney(b.chargedMinor)}
                 {b.refundedMinor ? (
                   <span className="block text-body-sm text-muted-foreground">
-                    −{formatMoney(b.refundedMinor)} refunded
+                    −{formatMoney(b.refundedMinor)} {b.invoice ? 'by credit note' : 'refunded'}
                   </span>
                 ) : null}
               </TableCell>
@@ -339,13 +346,21 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
         actions={
           <>
             <CustomerForm
-              key={JSON.stringify([c.name, c.phone, c.email, c.note, c.isCompany, c.offersOkOn])}
+              key={JSON.stringify([
+                [c.name, c.phone, c.email, c.note, c.isCompany, c.offersOkOn],
+                [c.billingAddress, c.taxNumber, c.exempt],
+              ])}
               businessId={c.businessId}
               customer={c}
             />
             {account && canSeeStatement ? (
               <Button asChild variant="outline">
                 <Link to={`/customers/${c.id}/statement`}>Statement</Link>
+              </Button>
+            ) : null}
+            {account && permissions.includes('invoices:manage') ? (
+              <Button asChild variant="outline">
+                <Link to={`/invoices/new?customer=${c.id}`}>New invoice</Link>
               </Button>
             ) : null}
             {owed > 0 ? (
@@ -376,7 +391,7 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
         <StatTile
           label="Spent"
           value={formatMoney(c.spentMinor)}
-          detail="Before tax, after refunds"
+          detail="At the till, before tax, after refunds"
         />
         <StatTile
           label="Average bill"
@@ -428,6 +443,20 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                 <Fact label="Offers by e-mail">
                   {c.offersOkOn ? `Yes, since ${day(c.offersOkOn)}` : 'No'}
                 </Fact>
+                {c.billingAddress ? (
+                  <Fact label="Billing address">
+                    <span className="whitespace-pre-line">{c.billingAddress}</span>
+                  </Fact>
+                ) : null}
+                {c.taxNumber ? <Fact label="Tax number">{c.taxNumber}</Fact> : null}
+                {c.exempt ? (
+                  <Fact label="Pays no sales tax">
+                    {c.exempt.reason}, {c.exempt.certificate}
+                    <span className="block text-body-sm text-muted-foreground">
+                      Set by {c.exempt.byName}, {day(clock.isoDay(c.exempt.at))}
+                    </span>
+                  </Fact>
+                ) : null}
                 <Fact label="Added">
                   {day(c.since)} by {c.addedByName}
                 </Fact>
@@ -548,7 +577,7 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
       ) : null}
       <div className="flex flex-wrap items-center gap-1 text-body-sm text-muted-foreground">
         If they ask you to delete them: the name and contact go, the bills and amounts stay in the
-        books. Possible once nothing is owed.
+        books, and issued invoices keep what is printed on them. Possible once nothing is owed.
         <DeleteCustomer id={c.id} name={c.name} owedMinor={owed} />
       </div>
       {params.get('pay') ? (

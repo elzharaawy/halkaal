@@ -141,7 +141,12 @@ export async function api<T = unknown>(
 }
 
 /** A picture the API keeps, passed on as it is (only to who may see it: the API checks). */
-export async function apiFile(context: Ctx, path: string): Promise<Response> {
+export async function apiFile(
+  context: Ctx,
+  path: string,
+  /** `attachment`: saved under the name the API gives it. */
+  how: 'inline' | 'attachment' = 'inline',
+): Promise<Response> {
   const res = await fetch(new URL(`${apiUrl}/api/v1${path}`), {
     headers: { authorization: `Bearer ${getAuth(context).accessToken}` },
   });
@@ -149,7 +154,8 @@ export async function apiFile(context: Ctx, path: string): Promise<Response> {
   return new Response(res.body, {
     headers: {
       'content-type': res.headers.get('content-type') ?? 'application/octet-stream',
-      'content-disposition': 'inline',
+      'content-disposition':
+        (how === 'attachment' && res.headers.get('content-disposition')) || how,
       'x-content-type-options': 'nosniff',
     },
   });

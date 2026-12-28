@@ -64,6 +64,8 @@ export function journalNoOf(text: string): number | null {
 export const JOURNAL_SOURCE_LABEL: Record<string, string> = {
   order: 'Sale',
   refund: 'Refund',
+  invoice: 'Invoice',
+  credit_note: 'Credit note',
   cash_movement: 'Cash in / out',
   shift_close: 'Drawer over / short',
   goods_receipt: 'Delivery',

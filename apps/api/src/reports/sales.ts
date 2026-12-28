@@ -5,7 +5,7 @@ import {
   type DayRollup,
   type LedgerSales,
   type PaymentMethod,
-  type SalesChannel,
+  type OrderChannel,
   type SalesSummary,
   type SectionKind,
   type SectionSales,
@@ -17,6 +17,7 @@ import {
   salesByStaff,
   salesSummary,
   type ReportCategory,
+  type ReportInvoice,
   type ReportRefund,
   type ReportSale,
   discountRows,
@@ -28,11 +29,15 @@ import { loadOrders } from '../routes/orders';
 /*
  * Sales reports (phase 5 slices 1 and 2), read from daily rollups kept current against the books. A sale belongs to the day its sale entry is dated (the
  * order's trading day, or for a Relay sale the trading day it was paid), a refund to the day of its reversing
- * entry: so the summary adds up to the books for the same days (invariant 2), which `ledgerSales` reads.
+ * entry, a typed invoice and a credit note to the day of theirs: so the summary adds up to the books for the same days (invariant 2), which `ledgerSales` reads.
  */
 
 const {
+  creditNoteLines,
+  creditNotes,
   dailySalesRollups,
+  invoiceLines,
+  invoices,
   journalEntries,
   locations,
   menuCategories,
@@ -61,7 +66,11 @@ function hourIn(timezone: string) {
   return (at: Date) => Number(f.format(at)) % 24;
 }
 
-async function entriesOf(tx: Tx, scope: SalesScope, sourceType: 'order' | 'refund') {
+/** Whose entries make up what was sold. */
+const SALES_SOURCES = ['order', 'refund', 'invoice', 'credit_note'] as const;
+type SalesSource = (typeof SALES_SOURCES)[number];
+
+async function entriesOf(tx: Tx, scope: SalesScope, sourceType: SalesSource) {
   if (scope.locations.length === 0) return [];
   return tx
     .select({ sourceId: journalEntries.sourceId, day: journalEntries.entryDate })
@@ -93,7 +102,81 @@ type Refund = ReportRefund & {
   }[];
 };
 
-/** The scope's sales and refunds, each with its day (its entry's date) and location. */
+type Invoiced = ReportInvoice & {
+  locationId: string;
+  at: Date;
+  /** Sold without tax to somebody exempt. */
+  exempt: boolean;
+  /** Below zero on a credit note, like its amounts. */
+  parts: readonly { ratePpm: number; netMinor: number; taxMinor: number }[];
+};
+
+/** Typed invoices and credit notes with an entry on the scope's days. */
+async function loadInvoiced(tx: Tx, scope: SalesScope): Promise<Invoiced[]> {
+  const issued = new Map(
+    (await entriesOf(tx, scope, 'invoice')).map((e) => [e.sourceId ?? '', e.day]),
+  );
+  const given = new Map(
+    (await entriesOf(tx, scope, 'credit_note')).map((e) => [e.sourceId ?? '', e.day]),
+  );
+  const out: Invoiced[] = [];
+  if (issued.size) {
+    const ids = [...issued.keys()];
+    const rows = await tx.select().from(invoices).where(inArray(invoices.id, ids));
+    const lines = await tx.select().from(invoiceLines).where(inArray(invoiceLines.invoiceId, ids));
+    for (const i of rows)
+      out.push({
+        locationId: i.locationId,
+        at: i.issuedAt ?? i.createdAt,
+        day: issued.get(i.id)!,
+        creditNote: false,
+        exempt: i.noTax,
+        netMinor: i.netMinor,
+        taxMinor: i.taxMinor,
+        parts: lines
+          .filter((l) => l.invoiceId === i.id)
+          .map((l) => ({ ratePpm: l.taxRatePpm, netMinor: l.netMinor, taxMinor: l.taxMinor })),
+      });
+  }
+  if (given.size) {
+    const ids = [...given.keys()];
+    const rows = await tx
+      .select({ note: creditNotes, locationId: invoices.locationId, noTax: invoices.noTax })
+      .from(creditNotes)
+      .innerJoin(invoices, eq(invoices.id, creditNotes.invoiceId))
+      .where(inArray(creditNotes.id, ids));
+    const lines = await tx
+      .select({
+        noteId: creditNoteLines.creditNoteId,
+        ratePpm: invoiceLines.taxRatePpm,
+        netMinor: creditNoteLines.netMinor,
+        taxMinor: creditNoteLines.taxMinor,
+      })
+      .from(creditNoteLines)
+      .innerJoin(invoiceLines, eq(invoiceLines.id, creditNoteLines.invoiceLineId))
+      .where(inArray(creditNoteLines.creditNoteId, ids));
+    for (const { note, locationId, noTax } of rows)
+      out.push({
+        locationId,
+        at: note.createdAt,
+        day: given.get(note.id)!,
+        creditNote: true,
+        exempt: noTax,
+        netMinor: 0 - note.netMinor,
+        taxMinor: 0 - note.taxMinor,
+        parts: lines
+          .filter((l) => l.noteId === note.id)
+          .map((l) => ({
+            ratePpm: l.ratePpm,
+            netMinor: 0 - l.netMinor,
+            taxMinor: 0 - l.taxMinor,
+          })),
+      });
+  }
+  return out;
+}
+
+/** The scope's sales, refunds and invoices, each with its day (its entry's date) and location. */
 async function loadSalesData(tx: Tx, scope: SalesScope) {
   const saleEntries = await entriesOf(tx, scope, 'order');
   const dayOfOrder = new Map(saleEntries.map((e) => [e.sourceId ?? '', e.day]));
@@ -128,7 +211,7 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
       if (r.relayOrderId) online.add(r.relayOrderId);
     }
   }
-  const channelOf = (orderId: string): SalesChannel => (online.has(orderId) ? 'online' : 'venue');
+  const channelOf = (orderId: string): OrderChannel => (online.has(orderId) ? 'online' : 'venue');
 
   const sales: Sale[] = loaded.map((order) => {
     const at = new Date(order.closedAt ?? order.openedAt);
@@ -185,7 +268,7 @@ async function loadSalesData(tx: Tx, scope: SalesScope) {
   const byItem = new Map(categories.map((c) => [c.itemId, { id: c.id, name: c.name }]));
   const categoryOf = (id: string | null): ReportCategory =>
     (id ? byItem.get(id) : undefined) ?? { id: null, name: 'Other' };
-  return { sales, refunds, categoryOf };
+  return { sales, refunds, invoices: await loadInvoiced(tx, scope), categoryOf };
 }
 
 export interface TaxLine {
@@ -197,9 +280,12 @@ export interface TaxLine {
   refundedMinor: number;
 }
 
-/** Sales tax per location and rate from the bills and refunds of the scope's days, and how many refunds. */
+/**
+ * Sales tax per location and rate from the bills, refunds, invoices and credit notes of the scope's days, and what was
+ * invoiced without tax to customers who are exempt.
+ */
 export async function salesTaxLines(tx: Tx, scope: SalesScope) {
-  const { sales, refunds } = await loadSalesData(tx, scope);
+  const { sales, refunds, invoices: invoiced } = await loadSalesData(tx, scope);
   const rows = new Map<string, TaxLine>();
   const at = (locationId: string, ratePpm: number) => {
     const key = `${locationId}|${ratePpm}`;
@@ -226,12 +312,30 @@ export async function salesTaxLines(tx: Tx, scope: SalesScope) {
       row.taxableMinor -= p.netMinor;
       row.refundedMinor += p.taxMinor;
     }
-  return { rows: [...rows.values()], refunds: refunds.length };
+  const exempt = new Map<string, number>();
+  for (const i of invoiced) {
+    if (i.exempt) {
+      exempt.set(i.locationId, (exempt.get(i.locationId) ?? 0) + i.netMinor);
+      continue;
+    }
+    for (const p of i.parts) {
+      const row = at(i.locationId, p.ratePpm);
+      row.taxableMinor += p.netMinor;
+      if (i.creditNote) row.refundedMinor -= p.taxMinor;
+      else row.collectedMinor += p.taxMinor;
+    }
+  }
+  return {
+    rows: [...rows.values()],
+    refunds: refunds.length,
+    creditNotes: invoiced.filter((i) => i.creditNote).length,
+    exempt: [...exempt].map(([locationId, netMinor]) => ({ locationId, netMinor })),
+  };
 }
 
 /**
  * Net and tax by the part of the venue: the floor area saved on a bill when it was made (`orders.table_area`), or takeaway,
- * online orders and bills without a table. Moving or renaming a table later changes no past sale. A refund comes off the
+ * online orders, bills without a table and typed invoices. Moving or renaming a table later changes no past sale. A refund comes off the
  * section its bill was made in, so the sections add up to the sales summary.
  */
 export async function sectionSales(
@@ -239,7 +343,7 @@ export async function sectionSales(
   scope: SalesScope,
   nameOf: ReadonlyMap<string, string>,
 ): Promise<SectionSales[]> {
-  const { sales, refunds } = await loadSalesData(tx, scope);
+  const { sales, refunds, invoices: invoiced } = await loadSalesData(tx, scope);
   // A bill refunded in the range may have been paid before it.
   const ids = [...new Set([...sales.map((s) => s.order.id), ...refunds.map((r) => r.orderId)])];
   const bills = ids.length
@@ -250,24 +354,21 @@ export async function sectionSales(
     : [];
   const billOf = new Map(bills.map((b) => [b.id, b]));
   const out = new Map<string, SectionSales>();
-  const at = (locationId: string, orderId: string, channel: SalesChannel | undefined) => {
+  const at = (locationId: string, orderId: string, channel: OrderChannel | undefined) => {
     const bill = billOf.get(orderId);
     const area = bill?.area ?? null;
-    const kind: SectionKind =
-      channel === 'online'
-        ? 'online'
-        : area !== null
-          ? 'area'
-          : bill?.type === 'dine_in'
-            ? 'no_table'
-            : 'takeaway';
+    if (channel === 'online') return row(locationId, 'online');
+    if (area !== null) return row(locationId, 'area', area);
+    return row(locationId, bill?.type === 'dine_in' ? 'no_table' : 'takeaway');
+  };
+  const row = (locationId: string, kind: SectionKind, area?: string) => {
     const name = kind === 'area' ? area! : SECTION_LABEL[kind];
     const key = `${locationId}|${kind}|${name}`;
-    let row = out.get(key);
-    if (!row)
+    let found = out.get(key);
+    if (!found)
       out.set(
         key,
-        (row = {
+        (found = {
           locationId,
           locationName: nameOf.get(locationId) ?? '',
           kind,
@@ -278,7 +379,7 @@ export async function sectionSales(
           taxMinor: 0,
         }),
       );
-    return row;
+    return found;
   };
   for (const s of sales) {
     const row = at(s.locationId, s.order.id, s.channel);
@@ -293,6 +394,11 @@ export async function sectionSales(
       row.netMinor -= p.netMinor;
       row.taxMinor -= p.taxMinor;
     }
+  }
+  for (const i of invoiced) {
+    const r = row(i.locationId, 'invoice');
+    r.netMinor += i.netMinor;
+    r.taxMinor += i.taxMinor;
   }
   return [...out.values()].sort((a, b) => b.netMinor - a.netMinor || a.name.localeCompare(b.name));
 }
@@ -316,16 +422,17 @@ export async function discountsGiven(tx: Tx, scope: SalesScope) {
   };
 }
 
-/** Modifier options sold on the scope's days, and the net sales of the same bills. */
+/** Modifier options sold on the scope's days, and the net sales of the same bills (invoices have no options). */
 export async function modifierSales(tx: Tx, scope: SalesScope) {
-  const data = await loadSalesData(tx, scope);
+  const { sales, refunds, categoryOf } = await loadSalesData(tx, scope);
+  const data = { sales, refunds, categoryOf };
   return {
     modifiers: salesByModifier(data),
     netMinor: salesSummary({ ...data, days: daysBetween(scope.from, scope.to) }).netMinor,
   };
 }
 
-/** The sales summary of the scope's days, straight from orders and refunds (no rollups). */
+/** The sales summary of the scope's days, straight from orders, refunds and invoices (no rollups). */
 export async function freshSalesSummary(tx: Tx, scope: SalesScope): Promise<SalesSummary> {
   const data = await loadSalesData(tx, scope);
   return salesSummary({ ...data, days: daysBetween(scope.from, scope.to) });
@@ -333,13 +440,14 @@ export async function freshSalesSummary(tx: Tx, scope: SalesScope): Promise<Sale
 
 /** The scope's days as a whole, and only what had been paid or refunded by `cut` (the dashboard's comparison). */
 export async function salesSummaryUpTo(tx: Tx, scope: SalesScope, cut: Date) {
-  const { sales, refunds, categoryOf } = await loadSalesData(tx, scope);
+  const { sales, refunds, invoices: invoiced, categoryOf } = await loadSalesData(tx, scope);
   const days = daysBetween(scope.from, scope.to);
   return {
-    full: salesSummary({ sales, refunds, categoryOf, days }),
+    full: salesSummary({ sales, refunds, invoices: invoiced, categoryOf, days }),
     upTo: salesSummary({
       sales: sales.filter((s) => s.at <= cut),
       refunds: refunds.filter((r) => r.at <= cut),
+      invoices: invoiced.filter((i) => i.at <= cut),
       categoryOf,
       days,
     }),
@@ -350,10 +458,11 @@ const keyOf = (locationId: string, day: string) => `${locationId}|${day}`;
 
 /** Each location and day of the scope that has sales or refunds, computed now. */
 export async function freshRollups(tx: Tx, scope: SalesScope): Promise<Map<string, DayRollup>> {
-  const { sales, refunds, categoryOf } = await loadSalesData(tx, scope);
+  const { sales, refunds, invoices: invoiced, categoryOf } = await loadSalesData(tx, scope);
   const keys = new Set([
     ...sales.map((x) => keyOf(x.locationId, x.day)),
     ...refunds.map((x) => keyOf(x.locationId, x.day)),
+    ...invoiced.map((x) => keyOf(x.locationId, x.day)),
   ]);
   const out = new Map<string, DayRollup>();
   for (const key of keys) {
@@ -361,6 +470,7 @@ export async function freshRollups(tx: Tx, scope: SalesScope): Promise<Map<strin
     const input = {
       sales: sales.filter((x) => keyOf(x.locationId, x.day) === key),
       refunds: refunds.filter((x) => keyOf(x.locationId, x.day) === key),
+      invoices: invoiced.filter((x) => keyOf(x.locationId, x.day) === key),
     };
     out.set(key, {
       summary: salesSummary({ ...input, days: [day], categoryOf }),
@@ -382,7 +492,7 @@ const emptyRollup = (day: string): DayRollup => ({
   staff: [],
 });
 
-/** How many sale and refund entries each location and day of the scope has. */
+/** How many entries of sales, refunds, invoices and credit notes each location and day of the scope has. */
 async function entryCounts(tx: Tx, scope: SalesScope): Promise<Map<string, number>> {
   if (scope.locations.length === 0) return new Map();
   const rows = await tx
@@ -395,7 +505,7 @@ async function entryCounts(tx: Tx, scope: SalesScope): Promise<Map<string, numbe
     .where(
       and(
         eq(journalEntries.businessId, scope.businessId),
-        inArray(journalEntries.sourceType, ['order', 'refund']),
+        inArray(journalEntries.sourceType, [...SALES_SOURCES]),
         inArray(
           journalEntries.locationId,
           scope.locations.map((l) => l.id),
@@ -547,7 +657,7 @@ export async function rebuildDays(
   return n;
 }
 
-/** Revenue, sales tax (2100) and tips (2200) of the sale and refund entries of the scope's days. */
+/** Revenue, sales tax (2100) and tips (2200) of the entries of sales, refunds, invoices and credit notes of the scope's days. */
 export async function ledgerSales(tx: Tx, scope: SalesScope): Promise<LedgerSales> {
   if (scope.locations.length === 0) return { netMinor: 0, taxMinor: 0, tipsMinor: 0 };
   const ids = sql.join(
@@ -567,7 +677,7 @@ export async function ledgerSales(tx: Tx, scope: SalesScope): Promise<LedgerSale
     join journal_lines jl on jl.entry_id = je.id
     join accounts a on a.id = jl.account_id
     where je.business_id = ${scope.businessId}
-      and je.source_type in ('order', 'refund')
+      and je.source_type in ('order', 'refund', 'invoice', 'credit_note')
       and je.location_id in (${ids})
       and je.entry_date between ${scope.from} and ${scope.to}`);
   const r = rows.rows[0];

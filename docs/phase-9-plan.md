@@ -1,6 +1,6 @@
 # Phase 9 plan: who owes what, where the cash went, and the rest of the finance pages
 
-Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5) and 3 (§6) are built. Each of slices 4 to 7 waits for the owner's yes and is
+Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6) and 4a, invoices (§7), are built. 4b, quotations (§7.2), is written out and waits. Each of slices 4b to 7 waits for the owner's yes and is
 written out before it is built. The answers to the questions are in §13. Progress and results: `docs/phase-9-progress.md`.
 
 It covers what phase 8 left for later (`docs/phase-8-plan.md` §12) and the rest of the owner's report "System improvements and missing
@@ -46,19 +46,20 @@ Checked in the code on 2026-12-28.
 5. **Sent twice, booked once.** Every form that moves money makes its own id; the same again answers the first result, other content is 409.
 6. **Each new page has its own permission.** A migration gives it out, because the live database is not seeded again:
 
-   | Slice | Permission                 | Page or action                           | By default                                                    |
-   | ----- | -------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
-   | 1     | `reports:customer_ledger`  | Customer ledger and statements           | Owner, Manager, Bookkeeper, own roles with `customers:manage` |
-   | 1     | `reports:supplier_aging`   | Supplier bills by age, supplier payments | Owner, Manager, Bookkeeper, own roles with `inventory:manage` |
-   | 2     | `finance:cash_flow`        | Cash flow statement                      | Owner, Bookkeeper, own roles with `finance:view`              |
-   | 2     | `finance:transfer`         | Balance transfer                         | Owner, Bookkeeper, own roles with `finance:manage`            |
-   | 3     | `reports:write_offs`       | Write-off register                       | Owner, Bookkeeper, own roles with `customers:write_off`       |
-   | 3     | `reports:kitchen_reprints` | Kitchen reprint audit                    | Owner, Manager, own roles with `orders:void`                  |
-   | 4     | `invoices:manage`          | Invoices and quotations                  | Owner, Manager                                                |
-   | 5     | `currency:rate`            | Set the second currency and its rate     | Owner, Manager                                                |
-   | 6     | `staff_credit:manage`      | Staff credit, its limits and its report  | Owner                                                         |
-   | 6     | `credit:transfer`          | Move a debt, and the report              | Owner                                                         |
-   | 7     | `assets:manage`            | Fixed assets                             | Owner, Bookkeeper                                             |
+   | Slice | Permission                            | Page or action                           | By default                                                    |
+   | ----- | ------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
+   | 1     | `reports:customer_ledger`             | Customer ledger and statements           | Owner, Manager, Bookkeeper, own roles with `customers:manage` |
+   | 1     | `reports:supplier_aging`              | Supplier bills by age, supplier payments | Owner, Manager, Bookkeeper, own roles with `inventory:manage` |
+   | 2     | `finance:cash_flow`                   | Cash flow statement                      | Owner, Bookkeeper, own roles with `finance:view`              |
+   | 2     | `finance:transfer`                    | Balance transfer                         | Owner, Bookkeeper, own roles with `finance:manage`            |
+   | 3     | `reports:write_offs`                  | Write-off register                       | Owner, Bookkeeper, own roles with `customers:write_off`       |
+   | 3     | `reports:kitchen_reprints`            | Kitchen reprint audit                    | Owner, Manager, own roles with `orders:void`                  |
+   | 4a    | `invoices:view`, `:manage`, `:credit` | Invoices; credit notes (§7.6)            | Owner; Manager without credit notes; Bookkeeper reads         |
+   | 4b    | `quotations:manage`                   | Quotations                               | Owner, Manager                                                |
+   | 5     | `currency:rate`                       | Set the second currency and its rate     | Owner, Manager                                                |
+   | 6     | `staff_credit:manage`                 | Staff credit, its limits and its report  | Owner                                                         |
+   | 6     | `credit:transfer`                     | Move a debt, and the report              | Owner                                                         |
+   | 7     | `assets:manage`                       | Fixed assets                             | Owner, Bookkeeper                                             |
 
    **Nobody gives a role that may do more than their own** (the rule in `assertWithin`). A role of the business's own that hires people today must
    therefore get what the roles it hires get, or it can no longer hire them. Phase 8 found this in slice 7; here it is a test of every slice.
@@ -429,25 +430,183 @@ changes but permissions. **New Relay version:** yes, for reprints; the register 
 
 ## 7. Slice 4: invoices and quotations
 
-**Goal.** Priced offers a customer accepts online, and invoices with a number, a due day and payments. Done when a quotation books nothing until it is an
-invoice.
+Status: **4a (invoices) built 2026-12-28; 4b (quotations) not built**, it waits for the owner's yes. Questions 12 to 18 are answered (§13).
 
-**Main decisions**
+**Goal.** Invoices with a number, a due day and payments, and priced offers a customer accepts online. Done when every invoice is in the books, the customer ledger, the sales and
+the sales tax report with the same amounts, nothing counts twice, and a quotation books nothing.
 
-- **Two kinds of invoice, or sales would count twice.** For bills already on a customer's account: a document only, because the sale is posted. For work
-  outside the till (catering): it posts Dr 1050, Cr revenue, Cr 2100 on its day.
-- Same customers, same account 1050, same payments (oldest first) and limits as guest credit. An invoice joins the customer ledger of slice 1.
-- Numbers run without gaps per business. An issued invoice never changes: a credit note corrects it.
-- Prices as everywhere: before tax, tax added on top, in dollars. A quotation keeps its prices until the day it ends.
-- The customer opens a secret link (kept out of the logs, like status links), sees the quotation and says yes or no with their name; the time is kept. A yes makes a
-  **draft** invoice; a person issues it.
+**Split it: invoices first (4a), quotations after (4b).** Two commits, each published by itself.
 
-**Risks.** The largest: revenue from outside the till. The sales summary, the sales tax report and the hourly check compare sales with revenue accounts and must
-know invoices, or they report a difference. A public page needs the guest rules (rate limit, no caching, retention). Stock is not taken by an invoice, so
-food cost of catering stays a count difference unless a recipe is used.
+- 4a is where the money is. It changes every report that counts sales, so it is better checked and used alone for a while.
+- 4b only makes drafts, so it cannot exist without 4a. It adds a public page and publishes the storefront; 4a needs neither.
+- After 4a invoices are complete: typed in HQ, sent as a PDF. Nothing half-built is left if 4b waits.
 
-**Publish:** Railway API, Vercel HQ and storefront. **Migration:** yes. **New Relay version:** no; paying an invoice at the till is left out. **Size: large.**
-Can be split: invoices first, quotations after.
+### 7.1 Decisions: invoices (4a)
+
+1. **Two kinds, or sales would count twice.**
+   - **For bills already on the customer's account**: a document only. The till posted sale and tax, so it posts nothing and changes no balance. It lists the chosen bills with their tax. A
+     bill is on one such invoice at a time.
+   - **For work outside the till** (catering, room hire): typed lines. Issuing posts the sale.
+2. **Food the kitchen makes goes through the till when it can**: a takeaway bill put on the customer's account, then an invoice for that bill. Then the kitchen gets its ticket and stock goes down. A
+   typed invoice **takes no stock**; the form says so.
+3. **Draft, issued.** A draft has no number, posts nothing and can be changed or discarded. Issuing takes the next number and posts, in one transaction. **An issued invoice never
+   changes**; a credit note corrects it.
+4. **Numbers without gaps**, per business: `INV-000001`, credit notes `CN-000001`. A number is taken at issuing and given back if that fails. The first number can be chosen once, before the
+   first invoice, to go on from an older series.
+5. **Same customers, same account 1050**, same payments, limit and hold as guest credit. A customer needs an open account. Payments go to the oldest due first, over bills and invoices together, so
+   "Paid" on an invoice is worked out, never stored.
+6. **Over the limit or on hold**: only somebody with `customers:manage` issues it, after a warning (the rule of the till).
+7. **Dates.** The invoice day is the day of the sale: today or earlier, never ahead, never in a locked month (409 `PERIOD_LOCKED`). The due day comes from the account's days and can be changed on
+   the draft. An invoice before the event would count the sale too early: keep it a draft until then.
+8. **A venue is required** (not the head office): sales and sales tax are reported by venue.
+9. **Lines** as on supplier bills: text, account, quantity, price, discount, tax rate. The rate is one of the business's own; tax is added on top, per line, half a cent to the even one, so lines add up to the
+   total. A discount is an agreed price: revenue is booked after it, and 4900 stays what it is, discounts at the till.
+10. **Its own revenue account, 4020 Catering and invoices**, proposed on each line. Any other revenue account of the business can be chosen, never 4900.
+11. **No tax for an exempt customer** (a school, a reseller): marked on the customer with the reason and certificate number, printed on the invoice. The tax report shows these sales on a line of their own.
+12. **Credit note**: chosen lines and quantities or everything left, with a reason, dated its own day. It never gives back more than was invoiced; the last one gives back exactly what is left. An
+    invoice already paid leaves the customer in credit, which "Pay back" returns.
+13. **A credit note is not a way around the two people of a write-off.** It makes a debt disappear too, so it has its own permission, `invoices:credit`, owners only. The reason choices are Wrong
+    price, Not delivered, Agreed afterwards, or typed. For "they will not pay" the dialog points to Write off.
+14. **Bills on a document**: a refund at the till later does not change the document; its page shows what is still owed. A document may be withdrawn with a reason. Its number stays used and it is marked.
+15. **What is printed is kept**: names, addresses, tax numbers and lines are copied at issuing, so a new address changes no old invoice. The PDF is made from that copy each time.
+16. **Deleting a customer** (409 `STILL_OWED` as today): drafts are discarded; **issued invoices keep the name and address they were issued with**, because the business must be able to show them. The delete
+    dialog says so first. E-mail addresses they were sent to are removed.
+17. **Sending**: "Send by e-mail" (the PDF attached) or download. Who, when and to which address is kept. Issuing never sends by itself. Without a mail service HQ says that nothing is sent.
+18. **How to pay** is a text in the settings (the business's bank details), printed on each invoice. Changed payment details are how invoice fraud works, so only owners change it, and who, when,
+    before and after are kept.
+
+### 7.2 Decisions: quotations (4b)
+
+1. **A quotation books nothing**: no entry, no debt, no sale, no stock. Its lines are worked out by the same function as an invoice's.
+2. Numbered `QUO-000001` when first sent, with a last day (30 days ahead unless changed). It keeps its prices until that day ends for the business.
+3. **The customer answers on a secret link** (`<storefront site>/q/<token>`): sees it, types their name, says yes or no (a reason is optional). The time and the name are kept. The link works without a
+   published storefront. No account, no payment, no signature.
+4. **A yes makes a draft invoice, once** (answer 5). The sidebar counts yeses with a draft nobody has issued. A person looks at the draft, sets the day and issues it.
+5. **A sent quotation is not changed.** "Change" makes a new version with a new link; the old link then says that there is a newer one. A yes names the version it was given to.
+6. States: draft, sent, accepted, declined, ended (worked out from the day, no job), withdrawn. Staff can record a yes given by phone, marked as recorded by them.
+7. **The link is a secret** like a status link: only its hash is stored, it never reaches a log, the page is not cached, sends no address on (`no-referrer`) and is not indexed.
+
+### 7.3 Data model
+
+**4a**
+
+| Table                                                | Change                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invoices` (new)                                     | `org_id`, `business_id`, `location_id`, `customer_id`, `kind` (`sale` / `bills`), `status` (`draft` → `issued` / `discarded`; `issued` → `withdrawn` for bills only), `number`, days, their order number, note, totals, exemption, the copied names and addresses, `version`, who made, issued and withdrew it |
+| `invoice_lines` (new)                                | Text, `account_id`, `qty_milli`, `unit_price_minor`, discount, `tax_rate_ppm`, net, tax, total. Changed only while the invoice is a draft                                                                                                                                                                      |
+| `invoice_bills` (new)                                | `order_id`, what of it is on the account, net and tax per rate as at issuing. One live document per bill (partial unique index)                                                                                                                                                                                |
+| `credit_notes`, `credit_note_lines` (new)            | Insert-only: the invoice, number, day, reason, who; per line the quantity, net and tax given back                                                                                                                                                                                                              |
+| `invoice_settings`, `invoice_settings_changes` (new) | Per business: how to pay, default due days and account, last numbers given. The changes are insert-only                                                                                                                                                                                                        |
+| `invoice_mails` (new)                                | Which document, to whom, who sent it, `sending` → `sent` / `failed`                                                                                                                                                                                                                                            |
+| `customers`                                          | Billing address, tax number, exemption (reason, certificate). Emptied with the other details; `customers_erased_check` grows with them                                                                                                                                                                         |
+
+**4b**: `quotations`, `quotation_versions` (lines, prices, last day, token hash; insert-only once sent) and `quotation_answers` (insert-only, one per version); `invoices.quotation_id`.
+
+- Database rules: RLS on all; no DELETE of anything issued; triggers keep an issued invoice and its lines fixed, check that lines add up to the total, that credit notes stay within the invoice, and
+  that a number is given once.
+- The number comes from the settings row, locked **last** in the transaction, so two people issuing at once queue for a moment and no number is lost.
+- **Migrations**: the tables, the columns, account 4020 (skipped where the code is used; the settings then have no default account until one is chosen), the permissions. No existing entry, bill or balance
+  changes.
+
+### 7.4 Journal entries
+
+Bright Dental owes nothing. 40 lunch boxes at $18.00 with 8.875% tax, and a room for $250.00 without tax:
+
+| Day    | What                                       | Entry                                              | They owe  |
+| ------ | ------------------------------------------ | -------------------------------------------------- | --------- |
+| Jan 5  | Quotation sent, accepted; draft made       | None                                               | $0.00     |
+| Jan 14 | `INV-000001` issued                        | Dr 1050 $1,033.90, Cr 4020 $970.00, Cr 2100 $63.90 | $1,033.90 |
+| Jan 15 | `CN-000001`: 5 boxes were not delivered    | Dr 4020 $90.00, Dr 2100 $7.99, Cr 1050 $97.99      | $935.91   |
+| Jan 28 | Paid by bank                               | Dr 1100 $935.91, Cr 1050 $935.91                   | $0.00     |
+| Jan 31 | `INV-000002` for three bills on an account | None: the till posted them                         | No change |
+
+Sources `invoice` and `credit_note`, ids those of the records. The customer's name is in neither. A person dates both, so they do not join `POSTS_LATE`.
+
+### 7.5 What must know about invoices
+
+Today "sales" means entries of the till (`order`, `refund`). Invoices are a third and fourth source. Each of these is changed and tested in 4a, or it would report a difference:
+
+| Where                                                   | What changes                                                                                                                                                    |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sales summary, dashboard, rollups, sections             | A channel of its own, **Invoices**, in net, tax and total, so sales equal the profit and loss. The average bill, covers, hours, items and staff stay the till's |
+| Hourly check of sales (`ledgerSales`, `reconcileSales`) | Reads all four sources                                                                                                                                          |
+| Sales tax report                                        | Invoices and credit notes by venue and rate, exempt sales apart; still compared with 2100                                                                       |
+| Customer ledger, statement, guest credit, due and hold  | `creditMovements` and `loadAccounts` get invoices and credit notes; compared with 1050 as before                                                                |
+| Payments list                                           | Compares itself with the till's part of the sales                                                                                                               |
+| Cash flow                                               | Counts as "Put on guests' accounts", like a bill                                                                                                                |
+| Labour report                                           | Net sales include invoices, because those hours were worked                                                                                                     |
+| Inventory report (food cost %)                          | Leaves invoices out: they take no stock, and food cost would look too good                                                                                      |
+| Merge, delete, segments                                 | A merge brings invoices along; visits and spending in segments stay the till's, and say so                                                                      |
+| Journal, exports for the accountant, search             | A name and a link for both sources                                                                                                                              |
+
+### 7.6 API and permissions
+
+| Permission          | What                                    | By default                 | Own roles that get it                                 |
+| ------------------- | --------------------------------------- | -------------------------- | ----------------------------------------------------- |
+| `invoices:view`     | The list, an invoice, its PDF           | Owner, Manager, Bookkeeper | with `invoices:manage`, and who may hire a Bookkeeper |
+| `invoices:manage`   | Draft, issue, send, withdraw a document | Owner, Manager             | with `customers:manage`                               |
+| `invoices:credit`   | Credit notes                            | Owner                      | with `customers:write_off`                            |
+| `quotations:manage` | Quotations (4b)                         | Owner, Manager             | with `customers:manage`                               |
+
+- A manager of one venue sees and makes that venue's. How to pay and the first number are `business:manage`.
+- `GET|POST /businesses/:id/invoices`, `GET|PUT /invoices/:id`, `POST /invoices/:id/issue|discard|withdraw|send|credit-notes`, `GET /invoices/:id/pdf`, `GET|PUT /businesses/:id/invoice-settings`,
+  `GET /customers/:id/uninvoiced-bills`.
+- Form-made ids everywhere; the same again answers the first result, other content is 409. Issuing sends the draft's version (409 `INVOICE_CHANGED`).
+- 4b: `GET|POST /businesses/:id/quotations`, `POST /quotations/:id/send|withdraw|answer`; public `POST /public/quotations/view` and `/answer` with the token **in the body**, its own `SECURITY DEFINER` function (ids
+  only), limits per address and per link, one 404 for unknown, withdrawn and not in service.
+- Not tied to a plan, like customers and guest credit. An organisation that is read-only keeps its invoices to read and download.
+
+### 7.7 Relay and offline
+
+**No new Relay version.** Invoices are HQ only. The balance a Relay gets already comes from `loadAccounts`, so an invoice counts towards the limit at the till by itself. An older Relay's report or
+till is not touched: X and Z reports are the drawer's. Paying an invoice in cash works today: "Take a debt" at the till.
+
+### 7.8 Screens
+
+Mockups in `docs/design/12 phase 9/`:
+
+| Image              | Part | Screen                                                                               |
+| ------------------ | ---- | ------------------------------------------------------------------------------------ |
+| `invoices`         | 4a   | `/invoices` (Customers › Invoices): draft, waiting, late, paid; Export, Print        |
+| `invoice-new`      | 4a   | `/invoices/new`: typed lines, exempt or not, totals, what the customer owes after it |
+| `invoice-bills`    | 4a   | The same for bills already on the account                                            |
+| `invoice-issue`    | 4a   | The dialog before issuing: number, day, what posts, the limit                        |
+| `invoice`          | 4a   | `/invoices/:id`: issued, with its credit note, payments and e-mails                  |
+| `invoice-credit`   | 4a   | The credit note dialog                                                               |
+| `invoice-paper`    | 4a   | The PDF                                                                              |
+| `invoice-settings` | 4a   | `/settings/invoices`: how to pay, terms, numbers, who changed what                   |
+| `sales-invoices`   | 4a   | Sales summary with the Invoices channel                                              |
+| `quotations`       | 4b   | `/quotations` (Customers › Quotations)                                               |
+| `quotation-guest`  | 4b   | What the customer sees on their phone, and the answer                                |
+| `quotation-yes`    | 4b   | `/quotations/:id` after a yes: who, when, and the draft invoice                      |
+
+### 7.9 Tests, written first
+
+- **Money (4a).** The example to the cent. `money-agrees.test.ts` also drafts, issues, credits, pays and withdraws at random and compares after every step: 1050, 2100 and revenue with the ledger, the
+  sales summary, the sales tax report, the cash flow, the customer ledger, today and on a past day.
+- **Nothing twice.** An invoice for bills posts nothing and changes no balance or sale; a bill cannot be on two live documents, also at the same moment; a bill refunded or a customer merged afterwards.
+- **Numbers.** Fifty issued at the same time, some failing: no gap, no double. Issued twice by the same form or by two people: once.
+- **Credit notes.** Random parts in random order never exceed the invoice and end at exactly zero; two at the same moment; after payment; in a later month.
+- **Who.** A manager cannot make a credit note; a bookkeeper only reads; another venue, another organisation, a member without permission; a role never gives what it lacks.
+- Issued documents cannot be changed in the database; a locked month; over the limit; an exempt customer; a deleted customer; a role migration replayed on existing roles.
+- **Quotations (4b).** A quotation changes no figure anywhere; yes twice and yes and no at the same moment give one answer and one draft; an old version, an ended day in the business's time zone, a
+  withdrawn one; no token in any log; no caching; the public answer holds only listed fields.
+- Browser: type, issue, download, pay, credit (4a); send, accept on a phone, issue the draft (4b).
+
+### 7.10 Not included
+
+Deposits and part payments before the event; paying online; repeating invoices; reminders by themselves; invoices from the till; stock taken by an invoice; the customer's signature; several currencies or
+languages; state e-invoicing.
+
+### 7.11 Risks
+
+- **Revenue from outside the till** is the largest: one report missed in §7.5 shows a difference. The random test over all of them is written first.
+- **Sales tax follows the place of delivery in many states.** Tably offers the business's own rates and does not work the place out. The form says: ask your accountant.
+- **Food made for a typed invoice** shows as a difference at the next stock count, because nothing took it. Decision 2 avoids it.
+- A large invoice uses up the customer's limit at the till. The form shows what is left before issuing.
+- 4b: whoever has the link can answer. The answer only makes a draft, and a person issues it.
+
+**Publish.** 4a: Railway API and Vercel HQ. 4b: Railway API, Vercel HQ and Vercel storefront. **Migration:** yes, one set each. **New Relay version:** no. **Size:** 4a large, 4b medium.
 
 ## 8. Slice 5: second currency on printed bills
 
@@ -519,7 +678,8 @@ Order for each slice: the database migration, the API, the web apps, then the Re
 | 1 Customer ledger, bills by age  | Permissions only | Yes         | Yes       | –               | –          | –                 | No                        |
 | 2 Cash flow, balance transfer    | Yes, small       | Yes         | Yes       | –               | –          | –                 | No                        |
 | 3 Write-off register, reprints   | Yes              | Yes         | Yes       | –               | –          | –                 | **Yes**, for reprints     |
-| 4 Invoices, quotations           | Yes              | Yes         | Yes       | –               | –          | Yes               | No                        |
+| 4a Invoices                      | Yes              | Yes         | Yes       | –               | –          | –                 | No                        |
+| 4b Quotations                    | Yes              | Yes         | Yes       | –               | –          | Yes               | No                        |
 | 5 Second currency                | Yes              | Yes         | Yes       | Yes             | –          | –                 | **Yes**, for its printers |
 | 6 Staff credit, credit transfers | Yes              | Yes         | Yes       | Yes             | –          | –                 | **Yes**                   |
 | 7 Fixed assets                   | Yes              | Yes         | Yes       | –               | –          | –                 | No                        |
@@ -549,6 +709,16 @@ payment.
 9. **Asking for a write-off**: a manager of one venue may. Somebody with the right to approve (`customers:write_off`) must agree.
 10. **Undoing a write-off**: one person, and the register shows who.
 11. **The Relay**: one release, 0.1.10, with table orders (prepared as 0.1.9) and reprints. It is not released until the owner says so.
+
+### For slice 4, answered 2026-12-28
+
+12. **Split it**: yes, invoices first (4a), quotations after (4b).
+13. **Catering in the sales reports**: typed invoices count, on their own "Invoices" line, so sales equal the profit and loss.
+14. **Credit notes**: owners only, with a reason. Managers issue invoices but cannot make a debt smaller.
+15. **Customers who pay no sales tax**: built, with the reason and certificate number on the invoice. Nobody is tax-free until somebody sets it.
+16. **Deposits before an event**: later. Until then the money is taken once the invoice is issued.
+17. **The first invoice number**: 1. The owner may change it until the first invoice is issued, never after.
+18. **A deleted customer's name on issued invoices**: name and address stay there, because the business must be able to show its invoices. **The accountant still has to confirm this.**
 
 ## 14. How each slice is built
 

@@ -70,3 +70,4 @@ export * from './kitchen-reprints';
 export * from './supplier-aging';
 export * from './cash-flow';
 export * from './transfers';
+export * from './invoices';

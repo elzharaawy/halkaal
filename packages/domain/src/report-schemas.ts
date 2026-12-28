@@ -235,12 +235,16 @@ export const salesSummaryQuerySchema = z.object({
   compare: z.enum(['previous', 'none']).default('previous'),
 });
 
-/** Where a sale came from: taken in the venue, or ordered on the storefront (an online order, paid at the till). */
-export const SALES_CHANNELS = ['venue', 'online'] as const;
+/** Where an order came from: taken in the venue, or ordered on the storefront (an online order, paid at the till). */
+export const ORDER_CHANNELS = ['venue', 'online'] as const;
+export type OrderChannel = (typeof ORDER_CHANNELS)[number];
+/** The same, and sales that never were an order: typed invoices. */
+export const SALES_CHANNELS = [...ORDER_CHANNELS, 'invoice'] as const;
 export type SalesChannel = (typeof SALES_CHANNELS)[number];
 export const SALES_CHANNEL_LABEL: Record<SalesChannel, string> = {
   venue: 'In venue',
   online: 'Online orders',
+  invoice: 'Invoices',
 };
 
 /** One period of the sales summary. */
@@ -251,7 +255,7 @@ export const salesSummarySchema = z.object({
   netMinor: z.number().int(),
   taxMinor: z.number().int(),
   tipsMinor: z.number().int(),
-  /** `netMinor` per order: before tax, after refunds, rounded. */
+  /** The till's net per order: before tax, after refunds, rounded. Invoices are left out. */
   averageOrderMinor: z.number().int(),
   /** Every day of the period, net after refunds. */
   byDay: z.array(
@@ -273,7 +277,7 @@ export const salesSummarySchema = z.object({
       grossMinor: z.number().int(),
     }),
   ),
-  /** Both channels, always in `SALES_CHANNELS` order, after refunds; they add up to `netMinor` and `taxMinor`. */
+  /** Both order channels, and Invoices when there are any; after refunds, adding up to `netMinor` and `taxMinor`. */
   byChannel: z.array(
     z.object({
       channel: z.enum(SALES_CHANNELS),
@@ -283,10 +287,16 @@ export const salesSummarySchema = z.object({
       grossMinor: z.number().int(),
     }),
   ),
+  /** Typed invoices and credit notes of the period, when there are any: in the net and tax, in nothing that counts orders. */
+  invoices: z.object({ issued: z.number().int(), creditNotes: z.number().int() }).optional(),
 });
 export type SalesSummary = z.infer<typeof salesSummarySchema>;
 
-/** The books for the same days and locations: revenue, sales tax and tips from sale and refund entries. */
+/** What the till sold: net sales without the invoices. */
+export const tillNetOf = (s: Pick<SalesSummary, 'netMinor' | 'byChannel'>): number =>
+  s.netMinor - ((s.byChannel ?? []).find((c) => c.channel === 'invoice')?.netMinor ?? 0);
+
+/** The books for the same days and locations: revenue, sales tax and tips from the entries of sales, refunds, invoices and credit notes. */
 export const ledgerSalesSchema = z.object({
   netMinor: z.number().int(),
   taxMinor: z.number().int(),

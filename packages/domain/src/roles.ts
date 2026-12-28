@@ -43,6 +43,13 @@ export const PERMISSION_GROUPS: readonly {
         label: 'Agree to write-offs and pay credit back',
         hint: 'Whole business only; nobody agrees to their own',
       },
+      { key: 'invoices:view', label: 'See and download invoices' },
+      { key: 'invoices:manage', label: 'Make, issue and send invoices' },
+      {
+        key: 'invoices:credit',
+        label: 'Credit notes',
+        hint: 'Give back what an invoice asked for',
+      },
     ],
   },
   {
@@ -142,6 +149,8 @@ export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'tables:answer': 'pos:use',
   'reports:table_orders': 'reports:read',
   'customers:write_off': 'customers:manage',
+  'invoices:manage': 'invoices:view',
+  'invoices:credit': 'invoices:view',
   'inventory:receive': 'inventory:view',
   'inventory:count': 'inventory:view',
   'inventory:manage': 'inventory:view',

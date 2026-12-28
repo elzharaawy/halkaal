@@ -4,8 +4,10 @@ import {
   ageGroup,
   agingOf,
   creditAging,
+  creditNoteNo,
   daysLate,
   DELETED_CUSTOMER,
+  invoiceNo,
   ledgerEffect,
   ledgerOf,
   settleCredit,
@@ -45,6 +47,9 @@ interface Movement {
   amountMinor: number;
   orderId: string | null;
   orderNumber: number | null;
+  /** The typed invoice, also of a credit note, and the number of the record itself. */
+  invoiceId: string | null;
+  invoiceNumber: string | null;
   dueOn: string | null;
   at: string;
   locationName: string | null;
@@ -70,6 +75,8 @@ async function creditMovements(
     amount: string;
     order_id: string | null;
     order_number: number | null;
+    invoice_id: string | null;
+    invoice_no: number | null;
     due_on: string | null;
     at: string;
     location_name: string | null;
@@ -80,7 +87,8 @@ async function creditMovements(
     select m.*, to_char(m.posted_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at from (
       select coalesce(c.merged_into_id, c.id) as customer_id, e.entry_date::text as day, e.late_of::text as late_of,
         case when p.kind = 'refund' then 'refund' else 'bill' end as kind, false as undo,
-        p.amount_minor + p.tip_minor as amount, p.order_id, o.order_number, p.due_on::text as due_on, e.posted_at,
+        p.amount_minor + p.tip_minor as amount, p.order_id, o.order_number,
+        null::uuid as invoice_id, null::integer as invoice_no, p.due_on::text as due_on, e.posted_at,
         l.name as location_name, null as method, p.reason, null as by_name, p.id
       from payments p
       join customers c on c.id = p.customer_id
@@ -91,9 +99,23 @@ async function creditMovements(
           or (p.kind = 'refund' and e.source_type = 'refund' and e.source_id = p.id::text))
       where p.business_id = ${businessId} and p.method = 'account' and e.entry_date <= ${upTo}::date ${only}
       union all
+      select coalesce(c.merged_into_id, c.id), e.entry_date::text, e.late_of::text, x.kind, false, x.amount,
+        null, null, i.id, x.no, i.due_on::text, e.posted_at, l.name, null, x.reason, x.by_name, x.id
+      from invoices i
+      join lateral (
+        select 'invoice' as kind, i.id, i.number as no, i.total_minor as amount, null as reason, i.issued_by_name as by_name
+        union all
+        select 'credit_note', n.id, n.number, n.total_minor, n.reason, n.by_name from credit_notes n where n.invoice_id = i.id
+      ) x on true
+      join customers c on c.id = i.customer_id
+      join locations l on l.id = i.location_id
+      join journal_entries e on e.business_id = i.business_id and e.source_type = x.kind and e.source_id = x.id::text
+      where i.business_id = ${businessId} and i.kind = 'sale' and i.status = 'issued'
+        and e.entry_date <= ${upTo}::date ${only}
+      union all
       select coalesce(c.merged_into_id, c.id), e.entry_date::text, e.late_of::text, g.kind, e.reverses_entry_id is not null,
         case when e.reverses_entry_id is null then g.amount_minor else -g.amount_minor end,
-        null, null, null, e.posted_at, l.name, g.method,
+        null, null, null, null, null, e.posted_at, l.name, g.method,
         case when e.reverses_entry_id is null then g.reason else g.undone_reason end,
         case when e.reverses_entry_id is null then g.by_name else g.undone_by_name end, g.id
       from guest_credit_entries g
@@ -113,6 +135,11 @@ async function creditMovements(
     amountMinor: Number(r.amount),
     orderId: r.order_id,
     orderNumber: r.order_number,
+    invoiceId: r.invoice_id,
+    invoiceNumber:
+      r.invoice_no === null
+        ? null
+        : (r.kind === 'credit_note' ? creditNoteNo : invoiceNo)(r.invoice_no),
     dueOn: r.due_on,
     at: r.at,
     locationName: r.location_name,
@@ -230,20 +257,21 @@ export async function loadStatement(
   const bills = new Map<string, CreditBill>();
   let paidMinor = 0;
   for (const m of all) {
-    if (m.orderId === null) {
+    const id = m.orderId ?? m.invoiceId;
+    if (id === null) {
       paidMinor -= ledgerEffect(m);
       continue;
     }
-    const b = bills.get(m.orderId) ?? {
-      orderId: m.orderId,
+    const b = bills.get(id) ?? {
+      orderId: id,
       at: m.at,
       dueOn: m.dueOn ?? m.day,
       chargedMinor: 0,
       refundedMinor: 0,
     };
     bills.set(
-      m.orderId,
-      m.kind === 'bill'
+      id,
+      m.kind === 'bill' || m.kind === 'invoice'
         ? { ...b, chargedMinor: b.chargedMinor + m.amountMinor }
         : { ...b, refundedMinor: b.refundedMinor + m.amountMinor },
     );
@@ -268,6 +296,8 @@ export async function loadStatement(
           undo: m.undo,
           orderId: m.orderId,
           orderNumber: m.orderNumber,
+          invoiceId: m.invoiceId,
+          invoiceNumber: m.invoiceNumber,
           locationName: m.locationName,
           method: m.method,
           reason: m.reason,

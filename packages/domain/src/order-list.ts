@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ORDER_TYPES } from './order-schemas';
-import { SALES_CHANNELS } from './report-schemas';
+import { ORDER_CHANNELS } from './report-schemas';
 import { uuidSchema } from './schemas';
 
 /** Every order of a range of trading days (HQ > Operations > Orders). */
@@ -27,7 +27,7 @@ export const orderListQuerySchema = z.object({
   locationId: uuidSchema.optional(),
   status: z.enum(ORDER_LIST_STATUSES).optional(),
   type: z.enum(ORDER_TYPES).optional(),
-  channel: z.enum(SALES_CHANNELS).optional(),
+  channel: z.enum(ORDER_CHANNELS).optional(),
   /** Who opened it. */
   membershipId: uuidSchema.optional(),
   /** An order number ("#12" or "12") or a table's name. */
@@ -45,7 +45,7 @@ export const orderListRowSchema = z.object({
   timezone: z.string(),
   locationName: z.string(),
   type: z.enum(ORDER_TYPES),
-  channel: z.enum(SALES_CHANNELS),
+  channel: z.enum(ORDER_CHANNELS),
   tableName: z.string().nullable(),
   covers: z.number().int(),
   openedByName: z.string(),

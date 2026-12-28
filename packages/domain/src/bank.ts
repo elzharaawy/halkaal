@@ -184,9 +184,15 @@ export const salesTaxReportSchema = z.object({
   refundedMinor: cents,
   netTaxMinor: cents,
   refunds: z.number().int(),
+  /** Credit notes of the month, when there are any. */
+  creditNotes: z.number().int().optional(),
+  /** Sold without tax to customers who are exempt, less credit notes: in no figure above. */
+  exempt: z
+    .array(z.object({ locationId: uuidSchema, locationName: z.string(), netMinor: cents }))
+    .optional(),
   paidMinor: cents,
   dueMinor: cents,
-  /** The net tax equals what sales and refunds posted to 2100 in the month. */
+  /** The net tax equals what sales, refunds, invoices and credit notes posted to 2100 in the month. */
   matchesLedger: z.boolean(),
   payments: z.array(taxPaymentSchema),
 });

@@ -351,8 +351,17 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   between any two days. **Amounts come from the records, days from their journal entries** (`order`, `refund`, `guest_credit_*`), so it equals 1050 on
   any day. An undone record stays on its day and its opposite counts below zero on the day it was undone (`loadAccounts` leaves it out: right for today
   only). Bills still open are in no figure (`onOpenBillsMinor`). A new source that moves 1050 must be added to `creditMovements`.
+- **Invoices** (`docs/phase-9-plan.md` §7; `apps/api/src/invoices/`, `routes/invoices.ts`, `@tably/domain` `invoices.ts`; HQ `/invoices`, `/settings/invoices`): `invoices.kind` `bills` = a list of
+  bills already on the account, **posts nothing** (the till did; a bill is on one live invoice, it can be withdrawn), `sale` = typed lines, posts once when issued (`invoiceEntry`, Dr 1050,
+  Cr the lines' accounts (default **4020 Catering and invoices**, never 4900) and 2100; takes no stock). A draft has no number and no entry. **Issued never changes** (triggers; what is
+  printed is kept in `printed`, also after the customer is deleted); a credit note corrects it (`creditNoteEntry`, `invoices:credit`, owners), never by more than is left. Numbers are gapless per
+  business (`takeNumber`, taken last: account, then invoice, then `invoice_settings`; a trigger checks each was used); the first number is `business:manage` and fixed once one is issued.
+  Lines are worked out by `workOutBillLine`, what a credit note gives back by `creditOf`. Dates are a person's: 409 `PERIOD_LOCKED`, not in `POSTS_LATE`. No tax only for a customer with a reason
+  and certificate number (`customers.exempt_*`). PDF: `invoicePdf` (`@tably/report-files`); e-mails are listed (`invoice_mails`).
+- **Sales have four sources**: `order`, `refund`, `invoice`, `credit_note`. Typed invoices are the `invoice` channel (`SalesSummary.invoices`): in net, tax and total, and in the labour report's net sales;
+  **not** in orders, average, hours, items, staff, covers, the payments list, a customer's visits and spending, or the inventory report's food cost. **A new report of sales must say which it means.**
 - Loyalty is planned, not built: `docs/loyalty-plan.md`, mockups in `docs/design/10 loyalty/`.
-- Not built: monthly statements, invoices, undoing a merge.
+- Not built: monthly statements, quotations (plan §7.2), deposits, undoing a merge.
 
 ## Shifts and cash-up
 

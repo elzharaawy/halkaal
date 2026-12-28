@@ -6,6 +6,9 @@ export interface ChartTemplateAccount {
   readonly type: AccountType;
 }
 
+/** What typed invoices sell, unless another account is chosen. */
+export const INVOICE_ACCOUNT_CODE = '4020';
+
 /** Where opening stock comes from: a first count, or stock on hand when an item is added. */
 export const OPENING_EQUITY_CODE = '3900';
 
@@ -28,6 +31,7 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '3900', name: 'Opening Balance Equity', type: 'equity' },
   { code: '4000', name: 'Food sales', type: 'revenue' },
   { code: '4010', name: 'Beverage sales', type: 'revenue' },
+  { code: '4020', name: 'Catering and invoices', type: 'revenue' },
   { code: '4900', name: 'Discounts given', type: 'revenue' },
   { code: '5000', name: 'Cost of sales - food', type: 'expense' },
   { code: '5010', name: 'Cost of sales - beverage', type: 'expense' },

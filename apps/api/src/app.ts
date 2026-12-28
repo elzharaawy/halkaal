@@ -96,6 +96,7 @@ import { tableRoutes } from './routes/tables';
 import { availabilityRoutes } from './routes/availability';
 import { customerSegmentRoutes } from './routes/customer-segments';
 import { customerRoutes } from './routes/customers';
+import { invoiceRoutes } from './routes/invoices';
 import { cashFlowRoutes } from './routes/cash-flow';
 import { debtReportRoutes } from './routes/debt-reports';
 import { discountRoutes } from './routes/discounts';
@@ -365,6 +366,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(availabilityRoutes, { db });
       await api.register(discountRoutes, { db });
       await api.register(customerRoutes, { db, ledger });
+      await api.register(invoiceRoutes, { db, ledger, mailer });
       await api.register(customerSegmentRoutes, { db });
       await api.register(debtReportRoutes, { db });
       await api.register(cashFlowRoutes, { db, ledger });

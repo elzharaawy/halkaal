@@ -22,6 +22,12 @@ export const PERMISSIONS = [
   'customers:manage',
   /** Give up on what a guest owes (owners only). */
   'customers:write_off',
+  /** Invoices: the list, one of them, its PDF (docs/phase-9-plan.md §7). */
+  'invoices:view',
+  /** Make drafts, issue, send, withdraw one for bills. */
+  'invoices:manage',
+  /** Credit notes (owners only): they make a debt disappear. */
+  'invoices:credit',
   'payments:take',
   'payments:refund',
   'shifts:manage',
