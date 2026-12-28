@@ -106,6 +106,14 @@ export const REPORTS = [
     built: true,
   },
   {
+    key: 'kitchen-reprints',
+    section: 'operations',
+    name: 'Kitchen reprints',
+    sub: 'Tickets printed again: who, when and why',
+    path: '/reports/operations/reprints',
+    built: true,
+  },
+  {
     key: 'stock-value',
     section: 'inventory',
     name: 'Stock value',
@@ -199,6 +207,14 @@ export const REPORTS = [
     name: 'Supplier bills by age',
     sub: 'Unpaid bills by how late, and payments',
     path: '/reports/supplier-aging',
+    built: true,
+  },
+  {
+    key: 'write-offs',
+    section: 'finance',
+    name: 'Write-off register',
+    sub: 'Debts given up: who asked, who agreed',
+    path: '/reports/write-offs',
     built: true,
   },
 ] as const;

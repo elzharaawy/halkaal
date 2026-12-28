@@ -6,6 +6,7 @@ import {
   relaySyncLogSchema,
   type RelaySnapshot,
 } from '@tably/domain';
+import type { TicketReprintedEvent } from '@tably/pos-core';
 import { asc } from 'drizzle-orm';
 import { argon2id } from 'hash-wasm';
 import { constants, createHash, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
@@ -1816,5 +1817,210 @@ describe('printing to network printers (ESC/POS on the LAN)', () => {
     expect(list.printers[0]).toMatchObject({ waiting: 0, failed: 0 });
     await front.off();
     await r.app.close();
+  });
+
+  /** Marco sends a burger to the kitchen on table T1; a kitchen printer, on or off. */
+  async function sentBurger(on = true) {
+    const p = await printingRelay();
+    const kitchen = await fakePrinter();
+    if (on) await kitchen.on();
+    const printer = await p.addPrinter({
+      name: 'Kitchen printer',
+      host: '127.0.0.1',
+      port: kitchen.port,
+      stationIds: [KITCHEN],
+    });
+    const token = await p.signIn(MARCO, '1234');
+    const order = (
+      await p.call('POST', '/api/v1/orders', {
+        token,
+        body: { locationId: L, type: 'dine_in', tableId: T1, covers: 2 },
+      })
+    ).json();
+    const add = (menuItemId: string, body: object = {}) =>
+      p.call('POST', `/api/v1/orders/${order.id}/lines`, { token, body: { menuItemId, ...body } });
+    await add(BURGER, { modifierOptionIds: [WELL], note: 'No salt', quantity: 2 });
+    await p.call('POST', `/api/v1/orders/${order.id}/send`, { token, body: {} });
+    await p.printed();
+    const read = async () => (await p.call('GET', `/api/v1/orders/${order.id}`, { token })).json();
+    const line = (await read()).lines[0] as { id: string; ticketId: string };
+    const again = (body: object = { reason: 'Ticket lost' }, command?: string, who = token) =>
+      p.call('POST', `/api/v1/orders/${order.id}/tickets/${line.ticketId}/reprint`, {
+        token: who,
+        body,
+        ...(command ? { command } : {}),
+      });
+    const records = async () =>
+      (await p.r.store.read((db) => db.select().from(schema.outbox).orderBy(schema.outbox.seq)))
+        .filter((e) => e.kind === 'ticket.reprinted')
+        .map((e) => e.payload as TicketReprintedEvent);
+    return { ...p, kitchen, printer, token, order, line, again, records, read, add };
+  }
+
+  it('a ticket printed again says REPRINT, once per tap, and changes nothing on the order', async () => {
+    const s = await sentBurger();
+    const second = await fakePrinter();
+    await second.on();
+    // Another printer of the same station: both get it.
+    await s.addPrinter({
+      name: 'Pass printer',
+      host: '127.0.0.1',
+      port: second.port,
+      stationIds: [KITCHEN],
+    });
+    expect(s.kitchen.printed).toHaveLength(1);
+    const before = await s.read();
+    const board = async () => await s.r.store.read((db) => db.select().from(schema.liveTickets));
+    const tickets = await board();
+    const TAP = randomUUID();
+    const first = await s.again({ reason: 'Ticket lost' }, TAP);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json()).toEqual({
+      hadNotPrinted: false,
+      printers: ['Kitchen printer', 'Pass printer'],
+    });
+    expect((await s.again({ reason: 'Ticket lost' }, TAP)).headers['x-command-replayed']).toBe(
+      'true',
+    );
+    await s.printed();
+    expect([s.kitchen.printed.length, second.printed.length]).toEqual([2, 1]);
+    const paper = s.kitchen.printed[1]!;
+    for (const part of [
+      'REPRINT',
+      'do not make twice',
+      'Marco Rossi',
+      '- Ticket lost',
+      '2 x Burger',
+      '! No salt',
+    ])
+      expect(paper).toContain(part);
+    expect(paper).not.toContain('PRINTED LATE');
+    // The mark is above everything else.
+    expect(paper.indexOf('REPRINT')).toBeLessThan(paper.indexOf('KITCHEN'));
+    // Not the bill, not a total, not the version, not the ticket.
+    expect(await s.read()).toEqual(before);
+    expect(await board()).toEqual(tickets);
+    expect(await s.records()).toMatchObject([
+      {
+        by: { membershipId: MARCO, name: 'Marco Rossi' },
+        reprint: {
+          ticketId: s.line.ticketId,
+          orderId: s.order.id,
+          orderNumber: s.order.orderNumber,
+          tableName: 'T1',
+          stationName: 'Kitchen',
+          items: [{ name: 'Burger', quantity: 2 }],
+          hadNotPrinted: false,
+          source: 'till',
+          reason: 'Ticket lost',
+        },
+      },
+    ]);
+    // Neither the kitchen's note nor anything about a guest goes along.
+    expect(JSON.stringify(await s.records())).not.toContain('No salt');
+    await s.kitchen.off();
+    await second.off();
+    await s.r.app.close();
+  });
+
+  it('refuses: no reason, a ticket that still waits, all items voided, a closed bill, no permission', async () => {
+    const s = await sentBurger(false);
+    const code = async (res: ReturnType<typeof s.again>) => {
+      const r = await res;
+      return [r.statusCode, r.json().error?.code];
+    };
+    expect(await code(s.again({ reason: ' ' }))).toEqual([400, 'VALIDATION_ERROR']);
+    expect(await code(s.again())).toEqual([409, 'STILL_WAITING']);
+    await s.kitchen.on();
+    s.later(3_000);
+    await s.printed();
+    const ana = await s.signIn(ANA, '4321');
+    // Another item of a later send stays out of this ticket; a voided one is left out.
+    const wrong = await s.call(
+      'POST',
+      `/api/v1/orders/${s.order.id}/tickets/${randomUUID()}/reprint`,
+      { token: s.token, body: { reason: 'Ticket lost' } },
+    );
+    expect(wrong.statusCode).toBe(404);
+    await s.call('POST', `/api/v1/orders/${s.order.id}/lines/${s.line.id}/void`, {
+      token: ana,
+      body: { reason: 'Wrong dish' },
+    });
+    expect(await code(s.again())).toEqual([409, 'NOTHING_TO_PRINT']);
+    await s.call('POST', `/api/v1/orders/${s.order.id}/cancel`, { token: ana, body: {} });
+    expect((await s.again()).statusCode).toBe(409);
+    expect(await s.records()).toEqual([]);
+    expect(s.kitchen.printed).toHaveLength(1);
+    await s.kitchen.off();
+    await s.r.app.close();
+  });
+
+  it('a ticket that never printed says PRINTED LATE, from the till and from the venue PC', async () => {
+    const s = await sentBurger(false);
+    s.later(16 * 60_000);
+    await s.printed(); // given up on
+    // The venue PC, while the printer is still off: given up on a second time.
+    const retry = () => s.consoleCall('POST', `/relay/printers/${s.printer.id}/retry`);
+    expect((await retry()).json()).toEqual({ requeued: 1 });
+    await s.printed();
+    s.later(16 * 60_000);
+    await s.printed();
+    // The till: it takes the place of the one that failed, so "Print again" cannot bring that out too.
+    await s.kitchen.on();
+    const res = await s.again({ reason: 'Printer problem' });
+    expect(res.json()).toEqual({ hadNotPrinted: true, printers: ['Kitchen printer'] });
+    await s.printed();
+    expect((await retry()).json()).toEqual({ requeued: 0 });
+    await s.printed();
+    expect(s.kitchen.printed).toHaveLength(1);
+    const paper = s.kitchen.printed[0]!;
+    expect(paper).toContain('PRINTED LATE');
+    expect(paper).toContain('was not printed before');
+    expect(paper).not.toContain('REPRINT');
+    expect(paper.split('PRINTED LATE')).toHaveLength(2);
+    // It has printed now: once more is a reprint.
+    expect((await s.again()).json().hadNotPrinted).toBe(false);
+    expect((await s.records()).map((e) => [e.by.name, e.reprint])).toMatchObject([
+      [
+        'Ana Costa',
+        { hadNotPrinted: true, source: 'console', reason: 'Did not print', tabletName: null },
+      ],
+      ['Marco Rossi', { hadNotPrinted: true, source: 'till', reason: 'Printer problem' }],
+      ['Marco Rossi', { hadNotPrinted: false }],
+    ]);
+    await s.kitchen.off();
+    await s.r.app.close();
+  });
+
+  it('the venue PC: PRINTED LATE when it came out nowhere, REPRINT when another printer had it', async () => {
+    const s = await sentBurger(false);
+    const pass = await fakePrinter();
+    await pass.on();
+    await s.addPrinter({
+      name: 'Pass printer',
+      host: '127.0.0.1',
+      port: pass.port,
+      stationIds: [KITCHEN],
+    });
+    // A second ticket, printed on the pass only.
+    await s.add(BURGER, { modifierOptionIds: [WELL] });
+    await s.call('POST', `/api/v1/orders/${s.order.id}/send`, { token: s.token, body: {} });
+    await s.printed();
+    expect(pass.printed).toHaveLength(1);
+    s.later(16 * 60_000);
+    await s.printed();
+    await s.kitchen.on();
+    expect((await s.consoleCall('POST', `/relay/printers/${s.printer.id}/retry`)).json()).toEqual({
+      requeued: 2,
+    });
+    await s.printed();
+    expect(s.kitchen.printed.map((t) => /PRINTED LATE|REPRINT/.exec(t)?.[0])).toEqual([
+      'PRINTED LATE',
+      'REPRINT',
+    ]);
+    expect((await s.records()).map((e) => e.reprint.hadNotPrinted)).toEqual([true, false]);
+    await s.kitchen.off();
+    await pass.off();
+    await s.r.app.close();
   });
 });

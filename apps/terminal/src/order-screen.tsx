@@ -20,6 +20,7 @@ import {
   Plus,
   ReceiptText,
   Percent,
+  Printer,
   Send,
   Split,
   Trash2,
@@ -28,13 +29,14 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError } from './api';
+import { api, ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
 import { AppliedDiscounts, DiscountDialog } from './discount';
 import { CustomerDialog } from './guest-credit';
 import { clock } from './floor';
 import { pos, useQueue } from './offline';
 import { photos, usePhoto } from './photos';
+import { PrintAgainDialog } from './print-again';
 import { orderRef, shortName, ShellContext, TopBar, type Staff } from './shell';
 import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
@@ -227,6 +229,7 @@ function LineDialog({
   onVoid,
   onComp,
   onUncomp,
+  onPrintAgain,
   onClose,
   onSave,
   onRemove,
@@ -240,6 +243,8 @@ function LineDialog({
   onComp: () => void;
   /** Charge for what was given free again. */
   onUncomp: () => void;
+  /** Sent lines at a venue with a Relay: its kitchen ticket again. Null: nothing here prints for the kitchen. */
+  onPrintAgain: (() => void) | null;
   onClose: () => void;
   onSave: (patch: {
     quantity: number;
@@ -271,6 +276,11 @@ function LineDialog({
               they do. Both need a reason, and staff need a manager&rsquo;s PIN.
             </p>
             <ModalFooter className="flex-wrap">
+              {onPrintAgain && line.ticketId ? (
+                <Button variant="outline" size="lg" onClick={onPrintAgain}>
+                  <Printer aria-hidden /> Print again
+                </Button>
+              ) : null}
               {compedQuantity(line) > 0 ? (
                 <Button variant="outline" size="lg" onClick={onUncomp}>
                   Charge for it again
@@ -512,6 +522,7 @@ export function OrderScreen({
   const [voiding, setVoiding] = useState<string | null>(null);
   /** The line being given free, or the whole bill. */
   const [comping, setComping] = useState<string | 'bill' | null>(null);
+  const [reprinting, setReprinting] = useState<string | null>(null);
   const [discounting, setDiscounting] = useState(false);
   const [naming, setNaming] = useState(false);
   const { relayDown, online } = useContext(ShellContext);
@@ -636,6 +647,7 @@ export function OrderScreen({
 
   const editLine = order.lines.find((l) => l.id === editing) ?? null;
   const voidLine = order.lines.find((l) => l.id === voiding) ?? null;
+  const reprintLine = order.lines.find((l) => l.id === reprinting) ?? null;
   const compLine = order.lines.find((l) => l.id === comping) ?? null;
   const billable = order.lines.some((l) => l.status === 'sent');
   const covers = order.covers;
@@ -1026,6 +1038,19 @@ export function OrderScreen({
             setEditing(null);
             void run((v) => pos.uncomp(order.id, editLine.id, v), `Charging for ${editLine.name}`);
           }}
+          onPrintAgain={
+            relayLink.get().onRelay
+              ? () => {
+                  setEditing(null);
+                  if (relayDown || unsynced) {
+                    setInfo(null);
+                    setError('Printing needs the Relay. Try again when it is back.');
+                    return;
+                  }
+                  setReprinting(editLine.id);
+                }
+              : null
+          }
           onClose={() => setEditing(null)}
           onSave={(patch) => {
             setEditing(null);
@@ -1034,6 +1059,20 @@ export function OrderScreen({
           onRemove={() => {
             setEditing(null);
             void run((v) => pos.removeLine(order.id, editLine.id, v));
+          }}
+        />
+      ) : null}
+      {reprintLine ? (
+        <PrintAgainDialog
+          order={order}
+          line={reprintLine}
+          sentAt={clock(reprintLine.sentAt ?? new Date().toISOString())}
+          stationName={stationName(reprintLine.stationId)}
+          onClose={() => setReprinting(null)}
+          onPrinted={(text) => {
+            setReprinting(null);
+            setError(null);
+            setInfo(text);
           }}
         />
       ) : null}

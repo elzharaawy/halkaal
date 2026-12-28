@@ -1065,6 +1065,20 @@
       "when": 1798447484564,
       "tag": "0151_cash_flow_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1798458612575,
+      "tag": "0152_write_offs_reprints",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1798458623392,
+      "tag": "0153_write_offs_reprints_rules",
+      "breakpoints": true
     }
   ]
 }

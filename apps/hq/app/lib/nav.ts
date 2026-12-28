@@ -118,10 +118,14 @@ export const NAV: readonly Module[] = [
           'report-complimentary',
           'report-discounts',
           'report-table-orders',
+          'report-reprints',
         ],
       },
       { label: 'Inventory', pages: ['report-inventory', 'report-purchasing', 'report-no-cost'] },
-      { label: 'Finance', pages: ['report-customer-ledger', 'report-supplier-aging'] },
+      {
+        label: 'Finance',
+        pages: ['report-customer-ledger', 'report-supplier-aging', 'report-write-offs'],
+      },
       'report-labour',
     ],
   },
@@ -207,6 +211,8 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'report-complimentary': 'comps free on the house gift discount',
   'report-discounts': 'promotions money off 4900',
   'report-table-orders': 'qr code scan waiter requests accepted rejected',
+  'report-reprints': 'kitchen ticket printed again lost printer twice late',
+  'report-write-offs': 'bad debt written off give up owed approve second person 6600',
   'report-customer-ledger':
     'accounts receivable statement opening closing balance guest credit owed 1050',
   'report-supplier-aging': 'accounts payable ap aging ageing overdue late unpaid payments 2300',
@@ -238,6 +244,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
 const COUNTS: Partial<Record<HqPageKey, { of: keyof NavCounts; unit: string; show: boolean }>> = {
   'stock-items': { of: 'lowStock', unit: 'low', show: true },
   'guest-credit': { of: 'creditOverLimit', unit: 'over the limit', show: false },
+  'report-write-offs': { of: 'writeOffsWaiting', unit: 'waiting', show: false },
   'online-orders': { of: 'ordersToReview', unit: 'to review', show: false },
   devices: { of: 'offlineDevices', unit: 'offline', show: false },
 };

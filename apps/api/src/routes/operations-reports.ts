@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   addDays,
+  compareVersions,
   complimentaryReportSchema,
   complimentarySummary,
   computeTax,
@@ -11,9 +12,12 @@ import {
   discountTotals,
   errorResponseSchema,
   kitchenReportSchema,
+  kitchenReprintsReportSchema,
   kitchenSummary,
   operationsQuerySchema,
   previousPeriod,
+  REPRINTS_RELAY_VERSION,
+  reprintsSummary,
   tableOrdersReportSchema,
   tableOrdersSummary,
   ticketStats,
@@ -24,12 +28,13 @@ import {
   type CoversReport,
   type DiscountsReport,
   type KitchenReport,
+  type KitchenReprintsReport,
   type ReportTicket,
   type TableOrdersReport,
   type VoidsRefundsReport,
 } from '@tably/domain';
 import { compsOf } from '@tably/pos-core';
-import { and, asc, between, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, between, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { withTenant, type Db, type Tx } from '../db';
@@ -41,15 +46,18 @@ import { scopeOf } from './reports';
 
 const {
   accounts,
+  devices,
   diningTables,
   journalEntries,
   journalLines,
+  kitchenReprints,
   kitchenStations,
   kitchenTickets,
   orderLines,
   orders,
   payments,
   refundLines,
+  relayStreams,
   tableRequests,
 } = schema;
 
@@ -617,6 +625,100 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
           ...header(req.params.businessId, locs, from, to),
           ...tableOrdersSummary(rows),
           rows,
+        };
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/kitchen-reprints',
+    {
+      preHandler: app.requirePermission('reports:kitchen_reprints'),
+      schema: {
+        tags: ['reports'],
+        summary:
+          'Kitchen tickets printed again, by trading day: who, on which tablet, for which order, and why',
+        security: bearer,
+        params,
+        querystring: operationsQuerySchema,
+        response: { 200: kitchenReprintsReportSchema, ...errors },
+      },
+    },
+    async (req): Promise<KitchenReprintsReport> =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { from, to } = req.query;
+        const locs = await scopeOf(tx, req.user, req.params.businessId, req.query);
+        const ids = locs.map((l) => l.id);
+        const found = await tx
+          .select({ r: kitchenReprints, order: orders.id })
+          .from(kitchenReprints)
+          .leftJoin(orders, eq(orders.id, kitchenReprints.orderId))
+          .where(
+            and(
+              inArray(kitchenReprints.locationId, ids),
+              between(kitchenReprints.tradingDay, from, to),
+            ),
+          )
+          .orderBy(desc(kitchenReprints.printedAt), desc(kitchenReprints.id));
+        const rows = found.map(({ r, order }): KitchenReprintsReport['rows'][number] => {
+          const loc = locs.find((l) => l.id === r.locationId)!;
+          return {
+            id: r.id,
+            at: r.printedAt.toISOString(),
+            timezone: loc.timezone,
+            locationName: loc.name,
+            orderId: r.orderId,
+            orderNumber: r.orderNumber,
+            tableName: r.tableName,
+            stationName: r.stationName,
+            items: r.items.map((i) => `${i.quantity} × ${i.name}`).join(', '),
+            hadNotPrinted: r.hadNotPrinted,
+            source: r.source,
+            reason: r.reason,
+            tabletName: r.tabletName,
+            byName: r.byName,
+            orderMissing: order === null,
+          };
+        });
+        const { start, end } = windowOf(from, to);
+        const keep = inRange(locs, from, to);
+        const sent = await tx
+          .select({ locationId: kitchenTickets.locationId, sentAt: kitchenTickets.sentAt })
+          .from(kitchenTickets)
+          .where(
+            and(
+              inArray(kitchenTickets.locationId, ids),
+              between(kitchenTickets.sentAt, start, end),
+            ),
+          );
+        // Only a Relay prints for the kitchen, and only one new enough says so.
+        const relays = await tx
+          .select({ locationId: devices.locationId, version: relayStreams.softwareVersion })
+          .from(devices)
+          .leftJoin(relayStreams, eq(relayStreams.deviceId, devices.id))
+          .where(
+            and(
+              inArray(devices.locationId, ids),
+              eq(devices.kind, 'relay'),
+              isNull(devices.revokedAt),
+            ),
+          );
+        const venues = locs.filter((l) => l.kind === 'venue');
+        const relayAt = (id: string) => relays.find((r) => r.locationId === id);
+        return {
+          ...header(req.params.businessId, locs, from, to),
+          tickets: sent.filter((t) => keep(t.locationId, t.sentAt)).length,
+          ...reprintsSummary(rows),
+          rows,
+          noRelay: venues.filter((l) => !relayAt(l.id)).map((l) => l.name),
+          oldRelay: venues
+            .filter((l) => {
+              const relay = relayAt(l.id);
+              return (
+                relay &&
+                (!relay.version || compareVersions(relay.version, REPRINTS_RELAY_VERSION) < 0)
+              );
+            })
+            .map((l) => l.name),
         };
       }),
   );

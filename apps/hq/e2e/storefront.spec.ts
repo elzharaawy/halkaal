@@ -159,6 +159,7 @@ async function placeOrder(page: Page, name: string): Promise<string> {
 test('storefront: set up, publish, the guest page with its menu and headers, unpublish', async ({
   page,
 }) => {
+  test.setTimeout(60_000); // about 30 s on a quiet machine
   await page.goto('/login');
   await page.getByLabel('Email').fill(OWNER.email);
   await page.getByLabel('Password').fill(OWNER.password);

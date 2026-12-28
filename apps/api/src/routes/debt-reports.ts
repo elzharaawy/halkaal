@@ -9,11 +9,13 @@ import {
   supplierPaymentsQuerySchema,
   supplierPaymentsReportSchema,
   uuidSchema,
+  writeOffRegisterSchema,
 } from '@tably/domain';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertBusinessExists, assertBusinessWide } from '../authz';
+import { loadWriteOffRegister } from '../customers/write-offs';
 import { withTenant, type Db } from '../db';
 import { notFound } from '../errors';
 import {
@@ -88,6 +90,31 @@ export const debtReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
         assertBusinessWide(req.user, c.businessId);
         assertRange(from, to);
         return loadStatement(tx, c, from, to);
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/write-offs',
+    {
+      preHandler: app.requirePermission('reports:write_offs'),
+      schema: {
+        tags: ['reports'],
+        summary:
+          'Debts given up: who asked, who agreed, undone ones on their own day, and what waits; compared with account 6600',
+        security: bearer,
+        params: businessParam,
+        querystring: customerLedgerQuerySchema,
+        response: { 200: writeOffRegisterSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        const { from, to } = req.query;
+        assertBusinessWide(req.user, businessId);
+        await assertBusinessExists(tx, businessId);
+        assertRange(from, to);
+        return loadWriteOffRegister(tx, req.user, businessId, from, to);
       }),
   );
 

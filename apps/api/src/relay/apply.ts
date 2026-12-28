@@ -47,6 +47,7 @@ const {
   shifts,
   cashMovements,
   approvalAlerts,
+  kitchenReprints,
   auditLog,
   timeEntries,
   timeBreaks,
@@ -893,6 +894,22 @@ export async function applyEvent(
         })
         .onConflictDoNothing({ target: approvalAlerts.id });
       return;
+    case 'ticket.reprinted': {
+      const { reprint } = e;
+      await tx
+        .insert(kitchenReprints)
+        .values({
+          ...reprint,
+          orgId: relay.orgId,
+          locationId: relay.locationId,
+          byMembershipId: e.by.membershipId,
+          byName: e.by.name ?? 'Staff',
+          printedAt: new Date(e.occurredAt),
+          tradingDay: dayOf(relay, e.occurredAt),
+        })
+        .onConflictDoNothing({ target: kitchenReprints.id });
+      return;
+    }
     case 'pin.locked':
       // The lock itself happened on the Relay; record it so HQ sees it (the later of the two wins).
       await tx

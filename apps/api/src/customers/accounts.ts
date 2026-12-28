@@ -49,15 +49,22 @@ export interface Account extends CreditSummary {
   onOpenBillsMinor: number;
 }
 
-/** The latest trading day of the business's locations: today, for due dates. */
-export async function businessDay(tx: Tx, businessId: string): Promise<string> {
+/** The day it was for the business at a moment: the latest trading day of its locations. */
+export async function dayOfBusiness(tx: Tx, businessId: string): Promise<(at: Date) => string> {
   const rows = await tx
     .select({ timezone: locations.timezone, rollover: locations.dayRolloverHour })
     .from(locations)
     .where(eq(locations.businessId, businessId));
-  const days = rows.map((l) => tradingDay(new Date(), l.timezone, l.rollover)).sort();
-  return days.at(-1) ?? new Date().toISOString().slice(0, 10);
+  return (at) =>
+    rows
+      .map((l) => tradingDay(at, l.timezone, l.rollover))
+      .sort()
+      .at(-1) ?? at.toISOString().slice(0, 10);
 }
+
+/** Today, for due dates and entries of the whole business. */
+export const businessDay = async (tx: Tx, businessId: string): Promise<string> =>
+  (await dayOfBusiness(tx, businessId))(new Date());
 
 export async function creditSettings(tx: Tx, businessId: string) {
   const [biz] = await tx

@@ -22,6 +22,7 @@ const shot = async (page: Page, name: string) => {
 test('put bills on a customer account, take a payment, write off the rest and delete the customer', async ({
   page,
   request,
+  browser,
 }) => {
   test.setTimeout(120_000);
   const login = await (await request.post(`${API}/auth/login`, { data: OWNER })).json();
@@ -87,6 +88,19 @@ test('put bills on a customer account, take a payment, write off the rest and de
     await request.post(`${API}/orders/${order.id}/send`, { headers: owner, data: {} });
   };
   const tables: string[] = [];
+  // A manager of this venue only: may ask for a write-off, not agree to one.
+  const kim = {
+    displayName: `Kim ${tag}`,
+    email: `e2e-kim-${tag}@harbour.test`,
+    password: 'member-password-1',
+  };
+  const hired = await request.post(`${API}/staff`, {
+    headers: owner,
+    data: { ...kim, roleKey: 'manager', locationId },
+  });
+  expect(hired.status(), await hired.text()).toBe(201);
+  const { membershipId: kimId } = await hired.json();
+  const managers = await browser.newContext();
   try {
     await sentOrder(2);
     await sentOrder(1);
@@ -202,12 +216,55 @@ test('put bills on a customer account, take a payment, write off the rest and de
     await expect(moves.getByRole('row', { name: /Paid by bank/ })).toHaveCount(0);
     await main.getByRole('link', { name: 'Open customer' }).click();
     await expect(page).toHaveURL(profile);
-    await main.getByRole('button', { name: 'Write off' }).click();
-    const off = page.getByRole('dialog', { name: `Write off what ${name} owes` });
+
+    // The venue's manager asks to write off the rest: they still owe it until somebody else agrees.
+    const theirs = await managers.newPage();
+    await theirs.goto('/login');
+    await theirs.getByLabel('Email').fill(kim.email);
+    await theirs.getByLabel('Password').fill(kim.password);
+    await theirs.getByRole('button', { name: 'Sign in' }).click();
+    await expect(theirs.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+    await theirs.goto(profile);
+    await theirs.getByRole('button', { name: 'Write off…' }).click();
+    const off = theirs.getByRole('dialog', { name: 'Ask to write off a debt' });
     await expect(off.getByLabel('Amount')).toHaveValue('7.67');
-    await off.getByLabel('Reason').fill('E2E');
-    await off.getByRole('button', { name: 'Write off' }).click();
+    await off.getByLabel('Why').fill('E2E moved away');
+    await shot(theirs, 'hq-write-off-ask');
+    await off.getByRole('button', { name: 'Ask', exact: true }).click();
     await expect(off).toBeHidden();
+    await expect(theirs.getByRole('status', { name: 'Write-off waiting' })).toContainText(
+      'You asked to write off $7.67',
+    );
+    await expect(theirs.getByRole('button', { name: 'Write off…' })).toHaveCount(0);
+    await shot(theirs, 'hq-write-off-waiting');
+
+    // The owner agrees in the register, which names both and still equals 6600.
+    await page.goto('/reports/write-offs');
+    const asked = main
+      .getByRole('region', { name: 'Waiting for a second person' })
+      .getByRole('row')
+      .filter({ hasText: name });
+    await expect(asked).toContainText(kim.displayName);
+    await expect(asked).toContainText('Owes $7.67');
+    await shot(page, 'hq-write-offs-waiting');
+    await asked.getByRole('button', { name: 'Agree…' }).click();
+    const agree = page.getByRole('dialog', { name: `Write off $7.67 for ${name}?` });
+    await expect(agree).toContainText('Still owes$0.00');
+    await shot(page, 'hq-write-off-agree');
+    await agree.getByRole('button', { name: 'Write off $7.67' }).click();
+    await expect(agree).toBeHidden();
+    const gone = main
+      .getByRole('region', { name: 'Written off' })
+      .getByRole('row')
+      .filter({ hasText: name });
+    await expect(gone).toHaveCount(1);
+    await expect(gone).toContainText('E2E moved away');
+    await expect(gone).toContainText(kim.displayName);
+    await expect(gone).not.toContainText('Own approval');
+    await expect(gone).toContainText('$7.67');
+    await expect(asked).toHaveCount(0);
+    await expect(main.getByText(/in this register and .* typed by hand equal the/)).toBeVisible();
+    await shot(page, 'hq-write-offs');
     await page.goto('/customers');
     await shot(page, 'hq-customers');
 
@@ -218,6 +275,8 @@ test('put bills on a customer account, take a payment, write off the rest and de
     await expect(main.getByRole('table', { name: 'Customers' })).toBeVisible();
     await expect(main).not.toContainText(name);
   } finally {
+    await managers.close();
+    await request.patch(`${API}/staff/${kimId}`, { headers: owner, data: { isActive: false } });
     for (const id of tables)
       await request.patch(`${API}/tables/${id}`, { headers: owner, data: { isActive: false } });
     const board = await (await request.get(`${API}/kds/board`, { headers: KDS })).json();

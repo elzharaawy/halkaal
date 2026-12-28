@@ -35,6 +35,8 @@ import {
   tradingDay,
   undoInputSchema,
   uuidSchema,
+  rejectWriteOffSchema,
+  writeOffAnswerSchema,
   writeOffInputSchema,
   type CreditAccountRow,
   type CurrencyCode,
@@ -48,7 +50,6 @@ import {
   countedDrawerReversal,
   guestCreditPaymentEntry,
   guestCreditPayoutEntry,
-  guestCreditWriteOffEntry,
   LedgerError,
 } from '@tably/ledger';
 import { checkCreditPayout, checkDebtPayment } from '@tably/pos-core';
@@ -74,6 +75,15 @@ import {
   type Account,
 } from '../customers/accounts';
 import { mergeCustomers, previewMerge, type CustomerDb } from '../customers/merge';
+import {
+  agree,
+  askWriteOff,
+  holdRequest,
+  isAlone,
+  mayAgreeAlone,
+  refuseRequest,
+  waitingFor,
+} from '../customers/write-offs';
 import { addTillCustomer, customerWithPhone } from '../customers/till';
 import { withTenant, type Db, type Tx } from '../db';
 import { relaysBehind } from '../relay/behind';
@@ -101,6 +111,7 @@ const {
   locations,
   orders,
   shifts,
+  writeOffRequests,
 } = schema;
 
 const errors = {
@@ -604,6 +615,10 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
                 })),
               }
             : null,
+          writeOff: {
+            waiting: await waitingFor(tx, req.user, c.businessId, ids),
+            alone: await mayAgreeAlone(tx, req.user, c.businessId),
+          },
           mergedFrom: merges.map((m) => ({ ...m, at: m.at.toISOString() })),
           notInSync: account ? await notInSync(tx, c.businessId) : [],
           locations: places
@@ -691,6 +706,16 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           .update(orders)
           .set({ customerId: null })
           .where(and(inArray(orders.customerId, ids), eq(orders.status, 'open')));
+        // Nobody can agree to a write-off of nothing.
+        const asked = await tx
+          .select()
+          .from(writeOffRequests)
+          .where(
+            and(inArray(writeOffRequests.customerId, ids), eq(writeOffRequests.status, 'waiting')),
+          )
+          .for('update');
+        for (const r of asked)
+          await refuseRequest(tx, req.user, r, 'withdrawn', 'The customer was deleted');
         // Nothing more goes on the account.
         await tx
           .update(guestAccounts)
@@ -926,7 +951,7 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
     tx: Tx,
     id: string,
     customerId: string,
-    kind: 'payment' | 'write_off' | 'payout',
+    kind: 'payment' | 'payout',
     amountMinor: number,
   ) {
     const [row] = await tx.select().from(guestCreditEntries).where(eq(guestCreditEntries.id, id));
@@ -1041,57 +1066,108 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
   app.post(
     '/customers/:id/credit/write-offs',
     {
-      preHandler: writeOff,
+      preHandler: manage,
       schema: {
         tags: ['customers'],
         summary:
-          'Give up on what a guest owes, or part of it (owners only): an expense, dated today',
+          'Ask to give up what a guest owes, or part of it: posts nothing until somebody else agrees (`own`: the only person who may write off debts asks and agrees at once)',
         security: bearer,
         params: idParam,
         body: writeOffInputSchema,
-        response: { 201: created, ...errors },
+        response: { 201: writeOffAnswerSchema, ...errors },
       },
     },
     async (req, reply) => {
       const out = await withTenant(db, req.user.org, async (tx) => {
         const b = req.body;
         const { customer: c, account } = await accountOf(tx, req.user, req.params.id, true);
-        wide(req.user, c.businessId);
-        const before = await sentBefore(tx, b.id, c.id, 'write_off', b.amountMinor);
-        if (before) return { id: before.id };
-        checkDebtPayment(b.amountMinor, account.owedMinor, c.name);
-        const today = await businessDay(tx, c.businessId);
-        await tx.insert(guestCreditEntries).values({
-          id: b.id,
-          orgId: req.user.org,
-          businessId: c.businessId,
-          customerId: c.id,
-          kind: 'write_off',
-          entryDate: today,
-          amountMinor: b.amountMinor,
-          reason: b.reason,
-          byName: await nameOf(tx, req.user.sub),
-        });
-        const code = await ledger.accountsByCode(tx, c.businessId);
-        await ledger.postInTx(
-          tx,
-          guestCreditWriteOffEntry({
-            orgId: req.user.org,
-            businessId: c.businessId,
-            // Of the business: the bills behind it may be of several locations.
-            locationId: null,
-            entryDate: today,
-            currency: await currencyOf(tx, c.businessId),
-            id: b.id,
-            amountMinor: b.amountMinor,
-            owedAccountId: code('1050'),
-            expenseAccountId: code('6600'),
-          }),
-        );
-        return { id: b.id };
+        if (b.own) {
+          if (!req.user.perms.includes('customers:write_off'))
+            throw forbidden('Only an owner can write off a debt', 'MISSING_PERMISSION');
+          wide(req.user, c.businessId);
+        }
+        const { request, isNew } = await askWriteOff(tx, req.user, c, account.owedMinor, b);
+        if (!b.own || !isNew) return { id: request.id, status: request.status };
+        if (!(await isAlone(tx, req.user.sub, c.businessId)))
+          throw forbidden(
+            'Somebody else may write off debts too: ask, and they agree',
+            'SECOND_PERSON_NEEDED',
+          );
+        await agree(tx, ledger, req.user, request, c.id);
+        return { id: request.id, status: 'approved' as const };
       });
       return reply.code(201).send(out);
     },
+  );
+
+  app.post(
+    '/write-off-requests/:id/approve',
+    {
+      preHandler: writeOff,
+      schema: {
+        tags: ['customers'],
+        summary:
+          'Agree to a write-off somebody else asked for: an expense, dated today, never more than is owed now',
+        security: bearer,
+        params: idParam,
+        response: { 200: writeOffAnswerSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { request, customerId } = await holdRequest(tx, req.params.id);
+        wide(req.user, request.businessId);
+        await agree(tx, ledger, req.user, request, customerId);
+        return { id: request.id, status: 'approved' as const };
+      }),
+  );
+
+  app.post(
+    '/write-off-requests/:id/reject',
+    {
+      preHandler: writeOff,
+      schema: {
+        tags: ['customers'],
+        summary: 'Turn down a write-off somebody asked for, with a reason: nothing posts',
+        security: bearer,
+        params: idParam,
+        body: rejectWriteOffSchema,
+        response: { 200: writeOffAnswerSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { request } = await holdRequest(tx, req.params.id);
+        wide(req.user, request.businessId);
+        await refuseRequest(tx, req.user, request, 'rejected', req.body.reason);
+        return { id: request.id, status: 'rejected' as const };
+      }),
+  );
+
+  app.post(
+    '/write-off-requests/:id/withdraw',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['customers'],
+        summary: 'Take back a write-off I asked for: nothing posts',
+        security: bearer,
+        params: idParam,
+        response: { 200: writeOffAnswerSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { request } = await holdRequest(tx, req.params.id);
+        await placesOf(tx, req.user, request.businessId, undefined);
+        if (request.askedByUserId !== req.user.sub)
+          throw forbidden(
+            `${request.askedByName} asked for this: only they can take it back`,
+            'NOT_YOUR_REQUEST',
+          );
+        await refuseRequest(tx, req.user, request, 'withdrawn', null);
+        return { id: request.id, status: 'withdrawn' as const };
+      }),
   );
 
   app.post(
@@ -1320,7 +1396,12 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
         } else await ledger.reverseSource(tx, businessId, source, entryDate, description);
         await tx
           .update(guestCreditEntries)
-          .set({ undoneAt: new Date(), undoneByName: byName, undoneReason: req.body.reason })
+          .set({
+            undoneAt: new Date(),
+            undoneByName: byName,
+            undoneByMembershipId: req.user.mid,
+            undoneReason: req.body.reason,
+          })
           .where(eq(guestCreditEntries.id, row.id));
         return { id: row.id };
       }),

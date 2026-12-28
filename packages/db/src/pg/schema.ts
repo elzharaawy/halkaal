@@ -3335,6 +3335,8 @@ export const guestCreditEntries = pgTable(
     cashMovementId: uuid('cash_movement_id'),
     /** Write-offs: why. */
     reason: text('reason'),
+    /** Who undid it; empty for what was undone before slice 3 of phase 9 (only the name was kept). */
+    undoneByMembershipId: uuid('undone_by_membership_id'),
   },
   (t) => [
     businessFk('guest_credit_entries_business_fk', t),
@@ -3348,6 +3350,11 @@ export const guestCreditEntries = pgTable(
       name: 'guest_credit_entries_cash_fk',
       columns: [t.cashMovementId, t.orgId],
       foreignColumns: [cashMovements.id, cashMovements.orgId],
+    }),
+    foreignKey({
+      name: 'guest_credit_entries_undone_by_fk',
+      columns: [t.undoneByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
     }),
     check('guest_credit_entries_amount_check', sql`${t.amountMinor} > 0`),
     check(
@@ -4744,7 +4751,120 @@ export const tableRequests = pgTable(
   ],
 );
 
+/**
+ * Somebody asked to give up what a guest owes (docs/phase-9-plan.md §6). It posts nothing: the yes writes the
+ * `guest_credit_entries` row, with this row's id, so one request never posts twice. Answered once, never deleted.
+ */
+export const writeOffRequests = pgTable(
+  'write_off_requests',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** As it was asked: after a merge the debt is the kept customer's (`customers.merged_into_id`). */
+    customerId: uuid('customer_id').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    reason: text('reason').notNull(),
+    /** What they owed when it was asked. */
+    owedMinor: minor('owed_minor').notNull(),
+    status: text('status', { enum: ['waiting', 'approved', 'rejected', 'withdrawn'] })
+      .notNull()
+      .default('waiting'),
+    askedByUserId: uuid('asked_by_user_id')
+      .notNull()
+      .references(() => users.id),
+    askedByMembershipId: uuid('asked_by_membership_id').notNull(),
+    askedByName: text('asked_by_name').notNull(),
+    askedAt: timestamp('asked_at', { withTimezone: true }).notNull().defaultNow(),
+    decidedByUserId: uuid('decided_by_user_id').references(() => users.id),
+    decidedByMembershipId: uuid('decided_by_membership_id'),
+    decidedByName: text('decided_by_name'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decisionNote: text('decision_note'),
+    /** The one person who may write off debts agreed to their own request. */
+    ownApproval: boolean('own_approval').notNull().default(false),
+  },
+  (t) => [
+    businessFk('write_off_requests_business_fk', t),
+    customerFk('write_off_requests_customer_fk', t),
+    foreignKey({
+      name: 'write_off_requests_asked_by_fk',
+      columns: [t.askedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    foreignKey({
+      name: 'write_off_requests_decided_by_fk',
+      columns: [t.decidedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('write_off_requests_waiting_unique')
+      .on(t.customerId)
+      .where(sql`${t.status} = 'waiting'`),
+    index('write_off_requests_business_idx').on(t.businessId, t.status, t.decidedAt),
+    check('write_off_requests_amount_check', sql`${t.amountMinor} > 0`),
+    check(
+      'write_off_requests_status_check',
+      sql`${t.status} in ('waiting', 'approved', 'rejected', 'withdrawn')`,
+    ),
+    check(
+      'write_off_requests_decided_check',
+      sql`(${t.status} = 'waiting') = (${t.decidedAt} is null)
+        and (${t.decidedAt} is null) = (${t.decidedByName} is null)
+        and (${t.decidedAt} is null) = (${t.decidedByUserId} is null)
+        and (${t.status} <> 'rejected' or ${t.decisionNote} is not null)`,
+    ),
+    // Nobody agrees to their own request, unless it is marked.
+    check(
+      'write_off_requests_own_check',
+      sql`${t.ownApproval} = (${t.status} = 'approved' and ${t.decidedByUserId} is not distinct from ${t.askedByUserId})`,
+    ),
+  ],
+);
+
+/** A kitchen ticket printed again on a Relay (docs/phase-9-plan.md §6). Insert-only; nothing else changes by it. */
+export const kitchenReprints = pgTable(
+  'kitchen_reprints',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    /** No foreign keys: the order may be in quarantine. */
+    orderId: uuid('order_id').notNull(),
+    ticketId: uuid('ticket_id').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    tableName: text('table_name'),
+    stationName: text('station_name'),
+    items: jsonb('items').$type<{ name: string; quantity: number }[]>().notNull(),
+    /** It had not come out of a printer before: "PRINTED LATE", not "REPRINT". */
+    hadNotPrinted: boolean('had_not_printed').notNull(),
+    source: text('source', { enum: ['till', 'console'] }).notNull(),
+    reason: text('reason').notNull(),
+    byMembershipId: uuid('by_membership_id'),
+    byName: text('by_name').notNull(),
+    tabletName: text('tablet_name'),
+    printedAt: timestamp('printed_at', { withTimezone: true }).notNull(),
+    tradingDay: date('trading_day', { mode: 'string' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'kitchen_reprints_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'kitchen_reprints_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    index('kitchen_reprints_day_idx').on(t.locationId, t.tradingDay),
+    check('kitchen_reprints_source_check', sql`${t.source} in ('till', 'console')`),
+  ],
+);
+
 export const TENANT_TABLES = [
+  'write_off_requests',
+  'kitchen_reprints',
   'inventory_method_changes',
   'inventory_method_change_venues',
   'customers',

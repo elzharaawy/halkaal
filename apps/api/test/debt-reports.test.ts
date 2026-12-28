@@ -270,6 +270,7 @@ describe('the customer ledger', () => {
       id: newId(),
       amountMinor: 444,
       reason: 'Moved away',
+      own: true,
     });
     await paid(3_000, today);
     await post(`/orders/${o.id}/refunds`, { method: 'account', reason: 'Cold' }, till);
@@ -620,8 +621,10 @@ describe('who may see them', () => {
       ).split('--> statement-breakpoint');
     const given = [
       ...statements('0149_debt_reports'),
-      // The next slice's permissions, which Bookkeeper has as well; the rest of that file makes a table's rules.
-      ...statements('0151_cash_flow_rules').filter((q) => q.includes('UPDATE roles')),
+      // The next slices' permissions, which Bookkeeper has as well; the rest of those files makes tables' rules.
+      ...['0151_cash_flow_rules', '0153_write_offs_reprints_rules'].flatMap((name) =>
+        statements(name).filter((q) => q.includes('UPDATE roles')),
+      ),
     ];
     // Twice: it must not add anything a second time.
     for (let i = 0; i < 2; i++) for (const q of given) await owners.db.execute(sql.raw(q));

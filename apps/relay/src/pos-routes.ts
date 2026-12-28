@@ -13,6 +13,8 @@ import {
   pinLoginRequestSchema,
   posCustomerQuerySchema,
   printReceiptSchema,
+  reprintInputSchema,
+  type ReprintResult,
   type PrintQueued,
   removeLineQuerySchema,
   sendOrderSchema,
@@ -81,6 +83,7 @@ import { kitchenTicketOf } from './tickets';
 import { receipt as receiptLayout } from './print-layouts';
 import { queueKitchenTickets, queuePrints, type PrintService } from './printing';
 import { parse } from './parse';
+import { reprintTicket } from './reprints';
 import { authoriseQueued, type AlertFacts } from './refused-approvals';
 import type { Store, Writer } from './store';
 
@@ -91,6 +94,7 @@ const { liveOrders, liveTickets, liveTimeEntries, orderCounters, itemAvailabilit
 
 const idParam = z.object({ id: z.uuid() });
 const lineParam = z.object({ id: z.uuid(), lineId: z.uuid() });
+const ticketParam = z.object({ id: z.uuid(), ticketId: z.uuid() });
 const locationParam = z.object({ locationId: z.uuid() });
 
 const notFound = (message: string) => new RelayError(404, 'NOT_FOUND', message);
@@ -1127,6 +1131,26 @@ export function registerPosRoutes(
     await auth.pos(req);
     const { id } = parse(idParam, req.params);
     return store.read((db) => receiptFor(db, id));
+  });
+
+  /** A kitchen ticket printed again: changes nothing on the order, and is recorded with the print job. */
+  app.post('/api/v1/orders/:id/tickets/:ticketId/reprint', async (req): Promise<ReprintResult> => {
+    const claims = await auth.pos(req);
+    const device = await auth.device(req);
+    const { id, ticketId } = parse(ticketParam, req.params);
+    const { reason } = parse(reprintInputSchema, req.body);
+    const venue = auth.venue();
+    const result = await store.write(venue.identity, (w) =>
+      reprintTicket(
+        w,
+        venue,
+        { orderId: id, ticketId },
+        { by: actor(claims), reason, source: 'till', tabletName: device.name, at: new Date() },
+        printing?.clock() ?? new Date(),
+      ),
+    );
+    printing?.kick();
+    return result;
   });
 
   /**

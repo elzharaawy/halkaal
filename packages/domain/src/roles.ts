@@ -38,7 +38,11 @@ export const PERMISSION_GROUPS: readonly {
     label: 'Customers',
     items: [
       { key: 'customers:manage', label: 'Customers and guest credit' },
-      { key: 'customers:write_off', label: 'Write off guest credit or pay it back' },
+      {
+        key: 'customers:write_off',
+        label: 'Agree to write-offs and pay credit back',
+        hint: 'Whole business only; nobody agrees to their own',
+      },
     ],
   },
   {
@@ -73,6 +77,12 @@ export const PERMISSION_GROUPS: readonly {
         hint: 'Whole business only',
       },
       { key: 'reports:supplier_aging', label: 'See supplier bills by age' },
+      {
+        key: 'reports:write_offs',
+        label: 'See the write-off register',
+        hint: 'Whole business only',
+      },
+      { key: 'reports:kitchen_reprints', label: 'See kitchen tickets printed again' },
       { key: 'finance:view', label: 'See the books', hint: 'Whole business only' },
       { key: 'finance:manage', label: 'Record expenses, banking and journal entries' },
       { key: 'finance:approve', label: 'Approve journal entries' },

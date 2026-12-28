@@ -104,7 +104,7 @@ export function CreditPill({ credit, today }: { credit: CreditSummary; today: st
   return <StatusPill tone="success">Open</StatusPill>;
 }
 
-const errorOf = (r: ActionResult | undefined) => (r && !r.ok ? r.error : null);
+export const errorOf = (r: ActionResult | undefined) => (r && !r.ok ? r.error : null);
 
 function Tick({
   name,
@@ -530,60 +530,6 @@ export function PaymentDialog({
   );
 }
 
-/** Owners only: give up on what is owed, or part of it. */
-export function WriteOffDialog({
-  id,
-  name,
-  owedMinor,
-}: {
-  id: string;
-  name: string;
-  owedMinor: number;
-}) {
-  const fetcher = useFetcher<ActionResult>();
-  const [open, setOpen] = useDialogState(fetcher.data);
-  return (
-    <Modal open={open} onOpenChange={setOpen}>
-      <ModalTrigger asChild>
-        <Button variant="outline">Write off</Button>
-      </ModalTrigger>
-      <ModalContent
-        title={`Write off what ${name} owes`}
-        description="For money you will not get. It becomes an expense today, “Guest credit written off”. The sale and its tax stay as they were."
-      >
-        {open ? (
-          <fetcher.Form method="post" className="grid gap-2">
-            <input type="hidden" name="intent" value="write-off" />
-            <input type="hidden" name="id" value={id} />
-            <RecordId />
-            <TextField
-              id="write-off-amount"
-              name="amount"
-              label="Amount"
-              inputMode="decimal"
-              hint={`They owe ${formatMoney(owedMinor)}. The oldest bills go first.`}
-              defaultValue={toMajor(owedMinor)}
-              required
-            />
-            <TextField
-              id="write-off-reason"
-              name="reason"
-              label="Reason"
-              maxLength={200}
-              required
-            />
-            <p className="text-body-sm text-muted-foreground">
-              Some states give back sales tax on a debt that is never paid. Ask your accountant.
-            </p>
-            <FormError message={errorOf(fetcher.data)} />
-            <DialogButtons busy={fetcher.state !== 'idle'}>Write off</DialogButtons>
-          </fetcher.Form>
-        ) : null}
-      </ModalContent>
-    </Modal>
-  );
-}
-
 /** Owners only: give a guest in credit their money back. */
 export function PayBackDialog({
   customer: c,
@@ -724,7 +670,7 @@ function PayBackFields({
 }
 
 /** One id per opened form: sent twice, it is still one record. */
-function RecordId() {
+export function RecordId() {
   const [id] = useState(() => newId());
   return <input type="hidden" name="recordId" value={id} />;
 }

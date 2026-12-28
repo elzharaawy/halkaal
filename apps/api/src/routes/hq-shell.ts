@@ -9,7 +9,20 @@ import {
   uuidSchema,
   type HqPageKey,
 } from '@tably/domain';
-import { and, asc, count, eq, exists, gt, isNull, lt, not, or, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  not,
+  or,
+  type SQL,
+} from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -19,7 +32,15 @@ import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
 import { isLow, levelHere } from '../stock/low';
 
-const { devices, locations, onlineOrders, pageFavourites, stockItems, stockLevels } = schema;
+const {
+  devices,
+  locations,
+  onlineOrders,
+  pageFavourites,
+  stockItems,
+  stockLevels,
+  writeOffRequests,
+} = schema;
 const bearer = [{ bearerAuth: [] }];
 const errors = {
   400: errorResponseSchema,
@@ -40,6 +61,23 @@ async function overLimit(tx: Tx, where: SQL | undefined): Promise<number> {
   return n;
 }
 
+/** Write-offs that wait for somebody who may agree, in the businesses of these locations. */
+async function writeOffsToDecide(tx: Tx, where: SQL | undefined): Promise<number> {
+  const [row] = await tx
+    .select({ n: count() })
+    .from(writeOffRequests)
+    .where(
+      and(
+        eq(writeOffRequests.status, 'waiting'),
+        inArray(
+          writeOffRequests.businessId,
+          tx.select({ id: locations.businessId }).from(locations).where(where),
+        ),
+      ),
+    );
+  return Number(row?.n ?? 0);
+}
+
 /** What HQ's sidebar needs beside `/me`: the live counts on its pages and the pages someone starred. */
 export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
   app.get(
@@ -49,7 +87,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       schema: {
         tags: ['hq'],
         summary:
-          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit (null = no permission)',
+          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs waiting (null = no permission)',
         security: bearer,
         querystring: z.object({ locationId: uuidSchema.optional() }),
         response: { 200: navCountsSchema, ...errors },
@@ -126,7 +164,11 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         const creditOverLimit = c.perms.includes('customers:manage')
           ? await overLimit(tx, where)
           : null;
-        return { lowStock, ordersToReview, offlineDevices, creditOverLimit };
+        const writeOffsWaiting =
+          c.perms.includes('customers:write_off') && c.lid === null
+            ? await writeOffsToDecide(tx, where)
+            : null;
+        return { lowStock, ordersToReview, offlineDevices, creditOverLimit, writeOffsWaiting };
       }),
   );
 

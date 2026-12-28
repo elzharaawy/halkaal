@@ -31,6 +31,10 @@ export const PERMISSIONS = [
   'reports:customer_ledger',
   /** Unpaid supplier bills by age, and what was paid. */
   'reports:supplier_aging',
+  /** Debts given up: who asked, who agreed (docs/phase-9-plan.md §6). */
+  'reports:write_offs',
+  /** Kitchen tickets printed again: who, when and why. */
+  'reports:kitchen_reprints',
   'pos:use',
   /** Answer orders guests send from their table (docs/phase-8-plan.md §10). */
   'tables:answer',

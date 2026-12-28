@@ -23,7 +23,7 @@ type JobKind = (typeof printJobs.$inferSelect)['kind'];
 /** A job not printed this long after it was made is given up on (`failed`); the console can send it again. */
 export const PRINT_GIVE_UP_MS = 15 * 60_000;
 /** Printed jobs are kept this long (to show the last print), then deleted. */
-const KEEP_PRINTED_MS = 7 * 86_400_000;
+export const KEEP_PRINTED_MS = 7 * 86_400_000;
 const RETRY_MS = [2_000, 5_000, 10_000, 30_000];
 
 export interface PrintJobInput {
@@ -35,7 +35,12 @@ export interface PrintJobInput {
 }
 
 /** Add jobs (inside the caller's transaction, so they commit with the change that needs them). */
-export async function queuePrints(db: RelayDb, jobs: PrintJobInput[]): Promise<string[]> {
+export async function queuePrints(
+  db: RelayDb,
+  jobs: PrintJobInput[],
+  /** When they were asked for: they are given up on 15 minutes after it. */
+  createdAt = new Date(),
+): Promise<string[]> {
   const ids: string[] = [];
   for (const j of jobs) {
     const id = newId();
@@ -50,6 +55,7 @@ export async function queuePrints(db: RelayDb, jobs: PrintJobInput[]): Promise<s
       status: 'pending',
       // Due at once.
       nextAttemptAt: new Date(0),
+      createdAt,
     });
   }
   return ids;
@@ -203,6 +209,11 @@ export class PrintService {
     return this.opts.now?.() ?? Date.now();
   }
 
+  /** The clock jobs are aged by. */
+  clock(): Date {
+    return new Date(this.now());
+  }
+
   start(): void {
     this.timer = setInterval(() => this.kick(), this.opts.tickMs ?? 2_000);
     this.probeTimer = setInterval(() => void this.checkAll(), this.opts.probeMs ?? 30_000);
@@ -336,27 +347,6 @@ export class PrintService {
     if (!p) return;
     const r = await (this.opts.probe ?? probePrinter)(p.host, p.port);
     this.setStatus(p.id, r.state, r.detail);
-  }
-
-  /**
-   * Failed jobs of a printer go back in the queue (the console's "Print again"). They count as new, so they get
-   * another 15 minutes.
-   */
-  async retry(printerId: string): Promise<number> {
-    const rows = await this.store.read((db) =>
-      db
-        .update(printJobs)
-        .set({
-          status: 'pending',
-          attempts: 0,
-          nextAttemptAt: new Date(this.now()),
-          createdAt: new Date(this.now()),
-        })
-        .where(and(eq(printJobs.printerId, printerId), eq(printJobs.status, 'failed')))
-        .returning({ id: printJobs.id }),
-    );
-    this.kick();
-    return rows.length;
   }
 
   forget(printerId: string): void {

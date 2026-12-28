@@ -1,6 +1,7 @@
 import {
   approvalAlertSchema,
   givenDiscountSchema,
+  kitchenReprintSchema,
   LINE_STATUSES,
   ORDER_STATUSES,
   ORDER_TYPES,
@@ -332,6 +333,13 @@ export const approvalRefusedEventSchema = z.object({
   alert: approvalAlertSchema,
 });
 
+/** A kitchen ticket printed again. */
+export const ticketReprintedEventSchema = z.object({
+  ...base,
+  type: z.literal('ticket.reprinted'),
+  reprint: kitchenReprintSchema,
+});
+
 export const relayEventSchema = z.discriminatedUnion('type', [
   orderEventSchema,
   ticketEventSchema,
@@ -345,5 +353,6 @@ export const relayEventSchema = z.discriminatedUnion('type', [
   customerAddedEventSchema,
   timeEventSchema,
   approvalRefusedEventSchema,
+  ticketReprintedEventSchema,
 ]);
 export type RelayEventPayload = z.infer<typeof relayEventSchema>;

@@ -39,6 +39,8 @@ export function reportPermission(key: ReportKey): Permission {
   if (key === 'table-orders') return 'reports:table_orders';
   if (key === 'customer-ledger') return 'reports:customer_ledger';
   if (key === 'supplier-aging') return 'reports:supplier_aging';
+  if (key === 'write-offs') return 'reports:write_offs';
+  if (key === 'kitchen-reprints') return 'reports:kitchen_reprints';
   if (key === 'cash-flow') return 'finance:cash_flow';
   if (section === 'finance') return 'finance:view';
   return section === 'inventory' ? 'inventory:view' : 'reports:read';
@@ -52,8 +54,9 @@ export const reportNeedsLocation = (key: ReportKey): boolean =>
   key !== 'purchasing-spend' && REPORTS.find((r) => r.key === key)!.section === 'inventory';
 export const reportIsConsolidated = (key: ReportKey): boolean =>
   key === 'balance-sheet' || key === 'sales-tax';
-/** The customer ledger holds guests' names: it is opened, never sent. */
-export const reportCanBeSent = (key: ReportKey): boolean => key !== 'customer-ledger';
+/** The customer ledger and the write-off register hold guests' names: they are opened, never sent. */
+export const reportCanBeSent = (key: ReportKey): boolean =>
+  key !== 'customer-ledger' && key !== 'write-offs';
 
 export const reportScheduleInputSchema = z
   .object({

@@ -128,6 +128,8 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'report-complimentary': [`/businesses/${biz}/complimentary?${days}`],
   'report-discounts': [`/businesses/${biz}/discounts-given?${days}`],
   'report-voids': [`/businesses/${biz}/voids-refunds?${days}`],
+  'report-reprints': [`/businesses/${biz}/kitchen-reprints?${days}`],
+  'report-write-offs': [`/businesses/${biz}/write-offs?${days}`],
   'report-customer-ledger': [`/businesses/${biz}/customer-ledger?${days}`],
   'report-supplier-aging': [
     `/businesses/${biz}/supplier-aging`,
@@ -208,8 +210,10 @@ describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
     expect(await finance('location manager')).toEqual(['supplier-aging']);
     expect(await cards('manager')).toContain('inventory');
     const books = await cards('bookkeeper');
-    expect(books.filter((s) => s === 'finance')).toHaveLength(6);
-    expect(await finance('bookkeeper')).toContain('cash-flow');
+    expect(books.filter((s) => s === 'finance')).toHaveLength(7);
+    expect(await finance('bookkeeper')).toEqual(
+      expect.arrayContaining(['cash-flow', 'write-offs']),
+    );
     expect(books).not.toContain('inventory');
   });
 
@@ -247,6 +251,7 @@ describe('live counts', () => {
       ordersToReview: 0,
       offlineDevices: 0,
       creditOverLimit: 0,
+      writeOffsWaiting: 0,
     });
 
     // Stock: below par, at par, no par, archived.
@@ -356,18 +361,21 @@ describe('live counts', () => {
       ordersToReview: 1,
       offlineDevices: 1,
       creditOverLimit: 0,
+      writeOffsWaiting: 0,
     });
     expect(await counts(owner, otherLocation)).toEqual({
       lowStock: 2,
       ordersToReview: 0,
       offlineDevices: 0,
       creditOverLimit: 0,
+      writeOffsWaiting: 0,
     });
     expect(await counts(owner)).toEqual({
       lowStock: 3,
       ordersToReview: 1,
       offlineDevices: 1,
       creditOverLimit: 0,
+      writeOffsWaiting: 0,
     });
 
     // The Devices page says the same: the tablet behind the Relay is marked, not called offline.
@@ -388,12 +396,14 @@ describe('live counts', () => {
       ordersToReview: null,
       offlineDevices: null,
       creditOverLimit: null,
+      writeOffsWaiting: null,
     });
     expect(await counts(tokens.staff!)).toEqual({
       lowStock: null,
       ordersToReview: 1,
       offlineDevices: null,
       creditOverLimit: null,
+      writeOffsWaiting: null,
     });
     // Someone of one location gets that location's, and is refused another's.
     expect(await counts(tokens['location manager']!)).toEqual({
@@ -401,6 +411,7 @@ describe('live counts', () => {
       ordersToReview: 1,
       offlineDevices: 1,
       creditOverLimit: 0,
+      writeOffsWaiting: null,
     });
     const url = (id: string) => `/me/nav-counts?locationId=${id}`;
     expect((await get(tokens['location manager']!, url(otherLocation))).statusCode).toBe(403);

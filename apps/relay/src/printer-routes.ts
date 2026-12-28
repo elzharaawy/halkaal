@@ -10,11 +10,12 @@ import {
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { RelayError, type RelayAuth } from './auth';
+import { CONSOLE_DEVICE, RelayError, type RelayAuth } from './auth';
 import type { RelayDb } from './db';
 import { removePrinter } from './printer-commands';
 import { queueTestPages, stationsOf, type PrintService } from './printing';
 import { parse } from './parse';
+import { reprintFailed, requeueOthers } from './reprints';
 import type { Store } from './store';
 
 const { printers } = schema;
@@ -107,11 +108,33 @@ export function registerPrinterRoutes(
     return test([id]);
   });
 
-  /** Failed jobs back into the queue ("Print again"). */
+  /**
+   * Failed jobs back into the queue ("Print again"), with another 15 minutes. A kitchen ticket says that it is late and
+   * is recorded (`reprints.ts`); receipts and test pages come out as they were.
+   */
   app.post('/relay/printers/:id/retry', async (req, reply) => {
     await auth.console(req, reply);
     const { id } = parse(idParam, req.params);
-    await store.read((db) => one(db, id));
-    return { requeued: await printing.retry(id) };
+    const venue = auth.venue();
+    const { signedIn } = await auth.consoleSession(req);
+    const requeued = await store.write(
+      venue.identity,
+      async (w) => {
+        const [printer] = await w.db.select().from(printers).where(eq(printers.id, id));
+        if (!printer) throw new RelayError(404, 'NOT_FOUND', 'Printer not found');
+        const now = printing.clock();
+        const by = {
+          membershipId: signedIn?.membershipId ?? null,
+          name: signedIn?.name ?? null,
+          deviceId: CONSOLE_DEVICE,
+        };
+        return (
+          (await reprintFailed(w, venue, printer, by, now)) + (await requeueOthers(w.db, id, now))
+        );
+      },
+      { command: false },
+    );
+    printing.kick();
+    return { requeued };
   });
 }

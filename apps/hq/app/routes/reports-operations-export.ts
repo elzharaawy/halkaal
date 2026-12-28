@@ -2,6 +2,7 @@ import {
   complimentaryTables,
   coversTables,
   discountTables,
+  kitchenReprintTables,
   kitchenTables,
   tableOrdersTables,
   voidsKindOf,
@@ -10,6 +11,7 @@ import {
   type CoversReport,
   type DiscountsReport,
   type KitchenReport,
+  type KitchenReprintsReport,
   type TableOrdersReport,
   type VoidsRefundsReport,
 } from '@tably/domain';
@@ -18,7 +20,7 @@ import { reportDownload } from '../lib/report-file.server';
 import { loadOperations } from '../lib/sales-report.server';
 import type { Route } from './+types/reports-operations-export';
 
-/** An operations report as a file: `covers`, `kitchen-times`, `voids-refunds`, `complimentary`, `discounts-given` or `table-orders-report` (the page's query). */
+/** An operations report as a file: `covers`, `kitchen-times`, `voids-refunds`, `complimentary`, `discounts-given`, `table-orders-report` or `kitchen-reprints` (the page's query). */
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   const name = params.report;
   const file = async <
@@ -28,7 +30,8 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       | VoidsRefundsReport
       | ComplimentaryReport
       | DiscountsReport
-      | TableOrdersReport,
+      | TableOrdersReport
+      | KitchenReprintsReport,
   >(
     parts: (report: T, kind: string | null) => ReportParts,
   ) => {
@@ -63,6 +66,10 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       return file<DiscountsReport>((r) => rangeParts('Discounts', r, discountTables(r)));
     case 'table-orders-report':
       return file<TableOrdersReport>((r) => rangeParts('Table orders', r, tableOrdersTables(r)));
+    case 'kitchen-reprints':
+      return file<KitchenReprintsReport>((r) =>
+        rangeParts('Kitchen reprints', r, kitchenReprintTables(r)),
+      );
     default:
       throw new Response('Unknown report', { status: 404 });
   }

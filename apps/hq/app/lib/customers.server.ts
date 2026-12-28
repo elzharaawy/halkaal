@@ -158,7 +158,17 @@ export async function customerAction(
         id: text(form, 'recordId'),
         amountMinor,
         reason: text(form, 'reason'),
+        own: text(form, 'own') === '1',
       });
+    }
+    case 'approve-write-off':
+      return send(context, `/write-off-requests/${id}/approve`, {});
+    case 'withdraw-write-off':
+      return send(context, `/write-off-requests/${id}/withdraw`, {});
+    case 'reject-write-off': {
+      const reason = text(form, 'reason');
+      if (!reason) return fail('Say why');
+      return send(context, `/write-off-requests/${id}/reject`, { reason });
     }
     case 'settings': {
       const limitMinor = parseMajor(text(form, 'limit'));

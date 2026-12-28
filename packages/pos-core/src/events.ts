@@ -1,4 +1,4 @@
-import type { ApprovalAlert, RelayPrinter } from '@tably/domain';
+import type { ApprovalAlert, KitchenReprint, RelayPrinter } from '@tably/domain';
 import type { LineRecord, OrderRecord } from './orders';
 
 /*
@@ -260,6 +260,11 @@ export interface ApprovalRefusedEvent extends Base<'approval.refused'> {
   alert: ApprovalAlert;
 }
 
+/** A kitchen ticket printed again. Nothing changes by it: not the order, the ticket or its times. */
+export interface TicketReprintedEvent extends Base<'ticket.reprinted'> {
+  reprint: KitchenReprint;
+}
+
 export type RelayEvent =
   | OrderEvent
   | TicketEvent
@@ -272,7 +277,8 @@ export type RelayEvent =
   | CashMovedEvent
   | CustomerAddedEvent
   | TimeEvent
-  | ApprovalRefusedEvent;
+  | ApprovalRefusedEvent
+  | TicketReprintedEvent;
 
 export type RelayEventType = RelayEvent['type'];
 
@@ -324,6 +330,8 @@ export function aggregateOf(event: RelayEvent): string {
     // Its own: never held behind the order it is about.
     case 'approval.refused':
       return event.alert.id;
+    case 'ticket.reprinted':
+      return event.reprint.id;
     default:
       return event.orderId;
   }

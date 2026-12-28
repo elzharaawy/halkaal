@@ -431,14 +431,21 @@ describe('what is owed', () => {
     expect(await x()).toBe(10_000);
   });
 
-  it('is written off by an owner only, as an expense', async () => {
+  it('is written off with an owner’s yes only, as an expense', async () => {
     await ok(charge(await sentOrder()), 201);
     const url = `/customers/${dana}/credit/write-offs`;
     const id = newId();
     const body = { id, amountMinor: DUE, reason: 'Cannot be reached' };
     const max = await hqManager();
-    await fails(api('POST', url, max, body), 403, 'MISSING_PERMISSION');
-    await ok(api('POST', url, owner, body), 201);
+    // A manager asks (write-offs.test.ts has the rules for two people): nothing is written off yet.
+    expect(await ok(api('POST', url, max, body), 201)).toEqual({ id, status: 'waiting' });
+    expect((await detail()).credit).toMatchObject({ owedMinor: DUE });
+    await fails(
+      api('POST', `/write-off-requests/${id}/approve`, max, {}),
+      403,
+      'MISSING_PERMISSION',
+    );
+    await ok(api('POST', `/write-off-requests/${id}/approve`, owner, {}));
     expect(await posted('guest_credit_write_off', id)).toEqual([
       ['1050', -DUE],
       ['6600', DUE],

@@ -295,6 +295,12 @@ export const HQ_PAGES = [
     feature: 'storefront',
   },
   {
+    key: 'report-reprints',
+    label: 'Kitchen reprints',
+    path: '/reports/operations/reprints',
+    permissions: ['reports:kitchen_reprints'],
+  },
+  {
     key: 'report-customer-ledger',
     label: 'Customer ledger',
     path: '/reports/customer-ledger',
@@ -307,6 +313,13 @@ export const HQ_PAGES = [
     path: '/reports/supplier-aging',
     permissions: ['reports:supplier_aging'],
     feature: 'inventory',
+  },
+  {
+    key: 'report-write-offs',
+    label: 'Write-off register',
+    path: '/reports/write-offs',
+    permissions: ['reports:write_offs'],
+    businessWide: true,
   },
   {
     key: 'report-inventory',
@@ -568,5 +581,7 @@ export const navCountsSchema = z.object({
   offlineDevices: z.number().int().nullable(),
   /** Guest credit accounts over their limit. */
   creditOverLimit: z.number().int().nullable(),
+  /** Write-offs waiting for a second person: for those who may agree. */
+  writeOffsWaiting: z.number().int().nullable(),
 });
 export type NavCounts = z.infer<typeof navCountsSchema>;

@@ -30,6 +30,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'reports:table_orders',
     'reports:customer_ledger',
     'reports:supplier_aging',
+    'reports:kitchen_reprints',
     'kds:use',
     'inventory:view',
     'inventory:manage',
@@ -57,6 +58,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'reports:read',
     'reports:customer_ledger',
     'reports:supplier_aging',
+    'reports:write_offs',
   ],
   // Phase 6 slice 7: runs payroll (pay rates, pay runs, leave policies), approves time and plans the rota. Only someone
   // who runs payroll may make or change one.

@@ -7,6 +7,7 @@ import {
   RELAY_CLOCK_WARN_MS,
   type AuditEntry,
   type HqPrinters,
+  type KitchenReprintsReport,
   type RelayLeftBehind,
   type RelayRollout,
   type RelayStatus,
@@ -2638,6 +2639,7 @@ describe('expenses and free items on the Relay, taken offline', () => {
         id: randomUUID(),
         amountMinor: 2_612,
         reason: 'Deleted on request',
+        own: true,
       }),
       201,
     );
@@ -4412,6 +4414,143 @@ describe('printers and pictures set up in HQ at a Relay location', () => {
     expect(
       (await cloud('POST', `/locations/${loc}/printers/${added.printerId}/test`)).statusCode,
     ).toBe(404);
+  });
+
+  /** The till at a Relay with a kitchen printer that is on, and a burger sent on an order. */
+  async function burgerAt(line: Net) {
+    const r = await pairedRelay(line);
+    const p = await printer();
+    await ask('POST', '', front(p.port, { name: 'Kitchen printer', receipts: false }));
+    await r.sync.tick();
+    const pos = await staffOn(r);
+    const order = await ok<{ id: string; orderNumber: number }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(pos('POST', `/orders/${order.id}/lines`, { menuItemId: burger }), 201);
+    const { ticketIds } = await ok<{ ticketIds: string[] }>(
+      pos('POST', `/orders/${order.id}/send`, {}),
+    );
+    await r.printing.idle();
+    const again = (on = pos, reason = 'Ticket lost') =>
+      ok(on('POST', `/orders/${order.id}/tickets/${ticketIds[0]}/reprint`, { reason }));
+    return { r, p, pos, order, ticketId: ticketIds[0]!, again };
+  }
+  const listed = async () => {
+    const [day] = (
+      await owners.db.execute<{ d: string }>(
+        sql`select (now() at time zone 'utc')::date::text as d`,
+      )
+    ).rows;
+    const around = (n: number) =>
+      new Date(Date.parse(day!.d) + n * 86_400_000).toISOString().slice(0, 10);
+    return ok<KitchenReprintsReport>(
+      cloud('GET', `/businesses/${biz}/kitchen-reprints?from=${around(-1)}&to=${around(1)}`),
+    );
+  };
+
+  it('a kitchen ticket printed again offline is one line in HQ later, and moves no money or stock', async () => {
+    const line = net();
+    const s = await burgerAt(line);
+    await s.r.sync.tick();
+    const counts = async () =>
+      (
+        await owners.db.execute(sql`select (select count(*) from journal_entries) as entries,
+          (select count(*) from stock_movements) as moves, (select count(*) from order_lines) as lines,
+          (select count(*) from kitchen_tickets) as tickets, (select sum(quantity * unit_price_minor) from order_lines) as total,
+          (select sum(version) from orders) as versions`)
+      ).rows[0];
+    const before = await counts();
+    line.down = true;
+    await s.again();
+    await s.r.printing.idle();
+    expect(s.p.printed).toHaveLength(2);
+    expect(s.p.printed[1]!.toString('latin1')).toContain('REPRINT');
+    await s.r.sync.tick();
+    expect((await listed()).rows).toEqual([]);
+    // The PC restarts between the paper and the sync; then the first answer is lost.
+    const dir = relayDirs.get(s.r)!;
+    await s.r.app.close();
+    relays.splice(relays.indexOf(s.r), 1);
+    const back = await startRelay(dir, line);
+    line.down = false;
+    line.loseAnswerOf = line.batches + 1;
+    await back.sync.tick();
+    await back.sync.tick();
+    await back.sync.tick();
+    const report = await listed();
+    expect(report).toMatchObject({
+      tickets: 1,
+      printed: 1,
+      hadPrinted: 1,
+      late: 0,
+      byPerson: [{ hadPrinted: 1, late: 0 }],
+      rows: [
+        {
+          orderId: s.order.id,
+          orderNumber: s.order.orderNumber,
+          tableName: null,
+          items: '1 × Burger',
+          reason: 'Ticket lost',
+          hadNotPrinted: false,
+          source: 'till',
+          orderMissing: false,
+        },
+      ],
+      noRelay: [],
+      oldRelay: [],
+    });
+    expect(report.rows[0]!.byName).toBeTruthy();
+    expect(report.rows[0]!.tabletName).toBeTruthy();
+    expect(await counts()).toEqual(before);
+    // Neither changed nor deleted, whoever asks.
+    for (const q of ['update kitchen_reprints set reason = null', 'delete from kitchen_reprints'])
+      await expect(owners.db.execute(sql.raw(q))).rejects.toThrow();
+  });
+
+  it('a cloud that does not know reprints yet sets the event aside, holds nothing back, and takes it later', async () => {
+    const line = net();
+    const s = await burgerAt(line);
+    await s.r.sync.tick();
+    await s.again();
+    // What an older API does with a type it does not know.
+    const known = 'ticket.reprinted';
+    const [event] = await s.r.db.select().from(sqlite.outbox).where(eq(sqlite.outbox.kind, known));
+    await s.r.db
+      .update(sqlite.outbox)
+      .set({
+        kind: 'ticket.unknown',
+        payload: { ...(event!.payload as object), type: 'ticket.unknown' },
+      })
+      .where(eq(sqlite.outbox.id, event!.id));
+    await ok(s.pos('POST', `/orders/${s.order.id}/lines`, { menuItemId: burger }), 201);
+    await s.r.sync.tick();
+    const held = await ok<{ events: { id: string; reasonCode: string }[] }>(
+      cloud('GET', '/sync-quarantine'),
+    );
+    expect(held.events).toMatchObject([{ reasonCode: 'INVALID_EVENT' }]);
+    const lines = await owners.db.select().from(schema.orderLines);
+    expect(lines).toHaveLength(2);
+    expect((await listed()).rows).toEqual([]);
+    await owners.db.execute(sql`update sync_quarantine
+      set payload = jsonb_set(payload, '{type}', to_jsonb(${known}::text)), type = ${known}`);
+    const replay = () => cloud('POST', `/sync-quarantine/${held.events[0]!.id}/replay`);
+    expect(await ok(replay())).toMatchObject({ replayed: 1, stillHeld: 0 });
+    await replay();
+    expect((await listed()).rows).toMatchObject([{ reason: 'Ticket lost' }]);
+  });
+
+  it('names the venues whose reprints are not listed: no Relay, or an older one', async () => {
+    expect(await listed()).toMatchObject({
+      noRelay: [ORG_A.locationName],
+      oldRelay: [],
+      printed: 0,
+    });
+    const r = await pairedRelay(net());
+    await r.sync.tick();
+    expect(await listed()).toMatchObject({ noRelay: [], oldRelay: [] });
+    await owners.db.update(schema.relayStreams).set({ softwareVersion: '0.1.9' });
+    expect(await listed()).toMatchObject({ noRelay: [], oldRelay: [ORG_A.locationName] });
   });
 
   it('does not print a test page asked for long ago, but still sets the printer up', async () => {

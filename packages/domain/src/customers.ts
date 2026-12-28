@@ -10,6 +10,7 @@ import {
   type ReportTable,
 } from './report-table';
 import { uuidSchema } from './schemas';
+import { customerWriteOffSchema } from './write-offs';
 
 /*
  * Customers and guest credit. A customer is somebody staff added with their consent; guests of online orders are never
@@ -409,6 +410,8 @@ export const customerDetailSchema = customerRowSchema.extend({
       entries: z.array(creditEntryViewSchema),
     })
     .nullable(),
+  /** Write-offs asked for that wait for a second person, and whether the reader is the only one who may agree. */
+  writeOff: customerWriteOffSchema,
   /** Copies of them that were merged into this one, latest first. */
   mergedFrom: z.array(z.object({ name: z.string(), byName: z.string(), at: z.string() })),
   /** Locations whose Relay has bills or payments the cloud may not have yet: the balance may still change. */
@@ -509,11 +512,6 @@ export const creditPaymentInputSchema = z.object({
 });
 export const creditPayoutInputSchema = creditPaymentInputSchema.extend({
   method: z.enum(CREDIT_PAYOUT_METHODS),
-});
-export const writeOffInputSchema = z.object({
-  id: uuidSchema,
-  amountMinor: wholeAmount,
-  reason: z.string().trim().min(1, 'Say why').max(200),
 });
 export const creditSettingsSchema = z.object({
   /** For new accounts. */

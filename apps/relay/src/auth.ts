@@ -55,7 +55,7 @@ declare module 'fastify' {
 const CONSOLE_COOKIE = 'tably_console';
 const CONSOLE_TTL_SECONDS = 15 * 60;
 /** Stands in for a device id when the console checks a PIN (lockout events name it). */
-const CONSOLE_DEVICE = 'relay-console';
+export const CONSOLE_DEVICE = 'relay-console';
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 /** Console routes answer the venue PC itself only. */

@@ -3,6 +3,7 @@ import type {
   CustomerStatement,
   SupplierAging,
   SupplierPaymentsReport,
+  WriteOffRegister,
 } from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
 import { financeQuery } from './finance.server';
@@ -15,6 +16,16 @@ export async function loadCustomerLedger(request: Request, context: Ctx) {
   const report = await apiOrThrow<CustomerLedger>(
     context,
     `/businesses/${businessId}/customer-ledger?from=${from}&to=${to}`,
+  );
+  return { report, range };
+}
+
+/** The write-off register (`/reports/write-offs`): the whole business, over the page's days. */
+export async function loadWriteOffs(request: Request, context: Ctx) {
+  const { businessId, from, to, range } = await financeQuery(request, context);
+  const report = await apiOrThrow<WriteOffRegister>(
+    context,
+    `/businesses/${businessId}/write-offs?from=${from}&to=${to}`,
   );
   return { report, range };
 }

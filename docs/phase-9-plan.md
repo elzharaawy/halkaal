@@ -1,6 +1,6 @@
 # Phase 9 plan: who owes what, where the cash went, and the rest of the finance pages
 
-Status: **approved 2026-12-28**. Slices 1 (§4) and 2 (§5) are built in one go; each of slices 3 to 7 waits for the owner's yes and is
+Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5) and 3 (§6) are built. Each of slices 4 to 7 waits for the owner's yes and is
 written out before it is built. The answers to the questions are in §13. Progress and results: `docs/phase-9-progress.md`.
 
 It covers what phase 8 left for later (`docs/phase-8-plan.md` §12) and the rest of the owner's report "System improvements and missing
@@ -52,8 +52,8 @@ Checked in the code on 2026-12-28.
    | 1     | `reports:supplier_aging`   | Supplier bills by age, supplier payments | Owner, Manager, Bookkeeper, own roles with `inventory:manage` |
    | 2     | `finance:cash_flow`        | Cash flow statement                      | Owner, Bookkeeper, own roles with `finance:view`              |
    | 2     | `finance:transfer`         | Balance transfer                         | Owner, Bookkeeper, own roles with `finance:manage`            |
-   | 3     | `reports:write_offs`       | Write-off register                       | Owner, Bookkeeper                                             |
-   | 3     | `reports:kitchen_reprints` | Kitchen reprint audit                    | Owner, Manager                                                |
+   | 3     | `reports:write_offs`       | Write-off register                       | Owner, Bookkeeper, own roles with `customers:write_off`       |
+   | 3     | `reports:kitchen_reprints` | Kitchen reprint audit                    | Owner, Manager, own roles with `orders:void`                  |
    | 4     | `invoices:manage`          | Invoices and quotations                  | Owner, Manager                                                |
    | 5     | `currency:rate`            | Set the second currency and its rate     | Owner, Manager                                                |
    | 6     | `staff_credit:manage`      | Staff credit, its limits and its report  | Owner                                                         |
@@ -285,24 +285,147 @@ and revenue in a transfer; new bank accounts in deposits and payouts (these stil
 
 ## 6. Slice 3: write-off register, and kitchen reprint audit
 
-**Goal.** One list of every debt given up: who asked, who agreed, for whom, how much and why. One line for every kitchen ticket printed again: who, which
-tablet, order, items and time.
+Status: **built 2026-12-28**; Relay 0.1.10 is prepared and not released. Its questions are answered (§13, 8 to 11).
 
-**Main decisions**
+**Goal.** One list of every debt given up: who asked, who agreed, for whom, how much and why. One line for every kitchen ticket printed again: who, on which
+tablet, for which order, which items, when and why. Done when the register adds up to what write-offs put on account 6600, nobody agrees to their own request
+while somebody else could, and no ticket is printed again without a line.
 
-- **A write-off needs two people**: one asks (`customers:manage`), another agrees (`customers:write_off`). It posts Dr 6600, Cr 1050, as today, only when agreed.
-  Nobody agrees to their own. A lone owner may approve their own; the register marks it clearly.
-- Today's write-offs stay as they are and show "no second person". Undone ones stay on the list, with who undid them.
-- The till gets **Print again** on a sent order: the kitchen sees "REPRINT", so nothing is cooked twice. It needs a reason. The Relay makes the record in the
-  same transaction as the print job and sends it as an event, also after working offline.
-- "Print again" for failed jobs on the venue PC is recorded too, marked "had not printed", because the paper may have come out after all.
-- A venue without a Relay has no kitchen printer, so it has nothing to list.
+### 6.1 Decisions: write-offs
 
-**Risks.** Changing who may write off changes a right owners have now. A reprint without the mark means food made twice. The register names guests:
-deleted ones show as "Deleted customer".
+1. **Two steps.** Somebody with `customers:manage` asks, with an amount and a reason. Somebody else with `customers:write_off` agrees or says no. Asking posts nothing
+   and changes no balance; **only the yes posts**, dated the day it was given.
+2. **Nobody agrees to their own**: the same person counts, also under a second membership (the rule for timesheets and leave).
+3. **A lone owner may** (answer 3), and only then: no other person who can sign in to HQ has `customers:write_off` for all locations. The API works it out at the
+   moment of the yes, not the form. The form then asks and agrees in one step and says so first; the register marks it **"Own approval"**. With a second owner there
+   is no way around waiting for them.
+4. **What was asked is what is agreed.** Amount and reason of a request never change; for another amount, take it back and ask again. One request waits per customer.
+5. **The debt is looked at again at the yes.** When the guest paid meanwhile and owes less than the amount asked for, nothing posts (409 `MORE_THAN_OWED`) and the page
+   shows what is owed now. The request keeps waiting.
+6. A request can be **turned down** (a reason is required) or **taken back** by whoever asked. Both stay on the list and post nothing. A request does not run out.
+7. **Undoing** a write-off needs one person (answer 10), as today: `customers:write_off`, with a reason, by the opposite entry. The debt comes back, so nothing is lost by it. The
+   register shows who undid it, when and why.
+8. **Merged customers**: a waiting request goes on for the one kept. **Deleted customers** show as "Deleted customer"; deleting one takes a waiting request back.
+9. **Write-offs from before** stay as they are and show "No second person". Nothing is written into them.
+10. **Days as in the books**, like the customer ledger: a write-off counts on its entry's day, its undoing below zero on the day it was undone. So a closed period keeps
+    its figures and the register equals the "Written off" column of the customer ledger.
+11. **Against 6600**: write-offs in the register, typed by hand, the account; three figures, as suppliers have for 2300. 6600 is an ordinary expense account, so entries typed
+    by hand stay allowed and are shown apart.
+12. **The whole business only**, like the customer ledger: a debt is owed to the business, not to a venue.
 
-**Publish:** Railway API, Vercel HQ and terminal. **Migration:** yes. **New Relay version:** yes, for reprints; the register works without it.
-**Size: medium.**
+### 6.2 Decisions: kitchen reprints
+
+1. **Print again at the till**: tap an item that was sent, then "Print again". It prints that item's whole ticket (one station, one send), on every printer of that
+   station. Items voided since are left out; when all are, there is nothing to print (409 `NOTHING_TO_PRINT`).
+2. **Everybody who takes orders may** (`pos:use`), without a manager's PIN (answer 8), and **a reason is required**: Ticket lost, Cannot be read, Printer problem, Kitchen asked, or
+   typed. Who, when and why are on the list in HQ and in one line on the paper itself.
+3. **The paper says what it is**, in large letters above everything else, because the two cases are opposite for the cook:
+   - the ticket had printed: **"REPRINT, do not make twice"**;
+   - it had not printed (the printer was off for 15 minutes): **"PRINTED LATE, was not printed before"**. Marked as a reprint, the food might never be made.
+4. **A ticket still waiting for its printer is not printed again** (409 `STILL_WAITING`): it comes out by itself when the printer is back. Otherwise two would come out.
+5. **"Print again" on the venue PC** does the same for tickets that did not print: "PRINTED LATE" on the paper and one line per ticket, with the manager signed in on the
+   console and the reason "Did not print". Receipts and test pages printed again are not listed.
+6. **The record and the print job are one transaction** on the Relay, so neither exists without the other. The event goes up like every other and waits while the
+   internet is down. The same tap sent twice prints once (command ids).
+7. **The record is its own**: order number, table, station, items with quantities, staff, tablet, time, reason. No item notes and no guest name, so nothing has to be cleared
+   after 90 days. It has no foreign key to the order, which may be in quarantine.
+8. The kitchen display, the order and the ticket's times do not change.
+9. **Only where a Relay prints.** A venue without one has no kitchen printer: the till shows no button, and the page says why the list is empty. A tablet cut off from its
+   Relay cannot print.
+
+### 6.3 Data model
+
+| Table                                 | Change                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `write_off_requests` (new)            | `org_id`, `business_id`, `customer_id`, `amount_minor`, `reason`, `owed_minor` (owed when asked), `status` (`waiting` → `approved` / `rejected` / `withdrawn`, once), who asked (user, membership, name, when), who decided (the same), `decision_note`, `own_approval`. One waiting per customer (partial unique index) |
+| `guest_credit_entries`                | `undone_by_membership_id`, empty for what exists: today only the name is kept                                                                                                                                                                                                                                            |
+| `kitchen_reprints` (new, insert-only) | `org_id`, `location_id`, `order_id`, `ticket_id`, order number, table, station, `items` (name and quantity), `had_not_printed`, `source` (`till` / `console`), reason, membership and name, tablet, `printed_at`, trading day                                                                                            |
+| `print_jobs` on the Relay (SQLite)    | Nothing. The mark is put before the ticket's bytes                                                                                                                                                                                                                                                                       |
+
+- The yes writes the write-off with **the request's own id**, so one request can never post twice.
+- Rules in the database: RLS on both tables, no DELETE, only the decision of a waiting request may be filled in, and a yes by the person who asked must carry
+  `own_approval`.
+- `printed_at` is when the paper was asked for on the Relay; the page calls it "Time".
+- **Migration:** both tables, the column and the two permissions. No existing row changes except the permissions of roles.
+
+### 6.4 Journal entries
+
+Asking, turning down, taking back, both pages and every reprint **post nothing**; a test counts the entries before and after. The yes posts the entry of today, for
+the business and no venue. Lena Ortiz owes $40.00:
+
+| Day    | What                               | Entry                          | She owes | On 6600 |
+| ------ | ---------------------------------- | ------------------------------ | -------- | ------- |
+| Dec 20 | Ana Costa asks to write off $40.00 | None                           | $40.00   | $0.00   |
+| Dec 22 | Alex Morgan agrees                 | Dr 6600 $40.00, Cr 1050 $40.00 | $0.00    | $40.00  |
+| Dec 27 | Undone: she came to pay            | Dr 1050 $40.00, Cr 6600 $40.00 | $40.00   | $0.00   |
+
+A person gives the yes, so it does not join `POSTS_LATE`: in a locked month it is refused (409 `PERIOD_LOCKED`), as today.
+
+### 6.5 API and permissions
+
+- `POST /customers/:id/credit/write-offs` (the route of today) now **asks**: `customers:manage`, own venue is enough, as for payments. With `own: true` it asks and
+  agrees in one step, for a lone owner only (403 `SECOND_PERSON_NEEDED` otherwise). It answers the status. The same id again answers the first result.
+- `POST /write-off-requests/:id/approve` and `/reject` (with a reason): `customers:write_off`, all locations; 403 `OWN_REQUEST`, 409 `ALREADY_DECIDED`.
+  `POST /write-off-requests/:id/withdraw`: whoever asked.
+- `GET /businesses/:id/write-offs?from&to`: `reports:write_offs`, all locations. `GET /businesses/:id/kitchen-reprints?from&to&locationId`: `reports:kitchen_reprints`, by
+  the member's scope. Both at most 366 days.
+- On the Relay: `POST /orders/:id/tickets/:ticketId/reprint` (`pos:use`; reason), and the event `ticket.reprinted`.
+- `GET /me/nav-counts` gets `writeOffsWaiting`, for people who may agree.
+- **Who gets the pages** (migration). `reports:write_offs`: Owner, Bookkeeper, own roles with `customers:write_off`, and own roles that may hire a Bookkeeper.
+  `reports:kitchen_reprints`: Owner, Manager, own roles with `orders:void` (whoever may hire a Manager has it).
+- A manager who asks sees the answer on the customer's page. They do not need the register for it.
+
+### 6.6 Relay and offline
+
+- **A new Relay version, 0.1.10**, one release with the table orders prepared as 0.1.9 (answer 11), built with the slice and released only when the owner says so. Until a venue has it, its till has no "Print again" and its reprints are not listed; the page names those venues. Everything else works.
+- **The API goes first.** A cloud that does not know `ticket.reprinted` yet sets it aside (`/devices/sync`); it can be replayed after the update and holds nothing back.
+- Write-offs are HQ only. While a Relay is away or sending, the guest may owe more or less than shown: the page where somebody agrees names those venues, as the merge page does.
+
+### 6.7 Screens
+
+Mockups in `docs/design/12 phase 9/`:
+
+| Image                   | Screen                                                                                                                            |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `write-off-register`    | `/reports/write-offs` (Reports › Finance): what waits with Agree and Turn down, the list, the comparison with 6600; Export, Print |
+| `write-off-ask`         | `/customers/:id`: the dialog that asks                                                                                            |
+| `write-off-waiting`     | The customer's page while a request waits: who asked, and Take it back for them                                                   |
+| `write-off-decide`      | The dialog that agrees: what is owed now, what will post                                                                          |
+| `write-off-own`         | The same dialog for a lone owner: one step, with the warning                                                                      |
+| `kitchen-reprints`      | `/reports/operations/reprints` (Reports › Operations): by person, and every ticket; Export, Print                                 |
+| `terminal-print-again`  | The till: a sent item's ticket, its items and the reason                                                                          |
+| `kitchen-reprint-paper` | The two papers, beside the first ticket                                                                                           |
+
+The register is not e-mailed, because it holds guests' names. Kitchen reprints can be, on a schedule. On the venue PC the button stays as it is.
+
+### 6.8 Tests, written first
+
+- **Money.** The example above to the cent. After every random step in `money-agrees.test.ts` (which now asks, agrees, turns down, takes back and undoes), the register equals the
+  write-off entries on 6600 and the customer ledger's "Written off", today and on a past day; 1050 stays right.
+- **Two people.** The one who asked cannot agree, also under another membership; two owners cannot get past each other; a lone owner can and is marked; a second
+  owner added a moment before ends it; one who was deactivated, or has one venue only, does not count as a second person.
+- **Once.** The same request sent twice; agreed twice, also at the same moment; agreed and turned down at the same moment: one entry or none.
+- The guest pays in between; the customer is merged or deleted while a request waits; a locked month; a write-off from before; one undone in a later month.
+- **Reprints**, with the real Relay and the fake printer: the mark for each case; voided items left out; still waiting; every printer of the station; a repeated tap; offline and then
+  one row in the cloud; an older cloud that sets the event aside, then replay; a Relay restarted between print and sync.
+- **Nothing posts** when a report is opened or a ticket printed again.
+- **Access** as in the slices before, plus: the database refuses an own yes without its mark, any change to a decided request and any change to a reprint.
+- **Versions**: 0.1.10 is newer than 0.1.9 wherever a Relay's version is compared.
+- Browser: a manager asks, an owner agrees, the register shows both; the till prints a ticket again and HQ lists it.
+
+### 6.9 Not included
+
+Writing off a supplier's debt or a drawer difference; an amount under which nobody has to agree; e-mails about waiting requests; a second person for undoing a write-off or for paying
+credit back; printing again from HQ or the kitchen display; tickets of bills already closed; receipts printed again; a sign-off on reprints.
+
+### 6.10 Risks
+
+- **It takes a right away.** Today an owner writes off alone; with two owners each needs the other. That is the point of the rule, and the only thing people will notice at once.
+- **During publishing**, between the new API and the new HQ, the old form still says "Write off" but only asks. Nothing is lost: the request waits in the register.
+- A person with a second login under another name can agree to their own. Tably cannot see that; the register shows both names.
+
+**Publish:** Railway API and Vercel HQ. Not the Vercel terminal: "Print again" only shows at a Relay venue, whose till comes with the Relay. **Migration:** yes; nothing existing
+changes but permissions. **New Relay version:** yes, for reprints; the register works without it. **Size: medium.**
 
 ## 7. Slice 4: invoices and quotations
 
@@ -395,14 +518,14 @@ Order for each slice: the database migration, the API, the web apps, then the Re
 | -------------------------------- | ---------------- | ----------- | --------- | --------------- | ---------- | ----------------- | ------------------------- |
 | 1 Customer ledger, bills by age  | Permissions only | Yes         | Yes       | –               | –          | –                 | No                        |
 | 2 Cash flow, balance transfer    | Yes, small       | Yes         | Yes       | –               | –          | –                 | No                        |
-| 3 Write-off register, reprints   | Yes              | Yes         | Yes       | Yes             | –          | –                 | **Yes**, for reprints     |
+| 3 Write-off register, reprints   | Yes              | Yes         | Yes       | –               | –          | –                 | **Yes**, for reprints     |
 | 4 Invoices, quotations           | Yes              | Yes         | Yes       | –               | –          | Yes               | No                        |
 | 5 Second currency                | Yes              | Yes         | Yes       | Yes             | –          | –                 | **Yes**, for its printers |
 | 6 Staff credit, credit transfers | Yes              | Yes         | Yes       | Yes             | –          | –                 | **Yes**                   |
 | 7 Fixed assets                   | Yes              | Yes         | Yes       | –               | –          | –                 | No                        |
 
-- At a Relay venue the till comes from the Relay, not from Vercel. Relay 0.1.9 is prepared and not released; slices 3, 5 and 6 can share one later version, or each
-  have its own.
+- At a Relay venue the till comes from the Relay, not from Vercel. Relay 0.1.9 is prepared and not released: its table orders go out with slice 3's reprints as **0.1.10**, when the
+  owner says so. Slices 5 and 6 can share one later version, or each have its own.
 - The owner runs the migrations on the live database, after a rehearsal on a local copy of a fresh backup.
 
 ## 12. Later
@@ -419,6 +542,13 @@ payment.
 5. **Quotations**: a customer's yes only makes a draft invoice. A person issues it.
 6. **Cash flow**: card payments not yet paid out count as cash, on their own line.
 7. **Way of working**: slices 1 and 2 in one go, mockups checked against this plan without waiting; then a yes before each later slice.
+
+### For slice 3, answered 2026-12-28
+
+8. **Printing a kitchen ticket again**: everybody who takes orders, with a reason and without a manager's PIN. Every reprint shows who did it, when and why.
+9. **Asking for a write-off**: a manager of one venue may. Somebody with the right to approve (`customers:write_off`) must agree.
+10. **Undoing a write-off**: one person, and the register shows who.
+11. **The Relay**: one release, 0.1.10, with table orders (prepared as 0.1.9) and reprints. It is not released until the owner says so.
 
 ## 14. How each slice is built
 

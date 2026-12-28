@@ -9,6 +9,7 @@ import type {
   PosMenu,
   Receipt,
   PrintQueued,
+  ReprintResult,
   StaffListItem,
   CashMovementInput,
   CompRequest,
@@ -252,6 +253,13 @@ export const api = {
   /** On a Relay: the bill to the venue's receipt printer (409 NO_RECEIPT_PRINTER when there is none). */
   printReceipt: (id: string) =>
     request<PrintQueued>(`/orders/${id}/receipt/print`, { method: 'POST', body: {} }),
+  /** On a Relay: a kitchen ticket again, marked. Changes nothing on the order. */
+  reprint: (id: string, ticketId: string, reason: string, commandId: string) =>
+    request<ReprintResult>(`/orders/${id}/tickets/${ticketId}/reprint`, {
+      method: 'POST',
+      body: { reason },
+      commandId,
+    }),
   voidLine: (
     id: string,
     lineId: string,

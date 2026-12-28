@@ -147,6 +147,7 @@ describe('sending scheduled reports', () => {
     'voids-refunds',
     'complimentary',
     'discounts',
+    'kitchen-reprints',
     'stock-value',
     'theoretical-actual',
     'waste',
@@ -200,7 +201,7 @@ describe('sending scheduled reports', () => {
     expect((await ok(api('GET', base, owner))).schedules[0].format).toBe('csv');
   });
 
-  it('sends supplier bills by age as of the last day; the customer ledger, with guests’ names, never', async () => {
+  it('sends supplier bills by age as of the last day; the customer ledger and write-offs, with guests’ names, never', async () => {
     const s = await ok(
       api('POST', base, owner, daily({ reportKey: 'supplier-aging', covers: 'yesterday' })),
       201,
@@ -211,11 +212,8 @@ describe('sending scheduled reports', () => {
     expect(m!.attachments![0]!.content).toContain(
       'Supplier,Not due,1-30,31-60,61-90,Over 90,Unpaid',
     );
-    await fails(
-      api('POST', base, owner, daily({ reportKey: 'customer-ledger' })),
-      400,
-      'VALIDATION_ERROR',
-    );
+    for (const reportKey of ['customer-ledger', 'write-offs'])
+      await fails(api('POST', base, owner, daily({ reportKey })), 400, 'VALIDATION_ERROR');
   });
 
   it('says that no mail service is set up', async () => {

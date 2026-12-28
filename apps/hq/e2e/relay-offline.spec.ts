@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { spawn, execSync, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { closeOpenDrawer } from './drawer';
@@ -121,6 +122,18 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       child.kill();
     });
   };
+
+  // The kitchen's printer: it keeps what it is sent and answers status questions with "all well".
+  const paper: Buffer[] = [];
+  const printer = createServer((socket) => {
+    socket.on('error', () => undefined);
+    socket.on('data', (d) => {
+      paper.push(d as Buffer);
+      if ((d as Buffer).includes(Buffer.from([0x10, 0x04]))) socket.write(Buffer.from([0x12]));
+    });
+  });
+  await new Promise<void>((r) => printer.listen(0, '127.0.0.1', r));
+  const printed = () => Buffer.concat(paper).toString('latin1');
 
   let relayDeviceId: string | null = null;
   const started = new Date();
@@ -443,6 +456,71 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await expect
       .poll(async () => (await inCloud(takeaways[0].id))?.lines?.length ?? 0, { timeout: 60_000 })
       .toBe(1);
+
+    // The kitchen gets a printer after the ticket was sent. Marco prints the ticket: it never came out, so the paper
+    // says PRINTED LATE. Once more: now it is a REPRINT. The bill stays as it was, and HQ lists both.
+    const venueOf = async () =>
+      (await (await request.get(`${API}/printers`, { headers: owner })).json()).locations.find(
+        (l: { locationId: string }) => l.locationId === locationId,
+      );
+    await expect
+      .poll(async () => (await venueOf()).relay?.manageable, { timeout: 60_000 })
+      .toBe(true);
+    const kitchen = (await venueOf()).stations.find(
+      (s: { name: string }) => s.name === 'Kitchen',
+    ).id;
+    const setUp = await request.post(`${API}/locations/${locationId}/printers`, {
+      headers: owner,
+      data: {
+        name: 'Pass',
+        host: '127.0.0.1',
+        port: (printer.address() as AddressInfo).port,
+        stationIds: [kitchen],
+      },
+    });
+    expect(setUp.ok(), await setUp.text()).toBe(true);
+    await expect.poll(async () => (await venueOf()).printers.length, { timeout: 60_000 }).toBe(1);
+    const again = async (why: string, answer: string) => {
+      await order.getByRole('button', { name: new RegExp(items.lasagne.name) }).click();
+      await page.getByRole('button', { name: 'Print again' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Print the ticket again' });
+      await expect(dialog).toContainText(`1 × ${items.lasagne.name}`);
+      await dialog.getByRole('radio', { name: why }).click();
+      if (process.env.SIDEBAR_SHOTS)
+        await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'print-again.png') });
+      await dialog.getByRole('button', { name: 'Print again' }).click();
+      await expect(page.getByText(answer)).toBeVisible();
+    };
+    await again('Printer problem', 'Printed late: Pass');
+    await expect.poll(printed, { timeout: 30_000 }).toContain('PRINTED LATE');
+    expect(printed()).not.toContain('REPRINT');
+    await again('Ticket lost', 'Printed again: Pass');
+    await expect.poll(printed, { timeout: 30_000 }).toContain('REPRINT');
+    expect(await onRelay(seated.id)).toMatchObject({
+      balanceMinor: owed,
+      lines: tableOrder.lines.map((l: { id: string; quantity: number }) => ({
+        id: l.id,
+        quantity: l.quantity,
+      })),
+    });
+    const report = await page.context().newPage();
+    await report.setViewportSize({ width: 1280, height: 900 });
+    const listed = report
+      .getByRole('region', { name: 'Every ticket' })
+      .getByRole('row')
+      .filter({ hasText: tableName });
+    await expect
+      .poll(async () => (await report.goto('/reports/operations/reprints'), await listed.count()), {
+        timeout: 60_000,
+      })
+      .toBe(2);
+    await expect(listed.filter({ hasText: 'Printer problem' })).toContainText('Printed late');
+    await expect(listed.filter({ hasText: 'Ticket lost' })).toContainText('Reprint');
+    await expect(listed.filter({ hasText: 'Marco Rossi' })).toHaveCount(2);
+    if (process.env.SIDEBAR_SHOTS)
+      await report.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'reprints.png') });
+    await report.close();
+
     // HQ sees Marco on now once the Relay has synced; then he clocks out on the Relay and the cloud has that too.
     const onNow = async () =>
       (
@@ -545,6 +623,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       }
     }
     await stopRelay();
+    await new Promise((r) => printer.close(r));
     if (relayDeviceId)
       await request.delete(`${API}/devices/${relayDeviceId}`, { headers: owner }).catch(() => null);
     // The location is the cloud's again: anything of ours still open there (or left by an earlier failed run).

@@ -301,7 +301,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 
 - **Customers** (`routes/customers.ts`, `customers/accounts.ts`, `@tably/domain` `customers.ts`; HQ `/customers`, `/customers/:id`): per business, added in HQ
   with consent (`consentOn`; `offers_ok_on` apart). Guests of online orders are **never** copied in. `customers:manage` (owners,
-  managers) follows the member's scope for bills; accounts, holds, settings and write-offs need it business-wide. Delete on request empties the
+  managers) follows the member's scope for bills; accounts, holds and settings need it business-wide. Delete on request empties the
   details (`erased_at`, "Deleted customer"), 409 `STILL_OWED` unless the balance is 0. **A customer's name never goes into a journal
   entry or a Relay event**, only their id. The till finds them by name or phone (`GET /locations/:id/customers`, `pos:use`): name, last 4
   digits, credit, never an e-mail. **Staff add one at the till** (`POST /locations/:id/customers`, `pos:use`: name, phone, their consent; a number already
@@ -313,9 +313,13 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **A manager is needed** (403 `APPROVAL_REQUIRED`: a PIN, or somebody with `customers:manage` signed in; pos-core `checkCredit`) when the account is on hold, the bill goes
   over the limit, or the Relay has not heard from the cloud for 2 min (`mayBeOld`). On hold = by hand, or `creditHold`: the oldest unpaid bill
   is `businesses.credit_hold_days` late (default 30, null = never). Everything about one account queues on `lockAccount`.
-- **Paying** (`POST /customers/:id/credit/payments`: bank 1100, card 1010, cash into the open drawer today; never more than owed) and **write-off**
-  (`/credit/write-offs`, `customers:write_off`, owners only, Dr **6600 Guest credit written off**) are insert-only with a form-made id; undo once
-  (`POST /guest-credit-entries/:id/undo`).
+- **Paying** (`POST /customers/:id/credit/payments`: bank 1100, card 1010, cash into the open drawer today; never more than owed) and **write-offs** are
+  insert-only with a form-made id; undo once (`POST /guest-credit-entries/:id/undo`: one person, kept by name and membership).
+- **Write-offs need two people** (`customers/write-offs.ts`, `@tably/domain` `write-offs.ts`, `write_off_requests`): `POST /customers/:id/credit/write-offs` only **asks**
+  (`customers:manage`, own venue is enough; posts nothing, one waiting per customer). `POST /write-off-requests/:id/approve` (`customers:write_off`, all locations) looks at the debt
+  again (409 `MORE_THAN_OWED`) and posts Dr **6600 Guest credit written off**, the entry having **the request's id**; `/reject` (reason), `/withdraw` (whoever asked). Never one's own (403
+  `OWN_REQUEST`, by user), except somebody who is alone: nobody else with an HQ login may (`isAlone`, worked out at the yes), `own: true`, marked "Own approval". Triggers back it up.
+  Register: `GET /businesses/:id/write-offs` (`reports:write_offs`, whole business, never e-mailed), HQ `/reports/write-offs`; with what was typed by hand it equals 6600.
   Cash at the till: cash in with a `customerId` (`POST /shifts/:id/cash`, `pos:use`, `postDrawerCredit`; the record's id is the cash
   movement's). Undoing cash of a drawer counted since settles against 6100 (`countedDrawerReversal`).
 - **A refund goes back the way the bill was paid** (pos-core `refundTenders`, one `payments` row, event and entry per way: `refunds`):
@@ -1034,6 +1038,11 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   `NO_RECEIPT_PRINTER`: the terminal uses the browser's print). `PrintService` (`printing.ts`) sends them per printer
   in order, retries, gives up after 15 min (`failed`, "Print again") and polls paper (DLE EOT 4). Bytes from
   `escpos.ts`, layouts in `print-layouts.ts` (ASCII only). Tests use a fake TCP printer (`pos.test.ts`).
+- **Kitchen tickets printed again** (`reprints.ts`, `POST /orders/:id/tickets/:ticketId/reprint`, `pos:use`, a reason, no PIN; the till's "Print again" shows on a Relay only): the paper says
+  **REPRINT** when it had printed and **PRINTED LATE** when it never came out. Job and event (`ticket.reprinted`) are one `Store.write`; nothing on the order, its stock or total changes.
+  409 `STILL_WAITING`, `NOTHING_TO_PRINT`, `NO_KITCHEN_PRINTER`. "Print again" on the console does the same for tickets that failed (`source: 'console'`). Cloud: `kitchen_reprints` (insert-only, no FK
+  to the order, no notes or guest names), `GET /businesses/:id/kitchen-reprints` (`reports:kitchen_reprints`, by scope), HQ `/reports/operations/reprints`, which names venues whose Relay is older than
+  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.10** is prepared with table orders and reprints, not released.
 - **Console pages** Sync, Software, Logs (`GET /relay/sync-log|software|logs`, `POST /relay/software/check`; all behind `auth.console`,
   all from this PC). The log shown is a `LogBook` (`log-book.ts`): an allow-list of fields, then `redact`. **A new log field is not
   shown until it is added to `FIELDS`; never add one that can hold a secret, a PIN or a guest's details.**

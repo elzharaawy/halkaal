@@ -10,6 +10,9 @@ import {
 describe('Relay versions', () => {
   it('orders versions by semver precedence', () => {
     const sorted = [
+      // The reprints release is newer than the table orders one it replaces.
+      '0.1.9',
+      '0.1.10',
       '0.9.0',
       '0.10.0',
       '1.0.0-alpha',

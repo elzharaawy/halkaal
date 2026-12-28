@@ -37,8 +37,8 @@ import {
   HoldButton,
   PayBackDialog,
   PaymentDialog,
-  WriteOffDialog,
 } from '../components/customers';
+import { WaitingWriteOff, WriteOffDialog } from '../components/write-offs';
 import { UndoCell, undoneClass } from '../components/money-bar';
 import { OrderLink } from '../components/order-panel';
 import { useQueryLink } from '../components/sales-report-bar';
@@ -171,6 +171,7 @@ function entryLabel(e: CreditEntryView): string {
 }
 
 function Credit({ customer: c }: { customer: CustomerDetail }) {
+  const clock = useClock();
   const permissions = usePermissions();
   const wide = useViewer().locationId === null;
   if (!c.account)
@@ -235,7 +236,21 @@ function Credit({ customer: c }: { customer: CustomerDetail }) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {c.account.entries.length === 0 ? <Empty span={5}>None yet.</Empty> : null}
+          {c.account.entries.length + c.writeOff.waiting.length === 0 ? (
+            <Empty span={5}>None yet.</Empty>
+          ) : null}
+          {c.writeOff.waiting.map((w) => (
+            <TableRow key={w.id} className="tabular-nums text-muted-foreground">
+              <TableCell className="whitespace-nowrap">{day(clock.isoDay(w.askedAt))}</TableCell>
+              <TableCell>
+                Write-off asked for
+                <span className="block text-body-sm">Not counted yet</span>
+              </TableCell>
+              <TableCell>{w.askedByName}</TableCell>
+              <TableCell className="text-right">{formatMoney(w.amountMinor)}</TableCell>
+              <TableCell />
+            </TableRow>
+          ))}
           {c.account.entries.map((e) => (
             <TableRow key={e.id} className={cn('tabular-nums', undoneClass(e.undone))}>
               <TableCell className="whitespace-nowrap">{day(e.entryDate)}</TableCell>
@@ -349,6 +364,9 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
         </Link>{' '}
         <span className="text-muted-foreground">/</span> {c.name}
       </h2>
+      {c.writeOff.waiting.map((w) => (
+        <WaitingWriteOff key={w.id} request={w} />
+      ))}
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label="Visits"
@@ -469,28 +487,36 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                       New bills need a manager&rsquo;s PIN.
                     </p>
                   ) : null}
-                  {wide ? (
-                    <div className="flex flex-wrap gap-1">
-                      <AccountDialog
-                        key={`${credit.limitMinor}-${credit.dueDays}`}
-                        customer={c}
-                        start={credit}
-                        trigger={{ label: 'Change limit', opens: false }}
-                      />
-                      <HoldButton
-                        key={String(!!account?.held)}
+                  <div className="flex flex-wrap gap-1">
+                    {wide ? (
+                      <>
+                        <AccountDialog
+                          key={`${credit.limitMinor}-${credit.dueDays}`}
+                          customer={c}
+                          start={credit}
+                          trigger={{ label: 'Change limit', opens: false }}
+                        />
+                        <HoldButton
+                          key={String(!!account?.held)}
+                          id={c.id}
+                          name={c.name}
+                          held={!!account?.held}
+                        />
+                      </>
+                    ) : null}
+                    {/* Also at one venue: somebody else has to agree. */}
+                    {owed > 0 && c.writeOff.waiting.length === 0 ? (
+                      <WriteOffDialog
                         id={c.id}
                         name={c.name}
-                        held={!!account?.held}
+                        owedMinor={owed}
+                        alone={c.writeOff.alone}
                       />
-                      {owed > 0 && permissions.includes('customers:write_off') ? (
-                        <WriteOffDialog id={c.id} name={c.name} owedMinor={owed} />
-                      ) : null}
-                      {owed < 0 && permissions.includes('customers:write_off') ? (
-                        <PayBackDialog customer={c} locationId={locationId} />
-                      ) : null}
-                    </div>
-                  ) : null}
+                    ) : null}
+                    {wide && owed < 0 && permissions.includes('customers:write_off') ? (
+                      <PayBackDialog customer={c} locationId={locationId} />
+                    ) : null}
+                  </div>
                 </>
               ) : (
                 <>

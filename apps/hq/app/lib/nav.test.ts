@@ -68,7 +68,13 @@ describe('the sidebar', () => {
     // The plan could not be read: nothing is locked by mistake.
     expect(page('stock-items', { features: null })?.locked).toBe(false);
     // Guests already waiting stay reachable.
-    const counts = { lowStock: 4, ordersToReview: 1, offlineDevices: 0, creditOverLimit: 0 };
+    const counts = {
+      lowStock: 4,
+      ordersToReview: 1,
+      offlineDevices: 0,
+      creditOverLimit: 0,
+      writeOffsWaiting: 0,
+    };
     expect(page('online-orders', core)?.locked).toBe(true);
     expect(page('online-orders', { ...core, counts })).toMatchObject({
       locked: false,
@@ -78,11 +84,18 @@ describe('the sidebar', () => {
   });
 
   it('puts the counts on their pages and leaves zero out', () => {
-    const counts = { lowStock: 3, ordersToReview: 0, offlineDevices: 2, creditOverLimit: 1 };
+    const counts = {
+      lowStock: 3,
+      ordersToReview: 0,
+      offlineDevices: 2,
+      creditOverLimit: 1,
+      writeOffsWaiting: 2,
+    };
     expect(page('stock-items', { counts })?.count).toEqual({ n: 3, unit: 'low', show: true });
     expect(page('devices', { counts })?.count?.n).toBe(2);
     expect(page('online-orders', { counts })?.count).toBeNull();
     expect(page('guest-credit', { counts })?.count?.n).toBe(1);
+    expect(page('report-write-offs', { counts })?.count).toMatchObject({ n: 2, unit: 'waiting' });
   });
 
   it('finds the current page, also from its detail screens', () => {

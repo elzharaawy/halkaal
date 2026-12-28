@@ -12,6 +12,7 @@ import {
   type SupplierAging,
   type SupplierBill,
   type TransferBalances,
+  type WriteOffRegister,
 } from '@tably/domain';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -48,6 +49,8 @@ afterAll(async () => {
 const biz = ORG_A.ids.business;
 const loc = ORG_A.ids.location;
 let owner: string;
+/** A second owner: nobody agrees to their own write-off. */
+let olga: string;
 let manager: string;
 let shift: Shift;
 let items: string[];
@@ -86,6 +89,13 @@ async function merge(keep: string, otherId: string): Promise<string> {
 beforeEach(async () => {
   await resetDatabase();
   owner = await loginAs(ctx.app, ORG_A.ownerEmail);
+  const second = { email: 'olga@alpha.test', password: 'member-password-1' };
+  await post(
+    '/staff',
+    { displayName: 'Olga', roleKey: 'owner', locationId: null, ...second },
+    owner,
+  );
+  olga = await loginAs(ctx.app, second.email, second.password);
   const id = async (url: string, body: unknown) =>
     (await post<{ id: string }>(url, body, owner)).id;
   const tax = await id(`/businesses/${biz}/tax-categories`, { name: 'Tax', ratePpm: 88_750 });
@@ -204,6 +214,22 @@ async function debtsAgree(day: string, step: string) {
   expect(ledger.totals.openingMinor, at).toBe(await booked('1050', addDays(from, -1)));
   expect(ledger.totals.closingMinor, at).toBe(await booked('1050', day));
   expect(ledger.books.matches, at).toBe(true);
+  // The write-off register: the ledger's column, and account 6600 with what was typed there by hand.
+  const register = await ok<WriteOffRegister>(
+    api('GET', `/businesses/${biz}/write-offs?from=${from}&to=${day}`, owner),
+  );
+  expect(register.totals.costMinor, at).toBe(ledger.totals.writtenOffMinor);
+  expect(
+    register.rows.reduce((n, r) => n + r.amountMinor, 0),
+    at,
+  ).toBe(register.totals.costMinor);
+  expect(register.books.balanceMinor, at).toBe(
+    (await booked('6600', day)) - (await booked('6600', addDays(from, -1))),
+  );
+  expect(register.books.registerMinor + register.books.typedMinor, at).toBe(
+    register.books.balanceMinor,
+  );
+  expect(register.books.matches, at).toBe(true);
   expect(aging.totals.totalMinor, at).toBe(0 - (await booked('2300', day)));
   expect(aging.books, at).toMatchObject({ typedMinor: 0, matches: true });
   return ledger;
@@ -541,6 +567,7 @@ describe('any order of things', () => {
   const REFUSALS = [
     'NOTHING_TO_MOVE',
     'ALREADY_REFUNDED',
+    'ALREADY_WAITING',
     'CREDIT_EXISTS',
     'PAYMENT_EXISTS',
     'ALREADY_PAID',
@@ -585,8 +612,12 @@ describe('any order of things', () => {
       const transferable = () =>
         ok<TransferBalances>(api('GET', `/businesses/${biz}/transfer-balances`, owner));
       for (const a of (await transferable()).accounts) more.set(a.code, a.id);
+      // Typed by hand, and never transferred: write-offs count here too.
+      const chart = await ok(api('GET', `/businesses/${biz}/accounts`, owner));
+      more.set('6600', chart.accounts.find((a: { code: string }) => a.code === '6600').id);
       const bills: string[] = [];
       const entries: string[] = [];
+      const asked: string[] = [];
       const owing: SupplierBill[] = [];
       const done: string[] = [];
       const attempt = async (res: ReturnType<typeof api>) => {
@@ -695,16 +726,38 @@ describe('any order of things', () => {
           const id = newId();
           const guest = upTo(2);
           const amountMinor = 1 + upTo(400);
+          const before = await balances();
           if (
             await attempt(
-              api('POST', `/customers/${guests[guest]}/credit/write-offs`, owner, {
+              api('POST', `/customers/${guests[guest]}/credit/write-offs`, olga, {
                 id,
                 amountMinor,
                 reason: 'Moved away',
               }),
             )
           )
-            entries.push(id);
+            asked.push(id);
+          expect((await balances())('6600')).toBe(before('6600'));
+        },
+        // The other owner answers, twice as often as not; or whoever asked takes it back.
+        decide: async () => {
+          const id = asked.pop();
+          if (!id) return;
+          const url = `/write-off-requests/${id}`;
+          const how = one(['approve', 'approve', 'approve', 'reject', 'withdraw']);
+          expect((await api('POST', `${url}/approve`, olga, {})).json().error.code).toBe(
+            'OWN_REQUEST',
+          );
+          const send = () =>
+            api(
+              'POST',
+              `${url}/${how}`,
+              how === 'withdraw' ? olga : owner,
+              how === 'reject' ? { reason: 'No' } : {},
+            );
+          if (!(await attempt(send()))) return void asked.push(id);
+          if (how === 'approve') entries.push(id);
+          if (upTo(2)) expect((await send()).json().error.code).toBe('ALREADY_DECIDED');
         },
         payout: async () => {
           const id = newId();
@@ -782,6 +835,7 @@ describe('any order of things', () => {
             ['1500', '1100'],
             ['1110', '1100'],
             ['3900', '3000'],
+            ['6600', '3900'],
           ] as const);
           const amountMinor = 1 + upTo(50_000);
           await post(
@@ -850,6 +904,9 @@ describe('any order of things', () => {
           'debt',
           'debt',
           'writeOff',
+          'writeOff',
+          'decide',
+          'decide',
           'payout',
           'merge',
           'undo',

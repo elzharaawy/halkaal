@@ -25,6 +25,7 @@ export const OPS_TABS = [
   { label: 'Complimentary', to: '/reports/operations/complimentary' },
   { label: 'Discounts', to: '/reports/operations/discounts' },
   { label: 'Table orders', to: '/reports/operations/table-orders' },
+  { label: 'Reprints', to: '/reports/operations/reprints' },
 ] as const;
 
 /** What was bought, and what it leaves without a cost. */

@@ -35,9 +35,23 @@ const dateTime = (iso: string, timeZone: string) =>
 /** A kitchen ticket: one per station per send, as the kitchen display shows it. */
 export function kitchenTicket(
   t: KitchenTicket,
-  opts: { stationName: string | null; courseNames: string[]; timezone: string; columns: number },
+  opts: {
+    stationName: string | null;
+    courseNames: string[];
+    timezone: string;
+    columns: number;
+    /** Printed again: whether it came out before (REPRINT) or never did (late), who asked and why. */
+    again?: { late: boolean; name: string; at: string; reason: string };
+  },
 ): Buffer {
   const p = new EscPos(opts.columns);
+  if (opts.again) {
+    const { late, name, at, reason } = opts.again;
+    p.align('center').bold(true).large(true);
+    p.text(late ? 'PRINTED LATE' : 'REPRINT').large(false);
+    p.text(late ? 'was not printed before' : 'do not make twice').bold(false);
+    p.text(`${name} ${time(at, opts.timezone)} - ${reason}`).rule();
+  }
   p.align('center').bold(true);
   if (opts.stationName) p.text(opts.stationName.toUpperCase());
   p.large(true).text(

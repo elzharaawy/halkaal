@@ -5,6 +5,7 @@ import {
   coveredDays,
   coversTables,
   itemTables,
+  kitchenReprintTables,
   kitchenTables,
   labourTables,
   modifierTables,
@@ -31,6 +32,7 @@ import {
   type InventoryReportTab,
   type ItemsWithoutCost,
   type KitchenReport,
+  type KitchenReprintsReport,
   type LabourReport,
   type ModifierReport,
   type PaymentList,
@@ -204,7 +206,10 @@ async function partsFor(
       );
     // Never sent: it holds guests' names (`reportCanBeSent`).
     case 'customer-ledger':
+    case 'write-offs':
       return null;
+    case 'kitchen-reprints':
+      return ranged<KitchenReprintsReport>(`kitchen-reprints?${q}`, kitchenReprintTables);
     case 'labour':
       return ranged<LabourReport>(`labour-report?${q}`, labourTables);
   }

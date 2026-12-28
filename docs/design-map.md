@@ -611,3 +611,15 @@ click on and off instead of a list. Not drawn: the reasons a transfer cannot be 
 | `cash-flow-line`    | hq  | `/finance/cash-flow/line?line=`                                        |
 | `balance-transfer`  | hq  | `/finance/transfer`; a button on `/finance/journal`                    |
 | `account-cash-flow` | hq  | `/finance/accounts?account=`: "In the cash flow", and who changed what |
+
+Slice 3, built 2026-12-28. On purpose different: the days of the register are the range chips the other finance pages have, and the till's dialog says
+that a ticket which never came out is marked PRINTED LATE. Not drawn: the note naming venues whose Relay is behind or too old, and Turn down's reason:
+
+| Image                                                 | App      | Route / screen                                                          |
+| ----------------------------------------------------- | -------- | ----------------------------------------------------------------------- |
+| `write-off-register`                                  | hq       | `/reports/write-offs`                                                   |
+| `write-off-ask`, `write-off-waiting`, `write-off-own` | hq       | `/customers/:id`: the Write off dialog, a waiting request, a lone owner |
+| `write-off-decide`                                    | hq       | `/reports/write-offs` and `/customers/:id`: the dialog that agrees      |
+| `kitchen-reprints`                                    | hq       | `/reports/operations/reprints`                                          |
+| `terminal-print-again`                                | terminal | Order view, a sent item: Print again (Relay venues only)                |
+| `kitchen-reprint-paper`                               | relay    | Kitchen ticket printed again or late                                    |
