@@ -67,6 +67,12 @@ export const PERMISSION_GROUPS: readonly {
     items: [
       { key: 'reports:read', label: 'See sales and staff reports' },
       { key: 'reports:table_orders', label: 'See who answered orders from the table' },
+      {
+        key: 'reports:customer_ledger',
+        label: 'See the customer ledger and statements',
+        hint: 'Whole business only',
+      },
+      { key: 'reports:supplier_aging', label: 'See supplier bills by age' },
       { key: 'finance:view', label: 'See the books', hint: 'Whole business only' },
       { key: 'finance:manage', label: 'Record expenses, banking and journal entries' },
       { key: 'finance:approve', label: 'Approve journal entries' },

@@ -182,12 +182,14 @@ export function SalesReportBar({
 
 /** The range chips, with dates for Custom…, and whatever belongs at the end of their row. */
 export function RangeRow({
+  ranges = SALES_RANGES,
   range,
   from,
   to,
   children,
 }: {
-  range: SalesRange;
+  ranges?: readonly { key: string; label: string }[];
+  range: string;
   from: string;
   to: string;
   children?: ReactNode;
@@ -202,7 +204,7 @@ export function RangeRow({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Range">
-        {SALES_RANGES.map((r) => (
+        {ranges.map((r) => (
           <Link
             key={r.key}
             to={link({

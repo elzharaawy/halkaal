@@ -46,6 +46,7 @@ import {
   type ScheduleCadence,
   type ScheduleCovers,
   type SectionReport,
+  type SupplierAging,
   type VoidsRefundsReport,
 } from '@tably/domain';
 import {
@@ -57,6 +58,7 @@ import {
   reportDocument,
   reportFile,
   salesTaxParts,
+  supplierAgingParts,
   WHOLE_BUSINESS,
   type ReportParts,
 } from '@tably/report-files';
@@ -191,6 +193,14 @@ async function partsFor(
       return get<BalanceSheetReport>(`${biz}/balance-sheet?asOf=${days.to}`, balanceSheetParts);
     case 'sales-tax':
       return get<SalesTaxReport>(`${biz}/sales-tax?month=${days.to.slice(0, 7)}`, salesTaxParts);
+    case 'supplier-aging':
+      return get<SupplierAging>(
+        `${biz}/supplier-aging?asOf=${days.to}${s.locationId ? `&locationId=${s.locationId}` : ''}`,
+        supplierAgingParts,
+      );
+    // Never sent: it holds guests' names (`reportCanBeSent`).
+    case 'customer-ledger':
+      return null;
     case 'labour':
       return ranged<LabourReport>(`labour-report?${q}`, labourTables);
   }
@@ -205,7 +215,10 @@ function hqLink(
   const url = new URL(REPORTS.find((r) => r.key === s.reportKey)!.path, hqUrl);
   if (s.reportKey === 'sales-tax') url.searchParams.set('month', days.to.slice(0, 7));
   else if (s.reportKey === 'balance-sheet') url.searchParams.set('asOf', days.to);
-  else if (!reportNeedsLocation(s.reportKey)) {
+  else if (s.reportKey === 'supplier-aging') {
+    url.searchParams.set('asOf', days.to);
+    if (s.locationId) url.searchParams.set('location', s.locationId);
+  } else if (!reportNeedsLocation(s.reportKey)) {
     url.searchParams.set('range', 'custom');
     url.searchParams.set('from', days.from);
     url.searchParams.set('to', days.to);

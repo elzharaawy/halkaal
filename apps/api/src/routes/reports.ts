@@ -55,6 +55,12 @@ const bearer = [{ bearerAuth: [] }];
  * Reports (phase 5 slices 1 and 2): the sales summary, sales by item and by staff, and the hub's favourites. `reports:read` follows the member's
  * scope: a location manager sees their own location, a business-wide member every location of the business.
  */
+export function assertRange(from: string, to: string): void {
+  if (from > to) throw new AppError(400, 'BAD_RANGE', 'The range ends before it starts');
+  if (daysBetween(from, to).length > MAX_REPORT_DAYS)
+    throw new AppError(400, 'RANGE_TOO_LONG', `At most ${MAX_REPORT_DAYS} days at a time`);
+}
+
 /** Checks the range and the member's scope; returns the locations the report covers, by name. */
 export async function scopeOf(
   tx: Tx,
@@ -62,9 +68,7 @@ export async function scopeOf(
   businessId: string,
   q: { from: string; to: string; locationId?: string | undefined },
 ) {
-  if (q.from > q.to) throw new AppError(400, 'BAD_RANGE', 'The range ends before it starts');
-  if (daysBetween(q.from, q.to).length > MAX_REPORT_DAYS)
-    throw new AppError(400, 'RANGE_TOO_LONG', `At most ${MAX_REPORT_DAYS} days at a time`);
+  assertRange(q.from, q.to);
   return placesOf(tx, c, businessId, q.locationId);
 }
 

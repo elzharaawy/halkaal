@@ -128,6 +128,11 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'report-complimentary': [`/businesses/${biz}/complimentary?${days}`],
   'report-discounts': [`/businesses/${biz}/discounts-given?${days}`],
   'report-voids': [`/businesses/${biz}/voids-refunds?${days}`],
+  'report-customer-ledger': [`/businesses/${biz}/customer-ledger?${days}`],
+  'report-supplier-aging': [
+    `/businesses/${biz}/supplier-aging`,
+    `/businesses/${biz}/supplier-payments?${days}`,
+  ],
   'report-inventory': [`/locations/${loc}/inventory-report?range=7d`],
   'report-labour': [`/businesses/${biz}/labour-report?${days}`],
   expenses: [`/businesses/${biz}/expenses?${days}`],
@@ -189,12 +194,19 @@ describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
       const { membership } = (await get(tokens[name]!, '/me')).json();
       return REPORTS.filter((r) => canOpenReport(r.key, membership)).map((r) => r.section);
     };
+    const finance = async (name: string) => {
+      const { membership } = (await get(tokens[name]!, '/me')).json();
+      return REPORTS.filter((r) => r.section === 'finance' && canOpenReport(r.key, membership)).map(
+        (r) => r.key,
+      );
+    };
     expect((await cards('owner')).length).toBe(REPORTS.length);
-    expect(await cards('manager')).not.toContain('finance');
-    expect(await cards('location manager')).not.toContain('finance');
+    // Who owes what, not the books; the customer ledger is the whole business's.
+    expect(await finance('manager')).toEqual(['customer-ledger', 'supplier-aging']);
+    expect(await finance('location manager')).toEqual(['supplier-aging']);
     expect(await cards('manager')).toContain('inventory');
     const books = await cards('bookkeeper');
-    expect(books.filter((s) => s === 'finance')).toHaveLength(3);
+    expect(books.filter((s) => s === 'finance')).toHaveLength(5);
     expect(books).not.toContain('inventory');
   });
 

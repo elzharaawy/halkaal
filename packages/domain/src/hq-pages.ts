@@ -295,6 +295,20 @@ export const HQ_PAGES = [
     feature: 'storefront',
   },
   {
+    key: 'report-customer-ledger',
+    label: 'Customer ledger',
+    path: '/reports/customer-ledger',
+    permissions: ['reports:customer_ledger'],
+    businessWide: true,
+  },
+  {
+    key: 'report-supplier-aging',
+    label: 'Supplier bills by age',
+    path: '/reports/supplier-aging',
+    permissions: ['reports:supplier_aging'],
+    feature: 'inventory',
+  },
+  {
     key: 'report-inventory',
     label: 'Inventory reports',
     path: '/reports/inventory',

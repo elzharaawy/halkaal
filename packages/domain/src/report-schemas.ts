@@ -177,6 +177,22 @@ export const REPORTS = [
     path: '/finance/sales-tax',
     built: true,
   },
+  {
+    key: 'customer-ledger',
+    section: 'finance',
+    name: 'Customer ledger',
+    sub: 'Opening, charged, paid and closing per customer',
+    path: '/reports/customer-ledger',
+    built: true,
+  },
+  {
+    key: 'supplier-aging',
+    section: 'finance',
+    name: 'Supplier bills by age',
+    sub: 'Unpaid bills by how late, and payments',
+    path: '/reports/supplier-aging',
+    built: true,
+  },
 ] as const;
 export type ReportKey = (typeof REPORTS)[number]['key'];
 export const REPORT_KEYS = REPORTS.map((r) => r.key) as [ReportKey, ...ReportKey[]];

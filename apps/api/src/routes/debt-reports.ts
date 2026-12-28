@@ -1,0 +1,140 @@
+import { schema } from '@tably/db/pg';
+import {
+  customerLedgerQuerySchema,
+  customerLedgerSchema,
+  customerStatementSchema,
+  errorResponseSchema,
+  supplierAgingQuerySchema,
+  supplierAgingSchema,
+  supplierPaymentsQuerySchema,
+  supplierPaymentsReportSchema,
+  uuidSchema,
+} from '@tably/domain';
+import { and, eq, isNull } from 'drizzle-orm';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { assertBusinessExists, assertBusinessWide } from '../authz';
+import { withTenant, type Db } from '../db';
+import { notFound } from '../errors';
+import {
+  loadCustomerLedger,
+  loadStatement,
+  loadSupplierAging,
+  loadSupplierPayments,
+} from '../finance/debts';
+import { assertRange, placesOf, scopeOf } from './reports';
+
+const { customers } = schema;
+const errors = {
+  400: errorResponseSchema,
+  401: errorResponseSchema,
+  403: errorResponseSchema,
+  404: errorResponseSchema,
+};
+const bearer = [{ bearerAuth: [] }];
+const businessParam = z.object({ businessId: uuidSchema });
+
+/** What customers owe the business and what it owes its suppliers, on any day (docs/phase-9-plan.md §4). */
+export const debtReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
+  const customersOwe = app.requirePermission('reports:customer_ledger');
+  const suppliersOwed = app.requirePermission('reports:supplier_aging');
+
+  app.get(
+    '/businesses/:businessId/customer-ledger',
+    {
+      preHandler: customersOwe,
+      schema: {
+        tags: ['reports'],
+        summary:
+          'Opening balance, charges, payments and closing balance of every customer, compared with account 1050',
+        security: bearer,
+        params: businessParam,
+        querystring: customerLedgerQuerySchema,
+        response: { 200: customerLedgerSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        const { from, to } = req.query;
+        assertBusinessWide(req.user, businessId);
+        await assertBusinessExists(tx, businessId);
+        assertRange(from, to);
+        return loadCustomerLedger(tx, businessId, from, to);
+      }),
+  );
+
+  app.get(
+    '/customers/:id/statement',
+    {
+      preHandler: customersOwe,
+      schema: {
+        tags: ['reports'],
+        summary: 'One customer’s account between two days, every movement with its balance',
+        security: bearer,
+        params: z.object({ id: uuidSchema }),
+        querystring: customerLedgerQuerySchema,
+        response: { 200: customerStatementSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { from, to } = req.query;
+        const [c] = await tx
+          .select()
+          .from(customers)
+          .where(and(eq(customers.id, req.params.id), isNull(customers.erasedAt)));
+        if (!c) throw notFound('Customer not found');
+        assertBusinessWide(req.user, c.businessId);
+        assertRange(from, to);
+        return loadStatement(tx, c, from, to);
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/supplier-aging',
+    {
+      preHandler: suppliersOwed,
+      config: { feature: 'inventory' },
+      schema: {
+        tags: ['purchasing'],
+        summary:
+          'Supplier bills unpaid on a day, by how late they were, compared with account 2300',
+        security: bearer,
+        params: businessParam,
+        querystring: supplierAgingQuerySchema,
+        response: { 200: supplierAgingSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        const { asOf, locationId } = req.query;
+        const c = req.user;
+        const places = await placesOf(tx, c, businessId, locationId);
+        const withBooks = !locationId && c.lid === null && c.perms.includes('finance:view');
+        return loadSupplierAging(tx, businessId, places, asOf, withBooks);
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/supplier-payments',
+    {
+      preHandler: suppliersOwed,
+      config: { feature: 'inventory' },
+      schema: {
+        tags: ['purchasing'],
+        summary: 'Payments to suppliers over a range of days, and credit notes apart',
+        security: bearer,
+        params: businessParam,
+        querystring: supplierPaymentsQuerySchema,
+        response: { 200: supplierPaymentsReportSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const places = await scopeOf(tx, req.user, req.params.businessId, req.query);
+        return loadSupplierPayments(tx, req.params.businessId, places, req.query);
+      }),
+  );
+};

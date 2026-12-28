@@ -64,3 +64,5 @@ export * from './order-audit';
 export * from './stock-lists';
 export * from './sales-breakdowns';
 export * from './purchasing-reports';
+export * from './customer-ledger';
+export * from './supplier-aging';

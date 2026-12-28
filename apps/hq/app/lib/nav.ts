@@ -121,6 +121,7 @@ export const NAV: readonly Module[] = [
         ],
       },
       { label: 'Inventory', pages: ['report-inventory', 'report-purchasing', 'report-no-cost'] },
+      { label: 'Finance', pages: ['report-customer-ledger', 'report-supplier-aging'] },
       'report-labour',
     ],
   },
@@ -201,6 +202,9 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'report-complimentary': 'comps free on the house gift discount',
   'report-discounts': 'promotions money off 4900',
   'report-table-orders': 'qr code scan waiter requests accepted rejected',
+  'report-customer-ledger':
+    'accounts receivable statement opening closing balance guest credit owed 1050',
+  'report-supplier-aging': 'accounts payable ap aging ageing overdue late unpaid payments 2300',
   'report-payments': 'transactions refunds card cash tips',
   expenses: 'costs spending receipts paid outs',
   'profit-loss': 'p&l income statement',
@@ -302,6 +306,7 @@ export const pagesOf = (item: NavItem | NavModule): NavPage[] =>
 const ALSO: readonly { path: string; key: HqPageKey }[] = [
   { path: '/recipes', key: 'menu-items' },
   { path: '/finance/manual', key: 'journal' },
+  { path: '/customers/:customerId/statement', key: 'report-customer-ledger' },
 ];
 
 /** The page an address belongs to: itself, or the page a detail screen (`/purchasing/:id`) was opened from. */

@@ -176,6 +176,32 @@ test('put bills on a customer account, take a payment, write off the rest and de
     ).toContainText('Guest credit');
     await shot(page, 'hq-customer');
     await expect(main.getByRole('button', { name: 'Delete customer' })).toBeDisabled();
+
+    // The ledger, and the statement behind the name: two bills, the payment, $7.67 left; then print it.
+    await page.goto('/reports/customer-ledger');
+    await expect(main.getByText(/Opening and closing equal 1050/)).toBeVisible();
+    const inLedger = main.getByRole('row').filter({ hasText: name });
+    await expect(inLedger).toContainText('$32.67');
+    await expect(inLedger).toContainText('−$25.00');
+    await expect(inLedger).toContainText('$7.67');
+    await shot(page, 'hq-customer-ledger');
+    await inLedger.getByRole('link', { name }).click();
+    await expect(page.getByRole('heading', { name: `Statement: ${name}` })).toBeVisible();
+    const moves = main.getByRole('region', { name: 'Movements' });
+    await expect(moves.getByRole('row', { name: /Paid by bank/ })).toContainText('$7.67');
+    await expect(
+      moves.getByRole('link', { name: `Bill #${orders[0]!.orderNumber}` }),
+    ).toBeVisible();
+    await shot(page, 'hq-customer-statement');
+    const printed = await page.request.get(
+      (await main.getByRole('link', { name: 'Print', exact: true }).getAttribute('href'))!,
+    );
+    expect(printed.headers()['content-type']).toContain('application/pdf');
+    // Last month there was nothing.
+    await main.getByRole('link', { name: 'Last month' }).click();
+    await expect(moves.getByRole('row', { name: /Paid by bank/ })).toHaveCount(0);
+    await main.getByRole('link', { name: 'Open customer' }).click();
+    await expect(page).toHaveURL(profile);
     await main.getByRole('button', { name: 'Write off' }).click();
     const off = page.getByRole('dialog', { name: `Write off what ${name} owes` });
     await expect(off.getByLabel('Amount')).toHaveValue('7.67');

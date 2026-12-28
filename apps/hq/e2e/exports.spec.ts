@@ -46,6 +46,9 @@ const PAGES: [string, boolean][] = [
   ['/finance/close', false],
   ['/customers', false],
   ['/guest-credit', false],
+  ['/reports/customer-ledger', false],
+  ['/reports/supplier-aging', true],
+  ['/reports/supplier-aging?tab=payments', false],
 ];
 
 const openMenu = (page: Page) =>

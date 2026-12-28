@@ -27,6 +27,10 @@ export const PERMISSIONS = [
   'shifts:manage',
   'reports:read',
   'reports:table_orders',
+  /** What customers owed between two days, and their statements (docs/phase-9-plan.md §4). */
+  'reports:customer_ledger',
+  /** Unpaid supplier bills by age, and what was paid. */
+  'reports:supplier_aging',
   'pos:use',
   /** Answer orders guests send from their table (docs/phase-8-plan.md §10). */
   'tables:answer',

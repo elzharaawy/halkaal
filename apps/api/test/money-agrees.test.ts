@@ -1,11 +1,14 @@
 import { schema } from '@tably/db/pg';
 import {
+  addDays,
   billTotals,
   newId,
+  type CustomerLedger,
   type GuestCredit,
   type Order,
   type SalesSummary,
   type Shift,
+  type SupplierAging,
   type SupplierBill,
 } from '@tably/domain';
 import { eq, sql } from 'drizzle-orm';
@@ -133,6 +136,33 @@ const credit = () =>
   ok<GuestCredit>(api('GET', `/businesses/${biz}/guest-credit?filter=all`, owner));
 const range = () => `from=${today}&to=${today}`;
 
+/** The customer ledger against account 1050 and supplier bills by age against 2300, as they stood on a day. */
+async function debtsAgree(day: string, step: string) {
+  const from = addDays(day, -45);
+  const at = `${step}, on ${day}`;
+  const booked = async (code: string, upTo: string) =>
+    Number(
+      (
+        await owners.db.execute<{ net: string }>(sql`
+          select coalesce(sum(l.debit_minor - l.credit_minor), 0) as net from journal_lines l
+          join journal_entries e on e.id = l.entry_id join accounts a on a.id = l.account_id
+          where a.business_id = ${biz} and a.code = ${code} and e.entry_date <= ${upTo}`)
+      ).rows[0]!.net,
+    );
+  const [ledger, aging] = [
+    await ok<CustomerLedger>(
+      api('GET', `/businesses/${biz}/customer-ledger?from=${from}&to=${day}`, owner),
+    ),
+    await ok<SupplierAging>(api('GET', `/businesses/${biz}/supplier-aging?asOf=${day}`, owner)),
+  ];
+  expect(ledger.totals.openingMinor, at).toBe(await booked('1050', addDays(from, -1)));
+  expect(ledger.totals.closingMinor, at).toBe(await booked('1050', day));
+  expect(ledger.books.matches, at).toBe(true);
+  expect(aging.totals.totalMinor, at).toBe(0 - (await booked('2300', day)));
+  expect(aging.books, at).toMatchObject({ typedMinor: 0, matches: true });
+  return ledger;
+}
+
 async function everythingAgrees(step: string) {
   const [books, owed, sales, discounts, paid, x, suppliers] = [
     await balances(),
@@ -163,6 +193,18 @@ async function everythingAgrees(step: string) {
     balanceMinor: 0 - books('2300'),
     matches: true,
   });
+  // The same on a day gone by, and every guest as on the credit page (which counts bills still open too).
+  for (const n of [-40, -1]) await debtsAgree(addDays(today, n), step);
+  const ledger = await debtsAgree(today, step);
+  expect(ledger.onOpenBillsMinor, step).toBe(owed.onOpenBillsMinor);
+  if (ledger.onOpenBillsMinor === 0)
+    expect(new Map(ledger.rows.map((r) => [r.customerId, r.closingMinor])), step).toEqual(
+      new Map(
+        owed.rows
+          .filter((r) => ledger.rows.some((l) => l.customerId === r.customerId))
+          .map((r) => [r.customerId, r.owedMinor]),
+      ),
+    );
   const expected = x.shift.expectedMinor as number;
   // Cash of bills not closed yet is in the drawer, not in the books.
   const [open] = (
@@ -555,6 +597,7 @@ describe('any order of things', () => {
           const id = newId();
           const guest = upTo(2);
           const amountMinor = Math.max(1, upTo(Math.max(1, await owes(guest)) + 100));
+          const method = one(['bank', 'card', 'cash']);
           const taken = upTo(2)
             ? await attempt(
                 api('POST', `/shifts/${shift.id}/cash`, manager, {
@@ -568,8 +611,9 @@ describe('any order of things', () => {
                 api('POST', `/customers/${guests[guest]}/credit/payments`, owner, {
                   id,
                   amountMinor,
-                  paidOn: today,
-                  method: one(['bank', 'card', 'cash']),
+                  // Entered later than it was paid, sometimes over a month end.
+                  paidOn: method === 'cash' ? today : addDays(today, one([0, -1, -40])),
+                  method,
                   locationId: loc,
                 }),
               );
@@ -619,7 +663,13 @@ describe('any order of things', () => {
           }));
           const invoiceTotalMinor = billTotals(lines).totalMinor;
           if (invoiceTotalMinor === 0) return;
-          const form = { id: newId(), supplierId: supplier, invoiceTotalMinor, lines };
+          const form = {
+            id: newId(),
+            supplierId: supplier,
+            billDate: addDays(today, one([0, 0, -1, -40, -100])),
+            invoiceTotalMinor,
+            lines,
+          };
           for (let times = 1 + upTo(2); times > 0; times--)
             owing.push(await post(`/locations/${loc}/supplier-bills`, form, owner));
         },

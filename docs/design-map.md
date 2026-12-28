@@ -589,3 +589,15 @@ examples; the real ones are settings Tably fills in before billing goes live.
 | `store-status`        | The guest's order status (phone)                                           | Storefront `/:slug/orders/:token` | built (slice 6; waiting / accepted / paid / rejected / expired)                                                                                        |
 | `online-orders`       | Online orders today                                                        | HQ `/online-orders`               | built (slice 6; pay-at-pickup tiles, Accept / Reject, pause)                                                                                           |
 | `kds-online`          | Online tickets on the kitchen display, pause switch                        | KDS                               | built: tickets say `#12 · Lucia`, "Online · pickup 18:45"; the pause switch is on the terminal                                                         |
+
+## Phase 9 (`docs/design/12 phase 9/`)
+
+Slice 1 of `docs/phase-9-plan.md`, built 2026-12-28. The days are the range chips the other reports have; the sidebar has both under Reports >
+Finance. Not drawn: the note naming venues whose Relay is behind, and a Statement button on `/customers/:id`:
+
+| Image                | App | Route / screen                                       |
+| -------------------- | --- | ---------------------------------------------------- |
+| `customer-ledger`    | hq  | `/reports/customer-ledger`                           |
+| `customer-statement` | hq  | `/customers/:id/statement`; Print opens it as a PDF  |
+| `supplier-aging`     | hq  | `/reports/supplier-aging`, tab By age                |
+| `supplier-payments`  | hq  | `/reports/supplier-aging?tab=payments`, tab Payments |

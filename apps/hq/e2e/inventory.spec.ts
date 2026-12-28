@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import path from 'node:path';
 import { purgeCatalogue, purgeLocations, purgeMethodChanges } from './purge';
 import { openPage } from './nav';
 
@@ -8,6 +9,12 @@ const OWNER = {
 };
 const API = process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`;
 const unique = (prefix: string) => `${prefix} ${Date.now().toString(36)}`;
+
+/** Pictures to look at: only when SIDEBAR_SHOTS names a folder. */
+const shot = async (page: Page, name: string) => {
+  const dir = process.env.SIDEBAR_SHOTS;
+  if (dir) await page.screenshot({ path: path.join(dir, `${name}.png`) });
+};
 
 async function signIn(page: Page) {
   await page.goto('/login');
@@ -844,11 +851,31 @@ test('a supplier bill in lines: it must match the invoice, then a credit note on
     await dialog.getByLabel('Reason').fill('One box damaged');
     await dialog.getByRole('button', { name: 'Record credit note' }).click();
     await expect(main.getByRole('row', { name: /Credit note/ })).toContainText('Line 1');
+    const billPage = page.url();
+    await page.goto('/reports/supplier-aging');
+    await expect(main.getByRole('row', { name: new RegExp(supplier) })).toContainText('$156.74');
+    await main.getByRole('link', { name: 'C-2291' }).click();
+    await expect(page).toHaveURL(billPage);
     await main.getByRole('button', { name: 'Pay', exact: true }).click();
     await expect(dialog.getByLabel('Amount')).toHaveValue('156.74');
     await dialog.getByRole('button', { name: 'Record payment' }).click();
     await expect(main.getByText('Paid from the bank')).toBeVisible();
     await expect(main.getByRole('row', { name: /Paid from the bank/ })).toContainText('JE-');
+
+    // Unpaid on its day only before it was paid; the payment and the credit note are on the other tab.
+    await openPage(page, 'Reports', 'Supplier bills by age', 'Finance');
+    await expect(main.getByRole('table').first()).toBeVisible();
+    await expect(main.getByRole('status').filter({ hasText: '2300' })).toContainText('equal');
+    await expect(main.getByRole('row', { name: new RegExp(supplier) })).toHaveCount(0);
+    await shot(page, 'hq-supplier-aging');
+    await main.getByRole('link', { name: 'Payments', exact: true }).click();
+    await expect(
+      main.getByRole('region', { name: 'Payments' }).getByRole('row', { name: /C-2291/ }),
+    ).toContainText('$156.74');
+    await expect(
+      main.getByRole('region', { name: 'Credit notes' }).getByRole('row', { name: /C-2291/ }),
+    ).toContainText('One box damaged');
+    await shot(page, 'hq-supplier-payments');
 
     // the list still opens it
     await openPage(page, 'Purchasing', 'Bills');

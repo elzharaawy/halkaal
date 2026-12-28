@@ -342,6 +342,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Segments** (`routes/customer-segments.ts`, `@tably/domain` `segments.ts`, table `customer_segments`, HQ `/customers/segments`): saved rules (visits, spending over a period,
   last visit), worked out on each read over the reader's locations, to look at and export only: **nothing is sent**. Every row and file says who agreed
   to offers (`offers_ok_on`). Saving needs `customers:manage` business-wide.
+- **Customer ledger and statements** (`routes/debt-reports.ts`, `finance/debts.ts`, `@tably/domain` `customer-ledger.ts`; HQ `/reports/customer-ledger`,
+  `/customers/:id/statement`; `reports:customer_ledger`, whole business only, never e-mailed): opening, charged, refunded, paid, written off, paid back, closing
+  between any two days. **Amounts come from the records, days from their journal entries** (`order`, `refund`, `guest_credit_*`), so it equals 1050 on
+  any day. An undone record stays on its day and its opposite counts below zero on the day it was undone (`loadAccounts` leaves it out: right for today
+  only). Bills still open are in no figure (`onOpenBillsMinor`). A new source that moves 1050 must be added to `creditMovements`.
 - Loyalty is planned, not built: `docs/loyalty-plan.md`, mockups in `docs/design/10 loyalty/`.
 - Not built: monthly statements, invoices, undoing a merge.
 
@@ -512,6 +517,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Suppliers against 2300** (`finance/payables.ts` `suppliersAgainstBooks`): owed on bills + typed by hand (manual entries stay allowed there) = the
   account; three figures on `/purchasing/suppliers` for people with the books, `supplier_debt_vs_ledger` in the hourly check. Debts name their account under the
   business's own name (`namedAccount`, `AccountName`): 2300 on suppliers, 1050 on customers and guest credit.
+- **Supplier bills by age** (`finance/debts.ts`, `@tably/domain` `supplier-aging.ts`, HQ `/reports/supplier-aging`, `reports:supplier_aging`, by scope, plan `inventory`):
+  unpaid on any day (`asOf`) in five groups by due date, and the payments and credit notes of a range. A credit note's day is its entry's
+  (`CREDIT_NOTE_DAY`). `suppliersAgainstBooks(tx, businessId, upTo?)` compares with 2300, for people with the books of all locations only.
 - **Recipes** (slice 4, `routes/recipes.ts`, tenant tables at business level, **insert-only versions**): `recipes` (exactly one of
   `menu_item_id` / `modifier_option_id` / `stock_item_id` = a prepared item's sub-recipe; `valid_from` timestamp, default now;
   `yield_milli`: portions in milli for menu items and options, base units for a prepared item) + `recipe_lines` (stock item,

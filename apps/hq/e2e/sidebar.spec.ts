@@ -64,7 +64,9 @@ test('groups: one open at a time, three levels, the current page highlighted', a
   await expect(nav.getByRole('link', { name: 'Balance sheet' })).toBeVisible();
   await expect(nav.getByRole('link', { name: 'Journal' })).toHaveCount(0);
   await group('Reports').click();
-  await expect(group('Finance')).toHaveAttribute('aria-expanded', 'false');
+  // Reports has a group called Finance too; the module comes after it.
+  await expect(group('Finance')).toHaveCount(2);
+  await expect(group('Finance').last()).toHaveAttribute('aria-expanded', 'false');
   await expect(nav.locator('button[aria-expanded="true"]')).toHaveCount(1);
   await group('Reports').click();
   await expect(nav.locator('button[aria-expanded="true"]')).toHaveCount(0);
@@ -342,7 +344,7 @@ test('a role sees only its pages, and typing the address of another is refused',
   await expect(page.getByRole('heading', { name: 'Leave', exact: true }).first()).toBeVisible();
 });
 
-test('Reports shows a manager no finance cards, and the owner all of them', async ({
+test('Reports shows a manager the debts but not the books, and the owner all of them', async ({
   page,
   request,
   browser,
@@ -360,8 +362,12 @@ test('Reports shows a manager no finance cards, and the owner all of them', asyn
   await page.goto('/reports');
   await expect(page.getByRole('region', { name: 'Sales', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Inventory' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Finance' })).toHaveCount(0);
+  const finance = page.getByRole('region', { name: 'Finance' });
+  await expect(finance.getByRole('link')).toHaveCount(2);
+  await expect(finance.getByRole('link', { name: 'Customer ledger' })).toBeVisible();
+  await expect(finance.getByRole('link', { name: 'Supplier bills by age' })).toBeVisible();
   await expect(page.getByRole('main').getByText('Profit & loss')).toHaveCount(0);
+  await expect(page.getByRole('main').getByText('Balance sheet')).toHaveCount(0);
 
   const owner = await (await browser.newContext()).newPage();
   await signIn(owner);

@@ -6,6 +6,7 @@ import {
   monthLabel,
   profitLossTables,
   salesTaxTables,
+  supplierAgingTables,
   type BalanceSheetReport,
   type InventoryReport,
   type InventoryReportTab,
@@ -14,6 +15,7 @@ import {
   type ReportHeader,
   type ReportTable,
   type SalesTaxReport,
+  type SupplierAging,
 } from '@tably/domain';
 import { dayText, periodText, type ReportDocument } from './document';
 
@@ -84,6 +86,13 @@ export const salesTaxParts = (report: SalesTaxReport): ReportParts => ({
   location: WHOLE_BUSINESS,
   period: monthLabel(report.month),
   tables: salesTaxTables(report),
+});
+
+export const supplierAgingParts = (report: SupplierAging): ReportParts => ({
+  title: 'Supplier bills by age',
+  location: locationsText(report.locations.map((l) => l.name)),
+  period: `As of ${dayText(report.asOf)}`,
+  tables: supplierAgingTables(report),
 });
 
 /** The report as a document, under the business's name and logo. */

@@ -306,6 +306,7 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
   const navigate = useNavigate();
   const permissions = usePermissions();
   const wide = useViewer().locationId === null;
+  const canSeeStatement = wide && permissions.includes('reports:customer_ledger');
   const tab: Tab = TABS.find((t) => t.key === params.get('tab'))?.key ?? 'bills';
   const closeTo = link({ pay: null });
   const close = useCallback(
@@ -327,6 +328,11 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
               businessId={c.businessId}
               customer={c}
             />
+            {account && canSeeStatement ? (
+              <Button asChild variant="outline">
+                <Link to={`/customers/${c.id}/statement`}>Statement</Link>
+              </Button>
+            ) : null}
             {owed > 0 ? (
               <Button asChild>
                 <Link to={link({ pay: '1' })} preventScrollReset>

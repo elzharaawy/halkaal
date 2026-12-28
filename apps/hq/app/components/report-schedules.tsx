@@ -1,6 +1,7 @@
 import {
   cadenceLabel,
   clockLabel,
+  reportCanBeSent,
   reportIsConsolidated,
   reportNeedsLocation,
   reportPermission,
@@ -63,7 +64,9 @@ export function ScheduleForm({
   fetcher: ReturnType<typeof useFetcher>;
 }) {
   const perms = usePermissions();
-  const reports = REPORTS.filter((r) => perms.includes(reportPermission(r.key)));
+  const reports = REPORTS.filter(
+    (r) => reportCanBeSent(r.key) && perms.includes(reportPermission(r.key)),
+  );
   const [reportKey, setReportKey] = useState<ReportKey>(
     schedule?.reportKey ?? start?.report ?? reports[0]?.key ?? 'sales-summary',
   );

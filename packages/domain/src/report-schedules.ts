@@ -37,6 +37,8 @@ export const WEEKDAY_NAMES = [
 export function reportPermission(key: ReportKey): Permission {
   const { section } = REPORTS.find((r) => r.key === key)!;
   if (key === 'table-orders') return 'reports:table_orders';
+  if (key === 'customer-ledger') return 'reports:customer_ledger';
+  if (key === 'supplier-aging') return 'reports:supplier_aging';
   if (section === 'finance') return 'finance:view';
   return section === 'inventory' ? 'inventory:view' : 'reports:read';
 }
@@ -49,6 +51,8 @@ export const reportNeedsLocation = (key: ReportKey): boolean =>
   key !== 'purchasing-spend' && REPORTS.find((r) => r.key === key)!.section === 'inventory';
 export const reportIsConsolidated = (key: ReportKey): boolean =>
   key === 'balance-sheet' || key === 'sales-tax';
+/** The customer ledger holds guests' names: it is opened, never sent. */
+export const reportCanBeSent = (key: ReportKey): boolean => key !== 'customer-ledger';
 
 export const reportScheduleInputSchema = z
   .object({
@@ -72,6 +76,10 @@ export const reportScheduleInputSchema = z
   .refine((s) => !reportNeedsLocation(s.reportKey) || s.locationId !== null, {
     message: 'Choose a location for an inventory report',
     path: ['locationId'],
+  })
+  .refine((s) => reportCanBeSent(s.reportKey), {
+    message: 'The customer ledger holds guests’ names and is not sent by e-mail',
+    path: ['reportKey'],
   });
 export type ReportScheduleInput = z.infer<typeof reportScheduleInputSchema>;
 
