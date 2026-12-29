@@ -238,6 +238,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   kitchen is. `POST /orders/:id/move` moves an order to a free table (cloud locations only: 409 `RELAY_OWNED`).
 - `orders.version` bumps on every change; clients send it back and get 409 `VERSION_CONFLICT` when stale.
 - Pending lines are freely editable/removable; sent lines can only be voided (`orders:void` + reason) and stay on record.
+- **Fast entry** (`apps/terminal/src/quick-add.tsx`): `findItems` searches all categories of the menu the tablet holds, and the quantity pad (`pressQuantity`, 1 to 99) applies to the next item tapped,
+  then goes back to 1. Neither calls the server, so both work offline. On the floor a busy table shows total, guests and minutes; `textFor` (`table-label.ts`) picks the text size that fits.
 - Tax: **added on top only** (there is no tax-inclusive/VAT mode, and the UI says "Tax", never "VAT"). Rates are stored in
   parts per million (`ratePpm`: 88_750 = 8.875%; demo business: one "Sales tax" rate). `computeTax()` (`@tably/domain`)
   works tax out per line, exact BigInt maths, half-even, so net + tax = gross to the cent; order totals sum the lines.
@@ -261,6 +263,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `@tably/domain` (net and tax divided with `allocate`, parts add up to the cent; items without a seat are shared).
 - Terminal: Pay / Split bill on the order screen, `PaymentScreen` (cash with `AmountPad`, quick notes, change due; card),
   `SplitScreen` (by seat, by item, equal), `ReceiptScreen` (print). Split arrangements live on the terminal only.
+- **Bill before payment**: "Print bill" on the order screen (everything sent, money left to pay) opens `ReceiptScreen` with `bill`, from the same receipt routes. `unpaidMark` (`@tably/domain`) is the one place that says
+  NOT PAID, or NOT PAID IN FULL once a part was paid; `ReceiptPaper` and the Relay's `print-layouts.ts` both use it, and a paid bill's receipt has neither. Print marks the bill as asked for first, then keeps the second
+  currency's rate like any print; looking does neither.
 - Tips: `payments.tip_minor` on top of the amount (never reduces the balance). Cash tendered = amount + tip + change.
   The sale entry debits tenders with amount + tip and credits the tips to **2200 Tips payable** (`saleEntry({ tips })`),
   never sales. Terminal Tip row: No tip / 15 / 18 / 20% (`TIP_PRESETS`, `tipForPercent`, % of the amount due incl. tax)
@@ -1075,7 +1080,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   **REPRINT** when it had printed and **PRINTED LATE** when it never came out. Job and event (`ticket.reprinted`) are one `Store.write`; nothing on the order, its stock or total changes.
   409 `STILL_WAITING`, `NOTHING_TO_PRINT`, `NO_KITCHEN_PRINTER`. "Print again" on the console does the same for tickets that failed (`source: 'console'`). Cloud: `kitchen_reprints` (insert-only, no FK
   to the order, no notes or guest names), `GET /businesses/:id/kitchen-reprints` (`reports:kitchen_reprints`, by scope), HQ `/reports/operations/reprints`, which names venues whose Relay is older than
-  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency and staff credit, not released.
+  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency, staff credit and phase 10's till (bill before payment, fast entry, floor totals), not released.
 - **Console pages** Sync, Software, Logs (`GET /relay/sync-log|software|logs`, `POST /relay/software/check`; all behind `auth.console`,
   all from this PC). The log shown is a `LogBook` (`log-book.ts`): an allow-list of fields, then `redact`. **A new log field is not
   shown until it is added to `FIELDS`; never add one that can hold a secret, a PIN or a guest's details.**
@@ -1155,5 +1160,5 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 
 ## Not built yet (phase 1+)
 
-Phase 7 (`docs/phase-7-plan.md`): slices 1-4 and 6-8 (pay at pickup) are built, 5 and the online-payment parts of 8 are postponed; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
+Phase 10 has begun: `docs/phase-10-progress.md`. Phase 7 (`docs/phase-7-plan.md`): slices 1-4 and 6-8 (pay at pickup) are built, 5 and the online-payment parts of 8 are postponed; see its §13 for what is next. Phase 6 is built; what it left out is in `docs/phase-6-plan.md` (each slice's "Not built"). Phase 5 is built; what it left out is in `docs/phase-5-plan.md` §13.
 What is left of the Relay phase is listed in `docs/relay-plan.md` §10 ("Still open").

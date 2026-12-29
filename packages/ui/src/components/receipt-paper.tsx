@@ -4,6 +4,7 @@ import {
   METHOD_LABEL,
   secondLine,
   settledLine,
+  unpaidMark,
   type Payment,
   type Receipt,
 } from '@tably/domain';
@@ -22,11 +23,14 @@ const methodOf = (p: Payment) =>
     ? `${METHOD_LABEL.account}, ${p.customerName}`
     : METHOD_LABEL[p.method];
 
-/** A customer's receipt as it looks on paper: the terminal's receipt screen, and the preview in Settings > Receipts. */
+/**
+ * A customer's receipt as it looks on paper: the terminal's receipt screen, and the preview in Settings > Receipts.
+ * Before it is paid it is the bill: marked NOT PAID, with what is due.
+ */
 export function ReceiptPaper({
   receipt,
   logoUrl,
-  label = 'Receipt',
+  label,
 }: {
   receipt: Receipt;
   /** Null: no logo, or it is not here yet. */
@@ -34,6 +38,7 @@ export function ReceiptPaper({
   label?: string;
 }) {
   const muted = 'text-body text-muted-foreground';
+  const unpaid = unpaidMark(receipt);
   /** Put on an account: the guest signs, the venue keeps it. */
   const onAccount = receipt.payments.find((p) => p.method === 'account' && p.kind === 'payment');
   const settled = settledLine(receipt);
@@ -45,7 +50,7 @@ export function ReceiptPaper({
   });
   return (
     <article
-      aria-label={label}
+      aria-label={label ?? (unpaid ? 'Bill' : 'Receipt')}
       className="flex w-full max-w-50 flex-col gap-1.5 rounded-lg border bg-surface p-3 text-body-lg print:max-w-none print:border-0 print:p-0"
     >
       <header className="text-center">
@@ -63,6 +68,7 @@ export function ReceiptPaper({
           </div>
         ))}
         {receipt.taxNumber ? <div className={muted}>Tax ID {receipt.taxNumber}</div> : null}
+        {unpaid ? <div className="mt-1 text-title font-bold">{unpaid}</div> : null}
       </header>
       <div className={cn('border-t border-dashed pt-1', muted)}>
         <div>
@@ -138,7 +144,11 @@ export function ReceiptPaper({
           ),
         )}
         {receipt.balanceMinor > 0
-          ? row('Balance due', formatMinor(receipt.balanceMinor), 'font-semibold')
+          ? row(
+              'Balance due',
+              formatMinor(receipt.balanceMinor),
+              unpaid ? 'text-title font-bold' : 'font-semibold',
+            )
           : row(settled.label, formatMinor(settled.amountMinor), 'font-semibold')}
         {receipt.tipsMinor > 0 ? (
           <>

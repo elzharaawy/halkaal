@@ -4,6 +4,7 @@ import {
   formatMinor,
   METHOD_LABEL,
   settledLine,
+  unpaidMark,
   type KitchenTicket,
   type Payment,
   secondLine,
@@ -88,7 +89,7 @@ const printLogo = (p: EscPos, l: ReceiptLogo) =>
     .image({ width: l.width, height: l.height, data: Buffer.from(l.data, 'base64') })
     .feed(1);
 
-/** A customer receipt, the same lines as the terminal's receipt screen. */
+/** A customer receipt, or the bill before it is paid: the same lines as the terminal's receipt screen. */
 export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null): Buffer {
   const p = new EscPos(columns);
   if (logo) printLogo(p, logo);
@@ -97,6 +98,8 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
   p.text(r.locationName);
   for (const a of r.address) p.text(a);
   if (r.taxNumber) p.text(`Tax ID ${r.taxNumber}`);
+  const unpaid = unpaidMark(r);
+  if (unpaid) p.feed(1).bold(true).large(true).text(unpaid).large(false).bold(false);
   p.align('left').rule();
   p.text(`Order #${r.orderNumber} - ${r.tableName ? `Table ${r.tableName}` : 'Takeaway'}`);
   p.text(dateTime(r.closedAt ?? r.openedAt, r.timezone));
@@ -144,7 +147,8 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
   }
   const settled = settledLine(r);
   p.bold(true);
-  if (r.balanceMinor > 0) p.row('Balance due', formatMinor(r.balanceMinor));
+  if (unpaid) p.large(true).row('Balance due', formatMinor(r.balanceMinor)).large(false);
+  else if (r.balanceMinor > 0) p.row('Balance due', formatMinor(r.balanceMinor));
   else p.row(settled.label, formatMinor(settled.amountMinor));
   p.bold(false);
   if (r.tipsMinor > 0) {

@@ -8,6 +8,7 @@ import {
   splitBySeat,
   splitEvenly,
   tipForPercent,
+  unpaidMark,
 } from './payments';
 import { countTotal } from './shifts';
 import { computeTax } from './pricing';
@@ -151,5 +152,21 @@ describe('what a closed bill says under its total', () => {
     expect(
       settledLine({ payments: [pay('cash', 200), pay('account', 300)], paidMinor: 500 }),
     ).toEqual({ label: 'To pay later', amountMinor: 300 });
+  });
+});
+
+describe('a bill printed before payment', () => {
+  const open = { closedAt: null, paidMinor: 0, balanceMinor: 1100 };
+
+  it('is marked while something is owed, and says when a part was paid', () => {
+    expect(unpaidMark(open)).toBe('NOT PAID');
+    expect(unpaidMark({ ...open, paidMinor: 100, balanceMinor: 1000 })).toBe('NOT PAID IN FULL');
+  });
+
+  it('is an ordinary receipt once it is closed or nothing is owed', () => {
+    expect(unpaidMark({ closedAt: '2026-03-01T12:00:00Z', paidMinor: 1100, balanceMinor: 0 })).toBe(
+      null,
+    );
+    expect(unpaidMark({ ...open, balanceMinor: 0 })).toBe(null);
   });
 });

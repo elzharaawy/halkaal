@@ -332,7 +332,8 @@ export const pos = {
   updateOrder: (
     id: string,
     body: {
-      version: number;
+      /** Left out: whatever the order's version is by now (saying that the bill was asked for hurts nobody's change). */
+      version?: number;
       covers?: number;
       note?: string | null;
       billRequested?: boolean;

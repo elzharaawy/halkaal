@@ -17,6 +17,7 @@ import { pos, useQueue } from './offline';
 import { useOnlineOrders, useTableOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
 import { orderRef, ShellContext, TopBar, type Staff } from './shell';
+import { tableLabel, textFor } from './table-label';
 
 const POLL_MS = 8_000;
 
@@ -42,29 +43,49 @@ function TableButton({
   const state = tableState(o, now);
   const round = table.seats <= 2;
   const wide = table.seats >= 6;
+  const total = o ? formatMoney(o.totalMinor) : '';
+  const room = round ? 76 : wide ? 180 : 84;
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={selected}
-      aria-label={
-        o
-          ? `Table ${table.name}, open order ${o.orderNumber > 0 ? o.orderNumber : 'not numbered yet'}${state === 'bill' ? ', bill requested' : ''}`
-          : `Table ${table.name}, free`
-      }
+      aria-label={tableLabel(table, now)}
       style={{ left: `${table.posX}%`, top: `${table.posY}%` }}
       className={cn(
-        'absolute flex -translate-x-1/2 flex-col items-center justify-center gap-0.5 border-2 transition-colors',
+        'absolute flex -translate-x-1/2 flex-col items-center justify-center border-2 transition-colors',
+        !o && 'gap-0.5',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
         round ? 'size-10 rounded-full' : wide ? 'h-12 w-24 rounded-lg' : 'size-12 rounded-lg',
         tableStateLook[state].box,
         selected && 'ring-4 ring-primary/40',
       )}
     >
-      <span className="text-title font-semibold">{table.name}</span>
-      <span className="text-body-lg tabular-nums text-muted-foreground">
-        {o ? `${o.covers} · ${minutesSince(o.openedAt, now)}m` : table.seats}
-      </span>
+      {o ? (
+        <>
+          <span
+            className={cn(
+              textFor(table.name, round ? 60 : room),
+              'truncate font-semibold leading-tight',
+              // A circle is narrower where the name stands.
+              round ? 'max-w-7.5' : 'max-w-full',
+            )}
+          >
+            {table.name}
+          </span>
+          <span className={cn(textFor(total, room), 'font-bold leading-tight tabular-nums')}>
+            {total}
+          </span>
+          <span className="text-body-sm leading-tight tabular-nums text-muted-foreground">
+            {o.covers} · {minutesSince(o.openedAt, now)}m
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="text-title font-semibold">{table.name}</span>
+          <span className="text-body-lg tabular-nums text-muted-foreground">{table.seats}</span>
+        </>
+      )}
     </button>
   );
 }

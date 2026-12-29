@@ -224,6 +224,8 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
   control in the top bar, legend, tables coloured by state (Available, Seated, Ordered, Bill requested, Over 90 min),
   round two-seaters and wide large tables on a dotted floor, "My tables" with totals, "New takeaway", and
   tap-a-free-table then "Open table T3".
+- Since phase 10 a busy table shows its name, the bill's total, and guests and minutes (`13 phase 10/floor-totals.png`); a long
+  name or amount takes a smaller size, never below 13px. Free tables are as in the image.
 - "Bill requested": set on the order screen ("Bill asked for", a toggle), taken back there or by adding an item; it wins
   over "Over 90 min". Offline banner text says what is true in phase 1 (orders
   need the internet until the Relay arrives).
@@ -236,7 +238,9 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 - Photos: the item's own, cropped into the same place; the placeholder stays where there is none
   (`08 sidebar/terminal-photos.png`).
 - Kept: Seat and Course pickers (not in the image, needed to fire courses), "Cancel order".
-- Later: Hold, Split and Bill (slice 5). "Send to kitchen" is the primary button until Bill exists.
+- Later: Hold. Split and Bill came with slice 5.
+- Added in phase 10, not in the image: "Find an item" with the quantity pad in one row under the categories, and "Print bill"
+  beside Discount and Split bill (`13 phase 10/order-search.png`, `order-print-bill.png`).
 
 **Terminal modifier picker** (`terminal-04-modifier-picker.png`)
 
@@ -680,3 +684,18 @@ a card of its own, "Is it this one?", at the end of the form. Not drawn: undoing
 | `fixed-asset`         | hq  | `/finance/assets/:id`                                                  |
 | `fixed-asset-sell`    | hq  | The same: "Sold or scrapped…"                                          |
 | `supplier-bill-asset` | hq  | `/purchasing/bills/:id` and `/purchasing/bills/new`: an equipment line |
+
+## Phase 10 (`docs/design/13 phase 10/`)
+
+Three additions to the staff terminal, built 2026-12-29 in the design it has. These are pictures of the built screens, taken by the browser tests
+(`SIDEBAR_SHOTS=<folder>`), not mockups:
+
+| Image                            | App      | Route / screen                                                              |
+| -------------------------------- | -------- | --------------------------------------------------------------------------- |
+| `order-search`, `offline-search` | terminal | Order view: items found by name in all categories, 12 on the pad; offline   |
+| `options-quantity`               | terminal | Order view (dialog): the options open with the quantity typed on the pad    |
+| `order-print-bill`, `order-768`  | terminal | Order view: Print bill; the same on a tablet held upright                   |
+| `bill`, `bill-printed`           | terminal | The receipt screen as "Bill": NOT PAID and what is due; the browser's print |
+| `relay-bill`                     | terminal | The same at a Relay venue                                                   |
+| `receipt-paid`                   | terminal | The receipt of that bill once paid, as it always was                        |
+| `floor-totals`                   | terminal | Floor plan: total, guests and minutes on busy tables, small round ones too  |

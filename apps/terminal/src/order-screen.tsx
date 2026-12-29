@@ -37,6 +37,7 @@ import { clock } from './floor';
 import { pos, useQueue } from './offline';
 import { photos, usePhoto } from './photos';
 import { PrintAgainDialog } from './print-again';
+import { findItems, QuickAdd, quantityOf } from './quick-add';
 import { orderRef, shortName, ShellContext, TopBar, type Staff } from './shell';
 import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
@@ -124,17 +125,20 @@ const delta = (minor: number) => (minor > 0 ? `+${formatMoney(minor)}` : formatM
 
 function ModifierDialog({
   item,
+  startQuantity,
   stationName,
   onClose,
   onAdd,
 }: {
   item: PosItem;
+  /** What was typed on the quantity pad. */
+  startQuantity: number;
   stationName: string | null;
   onClose: () => void;
   onAdd: (optionIds: string[], quantity: number, note: string) => void;
 }) {
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
-  const [quantity, setQuantity] = useState(1);
+  const [quantity, setQuantity] = useState(startQuantity);
   const [note, setNote] = useState('');
   const problem = firstProblem(item, chosen);
   const description = [
@@ -501,6 +505,7 @@ export function OrderScreen({
   onBack,
   onPay,
   onSplit,
+  onPrintBill,
 }: {
   orderId: string;
   device: PairedDevice['device'];
@@ -508,6 +513,7 @@ export function OrderScreen({
   onBack: () => void;
   onPay: () => void;
   onSplit: () => void;
+  onPrintBill: () => void;
 }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [menu, setMenu] = useState<PosMenu | null>(null);
@@ -517,7 +523,10 @@ export function OrderScreen({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [picking, setPicking] = useState<PosItem | null>(null);
+  const [picking, setPicking] = useState<{ item: PosItem; quantity: number } | null>(null);
+  const [search, setSearch] = useState('');
+  /** The digits on the quantity pad: how many the next tap adds. */
+  const [typed, setTyped] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [voiding, setVoiding] = useState<string | null>(null);
   /** The line being given free, or the whole bill. */
@@ -644,6 +653,16 @@ export function OrderScreen({
         note: note || null,
       }),
     );
+
+  const found = findItems(menu, search);
+  const shown = found ?? category?.items ?? [];
+  /** The pad is for one tap: it goes back to 1 at once, also when that tap opens the item's options. */
+  const tapItem = (item: PosItem) => {
+    const quantity = quantityOf(typed);
+    setTyped('');
+    if (item.modifierGroups.length > 0) setPicking({ item, quantity });
+    else void addItem(item, [], quantity, '');
+  };
 
   const editLine = order.lines.find((l) => l.id === editing) ?? null;
   const voidLine = order.lines.find((l) => l.id === voiding) ?? null;
@@ -806,10 +825,11 @@ export function OrderScreen({
               ) : null}
             </dl>
             {order.balanceMinor > 0 ? (
-              <div className="grid grid-cols-2 gap-1">
+              <div className="grid grid-cols-[auto_auto_1fr] gap-1">
                 <Button
                   variant="outline"
                   size="lg"
+                  className="gap-0.5 px-1 text-body"
                   disabled={busy || !hasSent}
                   onClick={() => setDiscounting(true)}
                 >
@@ -818,10 +838,20 @@ export function OrderScreen({
                 <Button
                   variant="outline"
                   size="lg"
+                  className="gap-0.5 px-1 text-body"
                   disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
                   onClick={onSplit}
                 >
                   <Split aria-hidden /> Split bill
+                </Button>
+                <Button
+                  variant="outline"
+                  size="lg"
+                  className="gap-0.5 px-1 text-body"
+                  disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
+                  onClick={onPrintBill}
+                >
+                  <Printer aria-hidden /> Print bill
                 </Button>
               </div>
             ) : null}
@@ -944,14 +974,18 @@ export function OrderScreen({
                 key={c.id}
                 type="button"
                 role="tab"
-                aria-selected={c.id === category?.id}
-                onClick={() => setCategoryId(c.id)}
+                aria-selected={found === null && c.id === category?.id}
+                onClick={() => {
+                  setSearch('');
+                  setCategoryId(c.id);
+                }}
                 className="h-6 shrink-0 rounded-full border bg-surface px-2.5 text-title-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-selected:border-primary aria-selected:bg-primary aria-selected:text-on-primary"
               >
                 {c.name}
               </button>
             ))}
           </div>
+          <QuickAdd search={search} onSearch={setSearch} typed={typed} onTyped={setTyped} />
           <div className="flex flex-wrap items-center gap-2">
             {order.type === 'dine_in' ? (
               <Chips
@@ -976,14 +1010,12 @@ export function OrderScreen({
           </div>
 
           <div className="grid flex-1 auto-rows-min grid-cols-2 gap-1.5 overflow-auto sm:grid-cols-3 xl:grid-cols-4">
-            {category?.items.map((item) => (
+            {shown.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 disabled={busy}
-                onClick={() =>
-                  item.modifierGroups.length > 0 ? setPicking(item) : void addItem(item, [], 1, '')
-                }
+                onClick={() => tapItem(item)}
                 className="flex flex-col gap-1 rounded-lg border bg-surface p-1.5 text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
               >
                 <ItemPhoto id={item.photoId} />
@@ -994,9 +1026,9 @@ export function OrderScreen({
                 </span>
               </button>
             ))}
-            {category && category.items.length === 0 ? (
+            {category && shown.length === 0 ? (
               <p className="col-span-full text-body-lg text-muted-foreground">
-                Nothing available in this category.
+                {found ? 'No item with that name.' : 'Nothing available in this category.'}
               </p>
             ) : null}
           </div>
@@ -1005,11 +1037,12 @@ export function OrderScreen({
 
       {picking ? (
         <ModifierDialog
-          item={picking}
-          stationName={stationName(picking.stationId)}
+          item={picking.item}
+          startQuantity={picking.quantity}
+          stationName={stationName(picking.item.stationId)}
           onClose={() => setPicking(null)}
           onAdd={(ids, qty, note) => {
-            const item = picking;
+            const { item } = picking;
             setPicking(null);
             void addItem(item, ids, qty, note);
           }}

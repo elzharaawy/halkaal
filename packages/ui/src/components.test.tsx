@@ -1,3 +1,4 @@
+import type { Receipt } from '@tably/domain';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -5,6 +6,7 @@ import {
   Button,
   ConnectionStatus,
   PinPad,
+  ReceiptPaper,
   SegmentedControl,
   StatusPill,
   cn,
@@ -172,5 +174,59 @@ describe('pressAmountKey', () => {
     expect(type('1..2')).toBe('1.2');
     expect(type('12<')).toBe('1');
     expect(type('123456789')).toBe('1234567');
+  });
+});
+
+describe('ReceiptPaper', () => {
+  const receipt: Receipt = {
+    businessName: 'Nonna',
+    legalName: null,
+    taxNumber: null,
+    locationName: 'High St',
+    address: [],
+    orderNumber: 12,
+    tableName: '4',
+    orderType: 'dine_in',
+    serverName: 'Marco',
+    openedAt: '2026-03-01T12:00:00Z',
+    closedAt: null,
+    timezone: 'UTC',
+    lines: [{ name: 'Soup', quantity: 1, modifiers: [], netMinor: 1000, complimentary: 0 }],
+    subtotalMinor: 1000,
+    taxes: [{ ratePpm: 100_000, taxMinor: 100 }],
+    totalMinor: 1100,
+    payments: [],
+    paidMinor: 0,
+    tipsMinor: 0,
+    refundedMinor: 0,
+    refundedTipsMinor: 0,
+    balanceMinor: 1100,
+    footer: 'Thank you',
+    logoPhotoId: null,
+  };
+
+  it('says NOT PAID and what is due on a bill before payment', () => {
+    render(<ReceiptPaper receipt={receipt} logoUrl={null} />);
+    const paper = screen.getByRole('article', { name: 'Bill' });
+    expect(paper.textContent).toContain('NOT PAID');
+    expect(paper.textContent).toContain('Balance due$11.00');
+    expect(paper.textContent).not.toContain('Paid in full');
+  });
+
+  it('is the receipt as it was once the bill is paid', () => {
+    render(
+      <ReceiptPaper
+        receipt={{
+          ...receipt,
+          closedAt: '2026-03-01T13:00:00Z',
+          paidMinor: 1100,
+          balanceMinor: 0,
+        }}
+        logoUrl={null}
+      />,
+    );
+    const paper = screen.getByRole('article', { name: 'Receipt' });
+    expect(paper.textContent).not.toContain('NOT PAID');
+    expect(paper.textContent).toContain('Paid in full$11.00');
   });
 });

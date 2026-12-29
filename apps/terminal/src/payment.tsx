@@ -50,6 +50,7 @@ import { flushSync } from 'react-dom';
 import { api, ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
 import { AccountPanel, creditNeedsPin } from './guest-credit';
+import { pos } from './offline';
 import { useLogo } from './photos';
 import { formatMoney } from './selection';
 import { ShellContext, TopBar } from './shell';
@@ -1019,7 +1020,17 @@ function PartColumn({
 
 // ─── receipt ─────────────────────────────────────────────────────────────────
 
-export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: () => void }) {
+export function ReceiptScreen({
+  orderId,
+  bill = false,
+  onDone,
+}: {
+  orderId: string;
+  /** Before payment, from the order: printing it also says that the guests asked for the bill. */
+  bill?: boolean;
+  onDone: () => void;
+}) {
+  const title = bill ? 'Bill' : 'Receipt';
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [printing, setPrinting] = useState<{ busy: boolean; note: string | null }>({
@@ -1037,12 +1048,17 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
     };
   }, [orderId]);
   const logoUrl = useLogo(receipt?.logoPhotoId);
-  if (!receipt) return <Loading title="Receipt" error={error} onBack={onDone} />;
+  if (!receipt) return <Loading title={title} error={error} onBack={onDone} />;
 
-  /** What is on the screen; a second currency's rate is kept first, so a later print has the same amount. */
+  /**
+   * What is on the screen; a second currency's rate is kept first, so a later print has the same amount. A bill is read
+   * again: another tablet may have changed the order since.
+   */
   const browserPrint = async () => {
     const paper =
-      receipt.second && !receipt.second.kept ? await api.receiptPrinting(orderId) : receipt;
+      bill || (receipt.second && !receipt.second.kept)
+        ? await api.receiptPrinting(orderId)
+        : receipt;
     flushSync(() => {
       setReceipt(paper);
       setPrinting({ busy: false, note: null });
@@ -1053,6 +1069,7 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
   const print = async () => {
     setPrinting({ busy: true, note: null });
     try {
+      if (bill) await pos.updateOrder(orderId, { billRequested: true });
       if (!relayLink.get().onRelay) return await browserPrint();
       const r = await api.printReceipt(orderId);
       setPrinting({ busy: false, note: `Sent to ${r.printers.join(', ')}` });
@@ -1064,13 +1081,17 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
         });
       if (e instanceof ApiError && e.code === 'NO_RECEIPT_PRINTER')
         await browserPrint().catch(failed);
-      else failed(e);
+      else if (bill && e instanceof ApiError && e.code === 'ORDER_CLOSED') {
+        // Paid on another tablet meanwhile: nothing that says NOT PAID comes out.
+        failed(e);
+        setReceipt(await api.receipt(orderId).catch(() => receipt));
+      } else failed(e);
     }
   };
 
   return (
     <>
-      <Bar title="Receipt" onBack={onDone} />
+      <Bar title={title} onBack={onDone} />
       <main className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-auto p-3 print:p-0">
         <ReceiptPaper receipt={receipt} logoUrl={logoUrl} />
         <div className="grid w-full max-w-50 grid-cols-2 gap-1.5 print:hidden">

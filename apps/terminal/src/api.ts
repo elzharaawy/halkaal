@@ -194,7 +194,7 @@ export const api = {
   order: (id: string) => request<Order>(`/orders/${id}`),
   updateOrder: (
     id: string,
-    body: { version: number; covers?: number; note?: string | null; billRequested?: boolean },
+    body: { version?: number; covers?: number; note?: string | null; billRequested?: boolean },
     commandId?: string,
   ) => request<Order>(`/orders/${id}`, { method: 'PATCH', body, commandId }),
   addLine: (

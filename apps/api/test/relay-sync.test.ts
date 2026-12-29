@@ -15,6 +15,7 @@ import {
   type RelayRollout,
   type RelayStatus,
   type SecondCurrency,
+  type Order,
 } from '@tably/domain';
 import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
 import relayPkg from '@tably/relay/package.json' with { type: 'json' };
@@ -4837,6 +4838,54 @@ describe('printers and pictures set up in HQ at a Relay location', () => {
     await back.sync.tick();
     expect(await keptInCloud()).toHaveLength(2);
     expect(await entries()).toEqual(before);
+  });
+
+  it('a bill printed before payment, offline: NOT PAID, asked for in HQ later, and the receipt has the same rate', async () => {
+    const line = net();
+    const s = await burgerAt(line);
+    await ask('POST', '', front(s.p.port));
+    await turnOn(571_500);
+    await s.r.sync.tick();
+    await s.r.sync.tick();
+    const url = `/orders/${s.order.id}`;
+    line.down = true;
+    // As the till does it: asked for first, then printed.
+    const { billRequestedAt, totalMinor } = await ok<Order>(
+      s.pos('PATCH', url, { billRequested: true }),
+    );
+    const print = async () => {
+      await ok(s.pos('POST', `${url}/receipt/print`, {}));
+      await s.r.printing.idle();
+      return s.p.printed.at(-1)!;
+    };
+    const bill = await print();
+    expect(bill.toString('latin1')).toMatch(/NOT PAID\n/);
+    expect(bill.toString('latin1')).toContain('Balance due');
+    expect(lineOf(bill)).toBe(lineFor(totalMinor, 571_500));
+    await secondRate(602_000);
+    line.down = false;
+    await s.r.sync.tick();
+    const { orders } = await cloudState();
+    expect(orders[0]).toMatchObject({
+      status: 'open',
+      billRequestedAt: new Date(billRequestedAt!),
+    });
+
+    await ok(
+      s.pos('POST', `${url}/payments`, {
+        method: 'card',
+        amountMinor: totalMinor,
+        reference: 'A1',
+      }),
+      201,
+    );
+    const receipt = await print();
+    expect(receipt.toString('latin1')).not.toContain('NOT PAID');
+    expect(receipt.toString('latin1')).toContain('Paid in full');
+    expect(lineOf(receipt)).toBe(lineFor(totalMinor, 571_500));
+    await s.r.sync.tick();
+    expect(await keptInCloud()).toMatchObject([{ orderId: s.order.id, rateMilli: 571_500 }]);
+    expect(await owners.db.select().from(schema.syncQuarantine)).toEqual([]);
   });
 
   it('a kept rate is saved also when its order is set aside', async () => {

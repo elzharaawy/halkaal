@@ -9,6 +9,7 @@ import { fixtures } from './fixtures';
 import { relayLink, session } from './api';
 import { localDb } from './local-db';
 import { drawer, flush, queue, refreshQueue, pos, setActor, dismissFailed } from './offline';
+import { findItems, pressQuantity, quantityOf } from './quick-add';
 
 /**
  * A stand-in for the venue Relay: it keeps orders, and like the real one remembers the first answer for each
@@ -172,6 +173,30 @@ describe('the terminal’s offline queue', () => {
     expect(relay.orders.get(order.id)?.lines).toHaveLength(2);
     // The Relay's copy (with its number) is the one kept now.
     expect((await pos.order(order.id)).orderNumber).toBe(1);
+  });
+
+  it('adds 12 at once offline, found in the saved menu, and the floor shows the bill', async () => {
+    const f = fixtures();
+    const relay = fakeRelay(f);
+    await pos.menu(f.locationId);
+    await pos.floor(f.locationId);
+    relay.mode = 'down';
+    const order = await pos.openOrder({
+      locationId: f.locationId,
+      type: 'dine_in',
+      tableId: f.tables.one,
+      covers: 2,
+    });
+    const [water] = findItems(await pos.menu(f.locationId), 'wat')!;
+    const quantity = quantityOf(['1', '2'].reduce(pressQuantity, ''));
+    const full = await pos.addLine(order.id, { ...lineBody(water!.id), quantity });
+    // 12 x $3.00 and 10% tax.
+    expect(full).toMatchObject({ totalMinor: 3960, lines: [{ quantity: 12 }] });
+    const floor = await pos.floor(f.locationId);
+    expect(floor.tables.find((t) => t.id === f.tables.one)?.order?.totalMinor).toBe(3960);
+    relay.mode = 'up';
+    await flush();
+    expect(queue.get().pending).toBe(0);
   });
 
   it('applies nothing twice when the answer was lost on the way back', async () => {

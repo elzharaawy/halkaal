@@ -292,9 +292,18 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await page.getByRole('button', { name: 'Takeaway', exact: true }).click();
     await page.getByRole('button', { name: 'Start order' }).click();
     await expect(page.getByRole('heading', { name: 'Takeaway', exact: true })).toBeVisible();
-    await page.getByRole('tab', { name: E2E_CATEGORY, exact: true }).click();
+    // Twelve at once, found by name: the search and the pad need no Relay.
+    await page.getByRole('searchbox', { name: 'Find an item' }).fill('e2e tira');
+    const keys = page.getByRole('group', { name: 'Quantity pad' });
+    for (const key of ['1', '2'])
+      await keys.getByRole('button', { name: key, exact: true }).click();
     await tile('tiramisu').click();
-    await expect(order.getByText(items.tiramisu.name)).toBeVisible();
+    await expect(
+      order.getByRole('button', { name: new RegExp(`^12× ${items.tiramisu.name}`) }),
+    ).toBeVisible();
+    await expect(keys.getByRole('status')).toHaveText('1×');
+    if (process.env.SIDEBAR_SHOTS)
+      await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'offline-search.png') });
     await expect(offline).toContainText('changes waiting');
     // An expense from the drawer is kept too; counting it needs the Relay.
     await page.getByRole('button', { name: 'Floor' }).click();
@@ -338,7 +347,11 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await expect(refused).toContainText(`$25.05 · table ${tableName} · Marco Rossi`);
     await expect(refused).toContainText('the bill is still open and unpaid');
     // The floor says so too, at once.
-    await expect(page.getByRole('main').getByText('$25.05')).toBeVisible({ timeout: 4_000 });
+    for (const part of [
+      page.getByRole('complementary', { name: 'My tables' }),
+      page.getByRole('region', { name: 'Floor plan' }),
+    ])
+      await expect(part.getByText('$25.05')).toBeVisible({ timeout: 4_000 });
     if (process.env.SIDEBAR_SHOTS)
       await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'pin-refused.png') });
     // HQ has its own, on every page.
@@ -395,7 +408,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       names(o).includes(items.tiramisu.name),
     );
     expect(takeaways).toHaveLength(1);
-    expect(takeaways[0].lines).toHaveLength(1);
+    expect(takeaways[0].lines).toMatchObject([{ quantity: 12 }]);
     expect(takeaways[0].orderNumber).toBeGreaterThan(0);
     expect(takeaways[0].orderNumber).not.toBe(seated.orderNumber);
 
@@ -476,6 +489,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
         host: '127.0.0.1',
         port: (printer.address() as AddressInfo).port,
         stationIds: [kitchen],
+        receipts: true,
       },
     });
     expect(setUp.ok(), await setUp.text()).toBe(true);
@@ -503,6 +517,19 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
         quantity: l.quantity,
       })),
     });
+    // The bill before payment, from the same printer: NOT PAID, what is due, and the table shows it was asked for.
+    await order.getByRole('button', { name: 'Print bill' }).click();
+    const bill = page.getByRole('article', { name: 'Bill' });
+    await expect(bill).toContainText('NOT PAID');
+    await expect(bill).toContainText('Balance due$25.05');
+    await page.getByRole('button', { name: 'Print', exact: true }).click();
+    await expect(page.getByText('Sent to Pass')).toBeVisible();
+    await expect.poll(printed, { timeout: 30_000 }).toMatch(/NOT PAID\n/);
+    expect(printed()).toMatch(/Balance due +\$25\.05/);
+    if (process.env.SIDEBAR_SHOTS)
+      await page.screenshot({ path: path.join(process.env.SIDEBAR_SHOTS, 'relay-bill.png') });
+    await page.getByRole('button', { name: 'Bill', exact: true }).click();
+    await expect(order.getByText('Bill requested')).toBeVisible();
     const report = await page.context().newPage();
     await report.setViewportSize({ width: 1280, height: 900 });
     const listed = report

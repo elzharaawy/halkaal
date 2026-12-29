@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/sqlite';
 import {
+  formatMinor,
   newId,
   relayLogsSchema,
   relaySoftwareViewSchema,
@@ -1756,6 +1757,67 @@ describe('printing to network printers (ESC/POS on the LAN)', () => {
     expect((await call('POST', `/api/v1/orders/${order.id}/receipt/print`, {})).statusCode).toBe(
       401,
     );
+    await front.off();
+    await r.app.close();
+  });
+
+  it('prints the bill before payment: NOT PAID and what is due, and the receipt after it as ever', async () => {
+    const { r, call, signIn, addPrinter, printed } = await printingRelay();
+    const token = await signIn(MARCO, '1234');
+    const front = await fakePrinter();
+    await front.on();
+    await addPrinter({
+      name: 'Front bar printer',
+      host: '127.0.0.1',
+      port: front.port,
+      receipts: true,
+    });
+    const order = (
+      await call('POST', '/api/v1/orders', {
+        token,
+        body: { locationId: L, type: 'takeaway', covers: 1 },
+      })
+    ).json();
+    const url = `/api/v1/orders/${order.id}`;
+    await call('POST', `${url}/lines`, { token, body: { menuItemId: LEMONADE, quantity: 12 } });
+    await call('POST', `${url}/send`, { token, body: {} });
+    const total: number = (await call('GET', url, { token })).json().totalMinor;
+    const print = async () => {
+      const res = await call('POST', `${url}/receipt/print`, { token, command: randomUUID() });
+      expect(res.statusCode, res.body).toBe(200);
+      await printed();
+      return front.printed.at(-1)!;
+    };
+    const pay = (amountMinor: number) =>
+      call('POST', `${url}/payments`, {
+        token,
+        body: { method: 'card', amountMinor, reference: 'A1B2C3' },
+      });
+    const row = (label: string, minor: number) =>
+      new RegExp(`${label} +\\${formatMinor(minor)}\\n`);
+
+    const bill = await print();
+    expect(bill).toContain('12 x Lemonade');
+    expect(bill).toMatch(/NOT PAID\n/);
+    expect(bill).toMatch(row('Balance due', total));
+    expect(bill).not.toContain('Paid in full');
+
+    // A guest has paid a part: the paper does not tell them that nothing was paid.
+    await pay(1000);
+    const part = await print();
+    expect(part).toMatch(/NOT PAID IN FULL\n/);
+    expect(part).toMatch(row('Balance due', total - 1000));
+
+    await pay(total - 1000);
+    const receipt = await print();
+    expect(receipt).not.toContain('NOT PAID');
+    expect(receipt).toMatch(row('Paid in full', total));
+    const jobs = await r.db.select().from(schema.printJobs);
+    expect(jobs.filter((j) => j.kind === 'receipt').map((j) => j.title.split(' ')[0])).toEqual([
+      'Bill',
+      'Bill',
+      'Receipt',
+    ]);
     await front.off();
     await r.app.close();
   });

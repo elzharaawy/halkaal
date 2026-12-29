@@ -24,6 +24,7 @@ import {
   tillCustomerInputSchema,
   tradingDay,
   uncompLineSchema,
+  unpaidMark,
   updateLineSchema,
   updateOrderSchema,
   voidLineSchema,
@@ -1215,7 +1216,7 @@ export function registerPosRoutes(
           printerId: printer.id,
           kind: 'receipt',
           ref: id,
-          title: `Receipt #${receipt.orderNumber}`,
+          title: `${unpaidMark(receipt) ? 'Bill' : 'Receipt'} #${receipt.orderNumber}`,
           data: receiptLayout(receipt, printer.columns, snapshot.receipt?.logo),
         },
       ]);

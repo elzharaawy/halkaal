@@ -54,6 +54,18 @@ export function settledLine(r: { payments: readonly Payment[]; paidMinor: number
     : { label: 'Paid in full', amountMinor: r.paidMinor };
 }
 
+/** What a bill printed before it is paid says at the top; null: it is an ordinary receipt. */
+export const unpaidMark = (r: {
+  closedAt: string | null;
+  paidMinor: number;
+  balanceMinor: number;
+}): 'NOT PAID' | 'NOT PAID IN FULL' | null =>
+  r.closedAt !== null || r.balanceMinor <= 0
+    ? null
+    : r.paidMinor > 0
+      ? 'NOT PAID IN FULL'
+      : 'NOT PAID';
+
 // ─── voids, refunds and manager approval ──────────────────────────────────────
 
 /** A manager's PIN, typed on the terminal, approving something the signed-in person may not do. */

@@ -1,5 +1,11 @@
 import { schema } from '@tably/db/pg';
-import { type NavCounts, type Order, type Receipt, type SecondCurrency } from '@tably/domain';
+import {
+  type NavCounts,
+  type Order,
+  type Receipt,
+  type SecondCurrency,
+  unpaidMark,
+} from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
@@ -26,7 +32,12 @@ let owner: string;
 let till: string;
 let item: string;
 
-const api = (method: 'GET' | 'POST' | 'PUT', url: string, token: string, body?: unknown) =>
+const api = (
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+  url: string,
+  token: string,
+  body?: unknown,
+) =>
   ctx.app.inject({ method, url: `/api/v1${url}`, headers: bearer(token), payload: body as never });
 type Res = ReturnType<typeof api>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -148,6 +159,35 @@ describe('a printed bill', () => {
     expect((await print(id)).second).toEqual({ ...first, kept: true });
     expect((await print(await bill())).second).toBeNull();
     expect(await kept()).toHaveLength(2);
+  });
+
+  it('printed before payment is not paid, keeps its rate for the receipt, and moves no money', async () => {
+    await on();
+    const id = await bill(false);
+    const entries = async () =>
+      (await owners.db.execute(sql`select count(*) from journal_entries`)).rows;
+    const before = await entries();
+    // As the till does it: asked for first, whatever version the order has by now, then printed.
+    const asked = await ok<Order>(api('PATCH', `/orders/${id}`, till, { billRequested: true }));
+    expect(asked.billRequestedAt).toEqual(expect.any(String));
+    const paper = await print(id);
+    expect(unpaidMark(paper)).toBe('NOT PAID');
+    expect(paper).toMatchObject({ balanceMinor: 5770, paidMinor: 0, second: { kept: true } });
+    expect(await entries()).toEqual(before);
+
+    await ok(rate(602_000));
+    await ok(
+      api('POST', `/orders/${id}/payments`, till, {
+        method: 'card',
+        amountMinor: 5770,
+        reference: 'A1',
+      }),
+    );
+    const receipt = await print(id);
+    expect(unpaidMark(receipt)).toBeNull();
+    expect(receipt.second).toEqual(paper.second);
+    // A tablet still showing the bill cannot mark it as asked for any more.
+    await fails(api('PATCH', `/orders/${id}`, till, { billRequested: true }), 409, 'ORDER_CLOSED');
   });
 
   it('is kept once when two tablets print it at the same time', async () => {

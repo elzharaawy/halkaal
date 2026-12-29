@@ -211,7 +211,7 @@ type View =
   | { name: 'order'; orderId: string }
   | { name: 'split'; orderId: string }
   | { name: 'pay'; orderId: string; target?: BillTarget; from: 'order' | 'split' }
-  | { name: 'receipt'; orderId: string; from?: 'closed' }
+  | { name: 'receipt'; orderId: string; from?: 'closed' | 'order' }
   | { name: 'closed' }
   | { name: 'drawer' }
   | { name: 'clock' }
@@ -439,6 +439,9 @@ export function App() {
                   onBack={() => setView({ name: 'floor' })}
                   onPay={() => setView({ name: 'pay', orderId: view.orderId, from: 'order' })}
                   onSplit={() => setView({ name: 'split', orderId: view.orderId })}
+                  onPrintBill={() =>
+                    setView({ name: 'receipt', orderId: view.orderId, from: 'order' })
+                  }
                 />
               ) : view.name === 'split' ? (
                 <SplitScreen
@@ -501,8 +504,15 @@ export function App() {
               ) : (
                 <ReceiptScreen
                   orderId={view.orderId}
+                  bill={view.from === 'order'}
                   onDone={() =>
-                    setView(view.from === 'closed' ? { name: 'closed' } : { name: 'floor' })
+                    setView(
+                      view.from === 'order'
+                        ? { name: 'order', orderId: view.orderId }
+                        : view.from === 'closed'
+                          ? { name: 'closed' }
+                          : { name: 'floor' },
+                    )
                   }
                 />
               )}
