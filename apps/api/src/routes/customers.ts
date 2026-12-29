@@ -107,6 +107,7 @@ import { balanceOf, lockBank, nameOf } from '../finance/bank';
 import { assertVenue } from '../head-office';
 import { billsOnInvoices, forgetOnInvoices } from '../invoices/customer';
 import type { LedgerService } from '../ledger/ledger-service';
+import { forgetOnQuotations } from '../quotations/write';
 import { loadOrders } from './orders';
 import { placesOf } from './reports';
 
@@ -757,6 +758,14 @@ export const customerRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServi
           .for('update');
         for (const r of asked)
           await refuseRequest(tx, req.user, r, 'withdrawn', 'The customer was deleted');
+        // Held first: a quotation made for them meanwhile is there to see, or refused.
+        await tx
+          .select({ id: customers.id })
+          .from(customers)
+          .where(inArray(customers.id, ids))
+          .orderBy(customers.id)
+          .for('update');
+        await forgetOnQuotations(tx, req.user, ids);
         await forgetOnInvoices(tx, req.user, ids);
         // Nothing more goes on the account.
         await tx

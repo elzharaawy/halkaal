@@ -478,6 +478,10 @@ export const invoiceSchema = z.object({
     })
     .nullable(),
   nextNumber: z.string(),
+  /** The quotation whose yes made it. */
+  quotation: z.object({ id: uuidSchema, number: z.string() }).nullable(),
+  /** On a draft: tax rates on it that are different now. Saving it again uses today's. */
+  changedRates: z.array(z.string()),
   /** What issuing posts, under the business's own names of the accounts. */
   owedOn: namedAccountSchema.nullable(),
   taxOn: namedAccountSchema.nullable(),
@@ -610,6 +614,7 @@ export const invoiceSettingsSchema = z.object({
   nextNumber: z.number().int(),
   lastInvoice: z.string().nullable(),
   lastCreditNote: z.string().nullable(),
+  lastQuotation: z.string().nullable(),
   changes: z.array(
     z.object({
       what: z.enum(INVOICE_SETTINGS),

@@ -74,6 +74,7 @@ describe('the sidebar', () => {
       offlineDevices: 0,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      quotationsToInvoice: 0,
     };
     expect(page('online-orders', core)?.locked).toBe(true);
     expect(page('online-orders', { ...core, counts })).toMatchObject({
@@ -90,11 +91,13 @@ describe('the sidebar', () => {
       offlineDevices: 2,
       creditOverLimit: 1,
       writeOffsWaiting: 2,
+      quotationsToInvoice: 3,
     };
     expect(page('stock-items', { counts })?.count).toEqual({ n: 3, unit: 'low', show: true });
     expect(page('devices', { counts })?.count?.n).toBe(2);
     expect(page('online-orders', { counts })?.count).toBeNull();
     expect(page('guest-credit', { counts })?.count?.n).toBe(1);
+    expect(page('quotations', { counts })?.count).toMatchObject({ n: 3, unit: 'to invoice' });
     expect(page('report-write-offs', { counts })?.count).toMatchObject({ n: 2, unit: 'waiting' });
   });
 

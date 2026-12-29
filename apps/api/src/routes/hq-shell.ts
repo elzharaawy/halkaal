@@ -30,10 +30,12 @@ import { and2, assertLocationAccess, locationScope } from '../authz';
 import { loadAccounts } from '../customers/accounts';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
+import { yesWithDraft } from '../quotations/write';
 import { isLow, levelHere } from '../stock/low';
 
 const {
   devices,
+  invoices,
   locations,
   onlineOrders,
   pageFavourites,
@@ -87,7 +89,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       schema: {
         tags: ['hq'],
         summary:
-          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs waiting (null = no permission)',
+          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs waiting, quotations to invoice (null = no permission)',
         security: bearer,
         querystring: z.object({ locationId: uuidSchema.optional() }),
         response: { 200: navCountsSchema, ...errors },
@@ -168,7 +170,23 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           c.perms.includes('customers:write_off') && c.lid === null
             ? await writeOffsToDecide(tx, where)
             : null;
-        return { lowStock, ordersToReview, offlineDevices, creditOverLimit, writeOffsWaiting };
+        const quotationsToInvoice = c.perms.includes('quotations:manage')
+          ? n(
+              await tx
+                .select({ n: count() })
+                .from(invoices)
+                .innerJoin(locations, eq(locations.id, invoices.locationId))
+                .where(and2(where, yesWithDraft!)),
+            )
+          : null;
+        return {
+          lowStock,
+          ordersToReview,
+          offlineDevices,
+          creditOverLimit,
+          writeOffsWaiting,
+          quotationsToInvoice,
+        };
       }),
   );
 

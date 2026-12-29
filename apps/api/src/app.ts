@@ -38,6 +38,8 @@ import { labourReportRoutes } from './routes/labour-report';
 import { billingRoutes } from './routes/billing';
 import { storefrontRoutes } from './routes/storefront';
 import { publicRoutes } from './routes/public';
+import { publicQuotationRoutes } from './routes/public-quotations';
+import { quotationRoutes } from './routes/quotations';
 import { tableRequestRoutes } from './routes/table-requests';
 import { onlineOrderRoutes } from './routes/online-orders';
 import { assertPricesSet } from './billing/plans';
@@ -333,6 +335,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(storefrontRoutes, { db, guestsCannotOrder: human.check === null });
       await api.register(tableRequestRoutes, { db });
       await api.register(onlineOrderRoutes, { db, ledger, auth, guestMail });
+      await api.register(publicQuotationRoutes, { db });
       await api.register(publicRoutes, {
         db,
         statusKeys: config.STATUS_LINK_KEYS,
@@ -367,6 +370,11 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(discountRoutes, { db });
       await api.register(customerRoutes, { db, ledger });
       await api.register(invoiceRoutes, { db, ledger, mailer });
+      await api.register(quotationRoutes, {
+        db,
+        mailer,
+        links: { keys: config.STATUS_LINK_KEYS, site: config.STOREFRONT_URL },
+      });
       await api.register(customerSegmentRoutes, { db });
       await api.register(debtReportRoutes, { db });
       await api.register(cashFlowRoutes, { db, ledger });

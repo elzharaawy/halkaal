@@ -8,6 +8,7 @@ import {
   type GuestCredit,
   type Invoice,
   type InvoiceList,
+  type Quotation,
   type Order,
   type ProfitLoss,
   type SalesSummary,
@@ -898,10 +899,66 @@ describe('any order of things', () => {
                 version: d.version,
                 day,
                 dueOn,
+                // An invoice of an earlier day may be late already: that is asked about, not refused.
+                acceptLimit: true,
               },
               owner,
             );
           expect((await balances())('1050')).toBe(before('1050') + d.totalMinor);
+          issued.push(d.id);
+        },
+        // A quotation, changed, answered or withdrawn: no figure may move. A yes leaves a draft invoice, here issued.
+        quotation: async () => {
+          const entries = () => owners.db.execute(sql`select count(*) as n from journal_entries`);
+          const before = (await entries()).rows;
+          const url = `/businesses/${biz}/quotations`;
+          const form = {
+            customerId: guests[upTo(2)]!,
+            locationId: loc,
+            title: 'Party',
+            note: null,
+            noTax: false,
+            lines: [
+              {
+                description: 'Boxes',
+                accountId: more.get('4020')!,
+                qtyMilli: 1_000 + upTo(20_000),
+                unitPriceMinor: 100 + upTo(3_000),
+                taxCategoryId: one([null, taxRate]),
+              },
+            ],
+          };
+          let q = await post<Quotation>(url, { id: newId(), ...form }, owner);
+          for (let sends = 1 + upTo(2); sends > 0; sends--) {
+            q = await post<Quotation>(
+              `/quotations/${q.id}/send`,
+              { revision: q.revision, versionId: q.versions[0]!.id, lastDay: today },
+              owner,
+            );
+            if (sends > 1)
+              q = await ok<Quotation>(
+                api('PUT', `/quotations/${q.id}`, owner, { ...form, revision: q.revision }),
+              );
+          }
+          const answer = one(['yes', 'yes', 'no', null]);
+          if (answer)
+            for (let times = 1 + upTo(2); times > 0; times--)
+              q = await post<Quotation>(
+                `/quotations/${q.id}/answer`,
+                { versionId: q.versions[0]!.id, answer, name: 'Jamie' },
+                owner,
+              );
+          else await post(`/quotations/${q.id}/withdraw`, { reason: 'Full' }, owner);
+          expect((await entries()).rows).toEqual(before);
+          expect(q.invoice !== null).toBe(answer === 'yes');
+          if (!q.invoice) return;
+          const d = await invoiceOf(q.invoice.id);
+          expect(d.totalMinor).toBe(q.versions[0]!.totalMinor);
+          await post(
+            `/invoices/${d.id}/issue`,
+            { version: d.version, day: today, dueOn: today, acceptLimit: true },
+            owner,
+          );
           issued.push(d.id);
         },
         creditNote: async () => {
@@ -1063,6 +1120,7 @@ describe('any order of things', () => {
           'transfer',
           'invoice',
           'invoice',
+          'quotation',
           'creditNote',
           'creditNote',
           'document',

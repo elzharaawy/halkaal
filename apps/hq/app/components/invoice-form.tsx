@@ -2,7 +2,6 @@ import {
   INVOICE_KIND_LABEL,
   INVOICE_KINDS,
   invoiceTaxLabel,
-  MAX_INVOICE_LINES,
   type Invoice,
   type InvoiceKind,
   type InvoiceOptions,
@@ -14,7 +13,6 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
-  Input,
   Table,
   TableBody,
   TableCell,
@@ -22,19 +20,14 @@ import {
   TableHeader,
   TableRow,
 } from '@tably/ui';
-import { Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Form, Link, useFetcher, useNavigation } from 'react-router';
-import { countOf, lineText, NO_TAX, readInvoiceLine, type InvoiceLineText } from '../lib/invoices';
+import { countOf } from '../lib/invoices';
 import { formatMoney } from '../lib/money';
 import { day } from '../lib/reports';
-import { Field, FormError, PageHeader, TextField, usePermissions } from './bits';
+import { Field, FormError, PageHeader, TextField } from './bits';
+import { NoTaxChoice, TotalLine, TypedLinesCard, useTypedLines } from './invoice-lines';
 import { selectClass } from './po-form';
-
-interface Row extends InvoiceLineText {
-  key: number;
-}
-const isBlank = (r: Row) => !r.description.trim() && !r.price.trim();
 
 /** Days a new invoice may give; the account's own are the first choice. */
 const DUE_DAYS = [0, 7, 14, 30, 45, 60, 90];
@@ -55,8 +48,7 @@ export function InvoiceForm({
   error: string | null;
 }) {
   const saving = useNavigation().state !== 'idle';
-  const canEditCustomers = usePermissions().includes('customers:manage');
-  const { customers, venues, accounts, taxes } = options;
+  const { customers, venues } = options;
   const [customerId, setCustomerId] = useState(
     invoice?.customer.id ?? customers.find((c) => c.id === start?.customerId)?.id ?? '',
   );
@@ -74,25 +66,8 @@ export function InvoiceForm({
   const [wantsNoTax, setNoTax] = useState(invoice ? invoice.noTax : !!customer?.exempt);
   const noTax = wantsNoTax && !!customer?.exempt;
 
-  const lineLike = (key: number, last?: Row): Row => ({
-    key,
-    description: '',
-    accountId: last?.accountId ?? options.accountId ?? '',
-    qty: '1',
-    price: '',
-    discount: '',
-    taxId: last?.taxId ?? options.taxCategoryId ?? (taxes.length === 0 ? NO_TAX : ''),
-  });
-  const [rows, setRows] = useState<Row[]>(() =>
-    invoice?.lines.length
-      ? invoice.lines.map((l, key) => ({ key, ...lineText(l, options) }))
-      : [lineLike(0)],
-  );
-  const [next, setNext] = useState(rows.length);
-  const update = (key: number, patch: Partial<Row>) =>
-    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
-  const read = rows.map((r) => ({ r, line: readInvoiceLine(r, taxes, noTax) }));
-  const good = read.flatMap(({ line }) => (line.problem === null ? [line] : []));
+  const typed = useTypedLines(options, invoice?.lines, noTax);
+  const { good } = typed;
 
   // Bills are the customer's: read when they are asked for.
   const found = useFetcher<UninvoicedBills & { customerId: string }>();
@@ -114,18 +89,12 @@ export function InvoiceForm({
   const netMinor = sum(parts, (p) => p.netMinor);
   const taxMinor = sum(parts, (p) => p.taxMinor);
   const totalMinor = netMinor + taxMinor;
-  const perRate =
-    kind === 'sale' && !noTax
-      ? taxes.flatMap((t) => {
-          const of = good.filter((l) => l.line.taxCategoryId === t.id);
-          return of.length ? [{ ...t, taxMinor: sum(of, (l) => l.worked.taxMinor) }] : [];
-        })
-      : [];
+  const perRate = kind === 'sale' && !noTax ? typed.perRate : [];
 
   const ready =
     !!customer &&
     !!locationId &&
-    (kind === 'sale' ? good.length === rows.length && totalMinor > 0 : chosen.length > 0);
+    (kind === 'sale' ? typed.ready && totalMinor > 0 : chosen.length > 0);
   const payload = JSON.stringify({
     ...(invoice ? { version: invoice.version } : { id, kind }),
     customerId,
@@ -234,129 +203,12 @@ export function InvoiceForm({
       </Card>
 
       {kind === 'sale' ? (
-        <Card className="overflow-hidden">
-          <CardHeader>
-            <CardTitle>Lines</CardTitle>
-            <p className="text-body-sm text-muted-foreground">
-              Takes no stock and prints no kitchen ticket. For food your kitchen makes, use a bill
-              at the till and invoice that.
-            </p>
-          </CardHeader>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[60rem] text-body">
-              <thead className="border-y bg-muted text-left text-body-sm text-muted-foreground">
-                <tr>
-                  <th className="px-2 py-1">What</th>
-                  <th className="w-20 px-1 py-1">Account</th>
-                  <th className="w-11 px-1 py-1 text-right">Quantity</th>
-                  <th className="w-13 px-1 py-1 text-right">Price</th>
-                  <th className="w-12 px-1 py-1 text-right">Discount</th>
-                  <th className="w-18 px-1 py-1">Tax</th>
-                  <th className="w-14 px-1 py-1 text-right">Total</th>
-                  <th className="w-5" />
-                </tr>
-              </thead>
-              <tbody>
-                {read.map(({ r, line }) => {
-                  const cell = (
-                    label: string,
-                    key: 'qty' | 'price' | 'discount',
-                    placeholder?: string,
-                  ) => (
-                    <td className="px-1 py-1">
-                      <Input
-                        aria-label={label}
-                        inputMode={key === 'discount' ? 'text' : 'decimal'}
-                        className="text-right"
-                        placeholder={placeholder}
-                        value={r[key]}
-                        onChange={(e) => update(r.key, { [key]: e.target.value })}
-                      />
-                    </td>
-                  );
-                  return (
-                    <tr key={r.key} className="border-t align-top first:border-t-0">
-                      <td className="px-2 py-1">
-                        <Input
-                          aria-label="What"
-                          maxLength={200}
-                          value={r.description}
-                          onChange={(e) => update(r.key, { description: e.target.value })}
-                        />
-                        {line.problem && !isBlank(r) ? (
-                          <p className="pt-0.5 text-body-sm text-danger">{line.problem}</p>
-                        ) : null}
-                      </td>
-                      <td className="px-1 py-1">
-                        <select
-                          aria-label="Account"
-                          className={selectClass}
-                          value={r.accountId}
-                          onChange={(e) => update(r.key, { accountId: e.target.value })}
-                        >
-                          {r.accountId ? null : <option value="">Choose…</option>}
-                          {accounts.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.code} {a.name}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      {cell('Quantity', 'qty')}
-                      {cell('Price', 'price', '0.00')}
-                      {cell('Discount', 'discount', '% or $')}
-                      <td className="px-1 py-1">
-                        <select
-                          aria-label="Tax"
-                          className={selectClass}
-                          disabled={noTax}
-                          value={noTax ? NO_TAX : r.taxId}
-                          onChange={(e) => update(r.key, { taxId: e.target.value })}
-                        >
-                          {r.taxId || noTax ? null : <option value="">Choose…</option>}
-                          {taxes.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {invoiceTaxLabel(t)}
-                            </option>
-                          ))}
-                          <option value={NO_TAX}>No tax</option>
-                        </select>
-                      </td>
-                      <td className="px-1 py-2 text-right font-semibold tabular-nums">
-                        {line.problem === null ? formatMoney(line.worked.totalMinor) : '–'}
-                      </td>
-                      <td className="px-1 py-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          aria-label="Remove line"
-                          disabled={rows.length === 1}
-                          onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}
-                        >
-                          <Trash2 aria-hidden />
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <div className="border-t p-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={rows.length >= MAX_INVOICE_LINES}
-              onClick={() => {
-                setRows((rs) => [...rs, lineLike(next, rs.at(-1))]);
-                setNext(next + 1);
-              }}
-            >
-              <Plus aria-hidden /> Add a line
-            </Button>
-          </div>
-        </Card>
+        <TypedLinesCard
+          typed={typed}
+          options={options}
+          noTax={noTax}
+          about="Takes no stock and prints no kitchen ticket. For food your kitchen makes, use a bill at the till and invoice that."
+        />
       ) : (
         <>
           <p className="rounded-md bg-info-soft px-2 py-1.5 text-body">
@@ -480,40 +332,7 @@ export function InvoiceForm({
             </div>
             {kind === 'sale' ? (
               <div className="grid gap-1">
-                <label className="flex items-start gap-1 text-body">
-                  <input
-                    type="checkbox"
-                    className="mt-0.25 size-2 accent-primary"
-                    checked={noTax}
-                    disabled={!customer?.exempt}
-                    onChange={(e) => setNoTax(e.target.checked)}
-                  />
-                  <span>
-                    This customer pays no sales tax
-                    {customer ? (
-                      <span className="block text-body-sm text-muted-foreground">
-                        {customer.exempt ? (
-                          `${customer.exempt.reason}, certificate ${customer.exempt.certificate}`
-                        ) : (
-                          <>
-                            Only with the reason and certificate number on{' '}
-                            {canEditCustomers ? (
-                              <Link
-                                to={`/customers/${customer.id}`}
-                                className="text-primary hover:underline"
-                              >
-                                their page
-                              </Link>
-                            ) : (
-                              'their page'
-                            )}
-                            .
-                          </>
-                        )}
-                      </span>
-                    ) : null}
-                  </span>
-                </label>
+                <NoTaxChoice customer={customer} noTax={noTax} onChange={setNoTax} />
                 <p className="text-body text-muted-foreground">
                   Many states tax by the place of delivery. Tably does not work that out: ask your
                   accountant.
@@ -525,19 +344,19 @@ export function InvoiceForm({
         <Card>
           <CardContent className="pt-2">
             <dl aria-label="Totals" className="grid gap-1 text-body tabular-nums">
-              <Line label="Before tax" value={formatMoney(netMinor)} />
+              <TotalLine label="Before tax" value={formatMoney(netMinor)} />
               {perRate.map((t) => (
-                <Line key={t.id} label={invoiceTaxLabel(t)} value={formatMoney(t.taxMinor)} />
+                <TotalLine key={t.id} label={invoiceTaxLabel(t)} value={formatMoney(t.taxMinor)} />
               ))}
-              {kind === 'bills' ? <Line label="Tax" value={formatMoney(taxMinor)} /> : null}
-              {kind === 'sale' && noTax ? <Line label="No sales tax" value="$0.00" /> : null}
+              {kind === 'bills' ? <TotalLine label="Tax" value={formatMoney(taxMinor)} /> : null}
+              {kind === 'sale' && noTax ? <TotalLine label="No sales tax" value="$0.00" /> : null}
               <div className="flex justify-between border-t pt-1 text-title-sm font-semibold">
                 <dt>Total</dt>
                 <dd>{formatMoney(totalMinor)}</dd>
               </div>
               {customer ? (
                 <>
-                  <Line label="Owes now" value={formatMoney(customer.owedMinor)} />
+                  <TotalLine label="Owes now" value={formatMoney(customer.owedMinor)} />
                   {kind === 'sale' ? (
                     <LimitLine customer={customer} totalMinor={totalMinor} />
                   ) : null}
@@ -556,13 +375,6 @@ export function InvoiceForm({
   );
 }
 
-const Line = ({ label, value, bad }: { label: string; value: string; bad?: boolean }) => (
-  <div className="flex justify-between gap-2">
-    <dt className="text-muted-foreground">{label}</dt>
-    <dd className={bad ? 'text-danger' : undefined}>{value}</dd>
-  </div>
-);
-
 function LimitLine({
   customer: c,
   totalMinor,
@@ -573,8 +385,8 @@ function LimitLine({
   const left = c.limitMinor - c.owedMinor - totalMinor;
   const limit = formatMoney(c.limitMinor);
   return left < 0 ? (
-    <Line label={`Over the ${limit} limit`} value={formatMoney(-left)} bad />
+    <TotalLine label={`Over the ${limit} limit`} value={formatMoney(-left)} bad />
   ) : (
-    <Line label={`Left of the ${limit} limit after it`} value={formatMoney(left)} />
+    <TotalLine label={`Left of the ${limit} limit after it`} value={formatMoney(left)} />
   );
 }

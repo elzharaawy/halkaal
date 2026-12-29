@@ -45,7 +45,16 @@ export interface InvoiceLineText {
 
 /** A saved line, back in the form. An account or a rate no longer in use has to be chosen again. */
 export const lineText = (
-  l: InvoiceLine,
+  l: Pick<
+    InvoiceLine,
+    | 'description'
+    | 'accountId'
+    | 'qtyMilli'
+    | 'unitPriceMinor'
+    | 'discountPpm'
+    | 'discountMinor'
+    | 'taxCategoryId'
+  >,
   options: Pick<InvoiceOptions, 'accounts' | 'taxes'>,
 ): InvoiceLineText => ({
   description: l.description,

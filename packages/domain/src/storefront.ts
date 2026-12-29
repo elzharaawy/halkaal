@@ -20,6 +20,7 @@ export const RESERVED_SLUGS = new Set([
   'login',
   'orders',
   'public',
+  'q',
   'static',
   'status',
   'support',

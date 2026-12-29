@@ -358,6 +358,11 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                 <Link to={`/customers/${c.id}/statement`}>Statement</Link>
               </Button>
             ) : null}
+            {permissions.includes('quotations:manage') ? (
+              <Button asChild variant="outline">
+                <Link to={`/quotations/new?customer=${c.id}`}>New quotation</Link>
+              </Button>
+            ) : null}
             {account && permissions.includes('invoices:manage') ? (
               <Button asChild variant="outline">
                 <Link to={`/invoices/new?customer=${c.id}`}>New invoice</Link>

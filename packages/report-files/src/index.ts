@@ -5,7 +5,7 @@ import { reportXlsx } from './xlsx';
 
 export * from './document';
 export * from './parts';
-export { invoicePdf } from './invoice';
+export { invoicePdf, quotationPdf } from './invoice';
 export { reportPdf } from './pdf';
 export { reportXlsx } from './xlsx';
 

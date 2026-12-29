@@ -8,6 +8,7 @@ import {
   invoiceState,
   journalRef,
   paymentsOn,
+  quotationNo,
   tradingDay,
   type Invoice,
   type InvoiceFilter,
@@ -31,7 +32,7 @@ import type { Tx } from '../db';
 import { namedAccount } from '../finance/payables';
 import type { placesOf } from '../routes/reports';
 import { nextInvoiceNo, salesAccounts, settingsOf } from './settings';
-import { accountNames, creditedOf, reachInvoice, type InvoiceDb } from './write';
+import { accountNames, changedRates, creditedOf, reachInvoice, type InvoiceDb } from './write';
 
 /** Invoices as HQ shows them. What is still owed is worked out: payments go to the oldest due first. */
 
@@ -46,6 +47,7 @@ const {
   invoiceMails,
   invoices,
   journalEntries,
+  quotations,
   taxCategories,
 } = schema;
 
@@ -79,7 +81,7 @@ async function entriesFor(tx: Tx, c: AccessClaims, businessId: string, ids: read
 }
 
 /** Tax per rate, highest first; an exempt customer has none. */
-function taxesOf(parts: readonly InvoiceTax[]): InvoiceTax[] {
+export function taxesOf(parts: readonly InvoiceTax[]): InvoiceTax[] {
   const out = new Map<string, InvoiceTax>();
   for (const p of parts) {
     if (p.ratePpm === 0) continue;
@@ -176,6 +178,9 @@ export async function loadInvoice(
         )
       : [];
   const settings = await settingsOf(tx, i.businessId);
+  const [from] = i.quotationId
+    ? await tx.select().from(quotations).where(eq(quotations.id, i.quotationId))
+    : [];
   return {
     id,
     kind: i.kind,
@@ -304,6 +309,8 @@ export async function loadInvoice(
         }
       : null,
     nextNumber: invoiceNo(nextInvoiceNo(settings)),
+    quotation: from ? { id: from.id, number: quotationNo(from.number!) } : null,
+    changedRates: i.status === 'draft' && !i.noTax ? await changedRates(tx, lines) : [],
     owedOn: await namedAccount(tx, i.businessId, '1050'),
     taxOn: await namedAccount(tx, i.businessId, '2100'),
   };

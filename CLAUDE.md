@@ -32,7 +32,7 @@ storefront (guest site) ──────────────────�
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `apps/api`              | Fastify JSON API at `/api/v1`, Zod validation, OpenAPI at `/api/v1/docs`, BullMQ                                                                   |
 | `apps/hq`               | React Router 7 (framework mode, SSR) back office. Port 5173                                                                                        |
-| `apps/storefront`       | React Router 7 guest storefront (`/<slug>`: menu, pickup hours; strict CSP). Port 5174                                                             |
+| `apps/storefront`       | React Router 7 guest storefront (`/<slug>`: menu, pickup hours; `/q/<token>`: quotations; strict CSP). Port 5174                                   |
 | `apps/terminal`         | React + Vite PWA, tablet POS, IndexedDB. Port 5175, base `/terminal/`                                                                              |
 | `apps/kds`              | React + Vite PWA, kitchen display. Port 5176, base `/kds/`                                                                                         |
 | `apps/relay`            | Venue service: SQLite (Drizzle), outbox, sync worker, pairing; serves terminal, kds and the console. Port 4100                                     |
@@ -360,8 +360,12 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   and certificate number (`customers.exempt_*`). PDF: `invoicePdf` (`@tably/report-files`); e-mails are listed (`invoice_mails`).
 - **Sales have four sources**: `order`, `refund`, `invoice`, `credit_note`. Typed invoices are the `invoice` channel (`SalesSummary.invoices`): in net, tax and total, and in the labour report's net sales;
   **not** in orders, average, hours, items, staff, covers, the payments list, a customer's visits and spending, or the inventory report's food cost. **A new report of sales must say which it means.**
+- **Quotations** (`docs/phase-9-plan.md` §7.12; `apps/api/src/quotations/`, `routes/quotations.ts`, `routes/public-quotations.ts`, `@tably/domain` `quotations.ts`; HQ `/quotations`, `quotations:manage`): **post nothing, ever**. A change is a new version
+  (`quotation_versions`; a sent one never changes, triggers) with a new secret link `<storefront>/q/<token>` (HMAC of the version's id under `STATUS_LINK_KEYS`, only its hash is stored; the token travels in a body). One answer per version;
+  a yes makes one draft invoice in the same transaction (`invoices.quotation_id` unique, a deferred trigger checks both ways) and drops a change not sent yet. **Lock order: customer, quotation, then `invoice_settings` for the number.** The form's
+  lines are the invoice's (`components/invoice-lines.tsx`). `@fastify/rate-limit` runs only one limiter per request: a second one is `app.createRateLimit`, called by hand.
 - Loyalty is planned, not built: `docs/loyalty-plan.md`, mockups in `docs/design/10 loyalty/`.
-- Not built: monthly statements, quotations (plan §7.2), deposits, undoing a merge.
+- Not built: monthly statements, deposits, undoing a merge.
 
 ## Shifts and cash-up
 
@@ -1110,6 +1114,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - **React Router: never `navigate()` from a fetcher's answer while the fetcher is still `loading`** (its `data` is there before
   the page's refresh after the action is done): the refresh can complete the navigation with the old page's matches, so the
   address changes and the page does not. Wait for `fetcher.state === 'idle'` (storefront `order-card.tsx`), or redirect.
+- **Two buttons in turn at one place in a form need a `key`**: React turns the `type="button"` just clicked into the `type="submit"` that takes its place, and the same click submits the form (storefront `quotation.tsx`).
 - `fast-check` v5 has no default export: `import * as fc from 'fast-check'`.
 - Drizzle wraps Postgres errors as `Failed query: ...`; the real message is in `error.cause`.
 - A transaction is one connection: **never `Promise.all` queries on `tx`**. Outside production `createDb` guards every

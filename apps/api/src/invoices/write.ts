@@ -85,7 +85,7 @@ const noAccount = (name: string) =>
     'NO_CREDIT_ACCOUNT',
   );
 
-function exemptOr409(customer: CustomerDb) {
+export function exemptOr409(customer: CustomerDb) {
   const exempt = exemptionOf(customer);
   if (!exempt)
     throw conflict(
@@ -108,7 +108,7 @@ async function checkAccounts(tx: Tx, businessId: string, ids: readonly string[])
 }
 
 /** The typed lines worked out here, whatever the form showed, with the rate as it is now. */
-async function workOut(
+export async function workOut(
   tx: Tx,
   businessId: string,
   lines: readonly InvoiceLineInput[],
@@ -155,6 +155,31 @@ async function workOut(
     taxMinor: worked.taxMinor,
     totalMinor: worked.totalMinor,
   };
+}
+
+/** The tax rates on these lines that are another rate now, or no longer in use, by name. */
+export async function changedRates(
+  tx: Tx,
+  lines: readonly { taxCategoryId: string | null; taxName: string | null; taxRatePpm: number }[],
+): Promise<string[]> {
+  const ids = [...new Set(lines.flatMap((l) => l.taxCategoryId ?? []))];
+  if (ids.length === 0) return [];
+  const now = new Map(
+    (await tx.select().from(taxCategories).where(inArray(taxCategories.id, ids))).map((r) => [
+      r.id,
+      r,
+    ]),
+  );
+  return [
+    ...new Set(
+      lines.flatMap((l) => {
+        const rate = l.taxCategoryId ? now.get(l.taxCategoryId) : undefined;
+        return l.taxCategoryId && (!rate?.isActive || rate.ratePpm !== l.taxRatePpm)
+          ? [l.taxName ?? 'Sales tax']
+          : [];
+      }),
+    ),
+  ];
 }
 
 const sumOf = (bills: readonly PaperBill[]) => ({
@@ -305,7 +330,7 @@ export async function discardDraft(tx: Tx, c: AccessClaims, id: string) {
 }
 
 /** What is printed, kept with the invoice: a new address or bank changes no old one. */
-async function printedOf(
+export async function printedOf(
   tx: Tx,
   customer: CustomerDb,
   loc: LocationDb,

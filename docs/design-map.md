@@ -624,11 +624,12 @@ that a ticket which never came out is marked PRINTED LATE. Not drawn: the note n
 | `terminal-print-again`                                | terminal | Order view, a sent item: Print again (Relay venues only)                |
 | `kitchen-reprint-paper`                               | relay    | Kitchen ticket printed again or late                                    |
 
-Slice 4, drawn 2026-12-28 (§7 of the plan). 4a = invoices, **built 2026-12-28**; 4b = quotations, **not built yet**. Deliberate differences in 4a: the list has the
+Slice 4, drawn 2026-12-28 (§7 of the plan). 4a = invoices, **built 2026-12-28**; 4b = quotations, **built 2026-12-29**. Deliberate differences in 4a: the list has the
 Customers tabs above it and the range chips of the finance pages instead of a select; the credit note dialog starts from "Owed on this invoice", because the account may
 hold other debts; the first number is a field, fixed once an invoice is issued; the sales summary keeps its layout and gets an Invoices tile (only when there are any) and
 a row in the channel card. Not drawn: the billing address, tax number and "pays no sales tax" on the customer form, exempt sales on the sales tax report, throwing a draft
-away, withdrawing an invoice for bills. What the boards show of quotations is left out until 4b.
+away, withdrawing an invoice for bills. Differences in 4b: the Customers tabs and a Drafts filter on the list; "No, thank you" asks why before it is sent; the link to copy, a change that
+waits, older versions, "They answered…" (by phone) and Withdraw on the quotation's page are not drawn; the customer's page shows the seller's name without a logo.
 
 | Image              | Part | App        | Route / screen                                               |
 | ------------------ | ---- | ---------- | ------------------------------------------------------------ |
@@ -642,5 +643,7 @@ away, withdrawing an invoice for bills. What the boards show of quotations is le
 | `invoice-settings` | 4a   | hq         | `/settings/invoices`: how to pay, numbers, changes           |
 | `sales-invoices`   | 4a   | hq         | `/reports/sales`: the Invoices channel                       |
 | `quotations`       | 4b   | hq         | `/quotations`                                                |
+| `quotation-new`    | 4b   | hq         | `/quotations/new`, `/quotations/:id/edit`                    |
+| `quotation-send`   | 4b   | hq         | `/quotations/:id`: the dialog before sending                 |
 | `quotation-guest`  | 4b   | storefront | Storefront `/q/<token>`: the customer answers                |
 | `quotation-yes`    | 4b   | hq         | `/quotations/:id` after a yes                                |

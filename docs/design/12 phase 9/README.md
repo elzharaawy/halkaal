@@ -34,7 +34,7 @@ CRM). Every name and amount is made up.
 | `terminal-print-again` | The till: printing a ticket again, with a reason |
 | `kitchen-reprint-paper` | What comes out of the kitchen printer |
 
-**Slice 4 (§7), drawn 2026-12-28.** 4a = invoices, built 2026-12-28; 4b = quotations, not built.
+**Slice 4 (§7), drawn 2026-12-28.** 4a = invoices, built 2026-12-28; 4b = quotations, built 2026-12-29.
 
 | PNG | Part | Screen |
 | --- | --- | --- |
@@ -48,6 +48,8 @@ CRM). Every name and amount is made up.
 | `invoice-settings` | 4a | `/settings/invoices`: how to pay, numbers, changes |
 | `sales-invoices` | 4a | `/reports/sales`: the Invoices channel |
 | `quotations` | 4b | `/quotations` |
+| `quotation-new` | 4b | `/quotations/new`: lines as on an invoice |
+| `quotation-send` | 4b | The dialog before sending: last day, e-mail |
 | `quotation-guest` | 4b | Storefront `/q/<token>`: the customer answers |
 | `quotation-yes` | 4b | `/quotations/:id` after a yes |
 

@@ -406,7 +406,13 @@ export function WithdrawDialog({ invoice: i }: { invoice: Invoice }) {
   );
 }
 
-export function DiscardDialog() {
+const DISCARD = {
+  draft: 'It was never issued: it has no number and is in no report.',
+  quotation: 'It was never sent: it has no number, and nobody outside has seen it.',
+  change: 'What was sent stays as it is, and its link too.',
+};
+
+export function DiscardDialog({ what = 'draft' }: { what?: 'draft' | 'quotation' | 'change' }) {
   const fetcher = useFetcher<ActionResult>();
   const [open, setOpen] = useDialogState(fetcher.data);
   return (
@@ -414,10 +420,7 @@ export function DiscardDialog() {
       <ModalTrigger asChild>
         <Button variant="ghost">Throw away</Button>
       </ModalTrigger>
-      <ModalContent
-        title="Throw this draft away?"
-        description="It was never issued: it has no number and is in no report."
-      >
+      <ModalContent title={`Throw this ${what} away?`} description={DISCARD[what]}>
         <fetcher.Form method="post" className="grid gap-2">
           <input type="hidden" name="intent" value="discard" />
           <FormError message={errorOf(fetcher.data)} />

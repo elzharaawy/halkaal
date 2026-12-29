@@ -17,6 +17,7 @@ import {
   type DayRollup,
   type GivenDiscount,
   type InvoicePrinted,
+  type QuotationPrinted,
   type RelayPrinter,
   type RelayPrinterSettings,
   type RelaySoftware,
@@ -4895,6 +4896,7 @@ export const invoiceSettings = pgTable(
     firstNumber: integer('first_number').notNull().default(1),
     lastInvoiceNo: integer('last_invoice_no'),
     lastCreditNo: integer('last_credit_no'),
+    lastQuotationNo: integer('last_quotation_no'),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -4971,6 +4973,8 @@ export const invoices = pgTable(
     lineCount: integer('line_count').notNull(),
     /** Names, addresses and terms as they were when it was issued. */
     printed: jsonb('printed').$type<InvoicePrinted>(),
+    /** The quotation whose yes made it; one invoice each. */
+    quotationId: uuid('quotation_id'),
     /** Of the form that made it: the same one sent twice is one draft. */
     formHash: text('form_hash').notNull(),
     createdByUserId: uuid('created_by_user_id')
@@ -4994,6 +4998,12 @@ export const invoices = pgTable(
     businessFk('invoices_business_fk', t),
     locationFk('invoices_location_fk', t),
     customerFk('invoices_customer_fk', t),
+    unique('invoices_quotation_unique').on(t.quotationId),
+    foreignKey({
+      name: 'invoices_quotation_fk',
+      columns: [t.quotationId, t.orgId],
+      foreignColumns: [quotations.id, quotations.orgId] as [AnyPgColumn, AnyPgColumn],
+    }),
     index('invoices_customer_idx').on(t.customerId),
     index('invoices_day_idx').on(t.businessId, t.entryDate),
     check('invoices_kind_check', sql`${t.kind} in ('sale', 'bills')`),
@@ -5038,6 +5048,25 @@ const invoiceFk = (name: string, t: { invoiceId: AnyPgColumn; orgId: AnyPgColumn
     foreignColumns: [invoices.id, invoices.orgId],
   });
 
+/** What was typed on a line of an invoice or a quotation, and what it comes to. */
+const typedLine = () => ({
+  description: text('description').notNull(),
+  /** The revenue account it sells to. */
+  accountId: uuid('account_id').notNull(),
+  qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
+  unitPriceMinor: minor('unit_price_minor').notNull(),
+  /** The discount as typed in %; null when typed as an amount, or none. */
+  discountPpm: integer('discount_ppm'),
+  discountMinor: minor('discount_minor').notNull(),
+  /** As it was chosen: another rate or name later changes nothing here. An exempt customer pays none all the same. */
+  taxCategoryId: uuid('tax_category_id'),
+  taxName: text('tax_name'),
+  taxRatePpm: integer('tax_rate_ppm').notNull(),
+  netMinor: minor('net_minor').notNull(),
+  taxMinor: minor('tax_minor').notNull(),
+  totalMinor: minor('total_minor').notNull(),
+});
+
 /** What a typed invoice is made of; written again as a whole while it is a draft, fixed after. They add up to it (trigger). */
 export const invoiceLines = pgTable(
   'invoice_lines',
@@ -5046,21 +5075,7 @@ export const invoiceLines = pgTable(
     orgId: orgId(),
     invoiceId: uuid('invoice_id').notNull(),
     lineNo: integer('line_no').notNull(),
-    description: text('description').notNull(),
-    /** The revenue account it sells to. */
-    accountId: uuid('account_id').notNull(),
-    qtyMilli: bigint('qty_milli', { mode: 'number' }).notNull(),
-    unitPriceMinor: minor('unit_price_minor').notNull(),
-    /** The discount as typed in %; null when typed as an amount, or none. */
-    discountPpm: integer('discount_ppm'),
-    discountMinor: minor('discount_minor').notNull(),
-    /** As it was chosen: another rate or name later changes nothing here. An exempt customer pays none all the same. */
-    taxCategoryId: uuid('tax_category_id'),
-    taxName: text('tax_name'),
-    taxRatePpm: integer('tax_rate_ppm').notNull(),
-    netMinor: minor('net_minor').notNull(),
-    taxMinor: minor('tax_minor').notNull(),
-    totalMinor: minor('total_minor').notNull(),
+    ...typedLine(),
   },
   (t) => [
     unique('invoice_lines_no_unique').on(t.invoiceId, t.lineNo),
@@ -5223,7 +5238,223 @@ export const invoiceMails = pgTable(
   ],
 );
 
+// ─── quotations (docs/phase-9-plan.md §7.12) ─────────────────────────────────
+
+/**
+ * What a customer was offered. It books nothing. How it stands comes from the last version sent and its answer. The number
+ * is given when the first version is sent; from then on whom it is for and the venue are fixed.
+ */
+export const quotations = pgTable(
+  'quotations',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    status: text('status', { enum: ['draft', 'sent', 'withdrawn', 'discarded'] })
+      .notNull()
+      .default('draft'),
+    /** Goes up with every change, so nobody sends what somebody else just changed. */
+    revision: integer('revision').notNull().default(1),
+    number: integer('number'),
+    formHash: text('form_hash').notNull(),
+    createdByUserId: uuid('created_by_user_id')
+      .notNull()
+      .references(() => users.id),
+    createdByName: text('created_by_name').notNull(),
+    createdAt: createdAt(),
+    updatedByName: text('updated_by_name').notNull(),
+    updatedAt: updatedAt(),
+    closedByName: text('closed_by_name'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    closedReason: text('closed_reason'),
+  },
+  (t) => [
+    unique('quotations_id_org_unique').on(t.id, t.orgId),
+    unique('quotations_number_unique').on(t.businessId, t.number),
+    businessFk('quotations_business_fk', t),
+    locationFk('quotations_location_fk', t),
+    customerFk('quotations_customer_fk', t),
+    index('quotations_customer_idx').on(t.customerId),
+    check(
+      'quotations_status_check',
+      sql`${t.status} in ('draft', 'sent', 'withdrawn', 'discarded')`,
+    ),
+    check(
+      'quotations_number_check',
+      sql`(${t.status} in ('sent', 'withdrawn')) = (${t.number} is not null)`,
+    ),
+    check(
+      'quotations_closed_check',
+      sql`(${t.status} in ('withdrawn', 'discarded')) = (${t.closedAt} is not null)
+        and (${t.closedAt} is null) = (${t.closedByName} is null)
+        and (${t.status} <> 'withdrawn' or ${t.closedReason} is not null)`,
+    ),
+  ],
+);
+
+const quotationFk = (name: string, t: { quotationId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.quotationId, t.orgId],
+    foreignColumns: [quotations.id, quotations.orgId],
+  });
+
+/** One version of a quotation. It changes only until it is sent (trigger); then its secret link shows it. */
+export const quotationVersions = pgTable(
+  'quotation_versions',
+  {
+    id: id(),
+    orgId: orgId(),
+    quotationId: uuid('quotation_id').notNull(),
+    versionNo: integer('version_no').notNull(),
+    title: text('title').notNull(),
+    note: text('note'),
+    noTax: boolean('no_tax').notNull().default(false),
+    exemptReason: text('exempt_reason'),
+    exemptCertificate: text('exempt_certificate'),
+    netMinor: minor('net_minor').notNull(),
+    taxMinor: minor('tax_minor').notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    lineCount: integer('line_count').notNull(),
+    /** The last day to say yes on the link. */
+    lastDay: date('last_day', { mode: 'string' }),
+    /** Of the secret in its link; the secret itself is stored nowhere. */
+    tokenHash: text('token_hash'),
+    /** Names and addresses as they were; null again once the customer is deleted. */
+    printed: jsonb('printed').$type<QuotationPrinted>(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    sentByUserId: uuid('sent_by_user_id').references(() => users.id),
+    sentByName: text('sent_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('quotation_versions_id_org_unique').on(t.id, t.orgId),
+    unique('quotation_versions_no_unique').on(t.quotationId, t.versionNo),
+    unique('quotation_versions_token_unique').on(t.tokenHash),
+    // A change waits to be sent, one at a time.
+    uniqueIndex('quotation_versions_unsent_unique')
+      .on(t.quotationId)
+      .where(sql`${t.sentAt} is null`),
+    quotationFk('quotation_versions_quotation_fk', t),
+    check(
+      'quotation_versions_sent_check',
+      sql`(${t.sentAt} is null) = (${t.tokenHash} is null) and (${t.sentAt} is null) = (${t.lastDay} is null)
+        and (${t.sentAt} is null) = (${t.sentByName} is null) and (${t.sentAt} is null) = (${t.sentByUserId} is null)
+        and (${t.sentAt} is not null or ${t.printed} is null)`,
+    ),
+    check(
+      'quotation_versions_totals_check',
+      sql`${t.netMinor} >= 0 and ${t.taxMinor} >= 0 and ${t.totalMinor} > 0 and ${t.totalMinor} = ${t.netMinor} + ${t.taxMinor}
+        and (not ${t.noTax} or ${t.taxMinor} = 0) and ${t.lineCount} between 1 and 100 and ${t.versionNo} >= 1`,
+    ),
+    check(
+      'quotation_versions_exempt_check',
+      sql`(${t.exemptReason} is null) = (${t.exemptCertificate} is null) and (${t.exemptReason} is null or ${t.noTax})`,
+    ),
+  ],
+);
+
+const quotationVersionFk = (name: string, t: { versionId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.versionId, t.orgId],
+    foreignColumns: [quotationVersions.id, quotationVersions.orgId],
+  });
+
+export const quotationLines = pgTable(
+  'quotation_lines',
+  {
+    id: id(),
+    orgId: orgId(),
+    versionId: uuid('version_id').notNull(),
+    lineNo: integer('line_no').notNull(),
+    ...typedLine(),
+  },
+  (t) => [
+    unique('quotation_lines_no_unique').on(t.versionId, t.lineNo),
+    quotationVersionFk('quotation_lines_version_fk', t),
+    foreignKey({
+      name: 'quotation_lines_account_fk',
+      columns: [t.accountId, t.orgId],
+      foreignColumns: [accounts.id, accounts.orgId],
+    }),
+    foreignKey({
+      name: 'quotation_lines_tax_fk',
+      columns: [t.taxCategoryId, t.orgId],
+      foreignColumns: [taxCategories.id, taxCategories.orgId],
+    }),
+    check('quotation_lines_qty_check', sql`${t.qtyMilli} > 0`),
+    check(
+      'quotation_lines_amounts_check',
+      sql`${t.unitPriceMinor} >= 0 and ${t.discountMinor} >= 0 and ${t.netMinor} >= 0 and ${t.taxMinor} >= 0
+        and ${t.totalMinor} = ${t.netMinor} + ${t.taxMinor}`,
+    ),
+  ],
+);
+
+/** The customer's answer to one version, for good. At most one yes per quotation. */
+export const quotationAnswers = pgTable(
+  'quotation_answers',
+  {
+    id: id(),
+    orgId: orgId(),
+    quotationId: uuid('quotation_id').notNull(),
+    versionId: uuid('version_id').notNull(),
+    answer: text('answer', { enum: ['yes', 'no'] }).notNull(),
+    /** As typed; null once the customer is deleted. */
+    name: text('name'),
+    reason: text('reason'),
+    /** Who wrote down an answer given by phone; null = on the link. */
+    recordedByUserId: uuid('recorded_by_user_id').references(() => users.id),
+    recordedByName: text('recorded_by_name'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('quotation_answers_version_unique').on(t.versionId),
+    uniqueIndex('quotation_answers_yes_unique')
+      .on(t.quotationId)
+      .where(sql`${t.answer} = 'yes'`),
+    quotationFk('quotation_answers_quotation_fk', t),
+    quotationVersionFk('quotation_answers_version_fk', t),
+    check(
+      'quotation_answers_check',
+      sql`${t.answer} in ('yes', 'no') and (${t.recordedByUserId} is null) = (${t.recordedByName} is null)`,
+    ),
+  ],
+);
+
+/** E-mails with a quotation's link: one per form, kept in full. */
+export const quotationMails = pgTable(
+  'quotation_mails',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    versionId: uuid('version_id').notNull(),
+    toAddress: text('to_address'),
+    status: text('status', { enum: ['sending', 'sent', 'failed'] })
+      .notNull()
+      .default('sending'),
+    byUserId: uuid('by_user_id')
+      .notNull()
+      .references(() => users.id),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    quotationVersionFk('quotation_mails_version_fk', t),
+    index('quotation_mails_version_idx').on(t.versionId),
+    check('quotation_mails_status_check', sql`${t.status} in ('sending', 'sent', 'failed')`),
+  ],
+);
+
 export const TENANT_TABLES = [
+  'quotations',
+  'quotation_versions',
+  'quotation_lines',
+  'quotation_answers',
+  'quotation_mails',
   'invoices',
   'invoice_lines',
   'invoice_bills',

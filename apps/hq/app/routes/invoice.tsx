@@ -343,6 +343,12 @@ export default function InvoicePage({ loaderData }: Route.ComponentProps) {
           books. Last saved by {i.updatedByName}.
         </p>
       ) : null}
+      {draft && i.changedRates.length ? (
+        <p role="alert" className="rounded-md bg-warning-soft px-2 py-1.5 text-body text-warning">
+          {i.changedRates.join(', ')} changed since these lines were saved. They keep the rate they
+          have; “Change” and save it to use today’s.
+        </p>
+      ) : null}
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label="Total"
@@ -412,6 +418,20 @@ export default function InvoicePage({ loaderData }: Route.ComponentProps) {
               ) : null}
               <dl className="grid gap-1">
                 <Fact label="Venue">{i.location.name}</Fact>
+                {i.quotation ? (
+                  <Fact label="Quotation">
+                    {permissions.includes('quotations:manage') ? (
+                      <Link
+                        to={`/quotations/${i.quotation.id}`}
+                        className="text-primary hover:underline"
+                      >
+                        {i.quotation.number}
+                      </Link>
+                    ) : (
+                      i.quotation.number
+                    )}
+                  </Fact>
+                ) : null}
                 {i.theirOrderNo ? <Fact label="Their order number">{i.theirOrderNo}</Fact> : null}
                 {customer?.taxNumber ? (
                   <Fact label="Their tax number">{customer.taxNumber}</Fact>

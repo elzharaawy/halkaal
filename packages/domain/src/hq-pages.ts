@@ -79,6 +79,12 @@ export const HQ_PAGES = [
     permissions: ['customers:manage'],
   },
   { key: 'invoices', label: 'Invoices', path: '/invoices', permissions: ['invoices:view'] },
+  {
+    key: 'quotations',
+    label: 'Quotations',
+    path: '/quotations',
+    permissions: ['quotations:manage'],
+  },
   // Menus
   {
     key: 'menu-items',
@@ -591,5 +597,7 @@ export const navCountsSchema = z.object({
   creditOverLimit: z.number().int().nullable(),
   /** Write-offs waiting for a second person: for those who may agree. */
   writeOffsWaiting: z.number().int().nullable(),
+  /** Quotations with a yes whose draft invoice nobody issued yet. */
+  quotationsToInvoice: z.number().int().nullable(),
 });
 export type NavCounts = z.infer<typeof navCountsSchema>;

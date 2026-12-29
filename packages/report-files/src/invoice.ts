@@ -5,7 +5,11 @@ import {
   milliToDecimal,
   type CreditNote,
   type Invoice,
+  type InvoiceLine,
+  type InvoicePrinted,
   type InvoiceTax,
+  type Quotation,
+  type QuotationVersion,
 } from '@tably/domain';
 import { dayText } from './document';
 import { startPdf, INK, LINE, MARGIN, MUTED } from './pdf';
@@ -43,8 +47,40 @@ const EXEMPT = (i: Invoice) =>
     ? [{ title: 'No sales tax', text: `${i.exempt.reason}, certificate ${i.exempt.certificate}` }]
     : [];
 
+const typedLines = (
+  lines: readonly Pick<
+    InvoiceLine,
+    | 'description'
+    | 'discountMinor'
+    | 'discountPpm'
+    | 'taxRatePpm'
+    | 'qtyMilli'
+    | 'unitPriceMinor'
+    | 'netMinor'
+  >[],
+  taxed: boolean,
+): PaperLine[] =>
+  lines.map((l) => ({
+    what: l.description,
+    under: [
+      ...(l.discountMinor > 0
+        ? [`Less ${l.discountPpm ? `${formatRate(l.discountPpm)}, ` : ''}${money(l.discountMinor)}`]
+        : []),
+      ...(taxed && l.taxRatePpm === 0 ? ['No sales tax'] : []),
+    ],
+    figures: [milliToDecimal(l.qtyMilli), money(l.unitPriceMinor), money(l.netMinor)],
+  }));
+const totalsOf = (d: {
+  netMinor: number;
+  totalMinor: number;
+  taxes: InvoiceTax[];
+}): Paper['totals'] => [
+  { label: 'Before tax', value: money(d.netMinor) },
+  ...d.taxes.map((t) => ({ label: rate(t), value: money(t.taxMinor) })),
+  { label: 'Total', value: money(d.totalMinor), strong: true },
+];
+
 function invoicePaper(i: Invoice): Paper {
-  const taxed = i.taxes.length > 0;
   return {
     title: 'Invoice',
     facts: [
@@ -59,28 +95,13 @@ function invoicePaper(i: Invoice): Paper {
         : ['Bill', 'Before tax', 'Tax', 'On your account'],
     lines:
       i.kind === 'sale'
-        ? i.lines.map((l) => ({
-            what: l.description,
-            under: [
-              ...(l.discountMinor > 0
-                ? [
-                    `Less ${l.discountPpm ? `${formatRate(l.discountPpm)}, ` : ''}${money(l.discountMinor)}`,
-                  ]
-                : []),
-              ...(taxed && l.taxRatePpm === 0 ? ['No sales tax'] : []),
-            ],
-            figures: [milliToDecimal(l.qtyMilli), money(l.unitPriceMinor), money(l.netMinor)],
-          }))
+        ? typedLines(i.lines, i.taxes.length > 0)
         : i.bills.map((b) => ({
             what: `Bill #${b.orderNumber}, ${dayText(b.day)}`,
             under: [`${b.locationName} · due ${dayText(b.dueOn)}`],
             figures: [money(b.netMinor), money(b.taxMinor), money(b.totalMinor)],
           })),
-    totals: [
-      { label: 'Before tax', value: money(i.netMinor) },
-      ...i.taxes.map((t) => ({ label: rate(t), value: money(t.taxMinor) })),
-      { label: 'Total', value: money(i.totalMinor), strong: true },
-    ],
+    totals: totalsOf(i),
     texts: [
       ...(i.status === 'withdrawn'
         ? [{ title: 'Withdrawn', text: 'This invoice was taken back: do not pay it.' }]
@@ -122,21 +143,87 @@ function creditNotePaper(i: Invoice, n: CreditNote): Paper {
   };
 }
 
+function quotationPaper(q: Quotation, v: QuotationVersion): Paper {
+  return {
+    title: 'Quotation',
+    facts: [
+      ['Number', q.number!],
+      ...(v.no > 1 ? ([['Version', String(v.no)]] as [string, string][]) : []),
+      ['Prices until', dayText(v.lastDay!)],
+    ],
+    head: ['What', 'Quantity', 'Price', 'Before tax'],
+    lines: typedLines(v.lines, v.taxes.length > 0),
+    totals: totalsOf(v),
+    texts: [
+      { title: 'For', text: v.title },
+      ...(v.exempt
+        ? [
+            {
+              title: 'No sales tax',
+              text: `${v.exempt.reason}, certificate ${v.exempt.certificate}`,
+            },
+          ]
+        : []),
+      ...(v.note ? [{ title: null, text: v.note }] : []),
+      {
+        title: null,
+        text: `These prices hold until ${dayText(v.lastDay!)}. This is not an invoice: there is nothing to pay.`,
+      },
+      { title: null, text: 'Thank you.' },
+    ],
+  };
+}
+
 /** The invoice, or one of its credit notes, as a PDF. */
 export async function invoicePdf(
   invoice: Invoice,
   opts: { creditNote?: CreditNote; madeAt?: Date } = {},
 ): Promise<Uint8Array> {
   if (!invoice.printed) throw new Error('A draft has no paper');
-  const { seller, customer } = invoice.printed;
-  const paper = opts.creditNote ? creditNotePaper(invoice, opts.creditNote) : invoicePaper(invoice);
-  const number = opts.creditNote?.number ?? invoice.number!;
+  return paperPdf({
+    ...invoice.printed,
+    paper: opts.creditNote ? creditNotePaper(invoice, opts.creditNote) : invoicePaper(invoice),
+    number: opts.creditNote?.number ?? invoice.number!,
+    to: 'Bill to',
+    madeAt: opts.madeAt ?? new Date(opts.creditNote?.at ?? invoice.issued!.at),
+  });
+}
+
+/** A version of a quotation that was sent, as a PDF. */
+export async function quotationPdf(
+  quotation: Quotation,
+  version: QuotationVersion,
+): Promise<Uint8Array> {
+  if (!version.printed) throw new Error('A draft has no paper');
+  return paperPdf({
+    ...version.printed,
+    paper: quotationPaper(quotation, version),
+    number: quotation.number!,
+    to: 'For',
+    madeAt: new Date(version.sent!.at),
+  });
+}
+
+async function paperPdf({
+  seller,
+  customer,
+  paper,
+  number,
+  to,
+  madeAt,
+}: Pick<InvoicePrinted, 'seller' | 'customer'> & {
+  paper: Paper;
+  number: string;
+  /** Over the customer's name. */
+  to: string;
+  /** When it was issued or sent: the same paper each time it is made. */
+  madeAt: Date;
+}): Promise<Uint8Array> {
   const { doc, ruler, write, clean, finish } = startPdf({
     layout: 'portrait',
     title: `${paper.title} ${number}`,
     author: seller.name,
-    // The same paper each time it is made.
-    madeAt: opts.madeAt ?? new Date(opts.creditNote?.at ?? invoice.issued!.at),
+    madeAt,
   });
   const width = doc.page.width - 2 * MARGIN;
   const bottom = doc.page.height - MARGIN - FOOT;
@@ -188,7 +275,7 @@ export async function invoicePdf(
   }
   y = Math.max(left, side) + 18;
 
-  write('Bill to', MARGIN, y, { size: 9.5, color: MUTED });
+  write(to, MARGIN, y, { size: 9.5, color: MUTED });
   y = block(customer.name, MARGIN, y + 14, width, { font: 'bold', size: 11 });
   if (customer.address) y = block(customer.address, MARGIN, y, width, { size: 9.5 });
   if (customer.taxNumber)

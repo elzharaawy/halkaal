@@ -68,7 +68,7 @@ export const NAV: readonly Module[] = [
     key: 'customers',
     label: 'Customers',
     icon: BookUser,
-    items: ['customers', 'customer-segments', 'guest-credit', 'invoices'],
+    items: ['customers', 'customer-segments', 'guest-credit', 'quotations', 'invoices'],
   },
   {
     key: 'inventory',
@@ -194,6 +194,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   customers: 'crm guests regulars contacts loyalty visits',
   'customer-segments': 'groups crm regulars vip lapsed marketing offers consent',
   'guest-credit': 'house account tab debt owes receivable pay later limit',
+  quotations: 'offer quote estimate catering accept proposal',
   invoices: 'billing catering credit note customers owe receivable pdf',
   'inventory-dashboard': 'stock overview value low suppliers orders',
   'inventory-closing': 'end of day count station kitchen close',
@@ -247,6 +248,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
 const COUNTS: Partial<Record<HqPageKey, { of: keyof NavCounts; unit: string; show: boolean }>> = {
   'stock-items': { of: 'lowStock', unit: 'low', show: true },
   'guest-credit': { of: 'creditOverLimit', unit: 'over the limit', show: false },
+  quotations: { of: 'quotationsToInvoice', unit: 'to invoice', show: false },
   'report-write-offs': { of: 'writeOffsWaiting', unit: 'waiting', show: false },
   'online-orders': { of: 'ordersToReview', unit: 'to review', show: false },
   devices: { of: 'offlineDevices', unit: 'offline', show: false },

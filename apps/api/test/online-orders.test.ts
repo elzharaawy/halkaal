@@ -1136,6 +1136,25 @@ describe('headers and caching on every public route (slice 9)', () => {
         200,
         'no-store',
       ],
+      // What they answer to a real link is in quotations.test.ts.
+      [
+        'POST',
+        '/public/quotations/view',
+        api('POST', '/public/quotations/view', null, { token: 'A'.repeat(43) }),
+        404,
+        'no-store',
+      ],
+      [
+        'POST',
+        '/public/quotations/answer',
+        api('POST', '/public/quotations/answer', null, {
+          token: 'A'.repeat(43),
+          answer: 'yes',
+          name: 'Lucia',
+        }),
+        404,
+        'no-store',
+      ],
     ];
     const covered = new Set<string>();
     for (const [method, route, pending, code, cache] of cases) {

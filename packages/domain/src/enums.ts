@@ -28,6 +28,8 @@ export const PERMISSIONS = [
   'invoices:manage',
   /** Credit notes (owners only): they make a debt disappear. */
   'invoices:credit',
+  /** Quotations: make, send, record an answer. They book nothing. */
+  'quotations:manage',
   'payments:take',
   'payments:refund',
   'shifts:manage',

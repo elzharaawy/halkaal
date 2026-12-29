@@ -85,6 +85,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
   tables: [`/locations/${loc}/tables`],
   customers: [`/businesses/${biz}/customers`],
   invoices: [`/businesses/${biz}/invoices?${days}`],
+  quotations: [`/businesses/${biz}/quotations`],
   'customer-segments': [`/businesses/${biz}/customer-segments`],
   roles: ['/roles'],
   'guest-credit': [`/businesses/${biz}/guest-credit`],
@@ -254,6 +255,7 @@ describe('live counts', () => {
       offlineDevices: 0,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      quotationsToInvoice: 0,
     });
 
     // Stock: below par, at par, no par, archived.
@@ -364,6 +366,7 @@ describe('live counts', () => {
       offlineDevices: 1,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      quotationsToInvoice: 0,
     });
     expect(await counts(owner, otherLocation)).toEqual({
       lowStock: 2,
@@ -371,6 +374,7 @@ describe('live counts', () => {
       offlineDevices: 0,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      quotationsToInvoice: 0,
     });
     expect(await counts(owner)).toEqual({
       lowStock: 3,
@@ -378,6 +382,7 @@ describe('live counts', () => {
       offlineDevices: 1,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      quotationsToInvoice: 0,
     });
 
     // The Devices page says the same: the tablet behind the Relay is marked, not called offline.
@@ -399,6 +404,7 @@ describe('live counts', () => {
       offlineDevices: null,
       creditOverLimit: null,
       writeOffsWaiting: null,
+      quotationsToInvoice: null,
     });
     expect(await counts(tokens.staff!)).toEqual({
       lowStock: null,
@@ -406,6 +412,7 @@ describe('live counts', () => {
       offlineDevices: null,
       creditOverLimit: null,
       writeOffsWaiting: null,
+      quotationsToInvoice: null,
     });
     // Someone of one location gets that location's, and is refused another's.
     expect(await counts(tokens['location manager']!)).toEqual({
@@ -414,6 +421,7 @@ describe('live counts', () => {
       offlineDevices: 1,
       creditOverLimit: 0,
       writeOffsWaiting: null,
+      quotationsToInvoice: 0,
     });
     const url = (id: string) => `/me/nav-counts?locationId=${id}`;
     expect((await get(tokens['location manager']!, url(otherLocation))).statusCode).toBe(403);

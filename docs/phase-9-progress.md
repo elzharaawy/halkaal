@@ -1,18 +1,18 @@
 # Phase 9 progress
 
-One short report per slice of `docs/phase-9-plan.md`. If work stops, continue from the first slice that is not marked done. A slice starts only after the
-owner's yes.
+One short report per slice of `docs/phase-9-plan.md`. If work stops, continue from the first slice that is not marked done. The owner
+approved slices 4b to 7 on 2026-12-29, to be built one after the other.
 
-| Slice | What                                      | State                        |
-| ----- | ----------------------------------------- | ---------------------------- |
-| 1     | Customer ledger, supplier bills by age    | Done                         |
-| 2     | Cash flow statement, balance transfer     | Done                         |
-| 3     | Write-off register, kitchen reprint audit | Done                         |
-| 4a    | Invoices                                  | Done                         |
-| 4b    | Quotations                                | Written out; waits for a yes |
-| 5     | Second currency on printed bills          | Waits for a yes              |
-| 6     | Staff credit, credit transfers            | Waits for a decision         |
-| 7     | Fixed assets                              | Waits for a yes              |
+| Slice | What                                      | State                |
+| ----- | ----------------------------------------- | -------------------- |
+| 1     | Customer ledger, supplier bills by age    | Done                 |
+| 2     | Cash flow statement, balance transfer     | Done                 |
+| 3     | Write-off register, kitchen reprint audit | Done                 |
+| 4a    | Invoices                                  | Done                 |
+| 4b    | Quotations                                | Done                 |
+| 5     | Second currency on printed bills          | Waits for a yes      |
+| 6     | Staff credit, credit transfers            | Waits for a decision |
+| 7     | Fixed assets                              | Waits for a yes      |
 
 ## Slice 1: customer ledger, and supplier bills by age
 
@@ -137,3 +137,33 @@ date: one made an account of its own with the code 4020, one replays the permiss
 **For the accountant to confirm**
 
 - Issued invoices keep the customer's name and address after the customer is deleted. E-mail addresses they were sent to are removed.
+
+## Slice 4b: quotations
+
+**What works.** A priced offer for a customer: lines as on an invoice, a heading, a note and a last day. Sending gives it a number and a secret link, to copy or to e-mail with the
+PDF. The customer opens it on any phone, without an account, and says yes or no with their name. A yes makes a draft invoice, once; a person looks at it and issues it. Only then
+does anything reach the books. A change is a new version with a new link, and the old link says so. An answer given by phone can be written down by staff, with both names.
+
+**Where.** Customers > Quotations (`/quotations`), "New quotation" there and on the customer's page. The sidebar counts accepted ones whose invoice is still a draft. The customer's page:
+`<storefront site>/q/<secret>`.
+
+**Permission.** `quotations:manage`: owners, managers (a venue's manager for their venue). Roles of the business's own get it when they may change customers.
+
+**Migrations.** `0156_quotations`: five new tables, the quotation of an invoice and the last quotation number. `0157_quotations_rules`: their rules and the permission. No entry, bill,
+invoice or balance changes. **Not rehearsed on a live backup yet.**
+
+**Tests.** Lint and typecheck clean; every unit test in all 14 packages; API 848 of 848; browser, on a fresh database: 80 of 80 in three parts. No test was weakened or skipped.
+
+**Found and fixed on the way**
+
+- On a phone, "No, thank you" sent the no at once instead of asking why first.
+- Sending a change that somebody had dropped meanwhile answered as if it had been sent.
+- Recording a payment at a venue whose day had not started yet kept tomorrow's date, and the form refused it without saying why. The date now follows the venue.
+
+**Decided by recommendation, for the owner to look at**
+
+- Any customer may get a quotation, also without a guest credit account. Issuing the invoice after a yes needs one, and the page says so.
+- A quotation can be changed while it waits, after a no and after its last day; not after a yes or once withdrawn.
+- Staff may write down an answer given by phone also after the last day.
+- When a tax rate changed between the yes and the invoice, the draft keeps the accepted amounts and says that the rate changed.
+- Nobody gets an e-mail when a customer answers; the count in the sidebar shows it.

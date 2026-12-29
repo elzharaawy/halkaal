@@ -50,6 +50,11 @@ export const PERMISSION_GROUPS: readonly {
         label: 'Credit notes',
         hint: 'Give back what an invoice asked for',
       },
+      {
+        key: 'quotations:manage',
+        label: 'Make and send quotations',
+        hint: 'A yes makes a draft invoice',
+      },
     ],
   },
   {

@@ -3,6 +3,7 @@ import {
   creditNoteNo,
   INVOICE_SETTINGS,
   invoiceNo,
+  quotationNo,
   type InvoiceSetting,
   type InvoiceSettings,
   type InvoiceSettingsInput,
@@ -60,6 +61,7 @@ export async function settingsOf(
       firstNumber: 1,
       lastInvoiceNo: null,
       lastCreditNo: null,
+      lastQuotationNo: null,
     }
   );
 }
@@ -78,18 +80,27 @@ export async function holdSettings(tx: Tx, orgId: string, businessId: string): P
 export const nextInvoiceNo = (s: Pick<SettingsDb, 'lastInvoiceNo' | 'firstNumber'>): number =>
   s.lastInvoiceNo === null ? s.firstNumber : s.lastInvoiceNo + 1;
 
-/** The next number of a business's invoices or credit notes; the caller must use it in the same transaction. */
+/** The next number of a business's invoices, credit notes or quotations; the caller must use it in the same transaction. */
 export async function takeNumber(
   tx: Tx,
   orgId: string,
   businessId: string,
-  of: 'invoice' | 'credit',
+  of: 'invoice' | 'credit' | 'quotation',
 ): Promise<number> {
   const s = await holdSettings(tx, orgId, businessId);
-  const n = of === 'invoice' ? nextInvoiceNo(s) : (s.lastCreditNo ?? 0) + 1;
+  const n =
+    of === 'invoice'
+      ? nextInvoiceNo(s)
+      : ((of === 'credit' ? s.lastCreditNo : s.lastQuotationNo) ?? 0) + 1;
   await tx
     .update(invoiceSettings)
-    .set(of === 'invoice' ? { lastInvoiceNo: n } : { lastCreditNo: n })
+    .set(
+      of === 'invoice'
+        ? { lastInvoiceNo: n }
+        : of === 'credit'
+          ? { lastCreditNo: n }
+          : { lastQuotationNo: n },
+    )
     .where(eq(invoiceSettings.businessId, businessId));
   return n;
 }
@@ -114,6 +125,7 @@ export async function loadSettings(tx: Tx, businessId: string): Promise<InvoiceS
     nextNumber: nextInvoiceNo(s),
     lastInvoice: s.lastInvoiceNo === null ? null : invoiceNo(s.lastInvoiceNo),
     lastCreditNote: s.lastCreditNo === null ? null : creditNoteNo(s.lastCreditNo),
+    lastQuotation: s.lastQuotationNo === null ? null : quotationNo(s.lastQuotationNo),
     changes: changes
       .sort(
         (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || order(a.what) - order(b.what),

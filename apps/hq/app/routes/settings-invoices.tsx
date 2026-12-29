@@ -168,6 +168,7 @@ export default function InvoiceSettingsPage({ loaderData }: Route.ComponentProps
               <dl className="grid gap-1 text-body tabular-nums">
                 {(
                   [
+                    ['Last quotation', last(s.lastQuotation)],
                     ['Last invoice', last(s.lastInvoice)],
                     ['Last credit note', last(s.lastCreditNote)],
                   ] as const

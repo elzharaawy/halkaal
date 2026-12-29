@@ -223,3 +223,44 @@ ${cols(
   pad(`${h2('What happened')}${[['Jan 7, 09:41', 'Accepted by Jamie Reed on the link'], ['Jan 5, 15:10', 'Sent to office@bright-dental.example by Ana Costa'], ['Jan 5, 15:02', 'Made by Ana Costa']].map(([a, b]) => `<div><div class="small muted">${a}</div><div>${b}</div></div>`).join('')}`),
 )}`,
 });
+
+boards['quotation-new'] = hq({
+  active: 'CRM',
+  h: 820,
+  crumb: 'Customers · Quotations',
+  title: 'New quotation',
+  actions: `${btn('Save draft')}${btn('Send…', 'p')}`,
+  body: `
+${pad(cols('1fr 1fr 1fr', field('Customer', select('Bright Dental')), field('Venue', select('Camden High St')), field('What it is for', input('Team lunch'), 'The heading the customer sees.')))}
+${card(
+  'Lines',
+  'Worked out as on an invoice.',
+  `${table(
+    [['What'], ['Account'], ['Quantity', 'r'], ['Price', 'r'], ['Discount', 'r'], ['Tax'], ['Total', 'r']],
+    [
+      typedLine('Lunch box', '4020 Catering and invoices', '40', '$18.00', muted('% or $'), 'Sales 8.875%', '$783.90'),
+      typedLine('Upstairs room, one day', '4020 Catering and invoices', '1', '$250.00', muted('% or $'), 'No tax', '$250.00'),
+    ],
+  )}<div class="pad">${btn('Add a line')}</div>`,
+)}
+${cols('1.7fr 1fr', pad(`${field('Note on the quotation', input('Delivery included.'))}${box(false, 'This customer pays no sales tax')}${muted('Nothing is booked: a quotation is not a sale and not a debt. After a yes there is a draft invoice, and a person issues it.')}`), pad(rows([['Before tax', '$970.00'], ['Sales tax 8.875%', '$63.90'], ['Total', '$1,033.90', true]])))}`,
+});
+boards['quotation-send'] = hq({
+  active: 'CRM',
+  h: 820,
+  crumb: 'Customers · Quotations',
+  title: 'Draft for Bright Dental',
+  actions: `${btn('Throw away')}${btn('Change')}${btn('Send…', 'p')}`,
+  body: `${card('Lines', '', table([['What'], ['Quantity', 'r'], ['Price', 'r'], ['Tax', 'r'], ['Total', 'r']], [
+    ['Lunch box', '40', '$18.00', '$63.90', '$783.90'],
+    ['Upstairs room, one day', '1', '$250.00', '$0.00', '$250.00'],
+    bold(['Total', '', '', '$63.90', '$1,033.90']),
+  ]))}${modal({
+    w: 560,
+    title: 'Send this quotation?',
+    sub: 'Bright Dental · $1,033.90 · it gets the next number, QUO-000008.',
+    body: `${field('Prices hold until', input('Feb 4, 2027'), 'The last day to say yes.')}${field('E-mail to (optional)', input('office@bright-dental.example'), 'With the link and the PDF. Or leave it empty and copy the link yourself.')}
+${note('warning', '', 'What was sent does not change. “Change” makes a new version with a new link. Whoever has the link can answer.')}`,
+    footer: `${btn('Cancel')}${btn('Send QUO-000008', 'p')}`,
+  })}`,
+});

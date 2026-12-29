@@ -110,6 +110,8 @@ const invoice = (over: Partial<Invoice> = {}): Invoice => ({
   emailConfigured: false,
   account: null,
   nextNumber: 'INV-000015',
+  quotation: null,
+  changedRates: [],
   owedOn: null,
   taxOn: null,
   ...over,

@@ -39,6 +39,8 @@ export default defineConfig({
         API_PORT: String(API_PORT),
         RATE_LIMIT_ENABLED: 'false',
         LOG_LEVEL: 'warn',
+        // The links in quotations lead to the storefront below.
+        STOREFRONT_URL: `http://localhost:${STOREFRONT_PORT}`,
         // The payment processor's pages send the owner back here (phase 7).
         HQ_URL: `http://localhost:${HQ_PORT}`,
       },

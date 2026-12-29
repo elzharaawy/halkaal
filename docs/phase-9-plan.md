@@ -1,7 +1,7 @@
 # Phase 9 plan: who owes what, where the cash went, and the rest of the finance pages
 
-Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6) and 4a, invoices (§7), are built. 4b, quotations (§7.2), is written out and waits. Each of slices 4b to 7 waits for the owner's yes and is
-written out before it is built. The answers to the questions are in §13. Progress and results: `docs/phase-9-progress.md`.
+Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6) and 4, invoices and quotations (§7), are built. On 2026-12-29 the owner approved slices 4b to 7 in one go, each still
+written out before it is built (§13). The answers to the questions are in §13. Progress and results: `docs/phase-9-progress.md`.
 
 It covers what phase 8 left for later (`docs/phase-8-plan.md` §12) and the rest of the owner's report "System improvements and missing
 things" (2026-12-26), which stays out of the repository. Same shape as the other phase plans. Terms and conventions come from `CLAUDE.md`
@@ -430,7 +430,7 @@ changes but permissions. **New Relay version:** yes, for reprints; the register 
 
 ## 7. Slice 4: invoices and quotations
 
-Status: **4a (invoices) built 2026-12-28; 4b (quotations) not built**, it waits for the owner's yes. Questions 12 to 18 are answered (§13).
+Status: **4a (invoices) built 2026-12-28; 4b (quotations) built 2026-12-29.** Questions 12 to 18 are answered (§13).
 
 **Goal.** Invoices with a number, a due day and payments, and priced offers a customer accepts online. Done when every invoice is in the books, the customer ledger, the sales and
 the sales tax report with the same amounts, nothing counts twice, and a quotation books nothing.
@@ -608,6 +608,42 @@ languages; state e-invoicing.
 
 **Publish.** 4a: Railway API and Vercel HQ. 4b: Railway API, Vercel HQ and Vercel storefront. **Migration:** yes, one set each. **New Relay version:** no. **Size:** 4a large, 4b medium.
 
+### 7.12 Quotations in full (4b)
+
+Written on 2026-12-29, before building. It fills in §7.2. Where §7 was open, the recommendation was taken; those points are marked **(recommended)** and are listed for the owner in the progress report.
+
+1. **For whom.** Any customer of the business, also without a guest credit account **(recommended)**: many quotations go to somebody new. The draft invoice after a yes is made all the same; issuing it asks for the account, as today.
+2. **What it says.** What it is for ("Team lunch"), lines as on an invoice, an optional note, and the last day chosen when sending: 30 days ahead unless changed, at most a year.
+3. **Sending** gives the first version its number and its secret link, with the prices as saved. The link can be copied (for WhatsApp and the like), or e-mailed with the PDF where e-mail is set up. A mail that fails changes nothing:
+   the quotation is sent, and the mail can be sent again. HQ shows the link again to whoever may change quotations; it is worked out from the server's key and never stored.
+4. **Change** makes the next version as a draft. Until that one is sent the old link goes on working; a yes to it wins, and the unsent draft is dropped. After sending it, the old link shows only that there is a newer version. The customer
+   and the venue stay the same. Possible while it waits, after a no, and after its last day; not after a yes or a withdrawal **(recommended)**.
+5. **The answer.** One per version, kept for good: yes or no, the name typed, the time, a reason with a no. The same answer sent twice counts once; a different one is refused. After the last day nobody can answer on the link. Staff can
+   record a yes or a no "by phone", with the name of whoever said it, also after the last day **(recommended)**, because staff decide then.
+6. **A yes makes the draft invoice** in the same transaction, with the accepted lines, prices and tax rates, and "Quotation QUO-000008" as its note. One per quotation (unique in the database). Issuing, changing or throwing it away is as for any
+   draft. When a tax rate changed since, the draft says so before issuing **(recommended)**: the tax of a sale is that of its day, and a person decides.
+7. **Withdrawing** needs a reason and turns the link off: it then answers like an unknown one.
+8. **A deleted customer.** Waiting quotations are withdrawn and drafts thrown away; the names on the paper, notes, e-mail addresses and the name and words of the answer go. Numbers, lines and amounts stay. An invoice keeps what it printed.
+9. **Counting.** The sidebar counts quotations with a yes whose draft nobody has issued or thrown away.
+
+**Tables.** `quotations` (customer, venue, number, `status` draft / sent / withdrawn / discarded, who and when), `quotation_versions` (number of the version, for what, note, totals, last day, `token_hash`, `printed`, who sent it; it changes only until it is
+sent), `quotation_lines` (as `invoice_lines`), `quotation_answers` (insert-only, one per version, one yes per quotation), `quotation_mails` (as `invoice_mails`), `invoices.quotation_id` (unique), `invoice_settings.last_quotation_no`. How it stands
+(waiting, accepted, declined, ended) is worked out from the last version sent.
+
+**API.** `GET|POST /businesses/:id/quotations`, `GET /businesses/:id/quotation-options`, `GET|PUT /quotations/:id`, `POST /quotations/:id/send|mail|withdraw|discard|answer` (PUT after sending makes the next version), `GET /quotations/:id/pdf`; all `quotations:manage`, by scope.
+Public: `POST /public/quotations/view` and `/answer`, token in the body, 240 and 20 a minute per address and 10 answers per 10 minutes per link, `no-store`, listed fields only: no ids, no account names, no e-mail address. Unknown, withdrawn and
+read-only organisations get one and the same 404.
+
+**Journal entries.** None, ever.
+
+**Screens.** The three mockups, plus `quotation-new` and `quotation-send`. The PDF is the invoice's with other words.
+
+**Tests, written first**: §7.9, and: a tax rate changed between the yes and the invoice; two yeses to two versions at the same moment; a yes while its draft is changed; a customer merged or deleted; numbers under parallel sending; every role.
+
+**Not included.** Accepting part of a quotation, a signature, reminders, copying an old one, an e-mail to staff after an answer (the sidebar counts it), export of the list.
+
+**Publish.** Railway API, then Vercel HQ and Vercel storefront. **Migrations:** 0156 and 0157. **New Relay version:** no.
+
 ## 8. Slice 5: second currency on printed bills
 
 **Goal.** The bill shows the total in dollars and in one second currency. The books do not change.
@@ -719,6 +755,16 @@ payment.
 16. **Deposits before an event**: later. Until then the money is taken once the invoice is issued.
 17. **The first invoice number**: 1. The owner may change it until the first invoice is issued, never after.
 18. **A deleted customer's name on issued invoices**: name and address stay there, because the business must be able to show its invoices. **The accountant still has to confirm this.**
+
+### For slices 4b to 7, answered 2026-12-29
+
+19. **Order**: 4b, 5, 6, 7 without a yes in between; the owner publishes everything once, at the end.
+20. **Staff credit**: approved, which replaces the "no" of 2026-12-24. Off by default, the report equals 1060, nobody approves their own credit or transfer, and Tably never decides a wage deduction.
+21. **Second currency**: printed bills only, off by default, each bill keeps its first printed rate, the books stay in US dollars.
+22. **Fixed assets**: a month posts once, the register equals 1500 less 1590, and buying equipment is never booked twice.
+23. **One new Relay version** for table orders, reprints, slice 5 and slice 6. Not released.
+
+What a slice's text leaves open is decided by the recommendation, marked **(recommended)**, and listed for the owner in the progress report.
 
 ## 14. How each slice is built
 

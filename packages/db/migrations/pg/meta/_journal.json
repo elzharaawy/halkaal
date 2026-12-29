@@ -1093,6 +1093,20 @@
       "when": 1798471469866,
       "tag": "0155_invoices_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1798530711136,
+      "tag": "0156_quotations",
+      "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1798530714911,
+      "tag": "0157_quotations_rules",
+      "breakpoints": true
     }
   ]
 }

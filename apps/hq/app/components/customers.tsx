@@ -50,6 +50,7 @@ export function CustomerTabs() {
         { page: 'customers' as const, end: true },
         { page: 'customer-segments' as const },
         { page: 'guest-credit' as const, end: true },
+        { page: 'quotations' as const },
         { page: 'invoices' as const },
       ]
         .filter((t) => canOpenPage(hqPage(t.page), viewer))
@@ -67,6 +68,10 @@ export function CustomerTabs() {
     </TabNav>
   );
 }
+
+/** Cash is of today. Else what was typed, but no later than today at the place: its day may start later than another's. */
+const dateAt = (place: { today: string } | undefined, cash: boolean, typed: string) =>
+  place && (cash || typed > place.today) ? place.today : typed;
 
 /** One choice of a list's `filter`; the search stays. */
 export function FilterChips<T extends string>({
@@ -475,7 +480,7 @@ export function PaymentDialog({
               type="date"
               label="Date"
               // Cash goes into the drawer today; the field shows it.
-              value={cash ? (place?.today ?? '') : paidOn}
+              value={dateAt(place, cash, paidOn)}
               readOnly={cash}
               max={place?.today}
               onChange={(e) => setPaidOn(e.target.value)}
@@ -677,7 +682,7 @@ function PayBackFields({
           name="paidOn"
           type="date"
           label="Date"
-          value={cash ? (place?.today ?? '') : paidOn}
+          value={dateAt(place, cash, paidOn)}
           readOnly={cash}
           max={place?.today}
           onChange={(e) => setPaidOn(e.target.value)}
