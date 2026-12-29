@@ -56,6 +56,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertLocationAccess, conflict } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import { assertCreditLeavesAssets } from '../finance/assets';
 import { namedAccount, suppliersAgainstBooks } from '../finance/payables';
 import { payFromDrawer } from '../drawer';
 import { assertVenue } from '../head-office';
@@ -951,7 +952,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
     };
   }
 
-  /** The accounts a line of a typed bill can go to: what cash from the drawer may be spent on. */
+  /** The accounts a line of a typed bill can go to: what cash from the drawer may be spent on, and equipment (1500). */
   async function billAccounts(tx: Tx, businessId: string) {
     const rows = await tx
       .select()
@@ -959,8 +960,13 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       .where(eq(accounts.businessId, businessId))
       .orderBy(asc(accounts.code));
     return rows
-      .filter(isDrawerExpenseAccount)
-      .map((a) => ({ id: a.id, code: a.code, name: a.name }));
+      .filter((a) => isDrawerExpenseAccount(a) || (a.purpose === 'asset_cost' && a.isActive))
+      .map((a) => ({
+        id: a.id,
+        code: a.code,
+        name: a.name,
+        ...(a.purpose ? { equipment: true } : {}),
+      }));
   }
 
   app.get(
@@ -1043,7 +1049,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
       schema: {
         tags: ['purchasing'],
         summary:
-          'Enter a bill for things that are not stock (cleaning supplies, repairs), in lines: each goes to an expense account',
+          'Enter a bill for things that are not stock (cleaning supplies, repairs), in lines: each goes to an expense account, or to 1500 for equipment',
         security: bearer,
         params: locationParam,
         body: expenseBillInputSchema,
@@ -1080,7 +1086,7 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           throw new AppError(
             400,
             'NOT_AN_EXPENSE_ACCOUNT',
-            'Choose an expense account for each line. Goods you keep in stock come in through a purchase order',
+            'Choose an expense account for each line, or the one for equipment. Goods you keep in stock come in through a purchase order',
           );
         const lines = typed.map((l, i) => {
           const { discountMinor, taxMinor, totalMinor } = workOutBillLine(l);
@@ -1465,6 +1471,11 @@ export const purchasingRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSer
           // a bill from before there were lines: the one account it was entered against
           expenseAccountId ??=
             (await accountsOfOldBills(tx, [bill.id])).get(bill.id)?.id ?? account('6300');
+          await assertCreditLeavesAssets(tx, bill.businessId, {
+            billId: bill.id,
+            accountId: expenseAccountId,
+            amountMinor: amount,
+          });
         }
 
         await ledger.postInTx(

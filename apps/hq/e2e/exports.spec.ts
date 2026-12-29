@@ -44,6 +44,7 @@ const PAGES: [string, boolean][] = [
   ['/finance/ledger', false],
   ['/finance/trial-balance', false],
   ['/finance/expenses', false],
+  ['/finance/assets', false],
   ['/finance/close', false],
   ['/customers', false],
   ['/guest-credit', false],

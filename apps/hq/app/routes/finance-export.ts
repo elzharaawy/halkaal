@@ -1,4 +1,5 @@
 import {
+  assetTables,
   expenseTables,
   journalLineTables,
   journalSourceLabel,
@@ -15,6 +16,7 @@ import {
   salesTaxParts,
   WHOLE_BUSINESS,
 } from '@tably/report-files';
+import { loadAssetRegister } from '../lib/assets.server';
 import { journalTables, ledgerTables, trialBalanceTables } from '../lib/finance';
 import {
   loadBalanceSheet,
@@ -36,7 +38,7 @@ const placeOf = (f: { locationId: string; choices: readonly { id: string; name: 
 
 /**
  * The finance pages as files, with the page's own query
- * (`/finance/export/expenses|journal|ledger|trial-balance|profit-loss|balance-sheet|cash-flow|sales-tax|month-journal`), and the
+ * (`/finance/export/expenses|journal|ledger|trial-balance|profit-loss|balance-sheet|cash-flow|sales-tax|month-journal|assets`), and the
  * CSV QuickBooks Online imports (`quickbooks`).
  */
 export async function loader({ request, params, context }: Route.LoaderArgs) {
@@ -76,6 +78,18 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
         businessId: f.businessId,
         locationId: f.locationId,
         fileName: `expenses-${list.from}-to-${list.to}`,
+      });
+    }
+    case 'assets': {
+      const { register, ...f } = await loadAssetRegister(request, context);
+      return reportDownload(request, context, {
+        title: 'Fixed assets',
+        location: placeOf(f),
+        period: `As of ${dayText(register.asOf)}`,
+        tables: assetTables(register),
+        businessId: f.businessId,
+        locationId: f.locationId,
+        fileName: `fixed-assets-${register.asOf}`,
       });
     }
     case 'ledger': {

@@ -117,6 +117,7 @@ export interface StockDiscrepancy {
     | 'rollup_vs_fresh'
     | 'guest_credit_vs_ledger'
     | 'staff_credit_vs_ledger'
+    | 'fixed_assets_vs_ledger'
     | 'supplier_debt_vs_ledger';
   detail: string;
 }

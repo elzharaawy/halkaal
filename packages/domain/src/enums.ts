@@ -79,6 +79,8 @@ export const PERMISSIONS = [
   'finance:cash_flow',
   /** Move what accounts hold to another account. */
   'finance:transfer',
+  'assets:view',
+  'assets:manage',
   'payroll:run',
   'time:approve',
   'staff:schedule',

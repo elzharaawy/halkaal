@@ -97,6 +97,10 @@ export const JOURNAL_SOURCE_LABEL: Record<string, string> = {
   guest_credit_write_off: 'Guest credit written off',
   guest_credit_payout: 'Guest credit paid back',
   credit_transfer: 'Debt moved',
+  fixed_asset: 'Fixed asset',
+  fixed_asset_undo: 'Fixed asset undone',
+  depreciation: 'Depreciation',
+  asset_disposal: 'Asset sold or scrapped',
 };
 
 export const journalSourceLabel = (type: string | null): string =>

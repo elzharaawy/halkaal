@@ -628,6 +628,7 @@ describe('who may see them', () => {
         '0153_write_offs_reprints_rules',
         '0155_invoices_rules',
         '0161_staff_credit_transfers_rules',
+        '0163_fixed_assets_rules',
       ].flatMap((name) => statements(name).filter((q) => q.includes('UPDATE roles'))),
     ];
     // Twice: it must not add anything a second time.

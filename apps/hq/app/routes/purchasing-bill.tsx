@@ -18,9 +18,10 @@ import { CreditDialog, PayDialog } from '../components/bill-dialogs';
 import { PageHeader, PurchasingTabs, usePermissions } from '../components/bits';
 import { useClockOf } from '../components/location-clock';
 import { apiOrThrow } from '../lib/api.server';
+import { billEquipment } from '../lib/assets.server';
 import { settleBill } from '../lib/bills.server';
 import { loadInventoryContext } from '../lib/inventory.server';
-import { formatMoney } from '../lib/money';
+import { formatMoney, toMajor } from '../lib/money';
 import { BILL_LABEL, BILL_TONE, poNumber, rateText, shortDate, unitsText } from '../lib/purchasing';
 import type { loader as appLoader, PageHandle } from './app-layout';
 import type { Route } from './+types/purchasing-bill';
@@ -43,7 +44,7 @@ export const handle: PageHandle = {
 
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   const detail = await apiOrThrow<SupplierBillDetail>(context, `/supplier-bills/${params.id}`);
-  const { items } = await loadInventoryContext(request, context);
+  const { items, businessId } = await loadInventoryContext(request, context);
   // Goods are sent back from a storage place of the bill's own location.
   const { places } =
     detail.bill.kind === 'goods'
@@ -52,7 +53,9 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
           `/locations/${detail.bill.locationId}/storage-places`,
         )
       : { places: [] };
-  return { detail, items, places };
+  const equipment =
+    detail.bill.kind === 'goods' ? null : await billEquipment(context, businessId, params.id);
+  return { detail, items, places, equipment };
 }
 
 export async function action({ request, context, params }: Route.ActionArgs) {
@@ -68,6 +71,7 @@ export default function BillPage({ loaderData }: Route.ComponentProps) {
     detail: { bill: b, books },
     items,
     places,
+    equipment,
   } = loaderData;
   const clock = useClockOf()(b.locationId);
   const canManage = usePermissions().includes('inventory:manage');
@@ -187,7 +191,26 @@ export default function BillPage({ loaderData }: Route.ComponentProps) {
             {b.lines.map((l) => (
               <TableRow key={l.lineNo}>
                 <TableCell>{l.lineNo}</TableCell>
-                <TableCell>{l.description}</TableCell>
+                <TableCell>
+                  {l.description}
+                  {equipment && l.accountId === equipment.account.id ? (
+                    <div className="text-body-sm text-muted-foreground">
+                      Equipment ·{' '}
+                      <Link
+                        to={`/finance/assets/new?${new URLSearchParams({
+                          line: equipment.lineId,
+                          name: l.description,
+                          cost: toMajor(
+                            Math.min(l.totalMinor - l.creditedMinor, equipment.leftMinor),
+                          ),
+                        }).toString()}`}
+                        className="text-primary hover:underline"
+                      >
+                        Add it to the fixed assets
+                      </Link>
+                    </div>
+                  ) : null}
+                </TableCell>
                 <TableCell>{ledger(l.accountId, `${l.accountCode} ${l.accountName}`)}</TableCell>
                 <TableCell className="text-right">
                   {unitsText(l.qtyMilli)}
@@ -217,6 +240,12 @@ export default function BillPage({ loaderData }: Route.ComponentProps) {
           </TableBody>
         </Table>
       </Card>
+      {equipment ? (
+        <p role="status" className="rounded-md bg-info-soft px-2 py-1.5 text-body text-info">
+          The bill posted the equipment to {equipment.account.code}. Adding it to the fixed assets
+          posts nothing more: only its months.
+        </p>
+      ) : null}
       <div className="grid items-start gap-2 xl:grid-cols-[1fr_26rem]">
         <Card>
           <CardHeader>

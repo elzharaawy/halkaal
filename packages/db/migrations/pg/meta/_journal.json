@@ -1135,6 +1135,20 @@
       "when": 1798537381240,
       "tag": "0161_staff_credit_transfers_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 162,
+      "version": "7",
+      "when": 1798541554028,
+      "tag": "0162_fixed_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1798541558864,
+      "tag": "0163_fixed_assets_rules",
+      "breakpoints": true
     }
   ]
 }

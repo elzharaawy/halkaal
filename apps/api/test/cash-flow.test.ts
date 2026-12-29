@@ -290,11 +290,11 @@ describe('cash flow', () => {
   it('an account marked as cash or investing changes past statements, never the books', async () => {
     const day = addDays(today, -3);
     await account('1110', 'Savings account', 'asset');
-    await account('1500', 'Kitchen equipment', 'asset');
+    await account('1510', 'Kitchen equipment', 'asset');
     await account('2500', 'Bank loan', 'liability');
     await journal(day, '1100', '3000', 90_000);
     await journal(day, '1110', '1100', 20_000);
-    await journal(day, '1500', '1100', 30_000);
+    await journal(day, '1510', '1100', 30_000);
     await journal(day, '1100', '2500', 10_000);
     const books = async () => [
       (await api('GET', `/businesses/${biz}/trial-balance?asOf=${today}`, owner)).json(),
@@ -307,7 +307,7 @@ describe('cash flow', () => {
     expect(before.closing.totalMinor).toBe(50_000);
 
     await ok(api('PATCH', `/accounts/${acc('1110')}`, owner, { cashFlow: 'cash' }));
-    await ok(api('PATCH', `/accounts/${acc('1500')}`, owner, { cashFlow: 'investing' }));
+    await ok(api('PATCH', `/accounts/${acc('1510')}`, owner, { cashFlow: 'investing' }));
     await ok(api('PATCH', `/accounts/${acc('2500')}`, owner, { cashFlow: 'financing' }));
     const after = await flow(day, day);
     expect(after.sections.map((s) => s.totalMinor)).toEqual([0, -30_000, 100_000]);

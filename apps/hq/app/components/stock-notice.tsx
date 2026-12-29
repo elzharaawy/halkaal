@@ -23,9 +23,18 @@ const headline = (problems: StockReconciliation['problems']) => {
     ? 'Guest credit'
     : 'Staff credit';
   const suppliers = problems.some((p) => p.what === 'supplier_debt_vs_ledger');
+  const assets = problems.some((p) => p.what === 'fixed_assets_vs_ledger');
   const stock = problems.some(
-    (p) => !isSales(p.what) && !isCredit(p.what) && p.what !== 'supplier_debt_vs_ledger',
+    (p) =>
+      !isSales(p.what) &&
+      !isCredit(p.what) &&
+      p.what !== 'supplier_debt_vs_ledger' &&
+      p.what !== 'fixed_assets_vs_ledger',
   );
+  if (assets)
+    return credit || sales || stock || suppliers
+      ? 'Fixed assets and other figures disagree with the books'
+      : 'Fixed assets and the books disagree';
   if (suppliers)
     return credit || sales || stock
       ? 'What suppliers are owed and other figures disagree with the books'

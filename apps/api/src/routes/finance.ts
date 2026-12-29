@@ -51,8 +51,10 @@ import { nameOf } from '../finance/bank';
 const {
   accountChanges,
   accounts,
+  assetDisposals,
   businesses,
   creditNotes,
+  fixedAssets,
   goodsReceipts,
   invoices,
   journalEntries,
@@ -80,6 +82,17 @@ const businessParam = z.object({ businessId: uuidSchema });
 const BUILT_IN = new Set(
   US_HOSPITALITY_CHART.map((a) => a.code).filter((c) => !EXPENSE_CATEGORY_CODES.includes(c)),
 );
+
+/**
+ * Accounts that came later than many businesses' charts: one may have such a code for something of its own, which is then
+ * not Tably's. Tably's own says so itself.
+ */
+const CAME_LATER = new Set([
+  '1060',
+  ...US_HOSPITALITY_CHART.filter((a) => a.purpose).map((a) => a.code),
+]);
+const postedByTably = (a: { code: string; isSystem: boolean; purpose: string | null }) =>
+  a.isSystem || a.purpose !== null || (BUILT_IN.has(a.code) && !CAME_LATER.has(a.code));
 
 /** A bigint sum from Postgres (text) as a number of cents. */
 const num = (v: unknown): number => Number(v ?? 0);
@@ -133,6 +146,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         isSystem: accounts.isSystem,
         isActive: accounts.isActive,
         cashFlow: accounts.cashFlow,
+        purpose: accounts.purpose,
         net: sql<string>`coalesce(sum(${journalLines.debitMinor} - ${journalLines.creditMinor}), 0)`,
         lines: count(journalLines.id),
       })
@@ -146,10 +160,10 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       )
       .groupBy(accounts.id)
       .orderBy(asc(accounts.code));
-    return rows.map(({ net, ...a }): FinanceAccount => ({
+    return rows.map(({ net, purpose, ...a }): FinanceAccount => ({
       ...a,
       cashFlow: a.cashFlow as CashFlowKind | null,
-      isBuiltIn: BUILT_IN.has(a.code),
+      isBuiltIn: postedByTably({ ...a, purpose }),
       balanceMinor: lineEffect(a.type, { debitMinor: num(net), creditMinor: 0 }),
     }));
   }
@@ -258,7 +272,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             throw new AppError(400, 'NOT_AN_ASSET', 'Only an asset can count as cash');
         }
         if (patch.isActive === false && row.isActive) {
-          if (BUILT_IN.has(row.code))
+          if (postedByTably(row))
             throw conflict(
               `Tably posts to ${row.code} ${row.name}: it cannot be archived`,
               'ACCOUNT_LOCKED',
@@ -606,6 +620,23 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
         .where(eq(goodsReceipts.id, uuid));
       if (r) return { label: `Delivery on PO-${String(r.n).padStart(4, '0')}`, refId: r.poId };
     }
+    if (
+      (type === 'fixed_asset' || type === 'fixed_asset_undo' || type === 'asset_disposal') &&
+      uuid
+    ) {
+      const [sale] =
+        type === 'asset_disposal'
+          ? await tx
+              .select({ assetId: assetDisposals.assetId })
+              .from(assetDisposals)
+              .where(eq(assetDisposals.id, uuid))
+          : [];
+      const [a] = await tx
+        .select({ id: fixedAssets.id, name: fixedAssets.name })
+        .from(fixedAssets)
+        .where(eq(fixedAssets.id, sale?.assetId ?? uuid));
+      if (a) return { label: `${journalEntryLabel(e)}: ${a.name}`, refId: a.id };
+    }
     return { label: journalEntryLabel(e), refId: id };
   }
 
@@ -771,7 +802,7 @@ export const financeRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
             type: account.type,
             reportGroup: account.reportGroup,
             isSystem: account.isSystem,
-            isBuiltIn: BUILT_IN.has(account.code),
+            isBuiltIn: postedByTably(account),
             isActive: account.isActive,
             cashFlow: account.cashFlow as CashFlowKind | null,
           },

@@ -72,14 +72,27 @@ export function DialogButtons({
 }
 
 /** Undo a record typed by mistake: says what happens and asks why. Posts `intent=undo` with the record's path. */
-export function UndoDialog({ path, what }: { path: string; what: string }) {
+export function UndoDialog({
+  path,
+  what,
+  outline = false,
+}: {
+  path: string;
+  what: string;
+  /** At the top of the record's own page, instead of in a row. */
+  outline?: boolean;
+}) {
   const fetcher = useFetcher<ActionResult>();
   const [open, setOpen] = useDialogState(fetcher.data);
   return (
     <Modal open={open} onOpenChange={setOpen}>
       <ModalTrigger asChild>
-        <Button size="sm" variant="ghost" aria-label={`Undo ${what}`}>
-          Undo
+        <Button
+          size={outline ? 'md' : 'sm'}
+          variant={outline ? 'outline' : 'ghost'}
+          aria-label={`Undo ${what}`}
+        >
+          {outline ? 'Undo…' : 'Undo'}
         </Button>
       </ModalTrigger>
       <ModalContent

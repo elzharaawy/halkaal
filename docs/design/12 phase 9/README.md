@@ -73,6 +73,16 @@ CRM). Every name and amount is made up.
 | `staff-credit-report` | HQ › Reports › Finance › Staff credit: by person, against 1060 |
 | `terminal-staff-credit` | The till: a bill on a staff account, with a manager's PIN |
 
+**Slice 7 (§10), drawn and built 2026-12-29.**
+
+| PNG | Screen |
+| --- | --- |
+| `fixed-assets` | HQ › Finance › Fixed assets: the register on any day, against 1500 less 1590 |
+| `fixed-asset-add` | Adding one: how it is in the books today |
+| `fixed-asset` | One asset: what it posted, who did what |
+| `fixed-asset-sell` | The same: sold or scrapped |
+| `supplier-bill-asset` | A supplier bill with an equipment line |
+
 ## Files
 
 `screens/`: one PNG per board at 2x. `source/`: its static HTML, generated. `tools/`: change a board in `boards-slice-*.mjs`, then run

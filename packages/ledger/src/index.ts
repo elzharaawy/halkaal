@@ -15,4 +15,5 @@ export * from './payroll';
 export * from './expense';
 export * from './guest-credit';
 export * from './cash-flow';
+export * from './fixed-assets';
 export * from './transfer';

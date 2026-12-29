@@ -5,7 +5,7 @@ import type { ManualLine } from './manual';
 
 /**
  * Accounts a balance transfer never touches beside Tably's own (`isSystemAccount`): those a record stands behind (the drawer's count, the sales
- * tax report, supplier bills, payroll), or the record and the books would differ.
+ * tax report, supplier bills, payroll, and the register of fixed assets, found by `purpose`), or the record and the books would differ.
  */
 export const NO_TRANSFER_CODES: readonly string[] = ['1000', '2100', '2300', '2410', '2420'];
 
@@ -14,9 +14,12 @@ export const canTransfer = (a: {
   type: AccountType;
   isActive: boolean;
   isSystem?: boolean;
+  /** What Tably uses it for: fixed assets, whatever its code. */
+  purpose?: string | null;
 }): boolean =>
   a.isActive &&
   !isSystemAccount(a) &&
+  !a.purpose &&
   (a.type === 'asset' || a.type === 'liability' || a.type === 'equity') &&
   !NO_TRANSFER_CODES.includes(a.code);
 

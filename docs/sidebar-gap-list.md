@@ -18,11 +18,11 @@ built because of this list; it is for choosing what comes next.
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
 | CRM & Loyalty        | 5       | 3      | 0            | 2       | 0          |
 | Services             | 2       | 0      | 0            | 0       | 2          |
-| Finance              | 37      | 27     | 2            | 2       | 6          |
+| Finance              | 37      | 28     | 2            | 1       | 6          |
 | Human Resources      | 8       | 8      | 0            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 8      | 2            | 2       | 2          |
-| **Total**            | **119** | **78** | **11**       | **12**  | **18**     |
+| **Total**            | **119** | **79** | **11**       | **11**  | **18**     |
 
 ## Overview
 
@@ -151,7 +151,7 @@ built because of this list; it is for choosing what comes next.
 | Tax › Tax Remittances                              | `accounting/tax-remittances`             | Built        | `/finance/sales-tax`                                   | Record payment                                                                                       |
 | Tax › Tax Withheld at Source                       | `accounting/tax-withheld`                | Not needed   | —                                                      | Not a US sales tax rule                                                                              |
 | Tax › Withheld Tax Clearing                        | `accounting/withheld-tax-clearing`       | Not needed   | —                                                      | As above                                                                                             |
-| Fixed Assets › Asset Register                      | `accounting/fixed-assets`                | Missing      | —                                                      | Left out of phase 5; depreciation is a manual entry                                                  |
+| Fixed Assets › Asset Register                      | `accounting/fixed-assets`                | Built        | `/finance/assets`                                      | Built 2026-12-29. Straight line; each month posts by itself                                          |
 | Financial Reports › P&L Statement                  | `reports/financial/pnl`                  | Built        | `/finance/profit-loss`                                 |                                                                                                      |
 | Financial Reports › Balance Sheet                  | `reports/financial/balance-sheet`        | Built        | `/finance/balance-sheet`                               |                                                                                                      |
 | Financial Reports › Cash Flow                      | `reports/financial/cashflow`             | Built        | `/finance/cash-flow`                                   | Direct method, by location, each line down to its entries                                            |

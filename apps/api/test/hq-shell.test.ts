@@ -151,6 +151,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'trial-balance': [`/businesses/${biz}/trial-balance?asOf=2026-12-07`],
   'profit-loss': [`/businesses/${biz}/profit-loss?${days}`],
   'balance-sheet': [`/businesses/${biz}/balance-sheet?asOf=2026-12-07`],
+  'fixed-assets': [`/businesses/${biz}/fixed-assets`],
   'cash-flow': [`/businesses/${biz}/cash-flow?from=2026-12-01&to=2026-12-07`],
   transfer: [`/businesses/${biz}/transfer-balances`],
   bank: [`/businesses/${biz}/bank`],

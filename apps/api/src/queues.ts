@@ -3,6 +3,7 @@ import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Db } from './db';
 import type { LedgerService } from './ledger/ledger-service';
+import { postEveryMonth } from './finance/assets';
 import { expireEveryOrg } from './online/online-orders';
 import { anonymiseEveryOrg } from './online/retention';
 import { rollStaleDays } from './reports/rollup-job';
@@ -19,6 +20,7 @@ export const QUEUE_NAMES = {
   guestRetention: 'online-guest-retention',
   guestMail: 'online-guest-mail',
   methodChange: 'inventory-method-change',
+  assetMonths: 'fixed-asset-months',
 } as const;
 
 /** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
@@ -42,6 +44,9 @@ export const GUEST_MAIL_EVERY_MS = 30 * 1000;
 /** How often changes of the inventory method are looked at: they happen once every place is counted (phase 8 slice 6). */
 export const METHOD_CHANGE_EVERY_MS = 5 * 60 * 1000;
 
+/** How often fixed assets are looked at for a month to post: due on its last day, made up when a run was missed. */
+export const ASSET_MONTHS_EVERY_MS = 60 * 60 * 1000;
+
 export interface LedgerPostingJob {
   orgId: string;
   draft: JournalEntryDraft;
@@ -63,6 +68,7 @@ export interface Queues {
   guestRetention: Queue;
   guestMail: Queue;
   methodChange: Queue;
+  assetMonths: Queue;
   close(): Promise<void>;
 }
 
@@ -130,6 +136,11 @@ export function startQueues(
     .upsertJobScheduler('every-5-min', { every: METHOD_CHANGE_EVERY_MS }, { name: 'apply' })
     .catch(() => undefined);
 
+  const assetMonths = new Queue(QUEUE_NAMES.assetMonths, { connection });
+  void assetMonths
+    .upsertJobScheduler('hourly', { every: ASSET_MONTHS_EVERY_MS }, { name: 'post' })
+    .catch(() => undefined);
+
   const workers = [
     new Worker<LedgerPostingJob>(
       QUEUE_NAMES.ledgerPosting,
@@ -181,6 +192,15 @@ export function startQueues(
       },
       { connection },
     ),
+    new Worker(
+      QUEUE_NAMES.assetMonths,
+      async () => {
+        const result = await postEveryMonth(db, ledger);
+        if (result.failed > 0) log.warn(result, 'depreciation of some fixed assets was not posted');
+        return result;
+      },
+      { connection },
+    ),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -198,6 +218,7 @@ export function startQueues(
   guestRetention.on('error', onError);
   guestMail.on('error', onError);
   methodChange.on('error', onError);
+  assetMonths.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -215,6 +236,7 @@ export function startQueues(
     guestRetention,
     guestMail,
     methodChange,
+    assetMonths,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
@@ -227,6 +249,7 @@ export function startQueues(
         guestRetention.close(),
         guestMail.close(),
         methodChange.close(),
+        assetMonths.close(),
       ]);
     },
   };

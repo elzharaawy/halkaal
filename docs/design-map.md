@@ -669,3 +669,14 @@ turned off, an account 1060 the business uses for something else, agreeing to a 
 | `credit-transfers`      | hq       | `/reports/credit-transfers`                                                       |
 | `staff-credit-report`   | hq       | `/reports/staff-credit`                                                           |
 | `terminal-staff-credit` | terminal | Paying on an account: the person marked "Staff", then the manager approval dialog |
+
+Slice 7, drawn and **built 2026-12-29** (§10 of the plan). Differences: no tabs of the other finance pages; "As of" is a date with Show; the button is "Add the asset"; what the books already have stands in
+a card of its own, "Is it this one?", at the end of the form. Not drawn: undoing an asset or a sale, a business whose own 1500, 1590 or 6700 is something else, and what is on 1500 but not in the register.
+
+| Image                 | App | Route / screen                                                         |
+| --------------------- | --- | ---------------------------------------------------------------------- |
+| `fixed-assets`        | hq  | `/finance/assets`                                                      |
+| `fixed-asset-add`     | hq  | `/finance/assets/new`                                                  |
+| `fixed-asset`         | hq  | `/finance/assets/:id`                                                  |
+| `fixed-asset-sell`    | hq  | The same: "Sold or scrapped…"                                          |
+| `supplier-bill-asset` | hq  | `/purchasing/bills/:id` and `/purchasing/bills/new`: an equipment line |

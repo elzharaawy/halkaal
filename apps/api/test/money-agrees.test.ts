@@ -1,6 +1,8 @@
 import { schema } from '@tably/db/pg';
 import {
   addDays,
+  type AssetLine,
+  type AssetRegister,
   billTotals,
   type CashFlowReport,
   newId,
@@ -28,6 +30,7 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, withTenant } from '../src/db';
+import { reconcileAssets } from '../src/finance/assets';
 import { reconcileSuppliers } from '../src/finance/payables';
 import { reconcileCredit, reconcileSales } from '../src/stock/reconcile-job';
 import {
@@ -44,7 +47,8 @@ import {
  * Discounts, free items, split bills, part refunds, voids, debts paid and given up, and bills from suppliers with their
  * payments and credit notes, and invoices typed, issued, corrected and withdrawn, in any order: after every step the sales report, the ledger, the drawer, what each guest
  * owes and what is owed to suppliers must say the same, to the cent; and the cash flow statement explains every change of
- * the cash accounts, balance transfers and entries typed by hand among them.
+ * the cash accounts, balance transfers and entries typed by hand among them. Fixed assets are bought, taken from bills and
+ * expenses, lose value, and are sold and undone in between: the register is 1500 less 1590.
  */
 
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
@@ -158,9 +162,15 @@ beforeEach(async () => {
       }),
     );
   supplier = await id(`/businesses/${biz}/suppliers`, { name: 'CleanCo', expenseOnly: true });
-  billAccounts = (await ok(api('GET', `/locations/${loc}/bill-accounts`, owner))).accounts
-    .slice(0, 3)
-    .map((a: { id: string }) => a.id);
+  const forBills = (await ok(api('GET', `/locations/${loc}/bill-accounts`, owner))).accounts as {
+    id: string;
+    equipment?: boolean;
+  }[];
+  billAccounts = [
+    ...forBills.filter((a) => !a.equipment).slice(0, 3),
+    ...forBills.filter((a) => a.equipment),
+  ].map((a) => a.id);
+  expect(billAccounts).toHaveLength(4);
   guests = [];
   staffers = [];
   for (const name of ['Dana Whitfield', 'Lena Ortiz']) guests.push(await newGuest(name));
@@ -312,6 +322,27 @@ async function salesAgree(from: string, to: string, step: string) {
   expect(taxes.matchesLedger, at).toBe(true);
 }
 
+/** The register of fixed assets, with what is on 1500 and not in it yet, against the two accounts on a day. */
+async function assetsAgree(day: string, step: string) {
+  const at = `${step}, assets on ${day}`;
+  const { rows } = await owners.db.execute<{ code: string; net: string }>(sql`
+    select a.code, coalesce(sum(l.debit_minor - l.credit_minor), 0) as net from journal_lines l
+    join journal_entries e on e.id = l.entry_id join accounts a on a.id = l.account_id
+    where a.business_id = ${biz} and a.code in ('1500', '1590') and e.entry_date <= ${day} group by a.code`);
+  const booked = (code: string) => Number(rows.find((r) => r.code === code)?.net ?? 0);
+  const r = await ok<AssetRegister>(
+    api('GET', `/businesses/${biz}/fixed-assets?asOf=${day}`, owner),
+  );
+  expect(r.books!.matches, at).toBe(true);
+  expect(r.totals.costMinor + r.books!.notInRegisterMinor, at).toBe(booked('1500'));
+  expect(r.totals.lostMinor, at).toBe(0 - booked('1590'));
+  expect(
+    r.rows.reduce((n, a) => n + a.leftMinor, 0),
+    at,
+  ).toBe(r.totals.leftMinor);
+  return r;
+}
+
 async function everythingAgrees(step: string) {
   const staff = await ok<StaffCredit>(api('GET', `/businesses/${biz}/staff-credit`, owner));
   const [books, owed, sales, discounts, paid, x, suppliers] = [
@@ -370,6 +401,7 @@ async function everythingAgrees(step: string) {
           .map((r) => [r.customerId, r.owedMinor]),
       ),
     );
+  for (const n of [-40, -20, 0]) await assetsAgree(addDays(today, n), step);
   await cashAgrees(step);
   const expected = x.shift.expectedMinor as number;
   // Cash of bills not closed yet is in the drawer, not in the books.
@@ -383,6 +415,7 @@ async function everythingAgrees(step: string) {
     expect(await reconcileSales(tx, biz), step).toEqual([]);
     expect(await reconcileCredit(tx, biz), step).toEqual([]);
     expect(await reconcileSuppliers(tx, biz), step).toEqual([]);
+    expect(await reconcileAssets(tx, biz), step).toEqual([]);
   });
   return { books, owed };
 }
@@ -660,6 +693,9 @@ describe('any order of things', () => {
   const REFUSALS = [
     'NOTHING_TO_MOVE',
     'ALREADY_REFUNDED',
+    'ALREADY_REGISTERED',
+    'ASSET_REGISTERED',
+    'BEFORE_LAST_ENTRY',
     'ALREADY_INVOICED',
     'ALREADY_WAITING',
     'CREDIT_EXISTS',
@@ -689,7 +725,6 @@ describe('any order of things', () => {
       const more = new Map<string, string>();
       for (const [code, name, type, cashFlow] of [
         ['1110', 'Savings account', 'asset', 'cash'],
-        ['1500', 'Kitchen equipment', 'asset', 'investing'],
         ['2500', 'Bank loan', 'liability', 'financing'],
       ] as const) {
         const a = await post<{ id: string }>(
@@ -712,12 +747,14 @@ describe('any order of things', () => {
       for (const a of (await transferable()).accounts) more.set(a.code, a.id);
       // Typed by hand, and never transferred: write-offs count here too.
       const chart = await ok(api('GET', `/businesses/${biz}/accounts`, owner));
-      for (const code of ['6600', '4000', '4020'])
+      for (const code of ['6600', '4000', '4020', '1500', '6520'])
         more.set(code, chart.accounts.find((a: { code: string }) => a.code === code).id);
       const bills: string[] = [];
       const entries: string[] = [];
       const asked: string[] = [];
       const moves: string[] = [];
+      const assets: string[] = [];
+      const sales: string[] = [];
       const owing: SupplierBill[] = [];
       const issued: string[] = [];
       const documents: string[] = [];
@@ -1187,6 +1224,102 @@ describe('any order of things', () => {
           );
           expect(await owes(guest)).toBe(before);
         },
+        // Equipment: paid from the bank, on a bill or typed by hand already, booked as an expense, or owned before.
+        asset: async () => {
+          const how = one(['bank', 'booked', 'booked', 'expense', 'expense', 'owned']);
+          const costMinor = 1 + upTo(80_000);
+          const day = addDays(today, one([0, -1, -40, -100]));
+          const form: Record<string, unknown> = {
+            id: newId(),
+            locationId: loc,
+            name: 'Machine',
+            kind: 'equipment',
+            note: '',
+            how,
+            entryDate: day,
+            costMinor,
+            endValueMinor: upTo(2) ? upTo(costMinor) : 0,
+            months: one([0, 1, 2, 7, 60]),
+            firstMonth: day.slice(0, 7),
+            notBooked: true,
+          };
+          let left = 0;
+          if (how === 'booked' || how === 'expense') {
+            if (how === 'expense')
+              await post(
+                `/businesses/${biz}/expenses`,
+                {
+                  id: newId(),
+                  locationId: loc,
+                  paidOn: day,
+                  accountId: more.get('6520'),
+                  amountMinor: 1 + upTo(50_000),
+                  paidFrom: 'bank',
+                  note: 'Repair',
+                },
+                owner,
+              );
+            const { lines } = await ok<{ lines: AssetLine[] }>(
+              api(
+                'GET',
+                `/businesses/${biz}/fixed-assets/lines?on=${how === 'booked' ? 'equipment' : 'expense'}`,
+                owner,
+              ),
+            );
+            if (!lines.length) return;
+            const line = one(lines);
+            left = line.leftMinor;
+            Object.assign(form, {
+              lineId: line.lineId,
+              entryDate: how === 'booked' ? null : line.day,
+              firstMonth: line.day.slice(0, 7),
+              // Sometimes a cent more than there is.
+              costMinor: upTo(3) ? left : 1 + upTo(left + 1),
+              endValueMinor: 0,
+            });
+          }
+          if (how === 'owned' && form.months === 0) form.lostBeforeMinor = upTo(costMinor);
+          const before = await balances();
+          const send = () => api('POST', `/businesses/${biz}/fixed-assets`, owner, form);
+          if (!(await attempt(send()))) return void expect(form.costMinor).toBeGreaterThan(left);
+          if (upTo(2)) expect((await send()).statusCode).toBe(200);
+          const after = await balances();
+          expect(after('1500') - before('1500')).toBe(how === 'booked' ? 0 : form.costMinor);
+          expect(after('1100') - before('1100')).toBe(how === 'bank' ? 0 - costMinor : 0);
+          assets.push(form.id as string);
+        },
+        // Sold or scrapped, taken back, or the asset itself undone; sent twice as often as not.
+        assetGone: async () => {
+          if (sales.length && upTo(2)) {
+            const [sale, asset] = sales.pop()!.split(' ') as [string, string];
+            await ok(
+              api('POST', `/asset-disposals/${sale}/undo`, owner, { reason: 'It came back' }),
+            );
+            assets.push(asset);
+            return;
+          }
+          const id = assets.pop();
+          if (!id) return;
+          if (upTo(3) === 0) {
+            const undo = () =>
+              api('POST', `/fixed-assets/${id}/undo`, owner, { reason: 'Mistake' });
+            await ok(undo());
+            expect((await undo()).json().error.code).toBe('ALREADY_UNDONE');
+            return;
+          }
+          const kind = one(['sold', 'sold', 'scrapped']);
+          const form = {
+            id: newId(),
+            kind,
+            entryDate: today,
+            paidMinor: kind === 'sold' ? upTo(90_000) : 0,
+            reason: 'New one',
+          };
+          const send = () => api('POST', `/fixed-assets/${id}/disposals`, owner, form);
+          await ok(send());
+          if (upTo(2)) expect((await send()).statusCode).toBe(200);
+          sales.push(`${form.id} ${id}`);
+        },
         // Typed by hand: money put in, a loan, equipment bought, savings.
         journal: async () => {
           const [debit, credited] = one([
@@ -1256,7 +1389,7 @@ describe('any order of things', () => {
             );
         },
       };
-      for (let i = 0; i < 42; i++) {
+      for (let i = 0; i < 48; i++) {
         const name = one([
           'sell',
           'sell',
@@ -1277,6 +1410,12 @@ describe('any order of things', () => {
           'merge',
           'undo',
           'supplierBill',
+          'supplierBill',
+          'asset',
+          'asset',
+          'asset',
+          'assetGone',
+          'assetGone',
           'settleBill',
           'settleBill',
           'print',

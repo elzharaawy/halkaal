@@ -1234,9 +1234,13 @@ describe('bills in lines (phase 8 slice 1)', () => {
     const { accounts } = await ok(await api('GET', `/locations/${loc}/bill-accounts`, manager));
     expect(accounts.length).toBeGreaterThan(3);
     for (const a of accounts) {
-      expect(Object.keys(a).sort()).toEqual(['code', 'id', 'name']);
-      expect(a.code).toMatch(/^6/);
+      expect(Object.keys(a).sort()).toEqual(
+        // Expenses, and the one account for equipment (phase 9 slice 7).
+        a.code === '1500' ? ['code', 'equipment', 'id', 'name'] : ['code', 'id', 'name'],
+      );
+      expect(a.code).toMatch(a.equipment ? /^1500$/ : /^6/);
     }
+    expect(accounts.filter((a: { equipment: boolean }) => a.equipment)).toHaveLength(1);
     const other = await loginAs(ctx.app, ORG_B.ownerEmail);
     expect((await api('GET', `/supplier-bills/${bill.id}`, other)).statusCode).toBe(404);
     expect((await api('GET', `/locations/${loc}/bill-accounts`, other)).statusCode).toBe(404);

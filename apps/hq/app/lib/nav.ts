@@ -141,6 +141,7 @@ export const NAV: readonly Module[] = [
     icon: Landmark,
     items: [
       'expenses',
+      'fixed-assets',
       {
         label: 'Books',
         pages: ['accounts', 'journal', 'general-ledger', 'trial-balance', 'transfer'],
@@ -240,6 +241,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'report-supplier-aging': 'accounts payable ap aging ageing overdue late unpaid payments 2300',
   'report-payments': 'transactions refunds card cash tips',
   expenses: 'costs spending receipts paid outs',
+  'fixed-assets': 'equipment furniture depreciation value machines sold scrapped 1500 1590',
   'profit-loss': 'p&l income statement',
   bank: 'deposits card payouts cash',
   'bank-match': 'reconcile reconciliation',

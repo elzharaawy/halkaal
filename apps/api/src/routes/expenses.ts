@@ -30,6 +30,7 @@ import { drawerStillCounting, payFromDrawer, returnToDrawer } from '../drawer';
 import { AppError, notFound } from '../errors';
 import { loadBusiness, lockBank, nameOf, placeIn, type LoadedBusiness } from '../finance/bank';
 import type { LedgerService } from '../ledger/ledger-service';
+import { assertNoAssetOn } from '../finance/assets';
 import { lockedThrough } from '../ledger/periods';
 
 const { accounts, devices, expenseReceipts, expenses, journalEntries, journalLines, locations } =
@@ -132,6 +133,7 @@ export const expenseRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
               name: accounts.name,
               type: accounts.type,
               isActive: accounts.isActive,
+              purpose: accounts.purpose,
             })
             .from(accounts)
             .where(eq(accounts.businessId, businessId))
@@ -235,7 +237,7 @@ export const expenseRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
             id: a.id,
             code: a.code,
             name: a.name,
-            open: a.isActive && a.code !== OVER_SHORT_CODE,
+            open: a.isActive && !a.purpose && a.code !== OVER_SHORT_CODE,
           })),
           places: await placesOf(tx, b),
           lockedThrough: await lockedThrough(tx, businessId),
@@ -368,7 +370,12 @@ export const expenseRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
           .from(accounts)
           .where(and(eq(accounts.id, e.accountId), eq(accounts.businessId, businessId)));
         if (!category) throw notFound('Category not found');
-        if (!category.isActive || !isExpenseAccount(category) || category.code === OVER_SHORT_CODE)
+        if (
+          !category.isActive ||
+          category.purpose ||
+          !isExpenseAccount(category) ||
+          category.code === OVER_SHORT_CODE
+        )
           throw new AppError(400, 'NOT_AN_EXPENSE_ACCOUNT', 'Choose an expense category in use');
         const byName = await nameOf(tx, req.user.sub);
         const what = e.note || category.name;
@@ -444,6 +451,11 @@ export const expenseRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
       withTenant(db, req.user.org, async (tx) => {
         const { businessId } = await load(tx, req.user, req.params.id);
         const b = await loadBusiness(tx, req.user, businessId);
+        const posted = await ledger.entryOfSource(tx, businessId, {
+          type: 'expense',
+          id: req.params.id,
+        });
+        await assertNoAssetOn(tx, businessId, posted.id);
         await lockBank(tx, businessId);
         const row = await load(tx, req.user, req.params.id);
         if (row.undoneAt) throw conflict('This is already undone', 'ALREADY_UNDONE');
@@ -452,11 +464,7 @@ export const expenseRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
         const { today } = placeIn(b, row.locationId);
         const entryDate = today > row.entryDate ? today : row.entryDate;
         const description = `Undone expense: ${reason}`;
-        const original = await ledger.entryOfSource(tx, businessId, {
-          type: 'expense',
-          id: row.id,
-        });
-        let draft = reversalOf(original, entryDate, description);
+        let draft = reversalOf(posted, entryDate, description);
         if (row.cashMovementId) {
           if (await drawerStillCounting(tx, row.cashMovementId))
             await returnToDrawer(tx, row.cashMovementId, {
@@ -468,7 +476,7 @@ export const expenseRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
             });
           else {
             const account = await ledger.accountsByCode(tx, businessId);
-            draft = countedDrawerReversal(original, entryDate, description, {
+            draft = countedDrawerReversal(posted, entryDate, description, {
               cashAccountId: account('1000'),
               overShortAccountId: account(OVER_SHORT_CODE),
             });

@@ -120,6 +120,12 @@ export function sourcePath(d: Pick<JournalEntryDetail, 'entry' | 'source'>): str
     case 'bank_deposit':
     case 'card_settlement':
       return '/finance/bank';
+    case 'fixed_asset':
+    case 'fixed_asset_undo':
+    case 'asset_disposal':
+      return source.refId ? `/finance/assets/${source.refId}` : '/finance/assets';
+    case 'depreciation':
+      return '/finance/assets';
     case 'expense':
       return `/finance/expenses?${day.toString()}`;
     case 'tax_payment':

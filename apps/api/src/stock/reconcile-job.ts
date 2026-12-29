@@ -5,6 +5,7 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { creditAgainstBooks, loadAccounts } from '../customers/accounts';
 import { accountTaken } from '../customers/staff-accounts';
 import { withTenant, type Db, type Tx } from '../db';
+import { reconcileAssets } from '../finance/assets';
 import { balanceOf } from '../finance/bank';
 import { reconcileSuppliers } from '../finance/payables';
 import { freshSalesSummary, ledgerSales, loadSalesSummary } from '../reports/sales';
@@ -87,7 +88,8 @@ export const toReconciliation = (r: Row): StockReconciliation => ({
 
 /**
  * Check one business now (levels = movements, inventory accounts = stock value, sales report = sale and refund
- * entries, guests' and staff's balances = accounts 1050 and 1060, suppliers' bills = account 2300) and keep the result.
+ * entries, guests' and staff's balances = accounts 1050 and 1060, suppliers' bills = account 2300, fixed assets = 1500 less
+ * 1590) and keep the result.
  */
 export async function recordReconciliation(
   tx: Tx,
@@ -100,6 +102,7 @@ export async function recordReconciliation(
     ...(await reconcileSales(tx, businessId)),
     ...(await reconcileCredit(tx, businessId)),
     ...(await reconcileSuppliers(tx, businessId)),
+    ...(await reconcileAssets(tx, businessId)),
   ];
   const [row] = await tx
     .insert(stockReconciliations)

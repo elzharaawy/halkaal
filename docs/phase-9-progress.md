@@ -12,7 +12,7 @@ approved slices 4b to 7 on 2026-12-29, to be built one after the other.
 | 4b    | Quotations                                | Done  |
 | 5     | Second currency on printed bills          | Done  |
 | 6     | Staff credit, credit transfers            | Done  |
-| 7     | Fixed assets                              | Next  |
+| 7     | Fixed assets                              | Done  |
 
 ## Slice 1: customer ledger, and supplier bills by age
 
@@ -231,3 +231,34 @@ zero balance. No bill, payment, balance or entry changes. **Not rehearsed on a l
 - A transfer cannot be undone once the receiver has paid part of it: move it back with a new one.
 
 **For the accountant.** Taking money off wages is limited by law and differs per state. A debt given up for staff may count as pay.
+
+## Slice 7: fixed assets
+
+**What works.** A register of what the business owns: what each thing cost, what it has lost in value, and what is left, on any day. Each month's loss posts by itself on the last day of the month. Something sold or scrapped
+leaves the register, with the gain or loss worked out before it is recorded. A supplier bill can have an equipment line. The page says whether the register equals account 1500 less 1590, and lists apart what is on 1500 and
+not in the register.
+
+**Never booked twice.** Adding asks how the thing is in the books today: on 1500 already (nothing posts), entered as an expense (it moves, no money moves), paid from the bank, or owned before Tably. For the last two Tably looks
+for the same amount within 60 days and asks "Is it this one?" first. A line cannot be used for more than its amount. An asset has each month once: the database refuses a second one.
+
+**Where.** Finance > Fixed assets (`/finance/assets`), with Export and Print; Purchasing > Bills, on a line for equipment.
+
+**Permissions.** `assets:view` and `assets:manage`: owners and bookkeepers, for the whole business.
+
+**Migrations.** `0162_fixed_assets`: five new tables and one new column on accounts, empty. `0163_fixed_assets_rules`: their rules, the permissions and the accounts a business does not have yet (1500, 1590, 6700, 6710), with a zero
+balance. No balance, entry, bill or expense changes. **Not rehearsed on a live backup yet.**
+
+**Relay.** Nothing changes.
+
+**Tests.** Lint and typecheck clean; every unit test in all 14 packages; API 913 of 913 (28 new for this slice, and `money-agrees` now buys, moves, sells and undoes assets between its random steps and compares the register with 1500 less 1590 after each one); browser, on fresh databases: 83 of 83 in three parts.
+Two older tests list accounts and were brought up to date: 1590 is one of Tably's own, and a bill offers the equipment account. One browser part stopped before its first test because Windows could not open a cache file, and passed when run again. No test was weakened or skipped.
+
+**Decided by recommendation, for the owner to look at**
+
+- A business's own account 1500 is used as it is when its name says equipment, furniture or fixed assets. If a number is taken by something else, Tably takes the next free one.
+- Whole months only: the first month counts in full, the month it is sold not at all.
+- Money for something sold goes into the bank, not into the drawer.
+- Cost, value at the end and months cannot be changed later: undo the asset and add it again. Name, kind and note can.
+- Equipment on a supplier bill stays with the suppliers in the cash flow statement; the page says so.
+
+**For the accountant.** This is loss in value for the books, not for the tax return. Sales tax on used equipment that is sold is not worked out.

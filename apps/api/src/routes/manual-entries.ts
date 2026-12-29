@@ -32,6 +32,7 @@ import type { AccessClaims } from '../auth/claims';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import type { LedgerService } from '../ledger/ledger-service';
+import { assertNoAssetOn } from '../finance/assets';
 import { lockedThrough } from '../ledger/periods';
 
 const { accounts, journalEntries, locations, manualEntryRequests, users } = schema;
@@ -557,6 +558,7 @@ export const manualEntryRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerSe
         'Only entries typed by hand are changed or deleted here: Tably corrects its own postings through their source',
         'NOT_MANUAL',
       );
+    await assertNoAssetOn(tx, original.businessId, original.id);
     const [reversal] = await tx
       .select({ status: manualEntryRequests.status })
       .from(manualEntryRequests)

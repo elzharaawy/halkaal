@@ -91,7 +91,10 @@ export const requireSignIn: MiddlewareFunction<Response> = async ({ request, con
 };
 
 /** Turn the API's error body into one readable message (validation errors list what was wrong). */
-function readError(json: unknown, fallback: string): { code: string; message: string } {
+function readError(
+  json: unknown,
+  fallback: string,
+): { code: string; message: string; details?: unknown } {
   const e = (json as { error?: { code: string; message: string; details?: unknown } } | null)
     ?.error;
   if (!e) return { code: 'ERROR', message: fallback };
@@ -102,14 +105,14 @@ function readError(json: unknown, fallback: string): { code: string; message: st
       .slice(0, 2);
     if (issues.length > 0) return { code: e.code, message: issues.join('. ') };
   }
-  return { code: e.code, message: e.message };
+  return { code: e.code, message: e.message, details: e.details };
 }
 
 export interface ApiResult<T> {
   ok: boolean;
   status: number;
   data: T;
-  error: { code: string; message: string } | null;
+  error: { code: string; message: string; details?: unknown } | null;
 }
 
 interface ApiInit {

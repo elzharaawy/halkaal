@@ -23,6 +23,8 @@ const POSTS_LATE = new Set([
   'shift_takings',
   'stock_sale',
   'stock_shortfall',
+  // a month of the fixed assets: posted by a job, so nobody can choose another day
+  'depreciation',
 ]);
 
 const lockKey = (businessId: string) => sql`hashtextextended(${`books:${businessId}`}, 0)`;

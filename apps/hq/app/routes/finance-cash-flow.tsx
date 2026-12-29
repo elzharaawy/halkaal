@@ -176,7 +176,8 @@ export default function CashFlowPage({ loaderData }: Route.ComponentProps) {
         <Link to="/finance/accounts" className="text-primary hover:underline">
           chart of accounts
         </Link>
-        .
+        . Equipment bought on a supplier&apos;s bill is paid with the other bills, so it is under
+        operating; equipment paid from the bank is under investing.
       </p>
     </div>
   );

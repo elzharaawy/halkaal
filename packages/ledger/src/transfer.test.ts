@@ -88,6 +88,9 @@ describe('balance transfer', () => {
   it('never touches an account that a record stands behind, or profit', () => {
     const a = (code: string, type: Parameters<typeof canTransfer>[0]['type'], isActive = true) =>
       canTransfer({ code, type, isActive });
+    expect(
+      canTransfer({ code: '1500', type: 'asset', isActive: true, purpose: 'asset_cost' }),
+    ).toBe(false);
     for (const code of ['1000', '1010', '1020', '1050', '1060', '1200', '1210', '1220'])
       expect(a(code, 'asset'), code).toBe(false);
     for (const code of ['2100', '2200', '2300', '2410', '2420'])

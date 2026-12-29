@@ -404,6 +404,10 @@ export const accounts = pgTable(
     isActive: boolean('is_active').notNull().default(true),
     /** What it is on the cash flow statement: cash, operating, investing or financing; null = by its type. */
     cashFlow: text('cash_flow'),
+    /** What Tably uses it for, where its code cannot say (fixed assets): a business may have that code for its own. */
+    purpose: text('purpose', {
+      enum: ['asset_cost', 'asset_lost', 'asset_expense', 'asset_result'],
+    }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -412,6 +416,11 @@ export const accounts = pgTable(
       'accounts_cash_flow_check',
       sql`${t.cashFlow} is null or ${t.cashFlow} in ('operating', 'investing', 'financing') or (${t.cashFlow} = 'cash' and ${t.type} = 'asset')`,
     ),
+    check(
+      'accounts_purpose_check',
+      sql`${t.purpose} is null or ${t.purpose} in ('asset_cost', 'asset_lost', 'asset_expense', 'asset_result')`,
+    ),
+    unique('accounts_business_purpose_unique').on(t.businessId, t.purpose),
     unique('accounts_business_code_unique').on(t.businessId, t.code),
     unique('accounts_id_org_unique').on(t.id, t.orgId),
     foreignKey({
@@ -5670,6 +5679,224 @@ export const quotationAnswers = pgTable(
   ],
 );
 
+// ─── Fixed assets (docs/phase-9-plan.md §10) ─────────────────────────────────
+
+const assetFk = (name: string, t: { assetId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.assetId, t.orgId],
+    foreignColumns: [fixedAssets.id, fixedAssets.orgId],
+  });
+const memberFk = (name: string, column: AnyPgColumn, t: { orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [column, t.orgId],
+    foreignColumns: [memberships.id, memberships.orgId],
+  });
+const venueFk = (name: string, t: { locationId: AnyPgColumn; orgId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.locationId, t.orgId],
+    foreignColumns: [locations.id, locations.orgId],
+  });
+
+/** What the business owns. Money, days and venue never change; a mistake is undone once, never deleted. */
+export const fixedAssets = pgTable(
+  'fixed_assets',
+  {
+    /** Made by the form. */
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    name: text('name').notNull(),
+    kind: text('kind', {
+      enum: ['equipment', 'furniture', 'computers', 'vehicle', 'building', 'other'],
+    }).notNull(),
+    note: text('note').notNull().default(''),
+    /** How it was in the books when it was added. */
+    how: text('how', { enum: ['booked', 'expense', 'bank', 'owned'] }).notNull(),
+    /** The line of the books it stands for (`booked`, `expense`). */
+    journalLineId: uuid('journal_line_id'),
+    /** From this day its cost is on 1500. */
+    onBooksFrom: date('on_books_from', { mode: 'string' }).notNull(),
+    costMinor: minor('cost_minor').notNull(),
+    endValueMinor: minor('end_value_minor').notNull().default(0),
+    lostBeforeMinor: minor('lost_before_minor').notNull().default(0),
+    /** 0 = it keeps its value. */
+    months: integer('months').notNull(),
+    firstMonth: text('first_month').notNull(),
+    createdAt: createdAt(),
+    createdByName: text('created_by_name').notNull(),
+    createdByMembershipId: uuid('created_by_membership_id').notNull(),
+    undoneAt: timestamp('undone_at', { withTimezone: true }),
+    undoneOn: date('undone_on', { mode: 'string' }),
+    undoneByName: text('undone_by_name'),
+    undoneByMembershipId: uuid('undone_by_membership_id'),
+    undoneReason: text('undone_reason'),
+  },
+  (t) => [
+    unique('fixed_assets_id_org_unique').on(t.id, t.orgId),
+    businessFk('fixed_assets_business_fk', t),
+    venueFk('fixed_assets_location_fk', t),
+    memberFk('fixed_assets_by_fk', t.createdByMembershipId, t),
+    memberFk('fixed_assets_undone_by_fk', t.undoneByMembershipId, t),
+    foreignKey({
+      name: 'fixed_assets_line_fk',
+      columns: [t.journalLineId, t.orgId],
+      foreignColumns: [journalLines.id, journalLines.orgId],
+    }),
+    index('fixed_assets_business_idx').on(t.businessId, t.onBooksFrom),
+    index('fixed_assets_line_idx').on(t.journalLineId),
+    check(
+      'fixed_assets_line_check',
+      sql`(${t.how} in ('booked', 'expense')) = (${t.journalLineId} is not null)`,
+    ),
+    check(
+      'fixed_assets_money_check',
+      sql`${t.costMinor} > 0 and ${t.endValueMinor} >= 0 and ${t.lostBeforeMinor} >= 0
+        and (${t.how} = 'owned' or ${t.lostBeforeMinor} = 0)
+        and ${t.lostBeforeMinor} <= ${t.costMinor}
+        and (${t.months} = 0 or ${t.costMinor} > ${t.endValueMinor} + ${t.lostBeforeMinor})`,
+    ),
+    check('fixed_assets_months_check', sql`${t.months} between 0 and 600`),
+    check(
+      'fixed_assets_first_month_check',
+      sql`${t.firstMonth} ~ '^\\d{4}-(0[1-9]|1[0-2])$' and ${t.firstMonth} >= to_char(${t.onBooksFrom}, 'YYYY-MM')`,
+    ),
+    check(
+      'fixed_assets_undone_check',
+      sql`num_nulls(${t.undoneAt}, ${t.undoneOn}, ${t.undoneByName}, ${t.undoneReason}) in (0, 4)
+        and (${t.undoneOn} is null or ${t.undoneOn} >= ${t.onBooksFrom})`,
+    ),
+  ],
+);
+
+/** One month of one venue's assets, posted in one entry (source `depreciation`, its id). Insert-only. */
+export const depreciationRuns = pgTable(
+  'depreciation_runs',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    month: text('month').notNull(),
+    /** The day it belongs to; its entry is later when that month was locked. */
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    totalMinor: minor('total_minor').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('depreciation_runs_id_org_unique').on(t.id, t.orgId),
+    businessFk('depreciation_runs_business_fk', t),
+    venueFk('depreciation_runs_location_fk', t),
+    index('depreciation_runs_business_idx').on(t.businessId, t.month),
+    check('depreciation_runs_total_check', sql`${t.totalMinor} >= 0`),
+  ],
+);
+
+/** What one asset lost in one month: once, whatever runs twice. Insert-only. */
+export const assetDepreciation = pgTable(
+  'asset_depreciation',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    runId: uuid('run_id').notNull(),
+    assetId: uuid('asset_id').notNull(),
+    /** Its first month is 1. */
+    n: integer('n').notNull(),
+    month: text('month').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+  },
+  (t) => [
+    unique('asset_depreciation_month_unique').on(t.assetId, t.month),
+    unique('asset_depreciation_n_unique').on(t.assetId, t.n),
+    businessFk('asset_depreciation_business_fk', t),
+    assetFk('asset_depreciation_asset_fk', t),
+    foreignKey({
+      name: 'asset_depreciation_run_fk',
+      columns: [t.runId, t.orgId],
+      foreignColumns: [depreciationRuns.id, depreciationRuns.orgId],
+    }),
+    index('asset_depreciation_run_idx').on(t.runId),
+    index('asset_depreciation_business_idx').on(t.businessId),
+    check('asset_depreciation_amount_check', sql`${t.amountMinor} >= 0 and ${t.n} >= 1`),
+  ],
+);
+
+/** An asset sold or scrapped (source `asset_disposal`, its id): one at a time, and undone once. */
+export const assetDisposals = pgTable(
+  'asset_disposals',
+  {
+    /** Made by the form. */
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    assetId: uuid('asset_id').notNull(),
+    kind: text('kind', { enum: ['sold', 'scrapped'] }).notNull(),
+    entryDate: date('entry_date', { mode: 'string' }).notNull(),
+    costMinor: minor('cost_minor').notNull(),
+    /** Lost until then. */
+    lostMinor: minor('lost_minor').notNull(),
+    /** Paid into the bank. */
+    paidMinor: minor('paid_minor').notNull(),
+    reason: text('reason').notNull(),
+    createdAt: createdAt(),
+    byName: text('by_name').notNull(),
+    byMembershipId: uuid('by_membership_id').notNull(),
+    undoneAt: timestamp('undone_at', { withTimezone: true }),
+    undoneOn: date('undone_on', { mode: 'string' }),
+    undoneByName: text('undone_by_name'),
+    undoneByMembershipId: uuid('undone_by_membership_id'),
+    undoneReason: text('undone_reason'),
+  },
+  (t) => [
+    businessFk('asset_disposals_business_fk', t),
+    assetFk('asset_disposals_asset_fk', t),
+    memberFk('asset_disposals_by_fk', t.byMembershipId, t),
+    memberFk('asset_disposals_undone_by_fk', t.undoneByMembershipId, t),
+    uniqueIndex('asset_disposals_live_unique')
+      .on(t.assetId)
+      .where(sql`${t.undoneAt} is null`),
+    index('asset_disposals_business_idx').on(t.businessId),
+    check(
+      'asset_disposals_money_check',
+      sql`${t.costMinor} > 0 and ${t.lostMinor} between 0 and ${t.costMinor} and ${t.paidMinor} >= 0
+        and (${t.kind} = 'sold' or ${t.paidMinor} = 0)`,
+    ),
+    check(
+      'asset_disposals_undone_check',
+      sql`num_nulls(${t.undoneAt}, ${t.undoneOn}, ${t.undoneByName}, ${t.undoneReason}) in (0, 4)
+        and (${t.undoneOn} is null or ${t.undoneOn} >= ${t.entryDate})`,
+    ),
+  ],
+);
+
+/** Every change of an asset's words: which, what, who and when. Insert-only. */
+export const assetChanges = pgTable(
+  'asset_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    assetId: uuid('asset_id').notNull(),
+    field: text('field', { enum: ['name', 'kind', 'note'] }).notNull(),
+    before: text('before').notNull(),
+    after: text('after').notNull(),
+    byName: text('by_name').notNull(),
+    byMembershipId: uuid('by_membership_id').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('asset_changes_business_fk', t),
+    assetFk('asset_changes_asset_fk', t),
+    memberFk('asset_changes_by_fk', t.byMembershipId, t),
+    index('asset_changes_asset_idx').on(t.assetId, t.createdAt),
+    check('asset_changes_field_check', sql`${t.field} in ('name', 'kind', 'note')`),
+  ],
+);
+
 /** E-mails with a quotation's link: one per form, kept in full. */
 export const quotationMails = pgTable(
   'quotation_mails',
@@ -5695,6 +5922,11 @@ export const quotationMails = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'fixed_assets',
+  'depreciation_runs',
+  'asset_depreciation',
+  'asset_disposals',
+  'asset_changes',
   'credit_transfers',
   'staff_credit_changes',
   'quotations',

@@ -134,6 +134,16 @@ export const PERMISSION_GROUPS: readonly {
         label: 'Transfer balances between accounts',
         hint: 'Whole business only',
       },
+      {
+        key: 'assets:view',
+        label: 'See the register of fixed assets',
+        hint: 'What was bought, and what is left of its value. Whole business only',
+      },
+      {
+        key: 'assets:manage',
+        label: 'Add, sell and undo fixed assets',
+        hint: 'Posts in the books. Whole business only',
+      },
     ],
   },
   {
@@ -192,6 +202,7 @@ export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'finance:close': 'finance:view',
   'finance:cash_flow': 'finance:view',
   'finance:transfer': 'finance:view',
+  'assets:manage': 'assets:view',
 };
 
 /** The permissions with everything they need, in the usual order, each once. */

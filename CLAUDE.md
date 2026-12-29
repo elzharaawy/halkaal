@@ -537,7 +537,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Supplier bills in lines** (phase 8 slice 1, `docs/phase-8-plan.md` §4.2; maths in `@tably/domain` `bill-lines.ts`): a bill typed by hand has
   `supplier_bill_lines` (insert-only; description, account, quantity, unit price, discount % or $, tax %, total). `workOutBillLine` is the one place a line
   is worked out (form and API); the tax may be typed over by 5 cents. The lines must equal `invoiceTotalMinor` (400 `TOTAL_MISMATCH`), and a deferred trigger
-  checks `line_count` and the sum. Accounts: only `isDrawerExpenseAccount` ones (400 `NOT_AN_EXPENSE_ACCOUNT`; `GET /locations/:id/bill-accounts`):
+  checks `line_count` and the sum. Accounts: only `isDrawerExpenseAccount` ones and equipment (purpose `asset_cost`) (400 `NOT_AN_EXPENSE_ACCOUNT`; `GET /locations/:id/bill-accounts`):
   **stock comes in through purchase orders only**. A credit note names its line (`billLineId`, 400 `LINE_REQUIRED`, 409 `MORE_THAN_LINE`) and goes to that
   line's account. **`line_count` 0** = goods (lines read from `goods_receipt_lines`) or a bill from before (one line, made on read, `id: null`): nothing is
   written into old bills. The one-line request of the old HQ is still taken for one release. `GET /supplier-bills/:id` = `{ bill, books }`, `books` only with
@@ -668,7 +668,7 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   `order` / `refund`, else `:paid`). Marking an account changes past statements, never the books; the built-in cash and system accounts are fixed (409
   `ACCOUNT_LOCKED`). Who changed an account: `account_changes` (insert-only), `GET /accounts/:id/changes`.
 - **Balance transfers** (`POST /businesses/:id/transfers`, `@tably/ledger` `transfer.ts`, HQ `/finance/transfer`, `finance:transfer`): a manual entry with
-  `manual_entry_requests.form = 'transfer'`, so Change and Delete work as for the others. Balance sheet accounts of one type, never `NO_TRANSFER_CODES` (accounts a
+  `manual_entry_requests.form = 'transfer'`, so Change and Delete work as for the others. Balance sheet accounts of one type, never `NO_TRANSFER_CODES` or one with a `purpose` (accounts a
   record stands behind: **a new account of that kind joins the list**). The balances seen go back with the form (409 `BALANCES_CHANGED`); same id = posted once
   (409 `TRANSFER_EXISTS`). It holds its accounts and gives up after 0.4 s (409 `BOOKS_BUSY`), so a sale never loses to it.
 - **Bank and clearing** (slice 7, `routes/bank.ts`, reads in `finance/bank.ts`, builders in `@tably/ledger` `bank.ts`): closing a
@@ -679,6 +679,11 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   reversed, `undone_*` set once). 409 `MORE_THAN_HELD`. Everything queues on `lockBank`. Tips are owed to who took the payment
   (`earnedTips`), paid from the open drawer (`payFromDrawer`, `drawer.ts`) or the bank. Statements are matched by ticking lines
   of 1100. HQ `/finance/bank`, `/bank/match`, `/sales-tax`, `/tips` (`components/money-bar.tsx`).
+- **Fixed assets** (`docs/phase-9-plan.md` §10; `finance/assets.ts`, `routes/fixed-assets.ts`, `@tably/domain` `fixed-assets.ts`; HQ `/finance/assets`; `assets:view`, `assets:manage`: Owner, Bookkeeper, whole business): the register = 1500 less 1590 on
+  any day (`assetsAgainstBooks`, `fixed_assets_vs_ledger` in the hourly check); what else is on 1500 is a figure of its own. **The four accounts are found by `accounts.purpose`, never by code** (a business may use 1590 or 6700 for something else). Straight
+  line, whole months: `postDueMonths` (hourly job `fixed-asset-months`, and right after adding or undoing) posts each on its last day, one entry per venue, unique per asset and month. **Adding asks how it is in the books already** (`how`): `booked` takes a line of 1500 and posts
+  nothing, `expense` moves one, `bank` and `owned` post and ask first when the books have that amount (409 `MAYBE_BOOKED`). Never edited but for name, kind and note; undone or sold once. **What can take back a line of a bill, an expense or an entry calls
+  `assertNoAssetOn` / `assertCreditLeavesAssets`** (409 `ASSET_REGISTERED`). Lock order: `lockAssets`, then the bank, the account, the drawer.
 - **Expenses** (`routes/expenses.ts`, `@tably/domain` `expenses.ts`, HQ `/finance/expenses`): the list is every journal line on an expense
   account outside 5xxx (`isExpenseAccount`), so its total is the P&L's. Recording (`expenses`, form-made id = sent twice, posted
   once; `expenseEntry`, source `expense`, not in `POSTS_LATE`) pays from the bank, or the open drawer today (`payFromDrawer`).

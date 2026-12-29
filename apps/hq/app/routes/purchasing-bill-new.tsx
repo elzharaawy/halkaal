@@ -70,6 +70,8 @@ const isBlank = (r: Row) => !r.description.trim() && !r.price.trim();
 
 export default function NewBill({ loaderData, actionData }: Route.ComponentProps) {
   const { locationId, locationName, accounts, suppliers, today } = loaderData;
+  const expenses = accounts.filter((a) => !a.equipment);
+  const equipment = accounts.filter((a) => a.equipment);
   const [id] = useState(loaderData.formId);
   const saving = useNavigation().state !== 'idle';
   const [supplierId, setSupplierId] = useState(
@@ -82,7 +84,7 @@ export default function NewBill({ loaderData, actionData }: Route.ComponentProps
     key,
     description: '',
     // the next line is often for the same account and at the same rate
-    accountId: last?.accountId ?? accounts[0]?.id ?? '',
+    accountId: last?.accountId ?? expenses[0]?.id ?? '',
     qty: '1',
     price: '',
     discount: '',
@@ -232,12 +234,28 @@ export default function NewBill({ loaderData, actionData }: Route.ComponentProps
                         value={r.accountId}
                         onChange={(e) => update(r.key, { accountId: e.target.value })}
                       >
-                        {accounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.code} {a.name}
-                          </option>
-                        ))}
+                        {(
+                          [
+                            ['Expenses', expenses],
+                            ['Equipment', equipment],
+                          ] as const
+                        ).map(([label, list]) =>
+                          list.length ? (
+                            <optgroup key={label} label={label}>
+                              {list.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.code} {a.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ) : null,
+                        )}
                       </select>
+                      {equipment.some((a) => a.id === r.accountId) ? (
+                        <p className="pt-0.5 text-body-sm text-muted-foreground">
+                          Add it to the fixed assets once the bill is saved.
+                        </p>
+                      ) : null}
                     </td>
                     {/* A tax typed over goes when what it was worked out from changes. */}
                     {cell('Quantity', r.qty, (qty) => ({ qty, tax: null }))}

@@ -48,6 +48,11 @@ export async function nameOf(tx: Tx, userId: string) {
 /** The business with its locations and each one's trading day now (`today` = the latest of them). */
 export async function loadBusiness(tx: Tx, c: AccessClaims, businessId: string) {
   assertBusinessWide(c, businessId);
+  return businessNow(tx, businessId);
+}
+
+/** The same for a job, which nobody asks for. */
+export async function businessNow(tx: Tx, businessId: string) {
   const [biz] = await tx.select().from(businesses).where(eq(businesses.id, businessId));
   if (!biz) throw notFound('Business not found');
   const rows = await tx

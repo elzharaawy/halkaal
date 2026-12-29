@@ -1,6 +1,6 @@
 # Phase 9 plan: who owes what, where the cash went, and the rest of the finance pages
 
-Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6), 4, invoices and quotations (§7), 5 (§8) and 6 (§9) are built. On 2026-12-29 the owner approved slices 4b to 7 in one go, each still
+Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6), 4, invoices and quotations (§7), 5 (§8), 6 (§9) and 7 (§10) are built: all of them. On 2026-12-29 the owner approved slices 4b to 7 in one go, each still
 written out before it is built (§13). The answers to the questions are in §13. Progress and results: `docs/phase-9-progress.md`.
 
 It covers what phase 8 left for later (`docs/phase-8-plan.md` §12) and the rest of the owner's report "System improvements and missing
@@ -864,23 +864,113 @@ could hide a shortage as credit, hence the second person.
 
 ## 10. Slice 7: fixed assets
 
-**Goal.** A register of what the business owns, its cost, the loss in value each month and what is left. Done when each month posts once.
+Status: **built 2026-12-29**.
 
-**Main decisions**
+**Goal.** A register of what the business owns: what it cost, the loss in value each month, and what is left.
 
-- New accounts: 1500 Equipment and furniture, 1590 Accumulated depreciation, 6700 Depreciation, 6710 Gain or loss on assets sold.
-- **Straight line only**: (cost − value at the end) ÷ months, the last month takes the odd cents, so it ends exactly at the end value.
-- Adding an asset posts Dr 1500 against bank, a supplier or, for one already owned, 3900. One already typed by hand can be registered without posting again.
-- Each month: Dr 6700, Cr 1590, one entry per venue, posted by a job on the month's last day; the source (`depreciation`, asset and month) makes a second one
-  impossible. A locked month is not touched: it posts on the first open day, marked late.
-- Selling or scrapping posts what is left and the difference. Assets are never deleted.
-- The register must equal 1500 less 1590, checked every hour. Cash flow shows buying and selling under investing.
+**Done when** the register equals account 1500 less 1590 on any day, each asset's month posts once whatever runs twice, and equipment that is in the books already cannot be booked again.
 
-**Risks.** Tax depreciation follows other rules (the accountant's work): this is for the books only. Assets bought before could be booked twice, once as an expense
-and once here: the form asks which it is. Equipment bought on a supplier bill today goes to an expense account, so bills need an asset line, which phase 8 left out
-on purpose.
+### 10.1 Decisions
 
-**Publish:** Railway API and Vercel HQ. **Migration:** yes. **New Relay version:** no. **Size: medium.**
+1. **Four accounts**: 1500 Equipment and furniture, 1590 Accumulated depreciation, 6700 Depreciation, 6710 Gain or loss on assets sold. Codes can never change, so where a business already has one of them for something of its own, Tably takes
+   the next free number (1591, 6701…) and remembers which account does what. Its own 1500 is used as it is when its name says that it is equipment, furniture or fixed assets **(recommended)**.
+2. **1590 is Tably's own**: no entries by hand. **1500 stays open to them**, like 2300: equipment on a loan is typed there. What is on 1500 and not in the register is a figure of its own on the page, with a button to register it.
+3. **Straight line only**: (cost − value at the end) ÷ months, in whole cents; the last month takes what is left over, so it ends exactly at the value at the end. An asset may also keep its value (land, art): no months.
+4. **Whole months** **(recommended)**: the month it is first used counts in full, the month it is sold not at all.
+5. **Each month** posts on its last day: Dr 6700, Cr 1590, one entry per venue with all its assets. A job looks every hour, so a missed day is made up. An asset and a month are unique in the database: a second one is impossible, whatever runs twice.
+   A locked month is never touched: it posts on the first open day, marked late.
+6. **Adding asks how it is in the books today**, because that is where a purchase gets booked twice:
+   - _Paid from the bank_: Dr 1500, Cr 1100.
+   - _On account 1500 already_ (a supplier bill, or typed by hand): choose the line. **Nothing posts.**
+   - _Booked as an expense_ (a bill, an expense, or typed by hand): choose the line. It moves: Dr 1500, Cr that expense account.
+   - _Owned before Tably_: Dr 1500, Cr 1590 for what it has lost already, Cr 3900 for the rest.
+
+   A line can hold several assets, never more than its amount less its credit notes. For the first and the last, Tably looks for the same amount in the books within 60 days and asks "Is it this one?" before it posts **(recommended)**.
+
+7. **A supplier bill can have an equipment line**: account 1500 joins the accounts of a bill's lines. It posts once, with the bill; the register then takes it from there. Stock still comes in through purchase orders only.
+8. **Sold or scrapped**: posts what is left and the difference, money into the bank **(recommended**: a drawer sale is paid in at the bank first). Not dated before the asset's last entry. Undone once; the months between are made up by the job.
+9. **Never deleted.** A mistake is undone with the opposite entry, with who, when and why; the line it was taken from is free again. Name, kind and note can be changed, and each change is kept. Cost, value at the end and months cannot: undo it and add it again
+   **(recommended)**.
+10. **What an asset stands on cannot be pulled away**: a credit note on its bill line, Change or Delete of its manual entry and undoing its expense are refused (409 `ASSET_REGISTERED`) until the asset is undone.
+11. **Per venue**, or the head office. An asset does not move between venues yet.
+12. **Cash flow**: 1500, 1590 and 6710 are under investing. Equipment bought on a supplier bill is paid through 2300 and stays with the suppliers under operating: the page says so.
+13. **Permissions**: `assets:view` sees the register, `assets:manage` adds, sells and undoes. Owner and Bookkeeper, for the whole business.
+
+### 10.2 Data model
+
+One migration; every table with RLS.
+
+- **`accounts.purpose`** (null for all there are): `asset_cost`, `asset_lost`, `asset_expense`, `asset_result`, one of each per business.
+- **`fixed_assets`**: business, venue, name, kind (equipment, furniture, computers, vehicle, building work, other), note, `how` (`bank` / `booked` / `expense` / `owned`), `journal_line_id` for the two that take a line, `on_books_from`, cost, value at the end, lost before,
+  first month, months; who and when; `undone_*` set once. Triggers: money, days and venue never change, never deleted.
+- **`depreciation_runs`** (one entry each: venue, month) and **`asset_depreciation`** (insert-only: asset, month, amount, run; **unique per asset and month**). A deferred check: the run's entry is the sum of its assets.
+- **`asset_disposals`**: sold or scrapped, day, money, reason; one live one per asset; undone once.
+- **`asset_changes`** (insert-only): name, kind and note, before and after.
+- Permissions `assets:view`, `assets:manage`. The function `fixed_asset_targets()` gives the job ids only.
+
+No existing balance, entry, bill or expense changes. The new accounts start at zero.
+
+### 10.3 Journal entries
+
+| What                  | Dr                          | Cr                    | Source                                         |
+| --------------------- | --------------------------- | --------------------- | ---------------------------------------------- |
+| Paid from the bank    | 1500                        | 1100                  | `fixed_asset`                                  |
+| On 1500 already       | nothing                     |                       |                                                |
+| Moved from an expense | 1500                        | the expense account   | `fixed_asset`                                  |
+| Owned before          | 1500                        | 1590, 3900            | `fixed_asset`                                  |
+| A month               | 6700                        | 1590                  | `depreciation`, late if so                     |
+| Sold or scrapped      | 1590, 1100, 6710 for a loss | 1500, 6710 for a gain | `asset_disposal`                               |
+| Undone                | the opposite of all of it   |                       | `fixed_asset_undo`, or the disposal's opposite |
+
+**An example, worked out.** An espresso machine for $6,000.00 is paid from the bank on December 3, 2026: Dr 1500, Cr 1100. It is worth $500.00 after 60 months: $5,500.00 ÷ 60 = $91.66, and $92.06 in the last month (59 × 91.66 + 92.06 = 5,500.00). December, January
+and February post $91.66 each: 1590 is $274.98 and the register shows $5,725.02 left. It is sold on March 10, 2027 for $5,000.00: Dr 1100 $5,000.00, Dr 1590 $274.98, Dr 6710 $725.02, Cr 1500 $6,000.00. March posts nothing. 1500 and 1590 are both zero, and the cost of
+owning it was 274.98 + 725.02 = $1,000.00, which is what was paid less what came back.
+
+An oven of $4,000.00 was entered in October as Repairs, 6520. Moved with its own day: Dr 1500 $4,000.00, Cr 6520 $4,000.00; no money moves. 40 months, worth nothing at the end: October, November and December post $100.00 each at once, because those months have ended.
+
+### 10.4 API and permissions
+
+| Route                                                                      | Permission                      |
+| -------------------------------------------------------------------------- | ------------------------------- |
+| `GET /businesses/:id/fixed-assets?asOf`, `GET /fixed-assets/:id`           | `assets:view`, whole business   |
+| `GET /businesses/:id/fixed-assets/lines?on=equipment\|expense&q`           | `assets:manage`, whole business |
+| `POST /businesses/:id/fixed-assets` (form-made id: sent twice, added once) | the same                        |
+| `PATCH /fixed-assets/:id` (name, kind, note)                               | the same                        |
+| `POST /fixed-assets/:id/undo`                                              | the same                        |
+| `POST /fixed-assets/:id/disposals`, `POST /asset-disposals/:id/undo`       | the same                        |
+
+Refused: 409 `ALREADY_REGISTERED` (more than is left on the line), `MAYBE_BOOKED` (answers what it found; the person says it is another one), `ASSET_REGISTERED`, `ALREADY_SOLD`, `ALREADY_UNDONE`, `BEFORE_LAST_ENTRY`, `PERIOD_LOCKED`. Everything about the register queues on
+one lock per business; lock order: register, then bank.
+
+### 10.5 Screens
+
+Mockups in `docs/design/12 phase 9/`.
+
+| Screen                                                       | Mockup                |
+| ------------------------------------------------------------ | --------------------- |
+| Finance > Fixed assets: the register on any day, with export | `fixed-assets`        |
+| Adding one: how it is in the books today                     | `fixed-asset-add`     |
+| One asset: its months, what it posted, changes               | `fixed-asset`         |
+| Selling or scrapping it                                      | `fixed-asset-sell`    |
+| A supplier bill with an equipment line                       | `supplier-bill-asset` |
+
+### 10.6 Tests, written first
+
+- Straight line for any cost, end value and months (fast-check): the parts add up to the cent, none is below zero, all but the last are equal.
+- Both examples of §10.3 in the books, the register, the balance sheet and the cash flow.
+- A month once: the job twice, two at the same moment, a missed month, an asset added late, a locked month.
+- Booked twice: a line taken twice, two at once, more than is left on it, the same amount in the books, a bill's credit note, Change, Delete and undo of what an asset stands on.
+- Sold: a gain, a loss, scrapped, dated too early, twice, undone, then the months made up. An asset undone: every account back to what it was.
+- The register equals 1500 less 1590 on every day tried, also with entries typed by hand; the hourly check finds one that does not fit.
+- A business with its own 1500, 1590 or 6700. Nothing changes in the books when the migration runs.
+- `money-agrees` with assets bought, moved from expenses, months posted, sold and undone between the random steps.
+- Every role and scope, another organisation.
+
+### 10.7 Not included
+
+Other methods, tax depreciation (the accountant's work: this is for the books only), sales tax on equipment sold, moving between venues, changing the plan of an asset, photos and maintenance, assets from a purchase order.
+
+**Publish:** Railway API and Vercel HQ. **Migration:** yes. **New Relay version:** no.
 
 ## 11. What must be published
 

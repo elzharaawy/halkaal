@@ -59,6 +59,8 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'finance:close',
     'finance:cash_flow',
     'finance:transfer',
+    'assets:view',
+    'assets:manage',
     'reports:read',
     'reports:customer_ledger',
     'reports:supplier_aging',
@@ -249,6 +251,8 @@ export async function seedOrganisation(db: Db, s: OrganisationSeed): Promise<voi
           type: a.type,
           currency: 'USD',
           isSystem: SYSTEM_ACCOUNT_CODES.includes(a.code),
+          purpose: a.purpose ?? null,
+          cashFlow: a.cashFlow ?? null,
         })),
       )
       .onConflictDoNothing();

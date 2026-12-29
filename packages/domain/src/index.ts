@@ -71,6 +71,7 @@ export * from './staff-credit';
 export * from './kitchen-reprints';
 export * from './supplier-aging';
 export * from './cash-flow';
+export * from './fixed-assets';
 export * from './transfers';
 export * from './invoices';
 export * from './quotations';

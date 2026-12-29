@@ -351,7 +351,10 @@ export const namedAccountSchema = z.object({
 });
 export type NamedAccount = z.infer<typeof namedAccountSchema>;
 /** The accounts a line of a typed bill can go to. */
-export const billAccountsSchema = z.object({ accounts: z.array(namedAccountSchema) });
+export const billAccountsSchema = z.object({
+  /** `equipment`: the one for fixed assets (1500); the others are expenses. */
+  accounts: z.array(namedAccountSchema.extend({ equipment: z.boolean().optional() })),
+});
 export type BillAccounts = z.infer<typeof billAccountsSchema>;
 
 export const supplierBalancesSchema = z.object({

@@ -434,6 +434,13 @@ export const HQ_PAGES = [
     businessWide: true,
   },
   {
+    key: 'fixed-assets',
+    label: 'Fixed assets',
+    path: '/finance/assets',
+    permissions: ['assets:view'],
+    businessWide: true,
+  },
+  {
     key: 'bank',
     label: 'Bank & payouts',
     path: '/finance/bank',

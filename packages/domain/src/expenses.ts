@@ -22,14 +22,16 @@ export const isExpenseAccount = (a: { type: string; code: string }): boolean =>
 
 /**
  * Whether staff may put cash from the drawer on it: not cost of sales, the drawer's own accounts (over/short, and
- * "Paid outs", which is a cash out without a category), card fees or payroll.
+ * "Paid outs", which is a cash out without a category), card fees, payroll or what fixed assets lose (`purpose`).
  */
 export const isDrawerExpenseAccount = (a: {
   type: string;
   code: string;
   isActive: boolean;
+  purpose?: string | null;
 }): boolean =>
   a.isActive &&
+  !a.purpose &&
   isExpenseAccount(a) &&
   ![OVER_SHORT_CODE, '6200', '6400', '6600'].includes(a.code) &&
   !a.code.startsWith('7');
@@ -43,6 +45,10 @@ export const EXPENSE_SOURCES = {
   bills: { label: 'Supplier bills', types: ['supplier_bill', 'supplier_credit'] },
   drawer: { label: 'Cash drawer', types: ['cash_movement', 'shift_close'] },
   payroll: { label: 'Payroll', types: ['pay_run'] },
+  assets: {
+    label: 'Fixed assets',
+    types: ['fixed_asset', 'fixed_asset_undo', 'depreciation', 'asset_disposal'],
+  },
   other: { label: 'Other', types: [] },
 } as const satisfies Record<string, { label: string; types: readonly string[] }>;
 export type ExpenseSource = keyof typeof EXPENSE_SOURCES;
