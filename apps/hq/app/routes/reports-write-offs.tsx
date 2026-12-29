@@ -16,6 +16,7 @@ import { Link, useSearchParams } from 'react-router';
 import { AccountName } from '../components/account-name';
 import { PageHeader, usePermissions } from '../components/bits';
 import { BooksCheck, NotInSync } from '../components/books-check';
+import { DebtorLink } from '../components/credit-account';
 import { ExportMenu } from '../components/export-menu';
 import { useClock } from '../components/location-clock';
 import { RangeRow } from '../components/sales-report-bar';
@@ -36,17 +37,6 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 }
 export async function action({ request, context }: Route.ActionArgs) {
   return customerAction(request, context);
-}
-
-function Customer({ id, name }: { id: string | null; name: string }) {
-  const may = usePermissions().includes('customers:manage');
-  return id && may ? (
-    <Link to={`/customers/${id}?tab=credit`} className="font-medium text-primary hover:underline">
-      {name}
-    </Link>
-  ) : (
-    name
-  );
 }
 
 function Agreed({ row: r }: { row: WriteOffRow }) {
@@ -125,7 +115,7 @@ export default function WriteOffsPage({ loaderData }: Route.ComponentProps) {
             <TableHeader>
               <TableRow>
                 <TableHead>Asked</TableHead>
-                <TableHead>Customer</TableHead>
+                <TableHead>Who owed it</TableHead>
                 <TableHead>Reason</TableHead>
                 <TableHead>Asked by</TableHead>
                 <TableHead className="text-right">Amount</TableHead>
@@ -139,7 +129,7 @@ export default function WriteOffsPage({ loaderData }: Route.ComponentProps) {
                 <TableRow key={x.id}>
                   <TableCell className="whitespace-nowrap">{clock.dayTime(x.askedAt)}</TableCell>
                   <TableCell>
-                    <Customer id={x.customerId} name={x.customerName} />
+                    <DebtorLink id={x.customerId} name={x.customerName} staff={x.staff} />
                     <span className="block text-body-sm text-muted-foreground">
                       Owes {money(x.owedNowMinor)}
                     </span>
@@ -148,19 +138,23 @@ export default function WriteOffsPage({ loaderData }: Route.ComponentProps) {
                   <TableCell>{x.askedByName}</TableCell>
                   <TableCell className="text-right tabular-nums">{money(x.amountMinor)}</TableCell>
                   <TableCell>
-                    {decides && (!x.mine || r.alone) ? (
+                    {decides && !x.ownDebt && (!x.mine || (r.alone && !x.staff)) ? (
                       <div className="flex justify-end gap-1">
                         <TurnDownDialog request={x} />
                         <AgreeDialog
                           request={x}
                           account={r.account}
-                          owedOn={r.owedOn}
-                          alone={r.alone}
+                          owedOn={x.staff ? r.staffOwedOn : r.owedOn}
+                          alone={r.alone && !x.staff}
                         />
                       </div>
                     ) : (
                       <span className="block text-right text-body-sm text-muted-foreground">
-                        {x.mine ? 'You asked: somebody else agrees' : 'Waits for an owner'}
+                        {x.ownDebt
+                          ? 'You owe this: somebody else agrees'
+                          : x.mine
+                            ? 'You asked: somebody else agrees'
+                            : 'Waits for an owner'}
                       </span>
                     )}
                   </TableCell>
@@ -179,7 +173,7 @@ export default function WriteOffsPage({ loaderData }: Route.ComponentProps) {
           <TableHeader>
             <TableRow>
               <TableHead>Day</TableHead>
-              <TableHead>Customer</TableHead>
+              <TableHead>Who owed it</TableHead>
               <TableHead>Reason</TableHead>
               <TableHead>Asked by</TableHead>
               <TableHead>Agreed by</TableHead>
@@ -199,7 +193,7 @@ export default function WriteOffsPage({ loaderData }: Route.ComponentProps) {
               <TableRow key={x.entryId}>
                 <TableCell className="whitespace-nowrap">{day(x.day)}</TableCell>
                 <TableCell>
-                  <Customer id={x.customerId} name={x.customerName} />
+                  <DebtorLink id={x.customerId} name={x.customerName} staff={x.staff} />
                 </TableCell>
                 {x.undo ? (
                   <>
@@ -263,7 +257,7 @@ export default function WriteOffsPage({ loaderData }: Route.ComponentProps) {
             <TableHeader>
               <TableRow>
                 <TableHead>Asked</TableHead>
-                <TableHead>Customer</TableHead>
+                <TableHead>Who owed it</TableHead>
                 <TableHead>Reason</TableHead>
                 <TableHead>Asked by</TableHead>
                 <TableHead>Answer</TableHead>
@@ -275,7 +269,7 @@ export default function WriteOffsPage({ loaderData }: Route.ComponentProps) {
                 <TableRow key={x.id}>
                   <TableCell className="whitespace-nowrap">{clock.dayTime(x.askedAt)}</TableCell>
                   <TableCell>
-                    <Customer id={x.customerId} name={x.customerName} />
+                    <DebtorLink id={x.customerId} name={x.customerName} staff={x.staff} />
                   </TableCell>
                   <TableCell>{x.reason}</TableCell>
                   <TableCell>{x.askedByName}</TableCell>

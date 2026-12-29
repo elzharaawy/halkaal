@@ -209,6 +209,7 @@ describe('the customer ledger', () => {
         paidMinor: 10_000,
         writtenOffMinor: 0,
         paidBackMinor: 0,
+        movedMinor: 0,
         closingMinor: 6_444,
       },
     ]);
@@ -622,9 +623,12 @@ describe('who may see them', () => {
     const given = [
       ...statements('0149_debt_reports'),
       // The next slices' permissions, which Bookkeeper has as well; the rest of those files makes tables' rules.
-      ...['0151_cash_flow_rules', '0153_write_offs_reprints_rules', '0155_invoices_rules'].flatMap(
-        (name) => statements(name).filter((q) => q.includes('UPDATE roles')),
-      ),
+      ...[
+        '0151_cash_flow_rules',
+        '0153_write_offs_reprints_rules',
+        '0155_invoices_rules',
+        '0161_staff_credit_transfers_rules',
+      ].flatMap((name) => statements(name).filter((q) => q.includes('UPDATE roles'))),
     ];
     // Twice: it must not add anything a second time.
     for (let i = 0; i < 2; i++) for (const q of given) await owners.db.execute(sql.raw(q));
@@ -637,6 +641,7 @@ describe('who may see them', () => {
       'reports:supplier_aging',
       'finance:cash_flow',
       'finance:transfer',
+      'reports:credit_transfers',
     ]);
     expect(await of(roles.desk.id)).toEqual(['reports:customer_ledger']);
     expect(await of(roles.buyer.id)).toEqual(['reports:supplier_aging']);

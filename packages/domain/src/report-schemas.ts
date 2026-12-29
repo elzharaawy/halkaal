@@ -217,6 +217,22 @@ export const REPORTS = [
     path: '/reports/write-offs',
     built: true,
   },
+  {
+    key: 'staff-credit',
+    section: 'finance',
+    name: 'Staff credit',
+    sub: 'New, paid back and closing per person',
+    path: '/reports/staff-credit',
+    built: true,
+  },
+  {
+    key: 'credit-transfers',
+    section: 'finance',
+    name: 'Credit transfers',
+    sub: 'Debts moved to somebody else: who asked, who agreed',
+    path: '/reports/credit-transfers',
+    built: true,
+  },
 ] as const;
 export type ReportKey = (typeof REPORTS)[number]['key'];
 export const REPORT_KEYS = REPORTS.map((r) => r.key) as [ReportKey, ...ReportKey[]];

@@ -1,6 +1,6 @@
 # Phase 9 plan: who owes what, where the cash went, and the rest of the finance pages
 
-Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6), 4, invoices and quotations (§7), and 5 (§8) are built. On 2026-12-29 the owner approved slices 4b to 7 in one go, each still
+Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6), 4, invoices and quotations (§7), 5 (§8) and 6 (§9) are built. On 2026-12-29 the owner approved slices 4b to 7 in one go, each still
 written out before it is built (§13). The answers to the questions are in §13. Progress and results: `docs/phase-9-progress.md`.
 
 It covers what phase 8 left for later (`docs/phase-8-plan.md` §12) and the rest of the owner's report "System improvements and missing
@@ -740,24 +740,127 @@ Print button keeps no rate.
 
 ## 9. Slice 6: staff credit and credit transfers, with their reports
 
+Status: **built 2026-12-29**; the till's part on a Relay is in Relay 0.1.11, prepared and not released.
+
 **Goal.** Staff may put a bill on their own account up to a limit and pay it back; a debt can move between two customers or two staff. Reports: per person opening,
 new, repaid, written off, closing, limit and age; and every transfer with who and why.
 
-**Main decisions**
+**Done when** what staff owe equals account 1060 on any day, what customers owe still equals 1050, a transfer has changed neither, and no way was found to approve one's own.
 
-- **It overturns "no staff credit" (2026-12-24)**, so the owner decides before this slice. Off until the owner turns it on.
-- A new system account, **1060 Owed by staff**, apart from 1050. The report must equal it, and it joins the hourly check.
-- The same rules as guest credit (limit, hold, due day, a manager's PIN), and nobody approves their own.
-- Paid back in cash, by bank, or from wages: the provider's results bring the deduction (Cr 2420), and Tably books Dr 2420, Cr 1060. Tably never decides what may be
-  taken off wages.
-- **A transfer** posts one entry, both lines on 1050 (or both on 1060): the total stays, both balances change by the same amount. Never between customers and
-  staff. It cannot exceed what is owed, needs a reason and a second person, and is undone with the opposite.
+### 9.1 Decisions
 
-**Risks.** Taking money off wages is limited by law and differs per US state: the payroll provider or an adviser must confirm it. Staff who take payments
-could hide a shortage as credit, hence the second person. The customer ledger of slice 1 needs a transfer column. Guest credit is used by the till, the Relay and
-merges, so all three change.
+1. **Approved by the owner on 2026-12-29**, which replaces "no staff credit" (2026-12-24). **Off** until the owner turns it on. Turned off again, nothing new goes on an account; what is owed can still be paid back.
+2. **An account per person**, opened by hand in HQ with a limit and the days until a bill is due. Nobody has one by themselves. It starts at the business's own numbers: $100.00 and 30 days **(recommended)**.
+3. **1060 Owed by staff**, a new system account apart from 1050. Everything on a staff account posts there. The report must equal it, and it joins the hourly check.
+4. **Every bill put on a staff account needs a manager**: somebody signed in with `customers:manage`, or a manager's PIN **(recommended)**. A guest needs one only over the limit; staff stand at the till themselves.
+5. **Over the limit, on hold, or with somebody who left: refused**, also with a PIN **(recommended)**. The owner raises the limit or takes the hold off in HQ. The automatic hold follows the same number of days late as guest credit.
+6. **Nobody approves their own.** A person cannot put a bill on their own account by their own approval, refund a bill to it, take their own repayment, or open, raise, hold, write off or move it. People are compared, not
+   their roles or places. There is no exception for a lone owner here.
+7. **Paid back** in cash (drawer or till), by bank, by card, or **from wages**. The payroll provider's results say what was taken off a person's pay; whoever records it says how much of that was for this debt, never more than the
+   results have, and never twice. Tably books Dr 2420, Cr 1060. **It never decides, suggests or sends a deduction.** A pay run with such a repayment cannot be reversed until the repayment is undone.
+8. **Given up** like a guest's debt: one asks, another agrees, account 6600, in the same register, marked "Staff". The person who owes can do neither.
+9. **A transfer** moves a debt from one customer to another, or from one member of staff to another. Never between customers and staff. One asks with a reason, **another person** agrees (`credit:transfer`, owners), and neither may be a
+   party to it. A lone owner cannot agree to their own request: a manager asks **(recommended)**. It posts one entry, both lines on 1050 (or both on 1060), so what is owed in total stays the same.
+10. **Never more than is owed** on closed bills, looked at again at the yes. The receiver needs an account; going over their limit is shown to whoever agrees and allowed **(recommended)**. What is moved keeps the due day of the oldest
+    bill it comes from, so moving a debt does not make it young.
+11. **Undone once** by one person with the same right, with the opposite entry, unless the receiver owes less than the amount by now (409 `ALREADY_PAID`): then it is moved back with a new transfer **(recommended)**.
+12. **What the till shows.** A member of staff is found by name and marked "Staff". What they owe is shown only to people who may approve **(recommended)**; colleagues need not know.
+13. **Not a customer.** Staff accounts are in no customer list, segment, merge, invoice or quotation, and count in no customer figure.
+14. **The reports** are for owners and bookkeepers, over the whole business.
 
-**Publish:** Railway API, Vercel HQ and terminal. **Migration:** yes. **New Relay version:** yes. **Size: large.** Can be split: staff credit first, transfers after.
+### 9.2 Data model
+
+One migration; every table with RLS.
+
+- **`customers.membership_id`** (null for everybody there is): a row with it is a staff account's person. Unique per business, fixed once set. Name only: a trigger keeps it equal to the person's name; a check allows no phone, e-mail, tax details,
+  merge or deletion on it. Their limit, due days and hold are a `guest_accounts` row, their bills are payments with method `account`, their repayments `guest_credit_entries`: the same sums as for guests, worked out in one place.
+- **`businesses`**: `staff_credit_enabled` (false), `staff_credit_limit_minor` (10,000), `staff_credit_due_days` (30).
+- **`staff_credit_changes`** (insert-only): turned on or off, numbers changed, account opened, limit or days changed, hold put on or taken off; who and when, with what it was before.
+- **`guest_credit_entries`**: method `wages`, with `pay_run_id`.
+- **`credit_transfers`**: from, to, amount, reason, status `waiting` → `approved` / `rejected` / `withdrawn`, once; who asked, who decided, `entry_date`, `due_on`; undone once. Triggers: never deleted, the amount and the people never change, asked and
+  decided by two people, both parties of one kind.
+- Account 1060 for every business (balance zero). A business that uses that code for something else keeps it, and cannot turn staff credit on (409 `ACCOUNT_TAKEN`): codes never change.
+- Permissions: `staff_credit:manage` and `credit:transfer` (Owner), `reports:staff_credit` and `reports:credit_transfers` (Owner, Bookkeeper).
+
+No existing bill, payment, balance or entry changes.
+
+### 9.3 Journal entries
+
+| What                              | Dr                        | Cr          | Source                   |
+| --------------------------------- | ------------------------- | ----------- | ------------------------ |
+| A bill on a staff account, closed | 1060                      | sales, 2100 | `order`, as always       |
+| Its refund to the account         | sales, 2100               | 1060        | `refund`                 |
+| Paid back                         | 1000 / 1010 / 1100        | 1060        | `guest_credit_payment`   |
+| Paid back from wages              | 2420                      | 1060        | `guest_credit_payment`   |
+| Given up                          | 6600                      | 1060        | `guest_credit_write_off` |
+| Moved from A to B, customers      | 1050                      | 1050        | `credit_transfer`        |
+| Moved from A to B, staff          | 1060                      | 1060        | `credit_transfer`        |
+| Undone                            | the opposite of the entry |             | the same                 |
+
+No entry names a person: names are in the records.
+
+**An example, worked out.** Marco has $100.00 of limit. A lunch of $20.00 and 8.875% tax goes on the account: Dr 1060 $21.78, Cr 4000 $20.00, Cr 2100 $1.78. Another of $30.00: Dr 1060 $32.66, Cr 4000 $30.00, Cr 2100 $2.66. Owed: $54.44.
+The pay run's results took $40.00 off Marco's pay, of which $30.00 was for this: Dr 2420 $30.00, Cr 1060 $30.00. Owed: $24.44, of the second bill. $10.00 of it moves to Ana: Dr 1060 $10.00, Cr 1060 $10.00. Marco owes $14.44, Ana $10.00 with the second
+bill's due day, 1060 is still $24.44. The report: Marco opening 0, charged 54.44, paid 30.00 (wages 30.00), moved −10.00, closing 14.44; Ana moved +10.00, closing 10.00.
+
+### 9.4 API and permissions
+
+| Route                                                                        | Permission                                                       |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `GET /businesses/:id/staff-credit`                                           | `staff_credit:manage`, whole business                            |
+| `PUT /businesses/:id/staff-credit/settings`                                  | the same                                                         |
+| `POST /businesses/:id/staff-credit/accounts` (person, limit, days)           | the same, not one's own (403 `OWN_CREDIT`)                       |
+| `GET /staff-accounts/:id`                                                    | the same                                                         |
+| `PUT /staff-accounts/:id`, `POST …/hold`, `…/payments`, `…/write-offs`       | the same, not one's own                                          |
+| `POST /customers/:id/credit/transfers`, `POST /staff-accounts/:id/transfers` | `customers:manage` / `staff_credit:manage`, not one's own        |
+| `POST /credit-transfers/:id/approve`, `/reject`, `/undo`                     | `credit:transfer`, whole business, another person, never a party |
+| `POST /credit-transfers/:id/withdraw`                                        | whoever asked                                                    |
+| `GET /businesses/:id/staff-credit-report?from&to`                            | `reports:staff_credit`, whole business                           |
+| `GET /businesses/:id/credit-transfers?from&to`                               | `reports:credit_transfers`, or `credit:transfer`; whole business |
+
+At the till (cloud and Relay alike, pos-core): `POST /orders/:id/payments` with a staff account needs a manager who is somebody else (403 `APPROVAL_REQUIRED`, `OWN_CREDIT`), 409 `STAFF_CREDIT_OFF`, `STAFF_LEFT`, `OVER_LIMIT`, `ON_HOLD`. `POST /shifts/:id/cash` with
+one takes a repayment, not from the person who owes. Lock order as for write-offs: customers of the business, then accounts by id, then the request.
+
+### 9.5 Relay and offline
+
+- The customers' copy carries staff accounts, marked, with every membership of the person and whether they may be used. **Only to a Relay from 0.1.11 on**: an older one would take them for guests and ask for no manager. HQ names those venues.
+- No new event: `payment.captured`, `refund.issued` and `cash.moved` carry the account's id as for guests, and the cloud posts to 1060. It never refuses what a till took.
+- Without the internet the Relay goes on from the last balances, and a manager is asked anyway. A tablet cut off from its Relay takes no payment.
+- Transfers and wages are HQ's only. A transfer reaches the Relay with the next copy.
+
+### 9.6 Screens
+
+Mockups in `docs/design/12 phase 9/`.
+
+| Screen                                                      | Mockup                  |
+| ----------------------------------------------------------- | ----------------------- |
+| Staff > Staff credit: the accounts, on or off               | `staff-credit`          |
+| One person: bills, repayments, hold, what may be done       | `staff-account`         |
+| Paid back from wages                                        | `staff-credit-wages`    |
+| Moving a debt (customer or staff)                           | `credit-transfer-ask`   |
+| Reports > Finance > Credit transfers, with the waiting ones | `credit-transfers`      |
+| Reports > Finance > Staff credit                            | `staff-credit-report`   |
+| The till: a bill on a staff account, with a manager's PIN   | `terminal-staff-credit` |
+
+### 9.7 Tests, written first
+
+- The example of §9.3, to the cent, in the books, the report and the cash flow.
+- Off by default; turned off with debts open; a business with its own 1060.
+- One's own: every action of decision 6 refused, also with a second membership, a manager's PIN of the same person, and on the Relay.
+- Wages: more than the results' deduction, the same deduction twice, a run not posted or reversed, two at once, the run reversed afterwards.
+- Transfers: more than owed, paid meanwhile, asked and agreed by one person, a party agreeing, customer to staff, two yeses at once, undone twice, undone after it was paid, a customer merged, deleted or both parties merged into one.
+- The customer ledger, statements, guest credit and write-off pages with transfers and staff in them: each equals its account. Staff in no customer list, segment, merge, invoice or quotation.
+- `money-agrees` with staff bills, repayments and transfers between the random steps; the hourly check finds a 1060 that does not fit.
+- Every role and scope; another organisation. Relay: old and new version, offline, replay, takeover.
+
+### 9.8 Not included
+
+Asking for credit or seeing one's own balance on the terminal, advances on wages, interest, instalments, sending deductions to the payroll provider, moving a debt between customers and staff, and e-mails to staff.
+
+**Risks.** Taking money off wages is limited by law and differs per US state: the payroll provider or an adviser must confirm it. A debt given up for staff may count as pay for taxes: the accountant decides. Staff who take payments
+could hide a shortage as credit, hence the second person.
+
+**Publish:** Railway API, Vercel HQ and terminal. **Migration:** yes. **New Relay version:** yes (0.1.11, with slice 5).
 
 ## 10. Slice 7: fixed assets
 

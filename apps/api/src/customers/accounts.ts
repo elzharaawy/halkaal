@@ -3,6 +3,7 @@ import {
   addDays,
   creditAging,
   creditHold,
+  DELETED_CUSTOMER,
   invoiceNo,
   settleCredit,
   tradingDay,
@@ -12,24 +13,30 @@ import {
   type PosCredit,
   type RelayCustomers,
 } from '@tably/domain';
-import { checkCredit } from '@tably/pos-core';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { checkCredit, ownCredit, type CreditApprover } from '@tably/pos-core';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { sha256 } from '../auth/crypto';
 import type { Tx } from '../db';
 import { notFound } from '../errors';
 
 /*
- * What guests owe. Nothing is stored but the bills put on an account (`payments` of method `account`), the refunds given
- * back to it, typed invoices with their credit notes and `guest_credit_entries` (payments, write-offs and credit paid back): the balance, what is left of each bill and whether the
- * account is on hold are worked out here, for HQ, the tills and the Relays alike.
+ * What guests and staff owe. Nothing is stored but the bills put on an account (`payments` of method `account`), the
+ * refunds given back to it, typed invoices with their credit notes, `guest_credit_entries` (payments, write-offs and
+ * credit paid back) and `credit_transfers`: the balance, what is left of each bill and whether the account is on hold are
+ * worked out here, for HQ, the tills and the Relays alike.
+ *
+ * A staff account is a `customers` row with a `membership_id`: the same sums, on account 1060 instead of 1050. It is no
+ * customer: whoever lists or names customers leaves it out.
  */
 
-const { businesses, customers, guestAccounts, locations } = schema;
+const { businesses, customers, guestAccounts, locations, memberships, users } = schema;
 
 export interface AccountBill extends CreditBill {
-  /** Null for a typed invoice; `orderId` is then the invoice's id. */
+  /** Null for a typed invoice or a debt moved here; `orderId` is then the invoice's or the transfer's id. */
   orderNumber: number | null;
   invoice: { id: string; number: string } | null;
+  /** A debt moved here: from whom. */
+  movedFrom: string | null;
   day: string;
   locationName: string;
   /** The bill is still open (part of it on the account): not in the books until it closes. */
@@ -38,15 +45,25 @@ export interface AccountBill extends CreditBill {
   leftMinor: number;
 }
 
+/** Whose staff account it is. */
+export interface StaffHolder {
+  membershipId: string;
+  userId: string;
+  /** Whether a bill may go on it: `off` = staff credit is off, `left` = they no longer work here. */
+  state: 'open' | 'off' | 'left';
+}
+
 export interface Account extends CreditSummary {
   customerId: string;
+  /** Null: a customer. */
+  staff: StaffHolder | null;
   held: { at: Date; byName: string; reason: string } | null;
   openedAt: Date;
   openedByName: string;
   bills: AccountBill[];
   aging: CreditAging;
   lastPaymentOn: string | null;
-  /** Payments and write-offs, less credit paid back. */
+  /** Payments, write-offs and debts moved away, less credit paid back. */
   paidMinor: number;
   /** Of what is owed: on bills not closed yet. */
   onOpenBillsMinor: number;
@@ -75,6 +92,9 @@ export async function creditSettings(tx: Tx, businessId: string) {
       limitMinor: businesses.creditLimitMinor,
       dueDays: businesses.creditDueDays,
       holdDays: businesses.creditHoldDays,
+      staffEnabled: businesses.staffCreditEnabled,
+      staffLimitMinor: businesses.staffCreditLimitMinor,
+      staffDueDays: businesses.staffCreditDueDays,
     })
     .from(businesses)
     .where(eq(businesses.id, businessId));
@@ -114,15 +134,110 @@ export async function idsOf(tx: Tx, id: string): Promise<string[]> {
   return [id, ...copies.map((c) => c.id)];
 }
 
+/** Whose a record is now, by the id it was written with: the name as it may be shown, and who it is when they are staff. */
+export async function peopleOf(tx: Tx, written: readonly string[]) {
+  if (written.length === 0)
+    return new Map<string, { id: string; name: string; erased: boolean; userId: string | null }>();
+  const { rows } = await tx.execute<{
+    was: string;
+    id: string;
+    name: string;
+    erased: boolean;
+    user_id: string | null;
+  }>(sql`
+    select c.id as was, k.id, k.name, k.erased_at is not null as erased, m.user_id
+    from customers c join customers k on k.id = coalesce(c.merged_into_id, c.id)
+    left join memberships m on m.id = k.membership_id
+    where c.id in (${uuids([...new Set(written)])})`);
+  return new Map(
+    rows.map((r) => [
+      r.was,
+      {
+        id: r.id,
+        name: r.erased ? DELETED_CUSTOMER : r.name,
+        erased: r.erased,
+        userId: r.user_id,
+      },
+    ]),
+  );
+}
+
 /** Adding, merging and deleting customers of a business wait their turn. */
 export const lockCustomers = (tx: Tx, businessId: string) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`customers:${businessId}`}, 0))`);
 
-/** Accounts of a business (or of these customers; a merged copy has none any more), each with what is left of its bills. */
+/** Account 1060 for a member of staff, 1050 for a customer. */
+export const owedCode = (c: { membershipId: string | null }): '1050' | '1060' =>
+  c.membershipId ? '1060' : '1050';
+
+/** The account what each of them owes is on. */
+export async function owedCodes(tx: Tx, customerIds: readonly string[]) {
+  const ids = [...new Set(customerIds)];
+  const rows = ids.length
+    ? await tx
+        .select({ id: customers.id, membershipId: customers.membershipId })
+        .from(customers)
+        .where(inArray(customers.id, ids))
+    : [];
+  return new Map(rows.map((r) => [r.id, owedCode(r)]));
+}
+
+/** This person owes it themselves, by whichever of their memberships they are signed in. */
+export async function isOwnAccount(tx: Tx, userId: string, customerId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: customers.id })
+    .from(customers)
+    .innerJoin(memberships, eq(memberships.id, customers.membershipId))
+    .where(and(eq(customers.id, customerId), eq(memberships.userId, userId)));
+  return !!row;
+}
+
+/** Refuses what somebody would do to what they owe themselves (403 `OWN_CREDIT`). */
+export async function assertNotOwn(
+  tx: Tx,
+  customerId: string,
+  userIds: readonly (string | undefined)[],
+  does: string,
+): Promise<void> {
+  for (const userId of userIds)
+    if (userId && (await isOwnAccount(tx, userId, customerId))) throw ownCredit(does);
+}
+
+/** The people behind the staff accounts of a business, by the account's id. */
+async function holdersOf(tx: Tx, businessId: string, enabled: boolean) {
+  const { rows } = await tx.execute<{
+    id: string;
+    membership_id: string;
+    user_id: string;
+    works: boolean;
+  }>(sql`
+    select c.id, c.membership_id, m.user_id, u.is_active and exists (
+      select 1 from memberships n where n.user_id = m.user_id and n.is_active
+        and (n.business_id is null or n.business_id = c.business_id)
+    ) as works
+    from customers c join memberships m on m.id = c.membership_id join users u on u.id = m.user_id
+    where c.business_id = ${businessId}`);
+  return new Map(
+    rows.map((r): [string, StaffHolder] => [
+      r.id,
+      {
+        membershipId: r.membership_id,
+        userId: r.user_id,
+        state: enabled ? (r.works ? 'open' : 'left') : 'off',
+      },
+    ]),
+  );
+}
+
+/**
+ * Accounts of a business, each with what is left of its bills: the customers', the staff's or everybody's. With ids, of
+ * these people whoever they are (a merged copy has none any more).
+ */
 export async function loadAccounts(
   tx: Tx,
   businessId: string,
   customerIds?: readonly string[],
+  who: 'guests' | 'staff' | 'all' = customerIds ? 'all' : 'guests',
 ): Promise<Map<string, Account>> {
   if (customerIds?.length === 0) return new Map();
   const found = await tx
@@ -133,12 +248,18 @@ export async function loadAccounts(
       and(
         eq(guestAccounts.businessId, businessId),
         isNull(customers.mergedIntoId),
+        who === 'guests' ? isNull(customers.membershipId) : undefined,
+        who === 'staff' ? isNotNull(customers.membershipId) : undefined,
         customerIds ? inArray(guestAccounts.customerId, [...customerIds]) : undefined,
       ),
     );
   const rows = found.map((f) => f.account);
   if (rows.length === 0) return new Map();
-  const { holdDays } = await creditSettings(tx, businessId);
+  const { holdDays, staffEnabled } = await creditSettings(tx, businessId);
+  const holders =
+    who === 'guests'
+      ? new Map<string, StaffHolder>()
+      : await holdersOf(tx, businessId, staffEnabled);
   const today = await businessDay(tx, businessId);
   const whose = sql`coalesce(c.merged_into_id, c.id)`;
   const only = customerIds ? sql`and ${whose} in (${uuids(customerIds)})` : sql``;
@@ -200,6 +321,28 @@ export async function loadAccounts(
     where e.business_id = ${businessId} and e.undone_at is null ${only}
     group by 1`);
   const paidBy = new Map(paid.rows.map((p) => [p.customer_id, p]));
+  // A debt moved here is on the account like a bill, due when the oldest it came from was; moved away it pays bills there.
+  const moved = await tx.execute<{
+    id: string;
+    from_id: string;
+    to_id: string;
+    from_name: string;
+    amount: string;
+    day: string;
+    due_on: string;
+    at: string;
+  }>(sql`
+    select t.id, coalesce(f.merged_into_id, f.id) as from_id, coalesce(g.merged_into_id, g.id) as to_id,
+      coalesce(k.name, f.name) as from_name,
+      t.amount_minor as amount, t.entry_date::text as day, t.due_on::text as due_on,
+      to_char(t.decided_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at
+    from credit_transfers t
+    join customers f on f.id = t.from_customer_id left join customers k on k.id = f.merged_into_id
+    join customers g on g.id = t.to_customer_id
+    where t.business_id = ${businessId} and t.status = 'approved' and t.undone_at is null`);
+  const movedAway = new Map<string, number>();
+  for (const t of moved.rows)
+    movedAway.set(t.from_id, (movedAway.get(t.from_id) ?? 0) + Number(t.amount));
   const billsOf = new Map<string, Omit<AccountBill, 'leftMinor'>[]>();
   const add = (customerId: string, bill: Omit<AccountBill, 'leftMinor'>) => {
     const list = billsOf.get(customerId);
@@ -211,6 +354,7 @@ export async function loadAccounts(
       orderId: c.order_id,
       orderNumber: c.order_number,
       invoice: null,
+      movedFrom: null,
       day: c.day,
       locationName: c.location_name,
       at: c.at,
@@ -225,6 +369,7 @@ export async function loadAccounts(
       orderId: i.id,
       orderNumber: null,
       invoice: { id: i.id, number: invoiceNo(i.number) },
+      movedFrom: null,
       day: i.day,
       locationName: i.location_name,
       at: i.at,
@@ -234,14 +379,30 @@ export async function loadAccounts(
       billOpen: false,
       approvedByName: null,
     });
+  for (const t of moved.rows)
+    add(t.to_id, {
+      orderId: t.id,
+      orderNumber: null,
+      invoice: null,
+      movedFrom: t.from_name,
+      day: t.day,
+      locationName: '',
+      at: t.at,
+      dueOn: t.due_on,
+      chargedMinor: Number(t.amount),
+      refundedMinor: 0,
+      billOpen: false,
+      approvedByName: null,
+    });
   return new Map(
     rows.map((a) => {
       const given = paidBy.get(a.customerId);
-      const paidMinor = Number(given?.amount ?? 0);
+      const paidMinor = Number(given?.amount ?? 0) + (movedAway.get(a.customerId) ?? 0);
       const { owedMinor, bills } = settleCredit(billsOf.get(a.customerId) ?? [], paidMinor);
       const oldestDueOn = bills.find((b) => b.leftMinor > 0)?.dueOn ?? null;
       const account: Account = {
         customerId: a.customerId,
+        staff: holders.get(a.customerId) ?? null,
         limitMinor: a.limitMinor,
         dueDays: a.dueDays,
         held: a.heldAt
@@ -266,7 +427,7 @@ export async function loadAccounts(
   );
 }
 
-/** What guests owe against account 1050; bills still open are not in the books yet, nor payments made towards them. */
+/** What guests owe against account 1050 (or staff against 1060); bills still open are not in the books yet, nor payments made towards them. */
 export function creditAgainstBooks(accounts: Iterable<Account>, booksMinor: number) {
   let owedMinor = 0;
   let onOpenBillsMinor = 0;
@@ -291,9 +452,24 @@ export const summaryOf = (a: Account): CreditSummary => ({
   oldestDueOn: a.oldestDueOn,
 });
 
-/** The cloud always knows the balance; only a Relay can have an old one. */
-export const posCreditOf = (a: Account | undefined): PosCredit | null =>
-  a ? { owedMinor: a.owedMinor, limitMinor: a.limitMinor, hold: a.hold, mayBeOld: false } : null;
+/**
+ * For the till. The cloud always knows the balance; only a Relay can have an old one. What a colleague owes is shown to
+ * nobody who may not approve it.
+ */
+export function posCreditOf(a: Account | undefined, showsStaff = true): PosCredit | null {
+  if (!a) return null;
+  const numbers = {
+    owedMinor: a.owedMinor,
+    limitMinor: a.limitMinor,
+    hold: a.hold,
+    mayBeOld: false,
+  };
+  if (!a.staff) return numbers;
+  const staff = { state: a.staff.state, shown: showsStaff };
+  return showsStaff
+    ? { ...numbers, staff }
+    : { owedMinor: 0, limitMinor: 0, hold: null, mayBeOld: false, staff };
+}
 
 /** Everything that changes one account's balance queues here, so the balance checked is the one it changes. */
 export const lockAccount = (tx: Tx, customerId: string) =>
@@ -303,8 +479,8 @@ export const lockAccount = (tx: Tx, customerId: string) =>
     .where(eq(guestAccounts.customerId, customerId))
     .for('update');
 
-/** A customer of this business whose details are still there. */
-export async function customerIn(tx: Tx, businessId: string, customerId: string) {
+/** Who an account is of: a customer of this business whose details are still there, or a member of staff. */
+export async function holderIn(tx: Tx, businessId: string, customerId: string) {
   const [c] = await tx
     .select()
     .from(customers)
@@ -320,6 +496,13 @@ export async function customerIn(tx: Tx, businessId: string, customerId: string)
   return c;
 }
 
+/** A customer of this business, never a staff account. */
+export async function customerIn(tx: Tx, businessId: string, customerId: string) {
+  const c = await holderIn(tx, businessId, customerId);
+  if (c.membershipId) throw notFound('Customer not found');
+  return c;
+}
+
 /** Before a bill goes on an account at the till: may it, and when is it due. */
 export async function chargeAccount(
   tx: Tx,
@@ -328,21 +511,34 @@ export async function chargeAccount(
     customerId: string;
     amountMinor: number;
     day: string;
-    /** The person taking it may approve, or a manager's PIN did. */
-    manager: boolean;
+    /** Who takes it, and whether they may approve it themselves. */
+    takenBy: { userId: string; manager: boolean };
+    /** Whose PIN approved it. */
+    approvedBy: { userId: string } | null;
   },
-): Promise<{ dueOn: string }> {
-  await customerIn(tx, input.businessId, input.customerId);
+): Promise<{ dueOn: string; staff: boolean }> {
+  await holderIn(tx, input.businessId, input.customerId);
   await lockAccount(tx, input.customerId);
   const account = (await loadAccounts(tx, input.businessId, [input.customerId])).get(
     input.customerId,
   );
-  checkCredit(posCreditOf(account), input.amountMinor, input.manager);
-  return { dueOn: addDays(input.day, account!.dueDays) };
+  const owes = (userId: string) => account?.staff?.userId === userId;
+  const { takenBy, approvedBy } = input;
+  // A manager who puts their own bill on their account is asked for another one's PIN.
+  const approver: CreditApprover = approvedBy
+    ? owes(approvedBy.userId)
+      ? 'own'
+      : 'manager'
+    : takenBy.manager && !owes(takenBy.userId)
+      ? 'manager'
+      : 'none';
+  checkCredit(posCreditOf(account), input.amountMinor, approver);
+  return { dueOn: addDays(input.day, account!.dueDays), staff: account!.staff !== null };
 }
 
 /**
- * The customers a Relay keeps for the till, with what they owe. `lastSeq` must be read before this, in the same
+ * The customers a Relay keeps for the till, with what they owe, and staff accounts (`staff`) when it is new enough to ask
+ * a manager for them. `lastSeq` must be read before this, in the same
  * transaction: a batch arriving in between is then counted twice for a moment, never missed.
  */
 export async function relayCustomers(
@@ -350,13 +546,25 @@ export async function relayCustomers(
   businessId: string,
   lastSeq: number,
   since: string | undefined,
+  staff: boolean,
 ): Promise<RelayCustomers> {
   const { holdDays } = await creditSettings(tx, businessId);
-  const accounts = await loadAccounts(tx, businessId);
+  const accounts = await loadAccounts(tx, businessId, undefined, staff ? 'all' : 'guests');
+  const people = await tx
+    .select({ id: memberships.id, userId: memberships.userId })
+    .from(memberships)
+    .innerJoin(users, eq(users.id, memberships.userId))
+    .orderBy(asc(memberships.id));
   const rows = await tx
     .select()
     .from(customers)
-    .where(and(eq(customers.businessId, businessId), isNull(customers.erasedAt)))
+    .where(
+      and(
+        eq(customers.businessId, businessId),
+        isNull(customers.erasedAt),
+        staff ? undefined : isNull(customers.membershipId),
+      ),
+    )
     .orderBy(asc(customers.name), asc(customers.id));
   const data = {
     holdDays,
@@ -375,6 +583,14 @@ export async function relayCustomers(
               oldestDueOn: a.oldestDueOn,
             }
           : null,
+        ...(a?.staff
+          ? {
+              staff: {
+                membershipIds: people.filter((p) => p.userId === a.staff!.userId).map((p) => p.id),
+                state: a.staff.state,
+              },
+            }
+          : {}),
       };
     }),
   };

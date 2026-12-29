@@ -50,8 +50,9 @@ export type PaperBill = Omit<
 >;
 
 const onAccount = (b: AccountBill) => b.chargedMinor - b.refundedMinor;
-/** A closed bill, with something of it on the account. */
-const canBeListed = (b: AccountBill) => b.invoice === null && !b.billOpen && onAccount(b) > 0;
+/** A closed bill, with something of it on the account. A debt moved here is somebody else's bill. */
+const canBeListed = (b: AccountBill) =>
+  b.invoice === null && b.movedFrom === null && !b.billOpen && onAccount(b) > 0;
 
 async function paperOf(tx: Tx, bills: readonly AccountBill[]): Promise<PaperBill[]> {
   const parts = await taxPartsOf(

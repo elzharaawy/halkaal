@@ -49,6 +49,8 @@ const PAGES: [string, boolean][] = [
   ['/guest-credit', false],
   ['/reports/customer-ledger', false],
   ['/reports/write-offs', false],
+  ['/reports/credit-transfers', false],
+  ['/reports/staff-credit', false],
   ['/reports/operations/reprints', true],
   ['/reports/supplier-aging', true],
   ['/reports/supplier-aging?tab=payments', false],

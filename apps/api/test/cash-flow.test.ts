@@ -552,7 +552,7 @@ describe('balance transfer', () => {
     const good = await transferOf([['1110', 100]], '1100');
     const list = (await balances()).accounts.map((a) => a.code);
     const refused = [
-      ...['1000', '1010', '1020', '1050', '1200', '1210', '1220'],
+      ...['1000', '1010', '1020', '1050', '1060', '1200', '1210', '1220'],
       ...['2100', '2200', '2300', '2410', '2420', '4000', '6500'],
     ];
     for (const code of refused) {

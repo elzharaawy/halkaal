@@ -1,4 +1,4 @@
-import { SYSTEM_ACCOUNT_CODES } from './chart';
+import { isSystemAccount } from './chart';
 import { LedgerError } from './errors';
 import type { Account, JournalEntryDraft } from './types';
 import type { CurrencyCode } from '@tably/domain';
@@ -61,7 +61,7 @@ export function manualEntryProblem(
       return new LedgerError('UNKNOWN_ACCOUNT', `Line ${n}: choose an account of this business`, i);
     if (!a.isActive)
       return new LedgerError('INACTIVE_ACCOUNT', `Line ${n}: ${a.code} ${a.name} is archived`, i);
-    if (SYSTEM_ACCOUNT_CODES.includes(a.code))
+    if (isSystemAccount(a))
       return new LedgerError(
         'SYSTEM_ACCOUNT',
         `Line ${n}: ${a.code} ${a.name} is fed only by Tably's own postings`,

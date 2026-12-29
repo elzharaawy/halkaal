@@ -1,8 +1,10 @@
 import type {
   CustomerLedger,
   CustomerStatement,
+  StaffCreditReport,
   SupplierAging,
   SupplierPaymentsReport,
+  TransferRegister,
   WriteOffRegister,
 } from '@tably/domain';
 import { apiOrThrow, type Ctx } from './api.server';
@@ -26,6 +28,26 @@ export async function loadWriteOffs(request: Request, context: Ctx) {
   const report = await apiOrThrow<WriteOffRegister>(
     context,
     `/businesses/${businessId}/write-offs?from=${from}&to=${to}`,
+  );
+  return { report, range };
+}
+
+/** Debts moved to somebody else (`/reports/credit-transfers`): the whole business, over the page's days. */
+export async function loadTransfers(request: Request, context: Ctx) {
+  const { businessId, from, to, range } = await financeQuery(request, context);
+  const report = await apiOrThrow<TransferRegister>(
+    context,
+    `/businesses/${businessId}/credit-transfers?from=${from}&to=${to}`,
+  );
+  return { report, range };
+}
+
+/** What each member of staff owed, over the page's days (`/reports/staff-credit`). */
+export async function loadStaffCreditReport(request: Request, context: Ctx) {
+  const { businessId, from, to, range } = await financeQuery(request, context);
+  const report = await apiOrThrow<StaffCreditReport>(
+    context,
+    `/businesses/${businessId}/staff-credit-report?from=${from}&to=${to}`,
   );
   return { report, range };
 }

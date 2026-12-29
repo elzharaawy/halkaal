@@ -32,6 +32,7 @@ export class LedgerService {
       type: r.type,
       currency: r.currency as Account['currency'],
       isActive: r.isActive,
+      isSystem: r.isSystem,
     }));
   }
 

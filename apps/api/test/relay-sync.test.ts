@@ -54,7 +54,7 @@ import { type LogMailer } from '../src/mail';
 import { expireEveryOrg } from '../src/online/online-orders';
 import { anonymiseEveryOrg } from '../src/online/retention';
 import { reconcileStock } from '../src/stock/levels';
-import { reconcileGuestCredit, reconcileSales } from '../src/stock/reconcile-job';
+import { reconcileCredit, reconcileSales } from '../src/stock/reconcile-job';
 import { createRelayCa } from '../src/relay/certificates';
 import {
   bearer,
@@ -291,13 +291,16 @@ async function pairedRelay(
 
 type Relay = Awaited<ReturnType<typeof pairedRelay>>;
 
-async function staffOn(r: Relay) {
+async function staffOn(
+  r: Relay,
+  who = { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+) {
   const res = await ok<{ accessToken: string }>(
     r.app.inject({
       method: 'POST',
       url: '/api/v1/auth/pin-login',
       headers: { 'x-device-token': ORG_A.deviceToken },
-      payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      payload: who,
     }),
   );
   const token = res.accessToken;
@@ -2456,10 +2459,9 @@ describe('expenses and free items on the Relay, taken offline', () => {
       expect(books).toMatchObject({ matchesBooks: true });
       expect(books.rows.reduce((n, x) => n + x.owedMinor, 0)).toBe(books.tiles.owedMinor);
       await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
-        expect([
-          ...(await reconcileSales(tx, biz)),
-          ...(await reconcileGuestCredit(tx, biz)),
-        ]).toEqual([]),
+        expect([...(await reconcileSales(tx, biz)), ...(await reconcileCredit(tx, biz))]).toEqual(
+          [],
+        ),
       );
     };
     const shift = await ok<{ id: string }>(
@@ -2604,6 +2606,146 @@ describe('expenses and free items on the Relay, taken offline', () => {
     await agrees();
   });
 
+  it('puts bills on staff accounts at a Relay: another manager for each, never their own, once in the books', async () => {
+    await ok(
+      cloud('PUT', `/businesses/${biz}/staff-credit/settings`, {
+        enabled: true,
+        limitMinor: 6_000,
+        dueDays: 30,
+      }),
+    );
+    const open = async (membershipId: string, limitMinor: number) =>
+      (
+        await ok<{ id: string }>(
+          cloud('POST', `/businesses/${biz}/staff-credit/accounts`, {
+            membershipId,
+            limitMinor,
+            dueDays: 30,
+          }),
+          201,
+        )
+      ).id;
+    const sams = await open(ORG_A.ids.staffMembership, 6_000);
+    const mias = await open(mia.membershipId, 100_000);
+    const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
+    const r = await pairedRelay(net, 3);
+    const MIA = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+    const pos = await staffOn(r);
+    const mgr = await staffOn(r, MIA);
+    type Found = {
+      customers: { id: string; credit: Record<string, unknown>; membershipIds?: string[] }[];
+    };
+    const find = async (as = mgr, credit = true) =>
+      (await ok<Found>(as('GET', `/locations/${loc}/customers?q=sam&credit=${credit}`))).customers;
+
+    // A Relay older than staff credit never hears of them: it would take them for guests.
+    await owners.db.update(schema.relayStreams).set({ softwareVersion: '0.1.10' });
+    await r.sync.probe!();
+    expect(await find()).toEqual([]);
+    await owners.db.update(schema.relayStreams).set({ softwareVersion: RELAY_VERSION });
+    await r.sync.probe!();
+    const account = { limitMinor: 6_000, hold: null, mayBeOld: false };
+    expect(await find()).toMatchObject([
+      {
+        id: sams,
+        credit: { ...account, owedMinor: 0, staff: { state: 'open', shown: true } },
+        membershipIds: [ORG_A.ids.staffMembership],
+      },
+    ]);
+    // What a colleague owes is for managers, and a colleague is no customer.
+    expect((await find(pos))[0]!.credit).toEqual({
+      owedMinor: 0,
+      limitMinor: 0,
+      hold: null,
+      mayBeOld: false,
+      staff: { state: 'open', shown: false },
+    });
+    expect(await find(mgr, false)).toEqual([]);
+
+    const due = 2_612;
+    const charge = (id: string, customerId: string, approval?: object, as = pos) =>
+      as('POST', `/orders/${id}/payments`, {
+        method: 'account',
+        customerId,
+        amountMinor: due,
+        ...(approval ? { approval } : {}),
+      });
+    const refused = async (res: ReturnType<typeof pos>, status: number, code: string) => {
+      const answer = await res;
+      expect(answer.statusCode, answer.body).toBe(status);
+      expect(answer.json()).toMatchObject({ error: { code } });
+    };
+    net.down = true;
+    const [a, b, c, d] = [await trade(pos), await trade(pos), await trade(pos), await trade(pos)];
+    await refused(pos('PATCH', `/orders/${a}`, { customerId: sams }), 404, 'NOT_FOUND');
+    await refused(charge(a, sams), 403, 'APPROVAL_REQUIRED');
+    // Mia's own bill: with her PIN, by herself, by herself with her PIN.
+    await refused(charge(d, mias, MIA), 403, 'OWN_CREDIT');
+    await refused(charge(d, mias, undefined, mgr), 403, 'APPROVAL_REQUIRED');
+    await refused(charge(d, mias, MIA, mgr), 403, 'OWN_CREDIT');
+    const paid = await ok<{ order: object; payment: object }>(charge(a, sams, MIA), 201);
+    expect(paid.payment).toMatchObject({ customerName: 'Sam Alpha', approvedByName: mia.name });
+    expect(paid.order).toMatchObject({ status: 'paid', customerId: null });
+    const byMia = await ok<{ payment: object }>(charge(b, sams, undefined, mgr), 201);
+    expect(byMia.payment).toMatchObject({ approvedByName: mia.name });
+    // A third goes over the limit: no PIN helps.
+    await refused(charge(c, sams, MIA), 409, 'OVER_LIMIT');
+
+    // Sam cannot give a bill back to the account, or take their own cash, whoever approves.
+    const refund = { method: 'account', customerId: sams, reason: 'Cold' };
+    await refused(
+      pos('POST', `/orders/${b}/refunds`, { ...refund, approval: MIA }),
+      403,
+      'OWN_CREDIT',
+    );
+    await ok(mgr('POST', `/orders/${b}/refunds`, refund), 201);
+    const shift = await ok<{ id: string }>(
+      mgr('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const cash = (amountMinor: number, as = mgr) =>
+      as('POST', `/shifts/${shift.id}/cash`, {
+        kind: 'in',
+        id: randomUUID(),
+        amountMinor,
+        customerId: sams,
+      });
+    await refused(cash(1_000, pos), 403, 'OWN_CREDIT');
+    await refused(cash(due + 1), 409, 'MORE_THAN_OWED');
+    await ok(cash(1_000));
+    expect((await find())[0]!.credit).toMatchObject({ owedMinor: due - 1_000 });
+
+    // The line drops in the middle: every event takes effect once, on 1060.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    await r.sync.tick();
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    await r.sync.tick();
+    const on1060 = async (source: string) =>
+      (await posted(source)).filter(([, code]) => code === '1060').map(([, , net]) => net);
+    expect(await on1060('order')).toEqual([due, due]);
+    expect(await on1060('refund')).toEqual([-due]);
+    expect(await on1060('guest_credit_payment')).toEqual([-1_000]);
+    expect((await posted('order')).filter(([, code]) => code === '1050')).toEqual([]);
+    expect((await find())[0]!.credit).toMatchObject({ owedMinor: due - 1_000 });
+    const list = await ok<{ rows: object[] }>(cloud('GET', `/businesses/${biz}/staff-credit`));
+    expect(list).toMatchObject({ matchesBooks: true, booksMinor: due - 1_000 });
+    await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
+      expect(await reconcileCredit(tx, biz)).toEqual([]),
+    );
+
+    // Turned off in HQ while the Relay is offline: it still takes one, and the cloud never refuses what a till took.
+    await ok(cloud('POST', `/staff-accounts/${sams}/hold`, { reason: 'Two warnings' }));
+    await ok(charge(c, sams, MIA), 201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    await r.sync.tick();
+    await refused(charge(d, sams, MIA), 409, 'ON_HOLD');
+    expect(await ok(cloud('GET', `/businesses/${biz}/staff-credit`))).toMatchObject({
+      matchesBooks: true,
+      booksMinor: 2 * due - 1_000,
+    });
+  });
+
   it('keeps the money of a customer deleted in HQ in sight when a Relay bill arrives late', async () => {
     const dana = (
       await ok<{ id: string }>(
@@ -2720,7 +2862,7 @@ describe('expenses and free items on the Relay, taken offline', () => {
       rows: [{ customerId: kept }],
     });
     await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
-      expect(await reconcileGuestCredit(tx, biz)).toEqual([]),
+      expect(await reconcileCredit(tx, biz)).toEqual([]),
     );
     // The till finds one customer, with everything they owe.
     expect(await ok(pos('GET', `/locations/${loc}/customers?q=dana`))).toMatchObject({

@@ -124,6 +124,10 @@ export const businesses = pgTable(
     creditLimitMinor: minor('credit_limit_minor').notNull().default(20_000),
     creditDueDays: integer('credit_due_days').notNull().default(30),
     creditHoldDays: integer('credit_hold_days').default(30),
+    /** Staff credit (docs/phase-9-plan.md §9): off until the owner turns it on, and what a new account starts with. */
+    staffCreditEnabled: boolean('staff_credit_enabled').notNull().default(false),
+    staffCreditLimitMinor: minor('staff_credit_limit_minor').notNull().default(10_000),
+    staffCreditDueDays: integer('staff_credit_due_days').notNull().default(30),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -136,6 +140,10 @@ export const businesses = pgTable(
     check(
       'businesses_guest_credit',
       sql`${t.creditLimitMinor} >= 0 AND ${t.creditDueDays} BETWEEN 0 AND 365 AND ${t.creditHoldDays} BETWEEN 1 AND 365`,
+    ),
+    check(
+      'businesses_staff_credit',
+      sql`${t.staffCreditLimitMinor} >= 0 AND ${t.staffCreditDueDays} BETWEEN 0 AND 365`,
     ),
     check(
       'businesses_inventory_method',
@@ -701,11 +709,30 @@ export const customers = pgTable(
      * Always the customer kept in the end: merging that one again moves its copies along.
      */
     mergedIntoId: uuid('merged_into_id'),
+    /**
+     * Not a customer: the person behind a staff account. What they owe is on account 1060, never 1050. The name follows
+     * theirs (a trigger); no list, segment, merge, invoice or quotation of customers has them.
+     */
+    membershipId: uuid('membership_id'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique('customers_id_org_unique').on(t.id, t.orgId),
+    foreignKey({
+      name: 'customers_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('customers_membership_unique')
+      .on(t.businessId, t.membershipId)
+      .where(sql`${t.membershipId} is not null`),
+    check(
+      'customers_staff_check',
+      sql`${t.membershipId} is null or (not ${t.isCompany} and ${t.phone} is null and ${t.email} is null and ${t.note} is null
+        and ${t.offersOkOn} is null and ${t.billingAddress} is null and ${t.taxNumber} is null and ${t.exemptReason} is null
+        and ${t.erasedAt} is null and ${t.mergedIntoId} is null)`,
+    ),
     businessFk('customers_business_fk', t),
     foreignKey({
       name: 'customers_merged_into_fk',
@@ -3347,9 +3374,11 @@ export const guestCreditEntries = pgTable(
     kind: text('kind', { enum: ['payment', 'write_off', 'payout'] }).notNull(),
     amountMinor: minor('amount_minor').notNull(),
     /** Payments and credit paid back: how, and where. */
-    method: text('method', { enum: ['bank', 'card', 'cash'] }),
+    method: text('method', { enum: ['bank', 'card', 'cash', 'wages'] }),
     locationId: uuid('location_id'),
     cashMovementId: uuid('cash_movement_id'),
+    /** `wages` (staff only): the posted pay run whose results took it off their pay (Dr 2420, Cr 1060). */
+    payRunId: uuid('pay_run_id'),
     /** Write-offs: why. */
     reason: text('reason'),
     /** Who undid it; empty for what was undone before slice 3 of phase 9 (only the name was kept). */
@@ -3376,12 +3405,24 @@ export const guestCreditEntries = pgTable(
     check('guest_credit_entries_amount_check', sql`${t.amountMinor} > 0`),
     check(
       'guest_credit_entries_kind_check',
-      sql`(${t.kind} = 'payment' and ${t.method} in ('bank', 'card', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'payout' and ${t.method} in ('bank', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'write_off' and ${t.method} is null and ${t.reason} is not null)`,
+      sql`(${t.kind} = 'payment' and ${t.method} in ('bank', 'card', 'cash', 'wages') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'payout' and ${t.method} in ('bank', 'cash') and ${t.locationId} is not null and ${t.reason} is null) or (${t.kind} = 'write_off' and ${t.method} is null and ${t.reason} is not null)`,
     ),
     check(
       'guest_credit_entries_cash_check',
       sql`(${t.method} = 'cash') is not distinct from (${t.cashMovementId} is not null) or (${t.method} is null and ${t.cashMovementId} is null)`,
     ),
+    foreignKey({
+      name: 'guest_credit_entries_pay_run_fk',
+      columns: [t.payRunId, t.orgId],
+      foreignColumns: [payRuns.id, payRuns.orgId],
+    }),
+    check(
+      'guest_credit_entries_wages_check',
+      sql`(${t.method} is not distinct from 'wages') = (${t.payRunId} is not null)`,
+    ),
+    index('guest_credit_entries_pay_run_idx')
+      .on(t.payRunId)
+      .where(sql`${t.payRunId} is not null`),
     index('guest_credit_entries_customer_idx').on(t.customerId),
     index('guest_credit_entries_business_idx').on(t.businessId, t.entryDate),
   ],
@@ -4838,6 +4879,130 @@ export const writeOffRequests = pgTable(
   ],
 );
 
+/**
+ * A debt moved from one customer to another, or between two staff (docs/phase-9-plan.md §9). Asked by one person, agreed to
+ * by another, neither of them a party. The yes posts one entry with both lines on 1050 (or 1060): the total stays.
+ */
+export const creditTransfers = pgTable(
+  'credit_transfers',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    fromCustomerId: uuid('from_customer_id').notNull(),
+    toCustomerId: uuid('to_customer_id').notNull(),
+    amountMinor: minor('amount_minor').notNull(),
+    reason: text('reason').notNull(),
+    status: text('status', { enum: ['waiting', 'approved', 'rejected', 'withdrawn'] })
+      .notNull()
+      .default('waiting'),
+    askedByUserId: uuid('asked_by_user_id')
+      .notNull()
+      .references(() => users.id),
+    askedByMembershipId: uuid('asked_by_membership_id').notNull(),
+    askedByName: text('asked_by_name').notNull(),
+    askedAt: timestamp('asked_at', { withTimezone: true }).notNull().defaultNow(),
+    decidedByUserId: uuid('decided_by_user_id').references(() => users.id),
+    decidedByMembershipId: uuid('decided_by_membership_id'),
+    decidedByName: text('decided_by_name'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    decisionNote: text('decision_note'),
+    /** Approved: its day in the books, and the due day of the oldest bill it was moved from. */
+    entryDate: date('entry_date', { mode: 'string' }),
+    dueOn: date('due_on', { mode: 'string' }),
+    undoneAt: timestamp('undone_at', { withTimezone: true }),
+    undoneByMembershipId: uuid('undone_by_membership_id'),
+    undoneByName: text('undone_by_name'),
+    undoneReason: text('undone_reason'),
+  },
+  (t) => [
+    businessFk('credit_transfers_business_fk', t),
+    foreignKey({
+      name: 'credit_transfers_from_fk',
+      columns: [t.fromCustomerId, t.orgId],
+      foreignColumns: [customers.id, customers.orgId],
+    }),
+    foreignKey({
+      name: 'credit_transfers_to_fk',
+      columns: [t.toCustomerId, t.orgId],
+      foreignColumns: [customers.id, customers.orgId],
+    }),
+    ...(
+      [
+        ['credit_transfers_asked_by_fk', t.askedByMembershipId],
+        ['credit_transfers_decided_by_fk', t.decidedByMembershipId],
+        ['credit_transfers_undone_by_fk', t.undoneByMembershipId],
+      ] as const
+    ).map(([name, column]) =>
+      foreignKey({
+        name,
+        columns: [column, t.orgId],
+        foreignColumns: [memberships.id, memberships.orgId],
+      }),
+    ),
+    index('credit_transfers_business_idx').on(t.businessId, t.status, t.entryDate),
+    index('credit_transfers_from_idx').on(t.fromCustomerId),
+    index('credit_transfers_to_idx').on(t.toCustomerId),
+    check('credit_transfers_amount_check', sql`${t.amountMinor} > 0`),
+    check('credit_transfers_parties_check', sql`${t.fromCustomerId} <> ${t.toCustomerId}`),
+    check(
+      'credit_transfers_status_check',
+      sql`${t.status} in ('waiting', 'approved', 'rejected', 'withdrawn')`,
+    ),
+    check(
+      'credit_transfers_decided_check',
+      sql`(${t.status} = 'waiting') = (${t.decidedAt} is null)
+        and (${t.decidedAt} is null) = (${t.decidedByName} is null)
+        and (${t.decidedAt} is null) = (${t.decidedByUserId} is null)
+        and (${t.status} <> 'rejected' or ${t.decisionNote} is not null)
+        and (${t.status} = 'approved') = (${t.entryDate} is not null)
+        and (${t.status} = 'approved') = (${t.dueOn} is not null)`,
+    ),
+    // Nobody agrees to their own, and there is no exception.
+    check(
+      'credit_transfers_own_check',
+      sql`${t.status} <> 'approved' or ${t.decidedByUserId} <> ${t.askedByUserId}`,
+    ),
+    check(
+      'credit_transfers_undone_check',
+      sql`(${t.undoneAt} is null) = (${t.undoneByName} is null) and (${t.undoneAt} is null) = (${t.undoneReason} is null)
+        and (${t.undoneAt} is null or ${t.status} = 'approved')`,
+    ),
+  ],
+);
+
+/** Every change of staff credit but money: on or off, its numbers, accounts opened, limits and holds. Insert-only. */
+export const staffCreditChanges = pgTable(
+  'staff_credit_changes',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    /** Whose account; null: the settings of the business. */
+    customerId: uuid('customer_id'),
+    kind: text('kind', { enum: ['settings', 'opened', 'limit', 'hold', 'release'] }).notNull(),
+    before: jsonb('before'),
+    after: jsonb('after').notNull(),
+    byMembershipId: uuid('by_membership_id').notNull(),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('staff_credit_changes_business_fk', t),
+    customerFk('staff_credit_changes_customer_fk', { customerId: t.customerId, orgId: t.orgId }),
+    foreignKey({
+      name: 'staff_credit_changes_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    index('staff_credit_changes_business_idx').on(t.businessId, t.createdAt),
+    check(
+      'staff_credit_changes_kind_check',
+      sql`${t.kind} in ('settings', 'opened', 'limit', 'hold', 'release') and (${t.kind} = 'settings') = (${t.customerId} is null)`,
+    ),
+  ],
+);
+
 /** A kitchen ticket printed again on a Relay (docs/phase-9-plan.md §6). Insert-only; nothing else changes by it. */
 export const kitchenReprints = pgTable(
   'kitchen_reprints',
@@ -5530,6 +5695,8 @@ export const quotationMails = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'credit_transfers',
+  'staff_credit_changes',
   'quotations',
   'quotation_versions',
   'quotation_lines',

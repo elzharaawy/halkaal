@@ -4,10 +4,12 @@ import {
   customerLedgerSchema,
   customerStatementSchema,
   errorResponseSchema,
+  staffCreditReportSchema,
   supplierAgingQuerySchema,
   supplierAgingSchema,
   supplierPaymentsQuerySchema,
   supplierPaymentsReportSchema,
+  transferRegisterSchema,
   uuidSchema,
   writeOffRegisterSchema,
 } from '@tably/domain';
@@ -15,11 +17,13 @@ import { and, eq, isNull } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertBusinessExists, assertBusinessWide } from '../authz';
+import { loadTransferRegister } from '../customers/transfers';
 import { loadWriteOffRegister } from '../customers/write-offs';
 import { withTenant, type Db } from '../db';
-import { notFound } from '../errors';
+import { forbidden, notFound } from '../errors';
 import {
   loadCustomerLedger,
+  loadStaffCreditReport,
   loadStatement,
   loadSupplierAging,
   loadSupplierPayments,
@@ -85,7 +89,13 @@ export const debtReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
         const [c] = await tx
           .select()
           .from(customers)
-          .where(and(eq(customers.id, req.params.id), isNull(customers.erasedAt)));
+          .where(
+            and(
+              eq(customers.id, req.params.id),
+              isNull(customers.erasedAt),
+              isNull(customers.membershipId),
+            ),
+          );
         if (!c) throw notFound('Customer not found');
         assertBusinessWide(req.user, c.businessId);
         assertRange(from, to);
@@ -115,6 +125,62 @@ export const debtReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, {
         await assertBusinessExists(tx, businessId);
         assertRange(from, to);
         return loadWriteOffRegister(tx, req.user, businessId, from, to);
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/staff-credit-report',
+    {
+      preHandler: app.requirePermission('reports:staff_credit'),
+      schema: {
+        tags: ['reports'],
+        summary:
+          'What each member of staff owed, had put on their account, paid back (from wages apart), moved and owes, compared with account 1060',
+        security: bearer,
+        params: businessParam,
+        querystring: customerLedgerQuerySchema,
+        response: { 200: staffCreditReportSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        const { from, to } = req.query;
+        assertBusinessWide(req.user, businessId);
+        await assertBusinessExists(tx, businessId);
+        assertRange(from, to);
+        return loadStaffCreditReport(tx, businessId, from, to);
+      }),
+  );
+
+  app.get(
+    '/businesses/:businessId/credit-transfers',
+    {
+      // Whoever may agree to one sees them all, also without the report.
+      preHandler: async (req) => {
+        await app.requireUser(req);
+        const { perms } = req.user;
+        if (!perms.includes('reports:credit_transfers') && !perms.includes('credit:transfer'))
+          throw forbidden('Missing permission reports:credit_transfers', 'MISSING_PERMISSION');
+      },
+      schema: {
+        tags: ['reports'],
+        summary:
+          'Debts moved between two customers or two staff: who asked, who agreed, undone ones on their own day, and what waits; the total owed stays',
+        security: bearer,
+        params: businessParam,
+        querystring: customerLedgerQuerySchema,
+        response: { 200: transferRegisterSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const { businessId } = req.params;
+        const { from, to } = req.query;
+        assertBusinessWide(req.user, businessId);
+        await assertBusinessExists(tx, businessId);
+        assertRange(from, to);
+        return loadTransferRegister(tx, req.user, businessId, from, to);
       }),
   );
 

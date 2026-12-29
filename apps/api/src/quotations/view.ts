@@ -301,7 +301,13 @@ export async function loadQuotationOptions(
   const people = await tx
     .select()
     .from(customers)
-    .where(and(eq(customers.businessId, businessId), isNull(customers.erasedAt)))
+    .where(
+      and(
+        eq(customers.businessId, businessId),
+        isNull(customers.erasedAt),
+        isNull(customers.membershipId),
+      ),
+    )
     .orderBy(asc(customers.name), asc(customers.id));
   return {
     businessId,

@@ -134,6 +134,9 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'report-voids': [`/businesses/${biz}/voids-refunds?${days}`],
   'report-reprints': [`/businesses/${biz}/kitchen-reprints?${days}`],
   'report-write-offs': [`/businesses/${biz}/write-offs?${days}`],
+  'staff-credit': [`/businesses/${biz}/staff-credit`],
+  'report-staff-credit': [`/businesses/${biz}/staff-credit-report?${days}`],
+  'report-credit-transfers': [`/businesses/${biz}/credit-transfers?${days}`],
   'report-customer-ledger': [`/businesses/${biz}/customer-ledger?${days}`],
   'report-supplier-aging': [
     `/businesses/${biz}/supplier-aging`,
@@ -214,9 +217,9 @@ describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
     expect(await finance('location manager')).toEqual(['supplier-aging']);
     expect(await cards('manager')).toContain('inventory');
     const books = await cards('bookkeeper');
-    expect(books.filter((s) => s === 'finance')).toHaveLength(7);
+    expect(books.filter((s) => s === 'finance')).toHaveLength(9);
     expect(await finance('bookkeeper')).toEqual(
-      expect.arrayContaining(['cash-flow', 'write-offs']),
+      expect.arrayContaining(['cash-flow', 'write-offs', 'staff-credit', 'credit-transfers']),
     );
     expect(books).not.toContain('inventory');
   });
@@ -256,6 +259,7 @@ describe('live counts', () => {
       offlineDevices: 0,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
     });
@@ -368,6 +372,7 @@ describe('live counts', () => {
       offlineDevices: 1,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
     });
@@ -377,6 +382,7 @@ describe('live counts', () => {
       offlineDevices: 0,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
     });
@@ -386,6 +392,7 @@ describe('live counts', () => {
       offlineDevices: 1,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
     });
@@ -409,6 +416,7 @@ describe('live counts', () => {
       offlineDevices: null,
       creditOverLimit: null,
       writeOffsWaiting: null,
+      transfersWaiting: null,
       quotationsToInvoice: null,
       oldRates: null,
     });
@@ -418,6 +426,7 @@ describe('live counts', () => {
       offlineDevices: null,
       creditOverLimit: null,
       writeOffsWaiting: null,
+      transfersWaiting: null,
       quotationsToInvoice: null,
       oldRates: null,
     });
@@ -428,6 +437,7 @@ describe('live counts', () => {
       offlineDevices: 1,
       creditOverLimit: 0,
       writeOffsWaiting: null,
+      transfersWaiting: null,
       quotationsToInvoice: 0,
       oldRates: 0,
     });

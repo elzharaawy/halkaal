@@ -207,6 +207,8 @@ async function partsFor(
     // Never sent: it holds guests' names (`reportCanBeSent`).
     case 'customer-ledger':
     case 'write-offs':
+    case 'staff-credit':
+    case 'credit-transfers':
       return null;
     case 'kitchen-reprints':
       return ranged<KitchenReprintsReport>(`kitchen-reprints?${q}`, kitchenReprintTables);

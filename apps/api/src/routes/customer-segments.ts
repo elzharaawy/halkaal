@@ -60,7 +60,13 @@ export const customerSegmentRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (a
     const people = await tx
       .select()
       .from(customers)
-      .where(and(eq(customers.businessId, businessId), isNull(customers.erasedAt)))
+      .where(
+        and(
+          eq(customers.businessId, businessId),
+          isNull(customers.erasedAt),
+          isNull(customers.membershipId),
+        ),
+      )
       .orderBy(asc(customers.name), asc(customers.id));
     // One read of the bills per period, whatever the number of segments.
     const seen = new Map<number | null, Awaited<ReturnType<typeof visitsOf>>>();

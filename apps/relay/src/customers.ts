@@ -12,7 +12,13 @@ import {
   type RelayCustomer,
   type RelayCustomers,
 } from '@tably/domain';
-import { type CashMovedEvent, type CustomerAddedEvent, type PaymentRecord } from '@tably/pos-core';
+import {
+  ownCredit,
+  type CashMovedEvent,
+  type CreditApprover,
+  type CustomerAddedEvent,
+  type PaymentRecord,
+} from '@tably/pos-core';
 import { and, eq, gt, inArray, lte } from 'drizzle-orm';
 import { RelayError } from './auth';
 import type { RelayDb } from './db';
@@ -191,35 +197,45 @@ export class CustomerBook {
     c: RelayCustomer,
     own: ReadonlyMap<string, number>,
     today: string,
+    showsStaff = true,
   ): PosCredit | null {
     if (!c.credit || !this.held) return null;
     const { heldByHand, oldestDueOn, limitMinor, owedMinor } = c.credit;
+    const staff = c.staff && { staff: { state: c.staff.state, shown: showsStaff } };
+    // What a colleague owes is for people who may approve it.
+    if (staff && !showsStaff)
+      return { owedMinor: 0, limitMinor: 0, hold: null, mayBeOld: false, ...staff };
     return {
       owedMinor: owedMinor + (own.get(c.id) ?? 0),
       limitMinor,
       hold: creditHold({ heldByHand, oldestDueOn, holdDays: this.held.holdDays, today }),
       mayBeOld: Date.now() - this.held.checkedAt.getTime() > RELAY_OFFLINE_AFTER_MS,
+      ...staff,
     };
   }
 
-  /** Customers a search finds, for the till. */
+  /** Customers a search finds, for the till; colleagues only when somebody with an account is looked for. */
   async find(
     db: RelayDb,
     query: { q: string; credit: 'true' | 'false' },
     place: { timezone: string; dayRolloverHour: number },
+    showsStaff: boolean,
   ): Promise<PosCustomer[]> {
     const own = await this.since(db);
     const today = tradingDay(new Date(), place.timezone, place.dayRolloverHour);
     const added = [...this.added.values()].filter((c) => !this.byId.has(c.id));
     return [...(this.held?.customers ?? []), ...added]
-      .filter((c) => (query.credit === 'false' || c.credit) && matchesCustomer(c, query.q))
+      .filter(
+        (c) => (query.credit === 'false' ? !c.staff : c.credit) && matchesCustomer(c, query.q),
+      )
       .slice(0, POS_CUSTOMERS_SHOWN)
       .map((c) => ({
         id: c.id,
         name: c.name,
         isCompany: c.isCompany,
         phoneEnd: c.phoneEnd,
-        credit: this.creditOf(c, own, today),
+        credit: this.creditOf(c, own, today, showsStaff),
+        ...(c.staff ? { membershipIds: c.staff.membershipIds } : {}),
       }));
   }
 
@@ -235,6 +251,39 @@ export class CustomerBook {
       await this.since(db),
       tradingDay(new Date(), place.timezone, place.dayRolloverHour),
     );
+  }
+
+  /** A staff account of the person with this membership. */
+  isOwn(id: string, membershipId: string): boolean {
+    return this.byId.get(id)?.staff?.membershipIds.includes(membershipId) ?? false;
+  }
+
+  /** Nobody settles what they owe themselves (403 `OWN_CREDIT`). */
+  assertNotOwn(id: string, membershipIds: (string | undefined)[], does: string): void {
+    if (membershipIds.some((m) => m && this.isOwn(id, m))) throw ownCredit(does);
+  }
+
+  /** Whose PIN, or whose own word, lets a bill go on this account (like the cloud's `chargeAccount`). */
+  approverOf(
+    id: string,
+    takenBy: { mid: string; perms: string[] },
+    approvedBy: { membershipId: string } | null,
+  ): CreditApprover {
+    if (approvedBy) return this.isOwn(id, approvedBy.membershipId) ? 'own' : 'manager';
+    return takenBy.perms.includes('customers:manage') && !this.isOwn(id, takenBy.mid)
+      ? 'manager'
+      : 'none';
+  }
+
+  isStaff(id: string): boolean {
+    return this.byId.get(id)?.staff !== undefined;
+  }
+
+  /** Whose bill it can be: a customer, never a colleague. */
+  customer(id: string): RelayCustomer {
+    const c = this.known(id);
+    if (c.staff) throw new RelayError(404, 'NOT_FOUND', 'Customer not found');
+    return c;
   }
 
   known(id: string): RelayCustomer {

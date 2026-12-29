@@ -5,6 +5,10 @@ import type { Tx } from '../db';
 
 const { devices, relayStreams } = schema;
 
+/** This Relay runs `version` or a later one; false when it has not said yet. */
+export const isAtLeast = (has: string | null | undefined, version: string): boolean =>
+  !!has && compareVersions(has, version) >= 0;
+
 /** Which of these locations have a Relay, and whether it is older than `version` (or has not said which it runs). */
 export async function relayAges(
   tx: Tx,
@@ -23,10 +27,5 @@ export async function relayAges(
         isNull(devices.revokedAt),
       ),
     );
-  return new Map(
-    rows.map((r) => [
-      r.locationId,
-      { older: !r.version || compareVersions(r.version, version) < 0 },
-    ]),
-  );
+  return new Map(rows.map((r) => [r.locationId, { older: !isAtLeast(r.version, version) }]));
 }

@@ -7,6 +7,7 @@ import {
   type CashFlowKind,
   type CashFlowPart,
 } from '@tably/domain';
+import { isSystemAccount } from './chart';
 
 /*
  * The cash flow statement by the direct method. Entries balance, so what one does to cash is exactly what its other lines
@@ -19,12 +20,13 @@ export interface CashAccount {
   readonly name: string;
   readonly type: AccountType;
   readonly cashFlow: CashFlowKind | null;
+  readonly isSystem?: boolean;
 }
 
 /** The other lines of the entries that touch cash, added up. */
 export interface CashMovement {
   readonly accountId: string;
-  /** The entry is a sale or a refund: on 1050 that is money put on guests' accounts, anything else is guests paying. */
+  /** The entry is a sale or a refund: on 1050 and 1060 that is money put on accounts, anything else is people paying. */
   readonly bySale: boolean;
   /** Credits less debits: what these lines did to cash. */
   readonly amountMinor: number;
@@ -38,18 +40,28 @@ export interface CashFlowLine {
   readonly amountMinor: number;
 }
 
-const GUESTS_CODE = '1050';
 export const GUEST_LINES = { charged: 'Put on guests’ accounts', paid: 'Paid by guests' } as const;
+export const STAFF_LINES = { charged: 'Put on staff accounts', paid: 'Paid by staff' } as const;
+/** What people owe is two lines each: what was sold on account, and what was paid. */
+const OWED_LINES: Readonly<Record<string, typeof GUEST_LINES | typeof STAFF_LINES>> = {
+  '1050': GUEST_LINES,
+  '1060': STAFF_LINES,
+};
 
-/** Sales first, then their tax, then guests' accounts, then the rest by code. */
+/** Sales first, then their tax, then what guests and staff owe, then the rest by code. */
 const rank = (a: CashAccount) =>
-  a.type === 'revenue' ? 0 : a.code === '2100' ? 1 : a.code === GUESTS_CODE ? 2 : 3;
+  a.type === 'revenue' ? 0 : a.code === '2100' ? 1 : a.code in OWED_LINES ? 2 : 3;
 
-/** What a line is called; `part` only on 1050. */
-export function cashLineOf(a: Pick<CashAccount, 'id' | 'code' | 'name'>, bySale: boolean) {
-  if (a.code !== GUESTS_CODE) return { key: a.id, code: a.code, label: `${a.code} ${a.name}` };
+/** What a line is called; in two parts on 1050 and 1060. */
+export function cashLineOf(
+  a: Pick<CashAccount, 'id' | 'code' | 'name' | 'isSystem'>,
+  bySale: boolean,
+) {
+  // a business may use the code for an account of its own
+  const lines = isSystemAccount(a) ? OWED_LINES[a.code] : undefined;
+  if (!lines) return { key: a.id, code: a.code, label: `${a.code} ${a.name}` };
   const part = bySale ? 'charged' : 'paid';
-  return { key: `${a.id}:${part}`, code: a.code, label: GUEST_LINES[part] };
+  return { key: `${a.id}:${part}`, code: a.code, label: lines[part] };
 }
 
 export interface CashFlowSection {

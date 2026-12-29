@@ -14,10 +14,11 @@ import {
   tradingDay,
   type AgedBill,
   type CreditBill,
-  type CreditPaymentMethod,
+  type CreditEntryMethod,
   type CustomerLedger,
   type CustomerStatement,
   type LedgerKind,
+  type StaffCreditReport,
   type SupplierAging,
   type SupplierPaymentsReport,
 } from '@tably/domain';
@@ -47,25 +48,37 @@ interface Movement {
   amountMinor: number;
   orderId: string | null;
   orderNumber: number | null;
+  /** A debt moved here or away. */
+  transferId: string | null;
   /** The typed invoice, also of a credit note, and the number of the record itself. */
   invoiceId: string | null;
   invoiceNumber: string | null;
   dueOn: string | null;
   at: string;
   locationName: string | null;
-  method: CreditPaymentMethod | null;
+  method: CreditEntryMethod | null;
   reason: string | null;
   byName: string | null;
 }
 
-/** Everything that moved what customers owe up to a day, in the order of the books. */
+/** Customers (1050) or staff (1060). */
+const kindOf = (staff: boolean) =>
+  staff ? sql`and c.membership_id is not null` : sql`and c.membership_id is null`;
+
+/**
+ * Everything that moved what customers (or staff) owe up to a day, in the order of the books. **Whatever else comes to post
+ * to 1050 or 1060 joins it.**
+ */
 async function creditMovements(
   tx: Tx,
   businessId: string,
   upTo: string,
+  staff: boolean,
   customerId?: string,
 ): Promise<Movement[]> {
-  const only = customerId ? sql`and coalesce(c.merged_into_id, c.id) = ${customerId}::uuid` : sql``;
+  const only = customerId
+    ? sql`and coalesce(c.merged_into_id, c.id) = ${customerId}::uuid`
+    : kindOf(staff);
   const { rows } = await tx.execute<{
     customer_id: string;
     day: string;
@@ -75,12 +88,13 @@ async function creditMovements(
     amount: string;
     order_id: string | null;
     order_number: number | null;
+    transfer_id: string | null;
     invoice_id: string | null;
     invoice_no: number | null;
     due_on: string | null;
     at: string;
     location_name: string | null;
-    method: CreditPaymentMethod | null;
+    method: CreditEntryMethod | null;
     reason: string | null;
     by_name: string | null;
   }>(sql`
@@ -88,7 +102,7 @@ async function creditMovements(
       select coalesce(c.merged_into_id, c.id) as customer_id, e.entry_date::text as day, e.late_of::text as late_of,
         case when p.kind = 'refund' then 'refund' else 'bill' end as kind, false as undo,
         p.amount_minor + p.tip_minor as amount, p.order_id, o.order_number,
-        null::uuid as invoice_id, null::integer as invoice_no, p.due_on::text as due_on, e.posted_at,
+        null::uuid as transfer_id, null::uuid as invoice_id, null::integer as invoice_no, p.due_on::text as due_on, e.posted_at,
         l.name as location_name, null as method, p.reason, null as by_name, p.id
       from payments p
       join customers c on c.id = p.customer_id
@@ -100,7 +114,7 @@ async function creditMovements(
       where p.business_id = ${businessId} and p.method = 'account' and e.entry_date <= ${upTo}::date ${only}
       union all
       select coalesce(c.merged_into_id, c.id), e.entry_date::text, e.late_of::text, x.kind, false, x.amount,
-        null, null, i.id, x.no, i.due_on::text, e.posted_at, l.name, null, x.reason, x.by_name, x.id
+        null, null, null, i.id, x.no, i.due_on::text, e.posted_at, l.name, null, x.reason, x.by_name, x.id
       from invoices i
       join lateral (
         select 'invoice' as kind, i.id, i.number as no, i.total_minor as amount, null as reason, i.issued_by_name as by_name
@@ -115,7 +129,7 @@ async function creditMovements(
       union all
       select coalesce(c.merged_into_id, c.id), e.entry_date::text, e.late_of::text, g.kind, e.reverses_entry_id is not null,
         case when e.reverses_entry_id is null then g.amount_minor else -g.amount_minor end,
-        null, null, null, null, null, e.posted_at, l.name, g.method,
+        null, null, null, null, null, null, e.posted_at, l.name, g.method,
         case when e.reverses_entry_id is null then g.reason else g.undone_reason end,
         case when e.reverses_entry_id is null then g.by_name else g.undone_by_name end, g.id
       from guest_credit_entries g
@@ -124,6 +138,18 @@ async function creditMovements(
       join journal_entries e on e.business_id = g.business_id and e.source_id = g.id::text
         and e.source_type = 'guest_credit_' || g.kind
       where g.business_id = ${businessId} and e.entry_date <= ${upTo}::date ${only}
+      union all
+      select coalesce(c.merged_into_id, c.id), e.entry_date::text, e.late_of::text, x.kind, e.reverses_entry_id is not null,
+        case when e.reverses_entry_id is null then t.amount_minor else -t.amount_minor end,
+        null, null, t.id, null, null, t.due_on::text, e.posted_at, null, null,
+        case when e.reverses_entry_id is null then t.reason else t.undone_reason end,
+        case when e.reverses_entry_id is null then t.decided_by_name else t.undone_by_name end, t.id
+      from credit_transfers t
+      join lateral (values ('moved_out', t.from_customer_id), ('moved_in', t.to_customer_id)) x(kind, who) on true
+      join customers c on c.id = x.who
+      join journal_entries e on e.business_id = t.business_id and e.source_type = 'credit_transfer'
+        and e.source_id = t.id::text
+      where t.business_id = ${businessId} and e.entry_date <= ${upTo}::date ${only}
     ) m
     order by m.day, m.posted_at, m.kind, m.id, m.undo`);
   return rows.map((r) => ({
@@ -135,6 +161,7 @@ async function creditMovements(
     amountMinor: Number(r.amount),
     orderId: r.order_id,
     orderNumber: r.order_number,
+    transferId: r.transfer_id,
     invoiceId: r.invoice_id,
     invoiceNumber:
       r.invoice_no === null
@@ -150,13 +177,18 @@ async function creditMovements(
 }
 
 /** Put on accounts for bills not closed yet (or of one customer): not in the books, nor in the ledger. */
-async function onOpenBills(tx: Tx, businessId: string, customerId?: string): Promise<number> {
+async function onOpenBills(
+  tx: Tx,
+  businessId: string,
+  staff: boolean,
+  customerId?: string,
+): Promise<number> {
   const { rows } = await tx.execute<{ amount: string }>(sql`
     select coalesce(sum(case when p.kind = 'refund' then -1 else 1 end * (p.amount_minor + p.tip_minor)), 0) as amount
     from payments p join orders o on o.id = p.order_id and o.status = 'open'
     join customers c on c.id = p.customer_id
     where p.business_id = ${businessId} and p.method = 'account'
-      ${customerId ? sql`and coalesce(c.merged_into_id, c.id) = ${customerId}::uuid` : sql``}`);
+      ${customerId ? sql`and coalesce(c.merged_into_id, c.id) = ${customerId}::uuid` : kindOf(staff)}`);
   return Number(rows[0]!.amount);
 }
 
@@ -179,7 +211,7 @@ export async function loadCustomerLedger(
   from: string,
   to: string,
 ): Promise<CustomerLedger> {
-  const byCustomer = groupBy(await creditMovements(tx, businessId, to), (m) => m.customerId);
+  const byCustomer = groupBy(await creditMovements(tx, businessId, to, false), (m) => m.customerId);
   const people = byCustomer.size
     ? (
         await tx.execute<{ id: string; name: string; is_company: boolean; erased: boolean }>(sql`
@@ -234,7 +266,7 @@ export async function loadCustomerLedger(
     to,
     rows,
     totals,
-    onOpenBillsMinor: await onOpenBills(tx, businessId),
+    onOpenBillsMinor: await onOpenBills(tx, businessId, false),
     account: await namedAccount(tx, businessId, '1050'),
     books: {
       openingMinor,
@@ -245,19 +277,12 @@ export async function loadCustomerLedger(
   };
 }
 
-export async function loadStatement(
-  tx: Tx,
-  customer: { id: string; businessId: string; name: string; isCompany: boolean },
-  from: string,
-  to: string,
-): Promise<CustomerStatement> {
-  const all = await creditMovements(tx, customer.businessId, to, customer.id);
-  const { openingMinor, closingMinor } = ledgerOf(all, from, to);
-  // What was left of each bill at the end of the last day: the oldest are paid first, as on the customer's page.
+/** What was left of each bill after these movements: the oldest are paid first, as on the customer's page. */
+function billsLeft(all: readonly Movement[]) {
   const bills = new Map<string, CreditBill>();
   let paidMinor = 0;
   for (const m of all) {
-    const id = m.orderId ?? m.invoiceId;
+    const id = m.orderId ?? m.invoiceId ?? (m.kind === 'moved_in' ? m.transferId : null);
     if (id === null) {
       paidMinor -= ledgerEffect(m);
       continue;
@@ -271,11 +296,22 @@ export async function loadStatement(
     };
     bills.set(
       id,
-      m.kind === 'bill' || m.kind === 'invoice'
+      m.kind === 'bill' || m.kind === 'invoice' || m.kind === 'moved_in'
         ? { ...b, chargedMinor: b.chargedMinor + m.amountMinor }
         : { ...b, refundedMinor: b.refundedMinor + m.amountMinor },
     );
   }
+  return settleCredit([...bills.values()], paidMinor).bills;
+}
+
+export async function loadStatement(
+  tx: Tx,
+  customer: { id: string; businessId: string; name: string; isCompany: boolean },
+  from: string,
+  to: string,
+): Promise<CustomerStatement> {
+  const all = await creditMovements(tx, customer.businessId, to, false, customer.id);
+  const { openingMinor, closingMinor } = ledgerOf(all, from, to);
   let balance = openingMinor;
   return {
     businessId: customer.businessId,
@@ -284,7 +320,7 @@ export async function loadStatement(
     to,
     openingMinor,
     closingMinor,
-    ...creditAging(settleCredit([...bills.values()], paidMinor).bills, to),
+    ...creditAging(billsLeft(all), to),
     movements: all
       .filter((m) => m.day >= from)
       .map((m) => {
@@ -306,8 +342,65 @@ export async function loadStatement(
           balanceMinor: balance,
         };
       }),
-    onOpenBillsMinor: await onOpenBills(tx, customer.businessId, customer.id),
+    onOpenBillsMinor: await onOpenBills(tx, customer.businessId, false, customer.id),
     notInSync: await behindNames(tx, customer.businessId),
+  };
+}
+
+/** What each member of staff owed, had put on their account and paid back, against account 1060. */
+export async function loadStaffCreditReport(
+  tx: Tx,
+  businessId: string,
+  from: string,
+  to: string,
+): Promise<StaffCreditReport> {
+  const byPerson = groupBy(await creditMovements(tx, businessId, to, true), (m) => m.customerId);
+  const people = (
+    await tx.execute<{ id: string; name: string; limit_minor: string }>(sql`
+      select c.id, c.name, g.limit_minor from customers c join guest_accounts g on g.customer_id = c.id
+      where c.business_id = ${businessId} and c.membership_id is not null order by c.name, c.id`)
+  ).rows;
+  const rows = people
+    .map((p) => {
+      const all = byPerson.get(p.id) ?? [];
+      const left = billsLeft(all).filter((b) => b.leftMinor > 0);
+      return {
+        id: p.id,
+        name: p.name,
+        ...ledgerOf(all, from, to),
+        wagesMinor: all
+          .filter((m) => m.method === 'wages' && m.day >= from)
+          .reduce((n, m) => n + m.amountMinor, 0),
+        lateMinor: left.filter((b) => b.dueOn < to).reduce((n, b) => n + b.leftMinor, 0),
+        limitMinor: Number(p.limit_minor),
+        oldestDueOn: left[0]?.dueOn ?? null,
+        moved: all.some((m) => m.day >= from),
+      };
+    })
+    // Square before these days, and nothing on them.
+    .filter((r) => r.openingMinor !== 0 || r.closingMinor !== 0 || r.moved)
+    .map(({ moved: _, ...r }) => r);
+  const totals = {
+    ...addLedgers(rows),
+    wagesMinor: rows.reduce((n, r) => n + r.wagesMinor, 0),
+    lateMinor: rows.reduce((n, r) => n + r.lateMinor, 0),
+  };
+  const openingMinor = await balanceOf(tx, businessId, '1060', undefined, addDays(from, -1));
+  const closingMinor = await balanceOf(tx, businessId, '1060', undefined, to);
+  return {
+    businessId,
+    from,
+    to,
+    rows,
+    totals,
+    onOpenBillsMinor: await onOpenBills(tx, businessId, true),
+    account: await namedAccount(tx, businessId, '1060'),
+    books: {
+      openingMinor,
+      closingMinor,
+      matches: openingMinor === totals.openingMinor && closingMinor === totals.closingMinor,
+    },
+    notInSync: await behindNames(tx, businessId),
   };
 }
 

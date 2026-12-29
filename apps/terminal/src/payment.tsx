@@ -49,7 +49,7 @@ import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom';
 import { api, ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
-import { AccountPanel, creditReason } from './guest-credit';
+import { AccountPanel, creditNeedsPin } from './guest-credit';
 import { useLogo } from './photos';
 import { formatMoney } from './selection';
 import { ShellContext, TopBar } from './shell';
@@ -312,7 +312,7 @@ export function PaymentScreen({
     label,
   });
   const putOnAccount = (customer: PosCustomer) => {
-    const reason = me?.canCredit ? null : creditReason(customer, due);
+    const reason = creditNeedsPin(customer, due, me);
     if (reason) setApproving({ customer, reason });
     else void complete(account(customer), customer);
   };
@@ -643,14 +643,24 @@ export function PaymentScreen({
       </main>
       {approving ? (
         <ApprovalDialog
-          title={`Put ${formatMoney(due)} on ${approving.customer.name}'s account`}
+          title={
+            approving.customer.credit?.staff
+              ? `${formatMoney(due)} on the staff account of ${approving.customer.name}`
+              : `Put ${formatMoney(due)} on ${approving.customer.name}'s account`
+          }
           description={orderTitle(order)}
           reason={approving.reason}
           needsApproval
           permission="customers:manage"
           destructive={false}
           confirmLabel="Approve"
-          note="The guest owes this money until they pay. The bill keeps who approved it."
+          note={`${approving.customer.credit?.staff ? approving.customer.name : 'The guest'} owes this money until they pay. The bill keeps who approved it.`}
+          owedBy={
+            approving.customer.membershipIds && {
+              name: approving.customer.name,
+              membershipIds: approving.customer.membershipIds,
+            }
+          }
           onClose={() => setApproving(null)}
           onConfirm={async (_reason, approval) => {
             await take(account(approving.customer, approval));

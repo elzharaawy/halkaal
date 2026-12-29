@@ -15,17 +15,21 @@ import {
   type SalesSummary,
   type SalesTaxReport,
   type SectionReport,
+  type StaffAccount,
+  type StaffCredit,
+  type StaffCreditReport,
   type Shift,
   type SupplierAging,
   type SupplierBill,
   type TransferBalances,
+  type TransferRegister,
   type WriteOffRegister,
 } from '@tably/domain';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, withTenant } from '../src/db';
 import { reconcileSuppliers } from '../src/finance/payables';
-import { reconcileGuestCredit, reconcileSales } from '../src/stock/reconcile-job';
+import { reconcileCredit, reconcileSales } from '../src/stock/reconcile-job';
 import {
   bearer,
   createTestApp,
@@ -62,6 +66,8 @@ let manager: string;
 let shift: Shift;
 let items: string[];
 let guests: string[];
+/** Staff accounts: Sam and Max. */
+let staffers: string[];
 let supplier: string;
 let billAccounts: string[];
 let taxRate: string;
@@ -87,6 +93,33 @@ async function newGuest(name: string): Promise<string> {
   );
   await ok(api('PUT', `/customers/${id}/credit`, owner, { limitMinor: 1_000_000, dueDays: 30 }));
   return id;
+}
+/** A staff account, for a waiter called Max as well as for Sam. */
+async function staffAccounts(): Promise<string[]> {
+  await ok(
+    api('PUT', `/businesses/${biz}/staff-credit/settings`, owner, {
+      enabled: true,
+      limitMinor: 1_000_000,
+      dueDays: 30,
+    }),
+  );
+  const { membershipId: max } = await post<{ membershipId: string }>(
+    '/staff',
+    { displayName: 'Max', roleKey: 'staff', pin: '8642', locationId: loc },
+    owner,
+  );
+  const ids: string[] = [];
+  for (const membershipId of [ORG_A.ids.staffMembership, max])
+    ids.push(
+      (
+        await post<{ id: string }>(
+          `/businesses/${biz}/staff-credit/accounts`,
+          { membershipId, limitMinor: 1_000_000, dueDays: 30 },
+          owner,
+        )
+      ).id,
+    );
+  return ids;
 }
 async function merge(keep: string, otherId: string): Promise<string> {
   const { version } = await ok(api('GET', `/customers/${keep}/merge?otherId=${otherId}`, owner));
@@ -129,6 +162,7 @@ beforeEach(async () => {
     .slice(0, 3)
     .map((a: { id: string }) => a.id);
   guests = [];
+  staffers = [];
   for (const name of ['Dana Whitfield', 'Lena Ortiz']) guests.push(await newGuest(name));
   const res = await ctx.app.inject({
     method: 'POST',
@@ -214,20 +248,34 @@ async function debtsAgree(day: string, step: string) {
           where a.business_id = ${biz} and a.code = ${code} and e.entry_date <= ${upTo}`)
       ).rows[0]!.net,
     );
-  const [ledger, aging] = [
+  const [ledger, staff, moved, aging] = [
     await ok<CustomerLedger>(
       api('GET', `/businesses/${biz}/customer-ledger?from=${from}&to=${day}`, owner),
+    ),
+    await ok<StaffCreditReport>(
+      api('GET', `/businesses/${biz}/staff-credit-report?from=${from}&to=${day}`, owner),
+    ),
+    await ok<TransferRegister>(
+      api('GET', `/businesses/${biz}/credit-transfers?from=${from}&to=${day}`, owner),
     ),
     await ok<SupplierAging>(api('GET', `/businesses/${biz}/supplier-aging?asOf=${day}`, owner)),
   ];
   expect(ledger.totals.openingMinor, at).toBe(await booked('1050', addDays(from, -1)));
   expect(ledger.totals.closingMinor, at).toBe(await booked('1050', day));
   expect(ledger.books.matches, at).toBe(true);
-  // The write-off register: the ledger's column, and account 6600 with what was typed there by hand.
+  // What staff owe is on its own account, and a debt that moved is still the same debt.
+  expect(staff.totals.openingMinor, at).toBe(await booked('1060', addDays(from, -1)));
+  expect(staff.totals.closingMinor, at).toBe(await booked('1060', day));
+  expect(staff.books.matches, at).toBe(true);
+  expect([ledger.totals.movedMinor, staff.totals.movedMinor], at).toEqual([0, 0]);
+  expect(moved.matches, at).toBe(true);
+  // The write-off register: the ledgers' columns, and account 6600 with what was typed there by hand.
   const register = await ok<WriteOffRegister>(
     api('GET', `/businesses/${biz}/write-offs?from=${from}&to=${day}`, owner),
   );
-  expect(register.totals.costMinor, at).toBe(ledger.totals.writtenOffMinor);
+  expect(register.totals.costMinor, at).toBe(
+    ledger.totals.writtenOffMinor + staff.totals.writtenOffMinor,
+  );
   expect(
     register.rows.reduce((n, r) => n + r.amountMinor, 0),
     at,
@@ -265,6 +313,7 @@ async function salesAgree(from: string, to: string, step: string) {
 }
 
 async function everythingAgrees(step: string) {
+  const staff = await ok<StaffCredit>(api('GET', `/businesses/${biz}/staff-credit`, owner));
   const [books, owed, sales, discounts, paid, x, suppliers] = [
     await balances(),
     await credit(),
@@ -281,6 +330,11 @@ async function everythingAgrees(step: string) {
     owed.rows.reduce((n, r) => n + r.owedMinor, 0),
     step,
   ).toBe(owed.tiles.owedMinor);
+  expect(staff, step).toMatchObject({ matchesBooks: true, booksMinor: books('1060') });
+  expect(
+    staff.rows.reduce((n, r) => n + r.owedMinor, 0),
+    step,
+  ).toBe(staff.tiles.owedMinor);
   expect(sales.matchesLedger, step).toBe(true);
   expect(paid.matchesSales, step).toBe(true);
   expect(discounts.ledgerMinor, step).toBe(books('4900'));
@@ -327,7 +381,7 @@ async function everythingAgrees(step: string) {
   expect(expected - 10_000 - Number(open!.n), step).toBe(books('1000'));
   await withTenant(owners.db, ORG_A.ids.org, async (tx) => {
     expect(await reconcileSales(tx, biz), step).toEqual([]);
-    expect(await reconcileGuestCredit(tx, biz), step).toEqual([]);
+    expect(await reconcileCredit(tx, biz), step).toEqual([]);
     expect(await reconcileSuppliers(tx, biz), step).toEqual([]);
   });
   return { books, owed };
@@ -344,7 +398,7 @@ const pay = (o: Order, method: string, amountMinor: number, guest = 0, tipMinor 
   post<{ order: Order }>(`/orders/${o.id}/payments`, {
     method,
     amountMinor,
-    ...(method === 'account' ? { customerId: guests[guest] } : { tipMinor }),
+    ...(method === 'account' ? { customerId: [...guests, ...staffers][guest] } : { tipMinor }),
     ...(method === 'cash' ? { tenderedMinor: amountMinor + tipMinor } : {}),
   }).then((r) => r.order);
 const refund = (o: Order, body: object) =>
@@ -629,6 +683,9 @@ describe('any order of things', () => {
     'keeps the books, the reports and the balances together (%i)',
     async (seed) => {
       const { upTo, one } = dice(seed);
+      staffers = await staffAccounts();
+      const staffOwes = async (id: string) =>
+        (await ok<StaffAccount>(api('GET', `/staff-accounts/${id}`, owner))).owedMinor;
       const more = new Map<string, string>();
       for (const [code, name, type, cashFlow] of [
         ['1110', 'Savings account', 'asset', 'cash'],
@@ -660,6 +717,7 @@ describe('any order of things', () => {
       const bills: string[] = [];
       const entries: string[] = [];
       const asked: string[] = [];
+      const moves: string[] = [];
       const owing: SupplierBill[] = [];
       const issued: string[] = [];
       const documents: string[] = [];
@@ -702,7 +760,7 @@ describe('any order of things', () => {
           ) {
             const amount = ways === 1 ? o.balanceMinor : 1 + upTo(o.balanceMinor);
             const method = one(['cash', 'card', 'account', 'account']);
-            o = await pay(o, method, amount, upTo(2), method === 'account' ? 0 : upTo(300));
+            o = await pay(o, method, amount, upTo(4), method === 'account' ? 0 : upTo(300));
             // Something taken off a bill that is paid in part.
             if (o.status === 'open' && live(o).length > 1 && upTo(3) === 0) {
               await attempt(
@@ -789,18 +847,95 @@ describe('any order of things', () => {
               );
           if (taken) entries.push(id);
         },
+        // A colleague pays back: in HQ, or in cash at the till to somebody else.
+        staffDebt: async () => {
+          const id = newId();
+          const who = one(staffers);
+          const amountMinor = 1 + upTo((await staffOwes(who)) + 100);
+          if (
+            await attempt(
+              upTo(2)
+                ? api('POST', `/shifts/${shift.id}/cash`, manager, {
+                    kind: 'in',
+                    amountMinor,
+                    id,
+                    customerId: who,
+                  })
+                : api('POST', `/staff-accounts/${who}/payments`, owner, {
+                    id,
+                    amountMinor,
+                    paidOn: addDays(today, one([0, -1, -40])),
+                    method: one(['bank', 'card']),
+                    locationId: loc,
+                  }),
+            )
+          )
+            entries.push(id);
+        },
+        // Part of a debt goes to the other one: asked by one owner, answered by the other, sent twice, sometimes undone.
+        move: async () => {
+          const staff = upTo(2) === 1;
+          const [from, to] = one([
+            [0, 1],
+            [1, 0],
+          ] as const).map((i) => (staff ? staffers : guests)[i]!) as [string, string];
+          const total = async () => {
+            const b = await balances();
+            return [b('1050'), b('1060')];
+          };
+          const before = await total();
+          if (moves.length && upTo(3) === 0) {
+            const gone = moves.pop()!;
+            const undo = () =>
+              api('POST', `/credit-transfers/${gone}/undo`, owner, { reason: 'Mistake' });
+            if (await attempt(undo()))
+              expect((await undo()).json().error.code).toBe('ALREADY_UNDONE');
+          } else {
+            const owed = staff
+              ? await staffOwes(from)
+              : (await credit()).rows.find((r) => r.customerId === from)!.owedMinor;
+            const id = newId();
+            const url = staff
+              ? `/staff-accounts/${from}/transfers`
+              : `/customers/${from}/credit/transfers`;
+            const form = {
+              id,
+              toId: to,
+              amountMinor: 1 + upTo(Math.max(0, owed) + 20),
+              reason: 'Shared table',
+            };
+            if (await attempt(api('POST', url, olga, form))) {
+              expect(
+                (await api('POST', `/credit-transfers/${id}/approve`, olga)).json().error.code,
+              ).toBe('OWN_REQUEST');
+              const yes = () => api('POST', `/credit-transfers/${id}/approve`, owner);
+              await ok(yes());
+              expect((await yes()).json().error.code).toBe('ALREADY_DECIDED');
+              moves.push(id);
+            }
+          }
+          expect(await total()).toEqual(before);
+        },
         writeOff: async () => {
           const id = newId();
           const guest = upTo(2);
+          const staff = upTo(3) === 0;
           const amountMinor = 1 + upTo(400);
           const before = await balances();
           if (
             await attempt(
-              api('POST', `/customers/${guests[guest]}/credit/write-offs`, olga, {
-                id,
-                amountMinor,
-                reason: 'Moved away',
-              }),
+              api(
+                'POST',
+                staff
+                  ? `/staff-accounts/${staffers[guest]}/write-offs`
+                  : `/customers/${guests[guest]}/credit/write-offs`,
+                olga,
+                {
+                  id,
+                  amountMinor,
+                  reason: 'Moved away',
+                },
+              ),
             )
           )
             asked.push(id);
@@ -1085,6 +1220,7 @@ describe('any order of things', () => {
           if (!some.length) return;
           const first = one(some);
           const to = one(b.accounts.filter((a) => a.type === first.type && a.id !== first.id));
+          if (!to) return;
           const from = some.filter(
             (a) => a.id === first.id || (a.type === first.type && a.id !== to.id && upTo(2)),
           );
@@ -1120,7 +1256,7 @@ describe('any order of things', () => {
             );
         },
       };
-      for (let i = 0; i < 36; i++) {
+      for (let i = 0; i < 42; i++) {
         const name = one([
           'sell',
           'sell',
@@ -1128,6 +1264,11 @@ describe('any order of things', () => {
           'refund',
           'debt',
           'debt',
+          'staffDebt',
+          'staffDebt',
+          'move',
+          'move',
+          'move',
           'writeOff',
           'writeOff',
           'decide',

@@ -372,7 +372,7 @@ export class AuthService {
     membershipId: string,
     pin: string,
     permission: string,
-  ): Promise<{ membershipId: string; displayName: string }> {
+  ): Promise<{ membershipId: string; userId: string; displayName: string }> {
     // The person asking is signed in: a wrong manager PIN is a refusal (403), not a lost session (401).
     const row = await this.checkPin(device, membershipId, pin).catch((e: unknown) => {
       if (e instanceof AppError && e.statusCode === 401)
@@ -385,7 +385,11 @@ export class AuthService {
         'NOT_AN_APPROVER',
         `${row.displayName} cannot approve this (needs ${permission})`,
       );
-    return { membershipId: row.membership.id, displayName: row.displayName };
+    return {
+      membershipId: row.membership.id,
+      userId: row.membership.userId,
+      displayName: row.displayName,
+    };
   }
 
   async pinLogin(

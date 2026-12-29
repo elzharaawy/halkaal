@@ -19,13 +19,34 @@ const code = (fn: () => unknown) => {
 describe('guest credit rules', () => {
   it('needs an account, and a manager when anything is off', () => {
     const credit: PosCredit = { owedMinor: 0, limitMinor: 1_000, hold: null, mayBeOld: false };
-    expect(code(() => checkCredit(null, 1, true))).toBe('NO_CREDIT_ACCOUNT');
-    expect(code(() => checkCredit(credit, 1_000, false))).toBe('ok');
+    expect(code(() => checkCredit(null, 1, 'manager'))).toBe('NO_CREDIT_ACCOUNT');
+    expect(code(() => checkCredit(credit, 1_000, 'none'))).toBe('ok');
     for (const over of [{ owedMinor: 1 }, { hold: 'by_hand' }, { mayBeOld: true }] as const) {
       const c = { ...credit, ...over };
-      expect(code(() => checkCredit(c, 1_000, false))).toBe('APPROVAL_REQUIRED');
-      expect(code(() => checkCredit(c, 1_000, true))).toBe('ok');
+      expect(code(() => checkCredit(c, 1_000, 'none'))).toBe('APPROVAL_REQUIRED');
+      expect(code(() => checkCredit(c, 1_000, 'manager'))).toBe('ok');
     }
+  });
+
+  it('on a staff account always asks a manager who is somebody else, and stops at the limit', () => {
+    const credit: PosCredit = {
+      owedMinor: 0,
+      limitMinor: 1_000,
+      hold: null,
+      mayBeOld: false,
+      staff: { state: 'open', shown: true },
+    };
+    const how = (over: Partial<PosCredit>, who: 'none' | 'manager' | 'own', amount = 1_000) =>
+      code(() => checkCredit({ ...credit, ...over }, amount, who));
+    expect(how({}, 'none')).toBe('APPROVAL_REQUIRED');
+    expect(how({}, 'own')).toBe('OWN_CREDIT');
+    expect(how({}, 'manager')).toBe('ok');
+    // The Relay may not know the last bills: a manager was asked anyway.
+    expect(how({ mayBeOld: true }, 'manager')).toBe('ok');
+    expect(how({ owedMinor: 1 }, 'manager')).toBe('OVER_LIMIT');
+    expect(how({ hold: 'late' }, 'manager')).toBe('ON_HOLD');
+    expect(how({ staff: { state: 'off', shown: true } }, 'manager')).toBe('STAFF_CREDIT_OFF');
+    expect(how({ staff: { state: 'left', shown: true } }, 'manager')).toBe('STAFF_LEFT');
   });
 
   it('keeps money and accounts of a bill apart, refunds taken off', () => {

@@ -8,10 +8,12 @@ import {
   hqPage,
   newId,
   planCreditPayment,
-  type CreditPaymentMethod,
+  type CreditBillView,
+  type CreditEntryMethod,
   type CreditPayoutMethod,
   type CreditSummary,
   type CustomerDetail,
+  type WageDeduction,
 } from '@tably/domain';
 import {
   Button,
@@ -107,6 +109,32 @@ export function FilterChips<T extends string>({
     </nav>
   );
 }
+
+/** Who owes a debt: a customer, or somebody on the staff (`wages`: what was taken off their pay, by pay run). */
+export interface Debtor {
+  id: string;
+  name: string;
+  today: string;
+  /** Below zero: in credit. */
+  owedMinor: number;
+  bills: readonly CreditBillView[];
+  locations: CustomerDetail['locations'];
+  notInSync: readonly string[];
+  wages?: readonly WageDeduction[];
+}
+export const debtorOf = (c: CustomerDetail): Debtor => ({
+  id: c.id,
+  name: c.name,
+  today: c.today,
+  owedMinor: c.credit?.owedMinor ?? 0,
+  bills: c.account?.bills ?? [],
+  locations: c.locations,
+  notInSync: c.notInSync,
+});
+
+/** What a debt is of, in words: a bill, an invoice, or a debt somebody else had. */
+export const debtLabel = (b: Pick<CreditBillView, 'invoice' | 'movedFrom' | 'orderNumber'>) =>
+  b.invoice?.number ?? (b.movedFrom === null ? `#${b.orderNumber}` : `From ${b.movedFrom}`);
 
 export function CreditPill({ credit, today }: { credit: CreditSummary; today: string }) {
   if (credit.hold) return <StatusPill tone="danger">On hold</StatusPill>;
@@ -312,11 +340,16 @@ export function AccountDialog({
   people,
   start,
   trigger,
+  staff = false,
+  businessId,
 }: {
   customer?: { id: string; name: string };
   people?: readonly { id: string; name: string }[];
   start: { limitMinor: number; dueDays: number };
   trigger: { label: ReactNode; variant?: 'primary' | 'outline'; opens: boolean };
+  staff?: boolean;
+  /** Staff: where a new account is opened; `people` are then memberships, not accounts. */
+  businessId?: string;
 }) {
   const fetcher = useFetcher<ActionResult>();
   const [open, setOpen] = useDialogState(fetcher.data);
@@ -333,19 +366,28 @@ export function AccountDialog({
               : 'Open an account'
             : `Limit of ${customer?.name ?? ''}`
         }
-        description="Staff can put bills on it up to the limit. Over it, a manager's PIN is needed. It works at all your locations."
+        description={
+          staff
+            ? 'A manager approves every bill on it, and never their own. Nothing goes over the limit. It works at all your locations.'
+            : "Staff can put bills on it up to the limit. Over it, a manager's PIN is needed. It works at all your locations."
+        }
       >
         <fetcher.Form method="post" className="grid gap-2">
-          <input type="hidden" name="intent" value="account" />
+          <input type="hidden" name="intent" value={businessId ? 'open' : 'account'} />
+          {businessId ? <input type="hidden" name="businessId" value={businessId} /> : null}
           {customer ? <input type="hidden" name="id" value={customer.id} /> : null}
           {people ? (
             <Field
-              label="Customer"
+              label={staff ? 'Who' : 'Customer'}
               htmlFor="account-customer"
               hint={
-                people.length
-                  ? 'Somebody new? Add them under Customers first.'
-                  : 'Everybody has an account already. Add somebody under Customers first.'
+                staff
+                  ? people.length
+                    ? 'You are not on this list: somebody else opens yours.'
+                    : 'Everybody else has an account already.'
+                  : people.length
+                    ? 'Somebody new? Add them under Customers first.'
+                    : 'Everybody has an account already. Add somebody under Customers first.'
               }
             >
               <select id="account-customer" name="id" className={selectClass} required>
@@ -388,7 +430,17 @@ export function AccountDialog({
 }
 
 /** Put on hold (with a reason), or take off again. */
-export function HoldButton({ id, name, held }: { id: string; name: string; held: boolean }) {
+export function HoldButton({
+  id,
+  name,
+  held,
+  staff = false,
+}: {
+  id: string;
+  name: string;
+  held: boolean;
+  staff?: boolean;
+}) {
   const fetcher = useFetcher<ActionResult>();
   const [open, setOpen] = useDialogState(fetcher.data);
   if (held)
@@ -409,7 +461,11 @@ export function HoldButton({ id, name, held }: { id: string; name: string; held:
       </ModalTrigger>
       <ModalContent
         title={`Put ${name} on hold`}
-        description="New bills then need a manager's PIN, at every location. What they owe stays as it is."
+        description={
+          staff
+            ? 'No new bill goes on the account, at any location. What they owe stays as it is.'
+            : "New bills then need a manager's PIN, at every location. What they owe stays as it is."
+        }
       >
         <fetcher.Form method="post" className="grid gap-2">
           <input type="hidden" name="intent" value="hold" />
@@ -423,13 +479,19 @@ export function HoldButton({ id, name, held }: { id: string; name: string; held:
   );
 }
 
-/** Design `guest-credit-payment`: what a payment pays, bill by bill, before it is recorded. */
+const runLabel = (w: WageDeduction) =>
+  [
+    `${day(w.from)} – ${day(w.to)}, paid ${day(w.paidOn)} · ${formatMoney(w.takenOffMinor)} taken off`,
+    w.leftMinor < w.takenOffMinor ? `, ${formatMoney(w.leftMinor)} not booked yet` : '',
+  ].join('');
+
+/** Design `guest-credit-payment`: what a payment pays, bill by bill, before it is recorded. Staff: `staff-credit-wages`. */
 export function PaymentDialog({
-  customer: c,
+  debtor: c,
   locationId,
   onClose,
 }: {
-  customer: CustomerDetail;
+  debtor: Debtor;
   /** The selected location, to start with. */
   locationId: string | null;
   onClose: () => void;
@@ -438,24 +500,28 @@ export function PaymentDialog({
   // One id per opened form: sent twice, it is still one payment.
   const [recordId] = useState(() => newId());
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState<CreditPaymentMethod>('bank');
+  const [method, setMethod] = useState<CreditEntryMethod>('bank');
   const [placeId, setPlaceId] = useState(
     c.locations.find((l) => l.id === locationId)?.id ?? c.locations[0]?.id ?? '',
   );
   const place = c.locations.find((l) => l.id === placeId);
   const [paidOn, setPaidOn] = useState(place?.today ?? c.today);
+  const runs = (c.wages ?? []).filter((w) => w.leftMinor > 0);
+  const [runId, setRunId] = useState(runs[0]?.payRunId ?? '');
+  const run = method === 'wages' ? runs.find((w) => w.payRunId === runId) : undefined;
   const done = fetcher.state === 'idle' && fetcher.data?.ok === true;
   useEffect(() => {
     if (done) onClose();
   }, [done, onClose]);
   const minor = Math.max(0, parseMajor(amount) ?? 0);
-  const owed = c.credit?.owedMinor ?? 0;
-  const plan = planCreditPayment(c.account?.bills ?? [], minor);
+  const owed = c.owedMinor;
+  const plan = planCreditPayment(c.bills, minor);
   const cash = method === 'cash';
+  const most = Math.min(owed, run?.leftMinor ?? owed);
   return (
     <Modal open onOpenChange={(o) => !o && onClose()}>
       <ModalContent
-        title={`Record payment: ${c.name}`}
+        title={`Record ${c.wages ? 'a repayment' : 'payment'}: ${c.name}`}
         description={`Owes ${formatMoney(owed)}`}
         className="max-w-80"
       >
@@ -467,32 +533,37 @@ export function PaymentDialog({
             <TextField
               id="pay-amount"
               name="amount"
-              label="Amount"
+              label={run ? 'How much of it was for this debt' : 'Amount'}
+              hint={run ? `At most ${formatMoney(most)}` : undefined}
               inputMode="decimal"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               autoFocus
               required
             />
-            <TextField
-              id="pay-date"
-              name="paidOn"
-              type="date"
-              label="Date"
-              // Cash goes into the drawer today; the field shows it.
-              value={dateAt(place, cash, paidOn)}
-              readOnly={cash}
-              max={place?.today}
-              onChange={(e) => setPaidOn(e.target.value)}
-              required
-            />
+            {run ? null : (
+              <TextField
+                id="pay-date"
+                name="paidOn"
+                type="date"
+                label="Date"
+                // Cash goes into the drawer today; the field shows it.
+                value={dateAt(place, cash, paidOn)}
+                readOnly={cash}
+                max={place?.today}
+                onChange={(e) => setPaidOn(e.target.value)}
+                required
+              />
+            )}
             <Field
               label="Paid by"
               htmlFor="pay-method"
               hint={
-                place?.drawerOpen
-                  ? undefined
-                  : 'No drawer open in HQ there: take cash at another location, or bank it first.'
+                c.wages && runs.length === 0
+                  ? 'Wages: no posted pay run took anything off their pay that is not booked yet.'
+                  : place?.drawerOpen || run
+                    ? undefined
+                    : 'No drawer open in HQ there: take cash at another location, or bank it first.'
               }
             >
               <select
@@ -500,25 +571,48 @@ export function PaymentDialog({
                 name="method"
                 className={selectClass}
                 value={method}
-                onChange={(e) => setMethod(e.target.value as CreditPaymentMethod)}
+                onChange={(e) => setMethod(e.target.value as CreditEntryMethod)}
               >
                 {CREDIT_PAYMENT_METHODS.map((m) => (
                   <option key={m} value={m} disabled={m === 'cash' && !place?.drawerOpen}>
                     {CREDIT_PAYMENT_LABEL[m]}
                   </option>
                 ))}
+                {c.wages ? (
+                  <option value="wages" disabled={runs.length === 0}>
+                    From wages
+                  </option>
+                ) : null}
               </select>
             </Field>
-            <TextField
-              id="pay-reference"
-              name="reference"
-              label="Reference (optional)"
-              hint="Never a card number"
-              maxLength={40}
-              autoComplete="off"
-            />
+            {run ? null : (
+              <TextField
+                id="pay-reference"
+                name="reference"
+                label="Reference (optional)"
+                hint="Never a card number"
+                maxLength={40}
+                autoComplete="off"
+              />
+            )}
           </div>
-          {c.locations.length > 1 ? (
+          {run ? (
+            <Field label="Pay run" htmlFor="pay-run">
+              <select
+                id="pay-run"
+                name="payRunId"
+                className={selectClass}
+                value={runId}
+                onChange={(e) => setRunId(e.target.value)}
+              >
+                {runs.map((w) => (
+                  <option key={w.payRunId} value={w.payRunId}>
+                    {runLabel(w)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : c.locations.length > 1 ? (
             <Field label="Taken at" htmlFor="pay-location">
               <select
                 id="pay-location"
@@ -554,10 +648,10 @@ export function PaymentDialog({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {plan.map((b) => (
-                    <TableRow key={b.orderId ?? b.invoice?.id} className="tabular-nums [&>td]:py-1">
+                  {plan.map((b, i) => (
+                    <TableRow key={i} className="tabular-nums [&>td]:py-1">
                       <TableCell>
-                        {b.invoice?.number ?? `#${b.orderNumber}`}, {day(b.day)}
+                        {debtLabel(b)}, {day(b.day)}
                       </TableCell>
                       <TableCell className={b.daysLate > 0 ? 'text-danger' : undefined}>
                         {day(b.dueOn)}
@@ -580,8 +674,9 @@ export function PaymentDialog({
             </span>
           </p>
           <p className="text-body-sm text-muted-foreground">
-            No new sale and no new tax: both were counted when the bills were closed. A mistake is
-            undone, never edited.
+            {run
+              ? 'Your payroll provider took this off the pay. Tably only books it: off what you owe for payroll deductions, and off this debt. It never decides what may be taken off wages.'
+              : 'No new sale and no new tax: both were counted when the bills were closed. A mistake is undone, never edited.'}
           </p>
           <FormError message={errorOf(fetcher.data)} />
           <ModalFooter>
@@ -592,7 +687,7 @@ export function PaymentDialog({
             </ModalClose>
             <Button
               type="submit"
-              disabled={fetcher.state !== 'idle' || minor <= 0 || minor > owed || done}
+              disabled={fetcher.state !== 'idle' || minor <= 0 || minor > most || done}
             >
               Record {minor > 0 ? formatMoney(minor) : 'payment'}
             </Button>
@@ -605,16 +700,16 @@ export function PaymentDialog({
 
 /** Owners only: give a guest in credit their money back. */
 export function PayBackDialog({
-  customer: c,
+  debtor: c,
   locationId,
 }: {
-  customer: CustomerDetail;
+  debtor: Debtor;
   /** The selected location, to start with. */
   locationId: string | null;
 }) {
   const fetcher = useFetcher<ActionResult>();
   const [open, setOpen] = useDialogState(fetcher.data);
-  const inCredit = -(c.credit?.owedMinor ?? 0);
+  const inCredit = -c.owedMinor;
   return (
     <Modal open={open} onOpenChange={setOpen}>
       <ModalTrigger asChild>
@@ -635,7 +730,7 @@ export function PayBackDialog({
                 credit.
               </p>
             ) : null}
-            <PayBackFields customer={c} locationId={locationId} inCredit={inCredit} />
+            <PayBackFields debtor={c} locationId={locationId} inCredit={inCredit} />
             <p className="text-body-sm text-muted-foreground">
               Tably only records it: send the transfer at your bank, or hand over the cash. No sale
               and no tax change.
@@ -650,11 +745,11 @@ export function PayBackDialog({
 }
 
 function PayBackFields({
-  customer: c,
+  debtor: c,
   locationId,
   inCredit,
 }: {
-  customer: CustomerDetail;
+  debtor: Debtor;
   locationId: string | null;
   inCredit: number;
 }) {

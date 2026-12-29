@@ -450,13 +450,15 @@ export class RelayAuth {
   /**
    * Who may do something needing `permission`: the signed-in person, or a manager approving with their
    * PIN on this terminal (a wrong PIN is 403: the session is fine). Returns the approver's name.
+   * `checkAlways`: the signed-in person may not settle this one, so the PIN counts although they have the permission.
    */
   async authorise(
     claims: StaffClaims,
     permission: string,
     approval: Approval | undefined,
+    checkAlways = false,
   ): Promise<EventApprover | null> {
-    if (claims.perms.includes(permission)) return null;
+    if (claims.perms.includes(permission) && !checkAlways) return null;
     if (!approval)
       throw new RelayError(403, 'APPROVAL_REQUIRED', 'A manager must approve this with their PIN');
     const approver = await this.checkPin(approval.membershipId, approval.pin, claims.did).catch(

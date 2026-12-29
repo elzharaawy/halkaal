@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  creditTransferEntry,
   guestCreditPaymentEntry,
   guestCreditPayoutEntry,
   guestCreditWriteOffEntry,
@@ -58,6 +59,19 @@ describe('guest credit entries', () => {
       lines: [
         { accountId: '1050', debitMinor: 2_613 },
         { accountId: '1100', creditMinor: 2_613 },
+      ],
+    });
+  });
+
+  it('a debt moved to another account changes nothing on the account it is on', () => {
+    const e = creditTransferEntry({ ...base, locationId: null });
+    expect(() => post(e, chart)).not.toThrow();
+    expect(e).toMatchObject({
+      sourceType: 'credit_transfer',
+      description: 'Debt moved between two accounts',
+      lines: [
+        { accountId: '1050', debitMinor: 2_613 },
+        { accountId: '1050', creditMinor: 2_613 },
       ],
     });
   });

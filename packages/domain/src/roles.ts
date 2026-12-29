@@ -43,6 +43,11 @@ export const PERMISSION_GROUPS: readonly {
         label: 'Agree to write-offs and pay credit back',
         hint: 'Whole business only; nobody agrees to their own',
       },
+      {
+        key: 'credit:transfer',
+        label: 'Agree to move a debt to somebody else',
+        hint: 'Whole business only; nobody agrees to their own',
+      },
       { key: 'invoices:view', label: 'See and download invoices' },
       { key: 'invoices:manage', label: 'Make, issue and send invoices' },
       {
@@ -94,6 +99,16 @@ export const PERMISSION_GROUPS: readonly {
         label: 'See the write-off register',
         hint: 'Whole business only',
       },
+      {
+        key: 'reports:staff_credit',
+        label: 'See the staff credit report',
+        hint: 'Whole business only',
+      },
+      {
+        key: 'reports:credit_transfers',
+        label: 'See debts moved to somebody else',
+        hint: 'Whole business only',
+      },
       { key: 'reports:kitchen_reprints', label: 'See kitchen tickets printed again' },
       { key: 'finance:view', label: 'See the books', hint: 'Whole business only' },
       { key: 'finance:manage', label: 'Record expenses, banking and journal entries' },
@@ -132,6 +147,11 @@ export const PERMISSION_GROUPS: readonly {
       { key: 'staff:schedule', label: 'Plan the rota' },
       { key: 'time:approve', label: 'Approve timesheets and leave' },
       { key: 'payroll:run', label: 'Pay rates, leave policies and payroll' },
+      {
+        key: 'staff_credit:manage',
+        label: 'Staff credit: accounts, limits and repayments',
+        hint: 'Whole business only; never their own account',
+      },
     ],
   },
   {

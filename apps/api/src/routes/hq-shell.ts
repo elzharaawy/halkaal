@@ -37,6 +37,7 @@ import { isLow, levelHere } from '../stock/low';
 const {
   devices,
   invoices,
+  creditTransfers,
   locations,
   onlineOrders,
   pageFavourites,
@@ -64,16 +65,20 @@ async function overLimit(tx: Tx, where: SQL | undefined): Promise<number> {
   return n;
 }
 
-/** Write-offs that wait for somebody who may agree, in the businesses of these locations. */
-async function writeOffsToDecide(tx: Tx, where: SQL | undefined): Promise<number> {
+/** Write-offs, or debts to move, that wait for somebody who may agree, in the businesses of these locations. */
+async function toDecide(
+  tx: Tx,
+  where: SQL | undefined,
+  requests: typeof writeOffRequests | typeof creditTransfers,
+): Promise<number> {
   const [row] = await tx
     .select({ n: count() })
-    .from(writeOffRequests)
+    .from(requests)
     .where(
       and(
-        eq(writeOffRequests.status, 'waiting'),
+        eq(requests.status, 'waiting'),
         inArray(
-          writeOffRequests.businessId,
+          requests.businessId,
           tx.select({ id: locations.businessId }).from(locations).where(where),
         ),
       ),
@@ -90,7 +95,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       schema: {
         tags: ['hq'],
         summary:
-          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs waiting, quotations to invoice, old rates of the second currency (null = no permission)',
+          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs and debts to move waiting, quotations to invoice, old rates of the second currency (null = no permission)',
         security: bearer,
         querystring: z.object({ locationId: uuidSchema.optional() }),
         response: { 200: navCountsSchema, ...errors },
@@ -169,7 +174,11 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           : null;
         const writeOffsWaiting =
           c.perms.includes('customers:write_off') && c.lid === null
-            ? await writeOffsToDecide(tx, where)
+            ? await toDecide(tx, where, writeOffRequests)
+            : null;
+        const transfersWaiting =
+          c.perms.includes('credit:transfer') && c.lid === null
+            ? await toDecide(tx, where, creditTransfers)
             : null;
         const quotationsToInvoice = c.perms.includes('quotations:manage')
           ? n(
@@ -195,6 +204,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           offlineDevices,
           creditOverLimit,
           writeOffsWaiting,
+          transfersWaiting,
           quotationsToInvoice,
           oldRates: rates,
         };

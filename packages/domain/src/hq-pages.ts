@@ -329,6 +329,20 @@ export const HQ_PAGES = [
     businessWide: true,
   },
   {
+    key: 'report-staff-credit',
+    label: 'Staff credit report',
+    path: '/reports/staff-credit',
+    permissions: ['reports:staff_credit'],
+    businessWide: true,
+  },
+  {
+    key: 'report-credit-transfers',
+    label: 'Credit transfers',
+    path: '/reports/credit-transfers',
+    permissions: ['reports:credit_transfers', 'credit:transfer'],
+    businessWide: true,
+  },
+  {
     key: 'report-inventory',
     label: 'Inventory reports',
     path: '/reports/inventory',
@@ -457,6 +471,13 @@ export const HQ_PAGES = [
   // Staff
   { key: 'staff', label: 'Staff', path: '/staff', permissions: ['staff:manage'] },
   { key: 'roles', label: 'Roles', path: '/staff/roles', permissions: ['staff:manage'] },
+  {
+    key: 'staff-credit',
+    label: 'Staff credit',
+    path: '/staff/credit',
+    permissions: ['staff_credit:manage'],
+    businessWide: true,
+  },
   {
     key: 'job-roles',
     label: 'Job roles',
@@ -603,6 +624,7 @@ export const navCountsSchema = z.object({
   creditOverLimit: z.number().int().nullable(),
   /** Write-offs waiting for a second person: for those who may agree. */
   writeOffsWaiting: z.number().int().nullable(),
+  transfersWaiting: z.number().int().nullable(),
   /** Quotations with a yes whose draft invoice nobody issued yet. */
   quotationsToInvoice: z.number().int().nullable(),
   /** Businesses whose second currency has a rate from more than a day ago. */

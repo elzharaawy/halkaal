@@ -1121,6 +1121,20 @@
       "when": 1798533827200,
       "tag": "0159_second_currency_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1798537377285,
+      "tag": "0160_staff_credit_transfers",
+      "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1798537381240,
+      "tag": "0161_staff_credit_transfers_rules",
+      "breakpoints": true
     }
   ]
 }

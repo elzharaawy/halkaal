@@ -18,11 +18,11 @@ built because of this list; it is for choosing what comes next.
 | Events & Experiences | 2       | 0      | 0            | 0       | 2          |
 | CRM & Loyalty        | 5       | 3      | 0            | 2       | 0          |
 | Services             | 2       | 0      | 0            | 0       | 2          |
-| Finance              | 37      | 23     | 2            | 2       | 10         |
+| Finance              | 37      | 27     | 2            | 2       | 6          |
 | Human Resources      | 8       | 8      | 0            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
 | Settings             | 14      | 8      | 2            | 2       | 2          |
-| **Total**            | **119** | **74** | **11**       | **12**  | **22**     |
+| **Total**            | **119** | **78** | **11**       | **12**  | **18**     |
 
 ## Overview
 
@@ -135,12 +135,12 @@ built because of this list; it is for choosing what comes next.
 | Receivables › Invoices                             | `accounting/invoices`                    | Built        | `/invoices`                                            | Typed, or for bills on an account; PDF, e-mail, credit notes. No monthly statements                  |
 | Receivables › Customer Ledger                      | `reports/financial/customer-ledger`      | Built        | `/reports/customer-ledger`, `/customers/:id/statement` | Any days, compared with 1050; a statement to print                                                   |
 | Receivables › Credit Balance                       | `reports/financial/credit-balance`       | Built        | `/guest-credit`                                        | By how late it is, compared with the books                                                           |
-| Receivables › Employee A/R                         | `reports/financial/employee-ar`          | Not needed   | —                                                      | Decided 2026-12-24: no staff credit taken off wages                                                  |
+| Receivables › Employee A/R                         | `reports/financial/employee-ar`          | Built        | `/staff/credit`, `/reports/staff-credit`               | Approved 2026-12-29, off by default. Tably never decides a wage deduction                            |
 | Receivables › Write-Off Register                   | `reports/financial/debt-writeoff`        | Built        | `/reports/write-offs`                                  | One person asks, another agrees; compared with 6600                                                  |
 | Receivables › Receivable Alignment                 | `reports/financial/receivable-alignment` | Not needed   | —                                                      | Tably checks stock and sales against the ledger every hour; receivables would join that check        |
-| Credit Transfers › Transfer Register               | `accounting/credit-transfers`            | Not needed   | —                                                      | Read as moving customer credit between accounts. Revisit with house credit                           |
-| Credit Transfers › New Transfer                    | `accounting/credit-transfers/new`        | Not needed   | —                                                      | As above                                                                                             |
-| Credit Transfers › Transfer Report                 | `reports/financial/credit-transfers`     | Not needed   | —                                                      | As above                                                                                             |
+| Credit Transfers › Transfer Register               | `accounting/credit-transfers`            | Built        | `/reports/credit-transfers`                            | A debt moved between two customers or two staff                                                      |
+| Credit Transfers › New Transfer                    | `accounting/credit-transfers/new`        | Built        | `/customers/:id`, `/staff/credit/:id`                  | "Move debt…"; another person has to agree                                                            |
+| Credit Transfers › Transfer Report                 | `reports/financial/credit-transfers`     | Built        | `/reports/credit-transfers`                            | One page with the register                                                                           |
 | Payments & Reconciliation › Payments               | `reports/financial/payments`             | Built        | `/reports/payments`                                    | Totals match the sales report                                                                        |
 | Payments & Reconciliation › Banking & Cash-up      | `accounting/banking`                     | Built        | `/finance/bank`, `/finance/bank/match`                 | The drawer is counted on the terminal                                                                |
 | Payments & Reconciliation › IC Settlement Clearing | `accounting/ic-settlement-clearing`      | Not needed   | —                                                      | No trade between businesses                                                                          |

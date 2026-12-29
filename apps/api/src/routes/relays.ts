@@ -6,6 +6,7 @@ import {
   claimRelaySchema,
   createRelayPairingSchema,
   errorResponseSchema,
+  STAFF_CREDIT_RELAY_VERSION,
   pollRelayPairingSchema,
   RELAY_CODE_ALPHABET,
   RELAY_CODE_LENGTH,
@@ -49,6 +50,7 @@ import {
   type RelaySnapshot,
 } from '@tably/domain';
 import { relayCustomers } from '../customers/accounts';
+import { isAtLeast } from '../relay/older';
 import { workweekOf } from '@tably/labour';
 import {
   and,
@@ -707,10 +709,17 @@ export const relayRoutes: FastifyPluginAsyncZod<{
       const people = await withTenant(db, relay.orgId, async (tx) => {
         // Before the balances: an event applied in between is counted twice for a moment, never missed.
         const [stream] = await tx
-          .select({ lastSeq: relayStreams.lastSeq })
+          .select({ lastSeq: relayStreams.lastSeq, version: relayStreams.softwareVersion })
           .from(relayStreams)
           .where(eq(relayStreams.deviceId, relay.deviceId));
-        return relayCustomers(tx, relay.businessId, stream?.lastSeq ?? 0, req.query.customers);
+        return relayCustomers(
+          tx,
+          relay.businessId,
+          stream?.lastSeq ?? 0,
+          req.query.customers,
+          // An older one would take staff for guests, and ask no manager.
+          isAtLeast(stream?.version, STAFF_CREDIT_RELAY_VERSION),
+        );
       });
       if (req.query.since === version)
         return { changed: false as const, version, orderCounters: counters, customers: people };

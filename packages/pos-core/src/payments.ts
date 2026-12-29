@@ -52,16 +52,26 @@ export function checkPayment(order: Order, input: TakePayment): PaymentPlan {
   };
 }
 
+/** Who lets a bill go on an account: nobody who may, a manager, or (staff) only the person who owes it. */
+export type CreditApprover = 'none' | 'manager' | 'own';
+
 /**
  * Putting a bill on a customer's account: staff may, within the limit. On hold, over the limit, or with a balance that
- * may be old (the location is offline) it takes a manager.
+ * may be old (the location is offline) it takes a manager. On a staff account it always takes one, who is somebody else,
+ * and over the limit or on hold nobody at the till can.
  */
-export function checkCredit(credit: PosCredit | null, amountMinor: number, manager: boolean): void {
+export function checkCredit(
+  credit: PosCredit | null,
+  amountMinor: number,
+  approver: CreditApprover,
+): void {
   if (!credit)
     throw conflict(
       'NO_CREDIT_ACCOUNT',
       'This customer has no guest credit account: open one in HQ',
     );
+  if (credit.staff) return checkStaffCredit(credit, credit.staff.state, amountMinor, approver);
+  const manager = approver === 'manager';
   const problems = creditProblems(credit, amountMinor);
   if (problems.length && !manager)
     throw new PosError(
@@ -71,12 +81,49 @@ export function checkCredit(credit: PosCredit | null, amountMinor: number, manag
     );
 }
 
+function checkStaffCredit(
+  credit: PosCredit,
+  state: 'open' | 'off' | 'left',
+  amountMinor: number,
+  approver: CreditApprover,
+): void {
+  if (state === 'off')
+    throw conflict('STAFF_CREDIT_OFF', 'Staff credit is off: no bill goes on a staff account');
+  if (state === 'left')
+    throw conflict('STAFF_LEFT', 'They no longer work here: nothing goes on their account');
+  if (credit.hold)
+    throw conflict('ON_HOLD', 'This staff account is on hold. It can be taken off hold in HQ');
+  if (credit.owedMinor + amountMinor > credit.limitMinor)
+    throw conflict('OVER_LIMIT', 'This goes over the limit of their staff account');
+  if (approver === 'own') throw ownCredit('approves a bill on');
+  if (approver === 'none')
+    throw new PosError(
+      403,
+      'APPROVAL_REQUIRED',
+      'A manager must approve every bill on a staff account',
+    );
+}
+
+/** Nobody approves, settles or changes what they owe themselves. */
+export const ownCredit = (does: string): PosError =>
+  new PosError(403, 'OWN_CREDIT', `Nobody ${does} their own account: somebody else has to`);
+
 /** Money for a debt: more than is owed is refused wherever the balance is known. */
-export function checkDebtPayment(amountMinor: number, owedMinor: number, name: string): void {
+export function checkDebtPayment(
+  amountMinor: number,
+  owedMinor: number,
+  name: string,
+  /** False: whoever takes it may not see what a colleague owes. */
+  shown = true,
+): void {
   if (amountMinor > owedMinor)
     throw conflict(
       'MORE_THAN_OWED',
-      owedMinor > 0 ? `${name} owes ${formatMinor(owedMinor)}, not more` : `${name} owes nothing`,
+      !shown
+        ? `That is more than ${name} owes`
+        : owedMinor > 0
+          ? `${name} owes ${formatMinor(owedMinor)}, not more`
+          : `${name} owes nothing`,
     );
 }
 

@@ -3,6 +3,7 @@ import { schema } from '@tably/db/pg';
 import { addDays, formatMinor, tradingDay, type StockReconciliation } from '@tably/domain';
 import { desc, eq, sql } from 'drizzle-orm';
 import { creditAgainstBooks, loadAccounts } from '../customers/accounts';
+import { accountTaken } from '../customers/staff-accounts';
 import { withTenant, type Db, type Tx } from '../db';
 import { balanceOf } from '../finance/bank';
 import { reconcileSuppliers } from '../finance/payables';
@@ -53,21 +54,24 @@ export async function reconcileSales(tx: Tx, businessId: string, now = new Date(
   return problems;
 }
 
-/** What guests owe, bill by bill, against account 1050: equal to the cent. */
-export async function reconcileGuestCredit(
-  tx: Tx,
-  businessId: string,
-): Promise<StockDiscrepancy[]> {
-  const accounts = await loadAccounts(tx, businessId);
-  const c = creditAgainstBooks(accounts.values(), await balanceOf(tx, businessId, '1050'));
-  return c.matchesBooks
-    ? []
-    : [
-        {
-          what: 'guest_credit_vs_ledger',
-          detail: `Guest credit: ${formatMinor(c.owedMinor - c.onOpenBillsMinor)} owed on closed bills, ${formatMinor(c.booksMinor)} in the books`,
-        },
-      ];
+/** What guests owe, bill by bill, against account 1050, and staff against 1060: equal to the cent. */
+export async function reconcileCredit(tx: Tx, businessId: string): Promise<StockDiscrepancy[]> {
+  const problems: StockDiscrepancy[] = [];
+  for (const { who, code, what, name } of [
+    { who: 'guests', code: '1050', what: 'guest_credit_vs_ledger', name: 'Guest credit' },
+    { who: 'staff', code: '1060', what: 'staff_credit_vs_ledger', name: 'Staff credit' },
+  ] as const) {
+    // A business may use 1060 for something of its own: then nobody has a staff account.
+    if (who === 'staff' && (await accountTaken(tx, businessId))) continue;
+    const accounts = await loadAccounts(tx, businessId, undefined, who);
+    const c = creditAgainstBooks(accounts.values(), await balanceOf(tx, businessId, code));
+    if (!c.matchesBooks)
+      problems.push({
+        what,
+        detail: `${name}: ${formatMinor(c.owedMinor - c.onOpenBillsMinor)} owed on closed bills, ${formatMinor(c.booksMinor)} in the books`,
+      });
+  }
+  return problems;
 }
 
 type Row = typeof stockReconciliations.$inferSelect;
@@ -83,7 +87,7 @@ export const toReconciliation = (r: Row): StockReconciliation => ({
 
 /**
  * Check one business now (levels = movements, inventory accounts = stock value, sales report = sale and refund
- * entries, guests' balances = account 1050, suppliers' bills = account 2300) and keep the result.
+ * entries, guests' and staff's balances = accounts 1050 and 1060, suppliers' bills = account 2300) and keep the result.
  */
 export async function recordReconciliation(
   tx: Tx,
@@ -94,7 +98,7 @@ export async function recordReconciliation(
   const problems = [
     ...(await reconcileStock(tx, businessId)),
     ...(await reconcileSales(tx, businessId)),
-    ...(await reconcileGuestCredit(tx, businessId)),
+    ...(await reconcileCredit(tx, businessId)),
     ...(await reconcileSuppliers(tx, businessId)),
   ];
   const [row] = await tx

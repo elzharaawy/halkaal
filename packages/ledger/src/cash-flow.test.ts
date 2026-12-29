@@ -5,6 +5,7 @@ import {
   cashFlowSections,
   cashHeld,
   GUEST_LINES,
+  STAFF_LINES,
   type CashAccount,
   type CashMovement,
 } from './cash-flow';
@@ -20,6 +21,7 @@ const CHART = [
   account('1010', 'asset'),
   account('1020', 'asset'),
   account('1050', 'asset'),
+  account('1060', 'asset'),
   account('1100', 'asset'),
   account('1110', 'asset', 'cash'),
   account('1500', 'asset', 'investing'),
@@ -112,7 +114,7 @@ describe('cash flow', () => {
     );
   });
 
-  it('puts each account in its part, guests’ accounts on two lines, sales first', () => {
+  it('puts each account in its part, what guests and staff owe on two lines each, sales first', () => {
     const at = (code: string, amountMinor: number, bySale = false) => ({
       accountId: `id-${code}`,
       bySale,
@@ -123,6 +125,8 @@ describe('cash flow', () => {
       at('2300', -3_000),
       at('1050', -4_888, true),
       at('1050', 4_888),
+      at('1060', -2_178, true),
+      at('1060', 3_000),
       at('2100', 1_776, true),
       at('4000', 20_000, true),
       at('1500', -80_000),
@@ -130,7 +134,7 @@ describe('cash flow', () => {
       at('3000', 100_000),
     ]);
     expect(sections.map((s) => [s.key, s.totalMinor])).toEqual([
-      ['operating', 18_486],
+      ['operating', 19_308],
       ['investing', -80_000],
       ['financing', 150_000],
     ]);
@@ -139,6 +143,8 @@ describe('cash flow', () => {
       ['2100 Account 2100', 1_776],
       [GUEST_LINES.charged, -4_888],
       [GUEST_LINES.paid, 4_888],
+      [STAFF_LINES.charged, -2_178],
+      [STAFF_LINES.paid, 3_000],
       ['2300 Account 2300', -3_000],
       ['6400 Account 6400', -290],
     ]);

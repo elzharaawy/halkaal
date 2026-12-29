@@ -1,6 +1,6 @@
 import {
+  CREDIT_ENTRY_METHODS,
   CREDIT_FILTERS,
-  CREDIT_PAYMENT_METHODS,
   CREDIT_PAYOUT_METHODS,
   CUSTOMER_FILTERS,
   type CustomerDetail,
@@ -82,17 +82,110 @@ export async function loadMerge(request: Request, context: Ctx, id: string) {
   return { customer, q, choices: list.rows.filter((r) => r.id !== customer.id), preview: null };
 }
 
+/** A limit and the days until a bill is due, as the account forms send them. */
+export function termsOf(form: FormData): { limitMinor: number; dueDays: number } | string {
+  const limitMinor = parseMajor(text(form, 'limit'));
+  if (limitMinor === null || limitMinor < 0) return 'Type a limit, like 200.00';
+  const dueDays = Number(text(form, 'dueDays'));
+  return Number.isInteger(dueDays) ? { limitMinor, dueDays } : 'Type a number of days, like 30';
+}
+
+/**
+ * What is done with one account, or with a request about it: the same for a customer (`base` `/customers/:id/credit`) and
+ * for somebody on the staff (`/staff-accounts/:id`). Null: something else was asked.
+ */
+export async function creditAction(
+  context: Ctx,
+  form: FormData,
+  base: (id: string) => string,
+): Promise<ActionResult | null> {
+  const intent = text(form, 'intent');
+  if (intent === 'undo') return undo(context, form);
+  const id = text(form, 'id');
+  if (!ID.test(id)) return fail('Something went wrong');
+  const amountMinor = parseMajor(text(form, 'amount')) ?? 0;
+  const reason = text(form, 'reason');
+  const NO_AMOUNT = 'Type an amount, like 42.50';
+
+  switch (intent) {
+    case 'account': {
+      const terms = termsOf(form);
+      return typeof terms === 'string' ? fail(terms) : send(context, base(id), terms, 'PUT');
+    }
+    case 'hold':
+      return reason ? send(context, `${base(id)}/hold`, { reason }) : fail('Say why');
+    case 'release':
+      return send(context, `${base(id)}/hold`, { reason: null });
+    case 'pay':
+    case 'pay-back': {
+      if (amountMinor <= 0) return fail(NO_AMOUNT);
+      const body = { id: text(form, 'recordId'), amountMinor };
+      const methods = intent === 'pay' ? CREDIT_ENTRY_METHODS : CREDIT_PAYOUT_METHODS;
+      const method = methods.find((m) => m === text(form, 'method')) ?? 'bank';
+      return send(
+        context,
+        `${base(id)}/${intent === 'pay' ? 'payments' : 'payouts'}`,
+        method === 'wages'
+          ? { ...body, method, payRunId: text(form, 'payRunId') }
+          : {
+              ...body,
+              method,
+              paidOn: text(form, 'paidOn'),
+              locationId: text(form, 'locationId'),
+              reference: text(form, 'reference') || null,
+            },
+      );
+    }
+    case 'write-off':
+      if (amountMinor <= 0) return fail(NO_AMOUNT);
+      if (!reason) return fail('Say why');
+      return send(context, `${base(id)}/write-offs`, {
+        id: text(form, 'recordId'),
+        amountMinor,
+        reason,
+        own: text(form, 'own') === '1',
+      });
+    case 'move': {
+      const toId = text(form, 'toId');
+      if (!ID.test(toId)) return fail('Choose who it goes to');
+      if (amountMinor <= 0) return fail(NO_AMOUNT);
+      if (!reason) return fail('Say why');
+      return send(context, `${base(id)}/transfers`, {
+        id: text(form, 'recordId'),
+        toId,
+        amountMinor,
+        reason,
+      });
+    }
+    case 'approve-write-off':
+    case 'withdraw-write-off':
+    case 'approve-transfer':
+    case 'withdraw-transfer': {
+      const [answer, what] = intent.split(/-(.*)/);
+      const requests = what === 'transfer' ? 'credit-transfers' : 'write-off-requests';
+      return send(context, `/${requests}/${id}/${answer}`, {});
+    }
+    case 'reject-write-off':
+    case 'reject-transfer': {
+      if (!reason) return fail('Say why');
+      const requests = intent === 'reject-transfer' ? 'credit-transfers' : 'write-off-requests';
+      return send(context, `/${requests}/${id}/reject`, { reason });
+    }
+    default:
+      return null;
+  }
+}
+
 /** Every change the customer pages make: their dialogs post here from whichever page they are on. */
 export async function customerAction(
   request: Request,
   context: Ctx,
 ): Promise<ActionResult | Response> {
   const form = await request.formData();
+  const done = await creditAction(context, form, (id) => `/customers/${id}/credit`);
+  if (done) return done;
   const intent = text(form, 'intent');
-  if (intent === 'undo') return undo(context, form);
   const id = text(form, 'id');
-  if (!ID.test(id)) return fail('Something went wrong');
-  const amount = () => parseMajor(text(form, 'amount'));
 
   switch (intent) {
     case 'add':
@@ -127,67 +220,17 @@ export async function customerAction(
       });
       return r.ok ? redirect(`/customers/${id}`) : fail(r.error?.message ?? 'Something went wrong');
     }
-    case 'account': {
-      const limitMinor = parseMajor(text(form, 'limit'));
-      if (limitMinor === null || limitMinor < 0) return fail('Type a limit, like 200.00');
-      const dueDays = Number(text(form, 'dueDays'));
-      if (!Number.isInteger(dueDays)) return fail('Type a number of days, like 30');
-      return send(context, `/customers/${id}/credit`, { limitMinor, dueDays }, 'PUT');
-    }
-    case 'hold': {
-      const reason = text(form, 'reason');
-      if (!reason) return fail('Say why');
-      return send(context, `/customers/${id}/credit/hold`, { reason });
-    }
-    case 'release':
-      return send(context, `/customers/${id}/credit/hold`, { reason: null });
-    case 'pay':
-    case 'pay-back': {
-      const amountMinor = amount();
-      if (amountMinor === null || amountMinor <= 0) return fail('Type an amount, like 42.50');
-      const methods = intent === 'pay' ? CREDIT_PAYMENT_METHODS : CREDIT_PAYOUT_METHODS;
-      const where = intent === 'pay' ? 'payments' : 'payouts';
-      return send(context, `/customers/${id}/credit/${where}`, {
-        id: text(form, 'recordId'),
-        amountMinor,
-        paidOn: text(form, 'paidOn'),
-        method: methods.find((m) => m === text(form, 'method')) ?? 'bank',
-        locationId: text(form, 'locationId'),
-        reference: text(form, 'reference') || null,
-      });
-    }
-    case 'write-off': {
-      const amountMinor = amount();
-      if (amountMinor === null || amountMinor <= 0) return fail('Type an amount, like 42.50');
-      if (!text(form, 'reason')) return fail('Say why');
-      return send(context, `/customers/${id}/credit/write-offs`, {
-        id: text(form, 'recordId'),
-        amountMinor,
-        reason: text(form, 'reason'),
-        own: text(form, 'own') === '1',
-      });
-    }
-    case 'approve-write-off':
-      return send(context, `/write-off-requests/${id}/approve`, {});
-    case 'withdraw-write-off':
-      return send(context, `/write-off-requests/${id}/withdraw`, {});
-    case 'reject-write-off': {
-      const reason = text(form, 'reason');
-      if (!reason) return fail('Say why');
-      return send(context, `/write-off-requests/${id}/reject`, { reason });
-    }
     case 'settings': {
-      const limitMinor = parseMajor(text(form, 'limit'));
-      if (limitMinor === null || limitMinor < 0) return fail('Type a limit, like 200.00');
-      const [dueDays, holdDays] = [Number(text(form, 'dueDays')), Number(text(form, 'holdDays'))];
+      const terms = termsOf(form);
+      if (typeof terms === 'string') return fail(terms);
+      const holdDays = Number(text(form, 'holdDays'));
       const auto = form.get('autoHold') === 'on';
-      if (!Number.isInteger(dueDays)) return fail('Type a number of days, like 30');
       if (auto && !(Number.isInteger(holdDays) && holdDays >= 1))
         return fail('Type after how many days late, like 30');
       return send(
         context,
         `/businesses/${id}/guest-credit/settings`,
-        { limitMinor, dueDays, holdDays: auto ? holdDays : null },
+        { ...terms, holdDays: auto ? holdDays : null },
         'PUT',
       );
     }

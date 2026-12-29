@@ -512,6 +512,7 @@ async function applyMoney(
     row,
     refundId: e.refund.id,
     method: e.refund.method,
+    customerId: e.refund.customerId ?? null,
     amountMinor: e.refund.amountMinor,
     tipMinor: e.refund.tipMinor,
     parts: e.lines.map((l) => ({

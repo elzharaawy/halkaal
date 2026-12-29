@@ -1,11 +1,4 @@
-import {
-  CREDIT_PAYMENT_LABEL,
-  CREDIT_PAYOUT_LABEL,
-  METHOD_LABEL,
-  type CreditBillView,
-  type CreditEntryView,
-  type CustomerDetail,
-} from '@tably/domain';
+import { METHOD_LABEL, type CustomerDetail, type GuestCredit } from '@tably/domain';
 import {
   Button,
   Card,
@@ -33,13 +26,15 @@ import {
   AccountDialog,
   CreditPill,
   CustomerForm,
+  debtorOf,
   DeleteCustomer,
   HoldButton,
   PayBackDialog,
   PaymentDialog,
 } from '../components/customers';
+import { AccountBills, AccountHistory } from '../components/credit-account';
+import { MoveDebtDialog, WaitingTransfer } from '../components/credit-transfers';
 import { WaitingWriteOff, WriteOffDialog } from '../components/write-offs';
-import { UndoCell, undoneClass } from '../components/money-bar';
 import { OrderLink } from '../components/order-panel';
 import { useQueryLink } from '../components/sales-report-bar';
 import { useClock } from '../components/location-clock';
@@ -47,7 +42,6 @@ import { apiOrThrow } from '../lib/api.server';
 import { customerAction, loadCustomer } from '../lib/customers.server';
 import { formatMoney } from '../lib/money';
 import { day } from '../lib/reports';
-import type { GuestCredit } from '@tably/domain';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/customer';
 
@@ -58,16 +52,24 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
   const page = await loadCustomer(request, context, params.customerId);
   // The copy an old link names was merged: on to the customer that was kept.
   if (page.customer.id !== params.customerId) throw redirect(`/customers/${page.customer.id}`);
-  // What a new account starts with.
-  const settings = page.customer.credit
-    ? null
-    : (
-        await apiOrThrow<GuestCredit>(
-          context,
-          `/businesses/${page.customer.businessId}/guest-credit`,
-        )
-      ).settings;
-  return { ...page, settings };
+  const { businessId, credit } = page.customer;
+  // What a new account starts with, or who a debt can move to.
+  const accounts =
+    credit && credit.owedMinor <= 0
+      ? null
+      : await apiOrThrow<GuestCredit>(context, `/businesses/${businessId}/guest-credit?filter=all`);
+  return {
+    ...page,
+    settings: credit ? null : (accounts?.settings ?? null),
+    others: (accounts?.rows ?? [])
+      .filter((r) => r.customerId !== page.customer.id)
+      .map(({ customerId: id, name, owedMinor, limitMinor }) => ({
+        id,
+        name,
+        owedMinor,
+        limitMinor,
+      })),
+  };
 }
 export async function action({ request, context }: Route.ActionArgs) {
   return customerAction(request, context);
@@ -149,140 +151,25 @@ function Bills({ customer: c }: { customer: CustomerDetail }) {
   );
 }
 
-const dueText = (b: CreditBillView) =>
-  b.leftMinor === 0 ? (
-    'Paid'
-  ) : b.daysLate > 0 ? (
-    <span className="text-danger">
-      {day(b.dueOn)}, {b.daysLate} {b.daysLate === 1 ? 'day' : 'days'} late
-    </span>
-  ) : (
-    day(b.dueOn)
-  );
-
-const ENTRY_NOUN = { payment: 'payment', write_off: 'write-off', payout: 'payout' } as const;
-function entryLabel(e: CreditEntryView): string {
-  if (e.kind === 'write_off') return 'Written off';
-  if (e.kind === 'payout')
-    return `Paid back: ${e.method === 'cash' ? 'cash' : CREDIT_PAYOUT_LABEL.bank.toLowerCase()}`;
-  return e.method
-    ? CREDIT_PAYMENT_LABEL[e.method].replace(', into the open drawer', '')
-    : 'Payment';
-}
-
 function Credit({ customer: c }: { customer: CustomerDetail }) {
-  const clock = useClock();
-  const permissions = usePermissions();
-  const wide = useViewer().locationId === null;
   if (!c.account)
     return (
       <p className="px-2 py-4 text-center text-muted-foreground">
         No account. They pay each bill when they leave.
       </p>
     );
-  const bills = c.account.bills;
   return (
     <>
-      <Table aria-label="Bills and invoices on the account">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Bill or invoice</TableHead>
-            <TableHead>Where</TableHead>
-            <TableHead>Due</TableHead>
-            <TableHead className="text-right">On the account</TableHead>
-            <TableHead className="text-right">Left to pay</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {bills.length === 0 ? <Empty span={5}>Nothing was put on it yet.</Empty> : null}
-          {bills.map((b) => (
-            <TableRow key={b.orderId ?? b.invoice?.id} className="tabular-nums">
-              <TableCell className="whitespace-nowrap">
-                {b.invoice ? (
-                  <Link to={`/invoices/${b.invoice.id}`} className="text-primary hover:underline">
-                    {b.invoice.number}
-                  </Link>
-                ) : (
-                  <OrderLink id={b.orderId}>#{b.orderNumber}</OrderLink>
-                )}
-                , {day(b.day)}
-                {b.approvedByName ? (
-                  <span className="block text-body-sm text-muted-foreground">
-                    Approved by {b.approvedByName}
-                  </span>
-                ) : null}
-              </TableCell>
-              <TableCell>{b.locationName}</TableCell>
-              <TableCell>{dueText(b)}</TableCell>
-              <TableCell className="text-right">
-                {formatMoney(b.chargedMinor)}
-                {b.refundedMinor ? (
-                  <span className="block text-body-sm text-muted-foreground">
-                    −{formatMoney(b.refundedMinor)} {b.invoice ? 'by credit note' : 'refunded'}
-                  </span>
-                ) : null}
-              </TableCell>
-              <TableCell className="text-right">{formatMoney(b.leftMinor)}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+      <AccountBills bills={c.account.bills} />
       <h3 className="border-t px-2 pb-1 pt-2 text-body font-medium">
-        Payments, write-offs and credit paid back
+        Payments, write-offs and debts moved
       </h3>
-      <Table aria-label="Payments and write-offs">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Day</TableHead>
-            <TableHead>What</TableHead>
-            <TableHead>By</TableHead>
-            <TableHead className="text-right">Amount</TableHead>
-            <TableHead>
-              <span className="sr-only">Undo</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {c.account.entries.length + c.writeOff.waiting.length === 0 ? (
-            <Empty span={5}>None yet.</Empty>
-          ) : null}
-          {c.writeOff.waiting.map((w) => (
-            <TableRow key={w.id} className="tabular-nums text-muted-foreground">
-              <TableCell className="whitespace-nowrap">{day(clock.isoDay(w.askedAt))}</TableCell>
-              <TableCell>
-                Write-off asked for
-                <span className="block text-body-sm">Not counted yet</span>
-              </TableCell>
-              <TableCell>{w.askedByName}</TableCell>
-              <TableCell className="text-right">{formatMoney(w.amountMinor)}</TableCell>
-              <TableCell />
-            </TableRow>
-          ))}
-          {c.account.entries.map((e) => (
-            <TableRow key={e.id} className={cn('tabular-nums', undoneClass(e.undone))}>
-              <TableCell className="whitespace-nowrap">{day(e.entryDate)}</TableCell>
-              <TableCell>
-                {entryLabel(e)}
-                <span className="block text-body-sm text-muted-foreground">
-                  {[e.reference, e.reason, e.locationName].filter(Boolean).join(' · ')}
-                </span>
-              </TableCell>
-              <TableCell>{e.byName}</TableCell>
-              <TableCell className="text-right">{formatMoney(e.amountMinor)}</TableCell>
-              <TableCell className="text-right">
-                <UndoCell
-                  undone={e.undone}
-                  path={`/guest-credit-entries/${e.id}`}
-                  what={`the ${ENTRY_NOUN[e.kind]} of ${formatMoney(e.amountMinor)}`}
-                  canManage={
-                    e.kind === 'payment' || (wide && permissions.includes('customers:write_off'))
-                  }
-                />
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+      <AccountHistory
+        id={c.id}
+        account={c.account}
+        transfers={c.transfers}
+        writeOffs={c.writeOff.waiting}
+      />
     </>
   );
 }
@@ -322,7 +209,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 
 export default function CustomerPage({ loaderData }: Route.ComponentProps) {
   const clock = useClock();
-  const { customer: c, locationId, settings } = loaderData;
+  const { customer: c, locationId, settings, others } = loaderData;
   const [params] = useSearchParams();
   const link = useQueryLink();
   const navigate = useNavigate();
@@ -387,6 +274,11 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
       {c.writeOff.waiting.map((w) => (
         <WaitingWriteOff key={w.id} request={w} />
       ))}
+      {c.transfers
+        .filter((t) => t.status === 'waiting')
+        .map((t) => (
+          <WaitingTransfer key={t.id} transfer={t} />
+        ))}
       <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label="Visits"
@@ -547,8 +439,20 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
                         alone={c.writeOff.alone}
                       />
                     ) : null}
+                    {credit && owed > 0 ? (
+                      <MoveDebtDialog
+                        from={{
+                          id: c.id,
+                          name: c.name,
+                          owedMinor: owed,
+                          limitMinor: credit.limitMinor,
+                        }}
+                        others={others}
+                        dueOn={credit.oldestDueOn}
+                      />
+                    ) : null}
                     {wide && owed < 0 && permissions.includes('customers:write_off') ? (
-                      <PayBackDialog customer={c} locationId={locationId} />
+                      <PayBackDialog debtor={debtorOf(c)} locationId={locationId} />
                     ) : null}
                   </div>
                 </>
@@ -586,7 +490,7 @@ export default function CustomerPage({ loaderData }: Route.ComponentProps) {
         <DeleteCustomer id={c.id} name={c.name} owedMinor={owed} />
       </div>
       {params.get('pay') ? (
-        <PaymentDialog customer={c} locationId={locationId} onClose={close} />
+        <PaymentDialog debtor={debtorOf(c)} locationId={locationId} onClose={close} />
       ) : null}
     </div>
   );

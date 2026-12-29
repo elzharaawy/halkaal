@@ -326,7 +326,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   cash or card up to what was paid in money, the rest off the accounts, each up to its share; to `account` never more than the
   accounts hold (409 `REFUND_TO_MONEY`). An item cut in two has quantity 0 on all but its last `refund_lines` piece; a tip going
   back alone has no lines.
-- The hourly check compares balances with 1050 (`reconcileGuestCredit`). `test/money-agrees.test.ts` does random sales, discounts, refunds,
+- The hourly check compares balances with 1050 (`reconcileCredit`). `test/money-agrees.test.ts` does random sales, discounts, refunds,
   voids, debts and write-offs and compares the reports, books, drawer and balances after each step: **extend it with a new kind of money**.
 - HQ `/guest-credit` (`GET /businesses/:id/guest-credit`): by how late, over the limit (`creditOverLimit` in the nav counts), compared with 1050 (`matchesBooks`).
 - **On a Relay** (`apps/relay/src/customers.ts` `CustomerBook`, SQLite `hq_customers`): the snapshot answer carries `customers` beside the HQ copy (own
@@ -364,6 +364,17 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`quotation_versions`; a sent one never changes, triggers) with a new secret link `<storefront>/q/<token>` (HMAC of the version's id under `STATUS_LINK_KEYS`, only its hash is stored; the token travels in a body). One answer per version;
   a yes makes one draft invoice in the same transaction (`invoices.quotation_id` unique, a deferred trigger checks both ways) and drops a change not sent yet. **Lock order: customer, quotation, then `invoice_settings` for the number.** The form's
   lines are the invoice's (`components/invoice-lines.tsx`). `@fastify/rate-limit` runs only one limiter per request: a second one is `app.createRateLimit`, called by hand.
+- **Staff credit** (`docs/phase-9-plan.md` §9; `customers/staff-accounts.ts`, `routes/staff-credit.ts`, `@tably/domain` `staff-credit.ts`; HQ `/staff/credit`, `/reports/staff-credit`; `staff_credit:manage`, owners): off by default
+  (`businesses.staff_credit_enabled`). A staff account is a `customers` row with `membership_id` (name only, kept by triggers), so its bills, payments and write-offs are the guests' tables, on **1060 Owed by staff** instead of 1050
+  (`owedCode`). **Staff are no customers**: `loadAccounts` answers guests unless asked for staff or for ids; look a customer up with `customerIn` (never finds staff), whoever owes with `holderIn`. What HQ does with an account is
+  `customers/desk.ts` for both. **A manager approves every bill on one; over the limit, on hold, off or left is refused, PIN or not** (pos-core `checkCredit`). **Nobody does anything to their own**
+  (`assertNotOwn`, 403 `OWN_CREDIT`), compared by person (user), not membership; no exception for a lone owner. Till: what a colleague owes is hidden (`shown: false`) from people who may not approve. Repaid from wages: `method: 'wages'` names a
+  posted pay run, never more than its results took off, Dr 2420; that run is not reversed before the repayment is undone. **Tably never suggests a deduction.** Relays older than 0.1.11 (`STAFF_CREDIT_RELAY_VERSION`) are not sent these accounts.
+- **Debts moved** (`customers/transfers.ts`, `credit_transfers`, `@tably/domain` `credit-transfers.ts`; HQ "Move debt…", `/reports/credit-transfers`): between two customers or two staff, never across. One asks, another with `credit:transfer` who is
+  neither of the two agrees (403 `OWN_REQUEST`), and only that posts: both lines on the same account (source `credit_transfer`), so 1050 and 1060 stay. What arrives is a "bill" with `movedFrom` (no order, no invoice, never on an invoice), due when
+  the oldest bill it came from was. Undone once, unless paid since (409 `ALREADY_PAID`). Statements and ledgers have them as `moved_in` / `moved_out`.
+  Lock order for all of these: customers of the business, accounts by id (`lockAccount`), then the request.
+- **A route HQ alone uses takes `requireUser` or `requirePermission`, never `requireAuth`**: a till's PIN session passes the latter.
 - Loyalty is planned, not built: `docs/loyalty-plan.md`, mockups in `docs/design/10 loyalty/`.
 - Not built: monthly statements, deposits, undoing a merge.
 

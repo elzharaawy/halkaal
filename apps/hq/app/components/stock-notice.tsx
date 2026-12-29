@@ -16,13 +16,15 @@ const ago = (iso: string) => {
 const headline = (problems: StockReconciliation['problems']) => {
   const isSales = (what: string) => what === 'sales_vs_ledger' || what === 'rollup_vs_fresh';
   const sales = problems.some((p) => isSales(p.what));
-  const credit = problems.some((p) => p.what === 'guest_credit_vs_ledger');
+  const isCredit = (what: string) =>
+    what === 'guest_credit_vs_ledger' || what === 'staff_credit_vs_ledger';
+  const credit = problems.some((p) => isCredit(p.what));
+  const whose = problems.some((p) => p.what === 'guest_credit_vs_ledger')
+    ? 'Guest credit'
+    : 'Staff credit';
   const suppliers = problems.some((p) => p.what === 'supplier_debt_vs_ledger');
   const stock = problems.some(
-    (p) =>
-      !isSales(p.what) &&
-      p.what !== 'guest_credit_vs_ledger' &&
-      p.what !== 'supplier_debt_vs_ledger',
+    (p) => !isSales(p.what) && !isCredit(p.what) && p.what !== 'supplier_debt_vs_ledger',
   );
   if (suppliers)
     return credit || sales || stock
@@ -30,8 +32,8 @@ const headline = (problems: StockReconciliation['problems']) => {
       : 'What suppliers are owed and the books disagree';
   if (credit)
     return sales || stock
-      ? 'Guest credit and other figures disagree with the books'
-      : 'Guest credit and the books disagree';
+      ? `${whose} and other figures disagree with the books`
+      : `${whose} and the books disagree`;
   if (sales && stock) return 'Stock, sales and the books disagree';
   return sales ? 'Sales and the books disagree' : 'Stock and the books disagree';
 };

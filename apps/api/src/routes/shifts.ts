@@ -33,7 +33,7 @@ import { z } from 'zod';
 import { makeAuthorise } from '../approval';
 import type { AuthService } from '../auth/service';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
-import { customerIn, loadAccounts, lockAccount } from '../customers/accounts';
+import { assertNotOwn, holderIn, loadAccounts, lockAccount } from '../customers/accounts';
 import { postDrawerCredit } from '../customers/till';
 import { withTenant, type Db, type Tx } from '../db';
 import { assertVenue } from '../head-office';
@@ -409,11 +409,14 @@ export const shiftRoutes: FastifyPluginAsyncZod<{
         if (b.accountId && !category)
           throw new AppError(400, 'NOT_AN_EXPENSE_ACCOUNT', 'Choose an expense category in use');
         if (b.customerId) {
-          const { name } = await customerIn(tx, row.businessId, b.customerId);
+          const { name } = await holderIn(tx, row.businessId, b.customerId);
+          await assertNotOwn(tx, b.customerId, [req.user.sub], 'takes a payment for');
           const account = (await loadAccounts(tx, row.businessId, [b.customerId])).get(
             b.customerId,
           );
-          checkDebtPayment(b.amountMinor, account?.owedMinor ?? 0, name);
+          // What a colleague owes is for people who may approve it.
+          const shown = !account?.staff || req.user.perms.includes('customers:manage');
+          checkDebtPayment(b.amountMinor, account?.owedMinor ?? 0, name, shown);
         }
         const now = await drawerCash(tx, row);
         if (b.kind === 'out' && b.amountMinor > now.expectedMinor)

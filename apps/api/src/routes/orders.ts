@@ -41,8 +41,15 @@ import { withTenant, type Db, type Tx } from '../db';
 import { nameOf } from '../finance/bank';
 import { keepRate, receiptRate } from '../receipts/second-currency';
 import { assertVenue } from '../head-office';
-import { makeAuthorise } from '../approval';
-import { chargeAccount, customerIn, keptCustomers, lockAccount } from '../customers/accounts';
+import { makeApprover, makeAuthorise } from '../approval';
+import {
+  assertNotOwn,
+  chargeAccount,
+  customerIn,
+  isOwnAccount,
+  keptCustomers,
+  lockAccount,
+} from '../customers/accounts';
 import type { AccessClaims } from '../auth/claims';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
@@ -801,6 +808,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
   // ─── payments ──────────────────────────────────────────────────────────────
 
   const authorise = makeAuthorise(auth);
+  const approverOf = makeApprover(auth);
 
   /**
    * The location's open drawer shift, locked for share so it cannot close while a payment joins it.
@@ -826,7 +834,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['orders'],
         summary:
-          "Take a payment: cash (with change), card (taken on the card machine) or guest credit (put on a customer's account; over its limit or on hold a manager must approve with their PIN). The order closes when paid in full.",
+          "Take a payment: cash (with change), card (taken on the card machine) or guest credit (put on a customer's account; over its limit or on hold a manager must approve with their PIN; on a staff account another manager always must). The order closes when paid in full.",
         security: bearer,
         params: idParam,
         body: takePaymentSchema,
@@ -839,9 +847,17 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         throw forbidden('Your role does not take payments', 'MISSING_PERMISSION');
       let paymentId = '';
       // A PIN is asked for only when the account needs one, so without it `chargeAccount` decides.
-      const approvedByName =
+      const approver =
         b.method === 'account' && b.approval
-          ? await authorise(req, 'customers:manage', b.approval)
+          ? await approverOf(
+              req,
+              'customers:manage',
+              b.approval,
+              // A manager's own bill needs another one, although they may approve everybody else's.
+              await withTenant(db, req.user.org, (tx) =>
+                isOwnAccount(tx, req.user.sub, b.customerId),
+              ),
+            )
           : null;
       const order = await mutate(req, req.params.id, b.version, async (tx, row) => {
         const plan = checkPayment((await loadOrders(tx, [row]))[0]!, b);
@@ -855,9 +871,14 @@ export const orderRoutes: FastifyPluginAsyncZod<{
                 customerId: b.customerId,
                 amountMinor: b.amountMinor,
                 day: tradingDay(now, loc.timezone, loc.dayRolloverHour),
-                manager: approvedByName !== null || req.user.perms.includes('customers:manage'),
+                takenBy: {
+                  userId: req.user.sub,
+                  manager: req.user.perms.includes('customers:manage'),
+                },
+                approvedBy: approver,
               })
             : null;
+        const takenByName = await whoAmI(tx, req.user.mid);
 
         const [payment] = await tx
           .insert(payments)
@@ -876,13 +897,14 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             label,
             customerId: b.method === 'account' ? b.customerId : null,
             dueOn: account?.dueOn ?? null,
-            approvedByName,
+            // On a staff account somebody always approved it: whoever took it, when it needed no PIN.
+            approvedByName: approver?.name ?? (account?.staff ? takenByName : null),
             takenByMembershipId: req.user.mid,
-            takenByName: await whoAmI(tx, req.user.mid),
+            takenByName,
           })
           .returning({ id: payments.id });
-        // Whose bill it is, unless staff already said so.
-        if (b.method === 'account' && !row.customerId)
+        // Whose bill it is, unless staff already said so. A colleague is no customer.
+        if (b.method === 'account' && !account?.staff && !row.customerId)
           await tx.update(orders).set({ customerId: b.customerId }).where(eq(orders.id, row.id));
         paymentId = payment!.id;
 
@@ -1215,7 +1237,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     },
     async (req, reply) => {
       const b = req.body;
-      const approvedBy = await authorise(req, 'payments:refund', b.approval);
+      const approver = await approverOf(req, 'payments:refund', b.approval);
+      const approvedBy = approver?.name ?? null;
       const refundIds: string[] = [];
       const order = await withTenant(db, req.user.org, async (tx) => {
         const row = await lockOrder(tx, req, req.params.id);
@@ -1248,8 +1271,10 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         const plan = planRefund(current, b, prior);
         const tenders = refundTenders(current, plan, b);
         // Always in the same order, so two refunds of shared bills never wait for each other.
-        for (const id of tenders.flatMap((t) => t.customerId ?? []).sort())
+        for (const id of tenders.flatMap((t) => t.customerId ?? []).sort()) {
           await lockAccount(tx, id);
+          await assertNotOwn(tx, id, [req.user.sub, approver?.userId], 'refunds a bill to');
+        }
         const loc = await locationOf(tx, row.locationId);
         const takenByName = await whoAmI(tx, req.user.mid);
         for (const t of tenders) {
@@ -1292,6 +1317,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             row,
             refundId,
             method: t.method,
+            customerId: t.customerId,
             amountMinor: t.amountMinor,
             tipMinor: t.tipMinor,
             parts: t.parts.map((p) => ({

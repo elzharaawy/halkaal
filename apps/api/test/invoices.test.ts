@@ -22,7 +22,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createDb, withTenant } from '../src/db';
 import type { LogMailer } from '../src/mail';
 import { freshSalesSummary, loadSalesSummary } from '../src/reports/sales';
-import { reconcileGuestCredit, reconcileSales } from '../src/stock/reconcile-job';
+import { reconcileCredit, reconcileSales } from '../src/stock/reconcile-job';
 import {
   bearer,
   createTestApp,
@@ -235,7 +235,7 @@ async function agrees(from = today, to = today) {
   expect(ledger.totals.closingMinor).toBe(await booked('1050', to));
   await withTenant(owners.db, org, async (tx) => {
     expect(await reconcileSales(tx, biz)).toEqual([]);
-    expect(await reconcileGuestCredit(tx, biz)).toEqual([]);
+    expect(await reconcileCredit(tx, biz)).toEqual([]);
   });
   return { sales, taxes, ledger };
 }

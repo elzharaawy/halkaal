@@ -30,6 +30,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertBusinessExists, assertBusinessWide, conflict, isUniqueViolation } from '../authz';
 import type { AccessClaims } from '../auth/claims';
+import { assertNotRepaidFrom } from '../customers/staff-accounts';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { nameOf, tipsForPayroll } from '../finance/bank';
@@ -888,6 +889,7 @@ export const payrollRoutes: FastifyPluginAsyncZod<{ db: Db; ledger: LedgerServic
             'Only a posted pay run is reversed: this one is not in the books yet, so import corrected results instead',
             'NOT_POSTED',
           );
+        await assertNotRepaidFrom(tx, run.id);
         const paidOn = await paidOnStatement(tx, run);
         if (paidOn) throw conflict(paidMessage(paidOn), 'WAGES_ALREADY_PAID');
         const entryDate = req.body.entryDate ?? period.payDate;

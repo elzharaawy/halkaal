@@ -22,6 +22,7 @@ export function ApprovalDialog({
   reason: fixed,
   offline = false,
   destructive = true,
+  owedBy,
   children,
   onConfirm,
   onClose,
@@ -40,6 +41,8 @@ export function ApprovalDialog({
   offline?: boolean;
   /** Giving something free or recording an expense is not a warning. */
   destructive?: boolean;
+  /** Whose own account it is about: nobody approves their own, so they are not offered (the server refuses it too). */
+  owedBy?: { name: string; membershipIds: readonly string[] };
   /** More to choose, above the reasons. */
   children?: ReactNode;
   /** `commandId` stays the same while the dialog is open, so asking again after a lost answer changes nothing twice. */
@@ -54,6 +57,7 @@ export function ApprovalDialog({
   const approvers = staff.filter(
     (s) =>
       (s.approves ? s.approves.includes(permission) : s.canApprove) &&
+      !owedBy?.membershipIds.includes(s.membershipId) &&
       (offline || s.membershipId !== me?.membershipId),
   );
   const [commandId] = useState(newId);
@@ -141,6 +145,11 @@ export function ApprovalDialog({
               />
             ) : null}
             <p className="text-body text-muted-foreground">{note}</p>
+            {owedBy ? (
+              <p className="text-body text-muted-foreground">
+                {owedBy.name} cannot approve their own.
+              </p>
+            ) : null}
             {offline && needsApproval ? (
               <p className="text-body text-warning">
                 Working offline: the PIN is checked when the Relay is back. If it is wrong, this is

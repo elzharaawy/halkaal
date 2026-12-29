@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import {
-  CREDIT_PAYMENT_METHODS,
+  CREDIT_ENTRY_METHODS,
   CREDIT_PAYOUT_LABEL,
-  type CreditPaymentMethod,
+  type CreditEntryMethod,
   type CreditPayoutMethod,
 } from './customers';
 import { namedAccountSchema } from './purchasing';
@@ -26,6 +26,8 @@ export const LEDGER_KINDS = [
   'payment',
   'write_off',
   'payout',
+  'moved_in',
+  'moved_out',
 ] as const;
 export type LedgerKind = (typeof LEDGER_KINDS)[number];
 
@@ -36,8 +38,8 @@ export interface LedgerMovement {
   readonly amountMinor: number;
 }
 
-const ADDS: readonly LedgerKind[] = ['bill', 'invoice', 'payout'];
-/** What a movement does to what is owed: bills, invoices and credit paid back add to it, the rest takes off. */
+const ADDS: readonly LedgerKind[] = ['bill', 'invoice', 'payout', 'moved_in'];
+/** What a movement does to what is owed: bills, invoices, credit paid back and debts moved here add to it, the rest takes off. */
 export const ledgerEffect = (m: LedgerMovement): number =>
   ADDS.includes(m.kind) ? m.amountMinor : 0 - m.amountMinor;
 
@@ -48,7 +50,9 @@ export const ledgerSumsSchema = z.object({
   paidMinor: minor,
   writtenOffMinor: minor,
   paidBackMinor: minor,
-  /** Opening + charged - refunded - paid - written off + paid back. Below zero: in credit. */
+  /** Debts moved here less those moved away: zero over everybody. */
+  movedMinor: minor,
+  /** Opening + charged - refunded - paid - written off + paid back + moved. Below zero: in credit. */
   closingMinor: minor,
 });
 export type LedgerSums = z.infer<typeof ledgerSumsSchema>;
@@ -61,6 +65,8 @@ const COLUMN = {
   payment: 'paidMinor',
   write_off: 'writtenOffMinor',
   payout: 'paidBackMinor',
+  moved_in: 'movedMinor',
+  moved_out: 'movedMinor',
 } as const satisfies Record<LedgerKind, keyof LedgerSums>;
 
 const noSums = (): LedgerSums => ({
@@ -70,6 +76,7 @@ const noSums = (): LedgerSums => ({
   paidMinor: 0,
   writtenOffMinor: 0,
   paidBackMinor: 0,
+  movedMinor: 0,
   closingMinor: 0,
 });
 
@@ -83,7 +90,7 @@ export function ledgerOf(
   for (const m of movements) {
     if (m.day > to) continue;
     if (m.day < from) out.openingMinor += ledgerEffect(m);
-    else out[COLUMN[m.kind]] += m.amountMinor;
+    else out[COLUMN[m.kind]] += m.kind === 'moved_out' ? 0 - m.amountMinor : m.amountMinor;
     out.closingMinor += ledgerEffect(m);
   }
   return out;
@@ -136,7 +143,7 @@ export const statementMovementSchema = z.object({
   /** The number of the invoice or credit note itself. */
   invoiceNumber: z.string().nullable(),
   locationName: z.string().nullable(),
-  method: z.enum(CREDIT_PAYMENT_METHODS).nullable(),
+  method: z.enum(CREDIT_ENTRY_METHODS).nullable(),
   reason: z.string().nullable(),
   byName: z.string().nullable(),
   amountMinor: minor,
@@ -161,10 +168,11 @@ export const customerStatementSchema = z.object({
 });
 export type CustomerStatement = z.infer<typeof customerStatementSchema>;
 
-const PAID_BY: Record<CreditPaymentMethod, string> = {
+const PAID_BY: Record<CreditEntryMethod, string> = {
   bank: 'Paid by bank',
   card: 'Paid by card',
   cash: 'Paid in cash',
+  wages: 'Taken off wages',
 };
 
 /** "Bill #10482", "Paid by bank", "Payment undone". */
@@ -174,6 +182,11 @@ export function movementTitle(m: StatementMovement): string {
   if (m.kind === 'invoice') return `Invoice ${m.invoiceNumber}`;
   if (m.kind === 'credit_note') return `Credit note ${m.invoiceNumber}`;
   if (m.kind === 'payment') return m.undo ? 'Payment undone' : PAID_BY[m.method ?? 'bank'];
+  // Whose it was or is now is not said: a statement goes to the customer.
+  if (m.kind === 'moved_in')
+    return m.undo ? 'Debt moved here, undone' : 'Moved here from another account';
+  if (m.kind === 'moved_out')
+    return m.undo ? 'Debt moved away, undone' : 'Moved to another account';
   if (m.kind === 'write_off') return m.undo ? 'Write-off undone' : 'Written off';
   return m.undo
     ? 'Credit paid back, undone'
@@ -194,6 +207,8 @@ const sumCells = (l: LedgerSums) => [
   moneyCell(0 - l.writtenOffMinor),
   moneyCell(l.paidBackMinor),
   moneyCell(l.closingMinor),
+  // Last, so the columns people's spreadsheets know stay where they were.
+  moneyCell(l.movedMinor),
 ];
 
 export const customerLedgerTables = (r: CustomerLedger): ReportTable[] => [
@@ -208,6 +223,7 @@ export const customerLedgerTables = (r: CustomerLedger): ReportTable[] => [
       'Written off',
       'Paid back',
       'Closing',
+      'Moved',
     ],
     rows: [
       ...r.rows.map((x) => rowOf(x.name, ...sumCells(x))),

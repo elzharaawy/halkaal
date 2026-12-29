@@ -9,6 +9,7 @@ import {
   shiftTakingsEntry,
 } from '@tably/ledger';
 import { and, eq, sql } from 'drizzle-orm';
+import { owedCodes } from '../customers/accounts';
 import type { Tx } from '../db';
 import { balanceOf, lockCashInTransit } from '../finance/bank';
 import type { LedgerService } from './ledger-service';
@@ -23,9 +24,23 @@ const { accounts, cashMovements, journalEntries, journalLines, orderLines } = sc
 /** Discounts given: a revenue account that carries a debit, so it lowers sales. */
 export const DISCOUNT_ACCOUNT = '4900';
 
-/** Cash goes to the drawer (1000), card to card clearing (1010), guest credit to what guests owe (1050). */
-export const tenderAccount = (method: string) =>
-  method === 'cash' ? '1000' : method === 'account' ? '1050' : '1010';
+interface Tender {
+  readonly method: string;
+  readonly customerId?: string | null | undefined;
+}
+/** Cash goes to the drawer (1000), card to card clearing (1010), an account to what guests (1050) or staff (1060) owe. */
+async function tenderAccounts(tx: Tx, tenders: readonly Tender[]) {
+  const owed = await owedCodes(
+    tx,
+    tenders.flatMap((t) => (t.method === 'account' && t.customerId ? [t.customerId] : [])),
+  );
+  return (t: Tender) =>
+    t.method === 'cash'
+      ? '1000'
+      : t.method === 'account'
+        ? (owed.get(t.customerId ?? '') ?? '1050')
+        : '1010';
+}
 
 /** The order row fields an entry needs. */
 export interface OrderRef {
@@ -60,8 +75,10 @@ export async function postSale(
   const account = await ledger.accountsByCode(tx, row.businessId);
   const revenueOf = await revenueAccounts(tx, row.id);
   const tenders = new Map<string, number>();
-  for (const p of order.payments.filter((x) => x.kind === 'payment')) {
-    const accountId = account(tenderAccount(p.method));
+  const taken = order.payments.filter((x) => x.kind === 'payment');
+  const codeOf = await tenderAccounts(tx, taken);
+  for (const p of taken) {
+    const accountId = account(codeOf(p));
     tenders.set(accountId, (tenders.get(accountId) ?? 0) + p.amountMinor + p.tipMinor);
   }
   await ledger.postInTx(
@@ -101,6 +118,8 @@ export async function postRefund(
     row: OrderRef;
     refundId: string;
     method: string;
+    /** `account`: whose. */
+    customerId: string | null;
     amountMinor: number;
     tipMinor: number;
     parts: { lineId: string; netMinor: number; taxMinor: number; discountMinor?: number }[];
@@ -110,6 +129,7 @@ export async function postRefund(
   const { row } = input;
   const account = await ledger.accountsByCode(tx, row.businessId);
   const revenueOf = await revenueAccounts(tx, row.id);
+  const codeOf = await tenderAccounts(tx, [input]);
   await ledger.postInTx(
     tx,
     refundEntry({
@@ -133,7 +153,7 @@ export async function postRefund(
       })),
       tenders: [
         {
-          accountId: account(tenderAccount(input.method)),
+          accountId: account(codeOf(input)),
           amountMinor: input.amountMinor + input.tipMinor,
         },
       ],

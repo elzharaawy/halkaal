@@ -18,6 +18,7 @@ export const US_HOSPITALITY_CHART: readonly ChartTemplateAccount[] = [
   { code: '1010', name: 'Card clearing', type: 'asset' },
   { code: '1020', name: 'Cash in transit', type: 'asset' },
   { code: '1050', name: 'Owed by guests', type: 'asset' },
+  { code: '1060', name: 'Owed by staff', type: 'asset' },
   { code: '1100', name: 'Bank checking account', type: 'asset' },
   { code: '1200', name: 'Inventory - food', type: 'asset' },
   { code: '1210', name: 'Inventory - beverage', type: 'asset' },
@@ -69,15 +70,20 @@ export const EXPENSE_CATEGORY_CODES: readonly string[] = [
 
 /**
  * Accounts only Tably's own flows may post to (phase 5 decision 5): card clearing and cash in transit (cleared by
- * settlements and deposits), what guests owe (bills put on their accounts), inventory (stock movements) and tips payable (tip payouts). Manual entries cannot touch
+ * settlements and deposits), what guests and staff owe (bills put on their accounts), inventory (stock movements) and tips payable (tip payouts). Manual entries cannot touch
  * them, and HQ cannot rename or archive them, so their reconciliations stay meaningful.
  */
 export const SYSTEM_ACCOUNT_CODES: readonly string[] = [
   '1010',
   '1020',
   '1050',
+  '1060',
   '1200',
   '1210',
   '1220',
   '2200',
 ];
+
+/** Whether only Tably posts to an account: its own mark says so, else its code. */
+export const isSystemAccount = (a: { code: string; isSystem?: boolean | undefined }): boolean =>
+  a.isSystem ?? SYSTEM_ACCOUNT_CODES.includes(a.code);

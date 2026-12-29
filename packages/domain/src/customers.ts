@@ -10,6 +10,7 @@ import {
   type ReportTable,
 } from './report-table';
 import { uuidSchema } from './schemas';
+import { creditTransferSchema } from './credit-transfers';
 import { customerWriteOffSchema } from './write-offs';
 
 /*
@@ -130,6 +131,11 @@ export const posCreditSchema = z.object({
   hold: z.enum(CREDIT_HOLDS).nullable(),
   /** The Relay has not heard from the cloud: bills put on the account elsewhere may be missing. */
   mayBeOld: z.boolean(),
+  /**
+   * A staff account (docs/phase-9-plan.md §9), and whether a bill may go on it: `off` = staff credit is off, `left` = they no
+   * longer work here. `shown` false: the numbers above are blank, only people who may approve see them.
+   */
+  staff: z.object({ state: z.enum(['open', 'off', 'left']), shown: z.boolean() }).nullish(),
 });
 export type PosCredit = z.infer<typeof posCreditSchema>;
 
@@ -159,6 +165,8 @@ export const posCustomerSchema = z.object({
   phoneEnd: z.string().nullable(),
   /** Null: no account open. */
   credit: posCreditSchema.nullable(),
+  /** Staff: whose account it is, so the till does not offer them as the manager who approves it. */
+  membershipIds: z.array(uuidSchema).optional(),
 });
 export type PosCustomer = z.infer<typeof posCustomerSchema>;
 export const posCustomersSchema = z.object({ customers: z.array(posCustomerSchema) });
@@ -247,6 +255,10 @@ export const relayCustomersSchema = z.object({
               oldestDueOn: day.nullable(),
             })
             .nullable(),
+          /** A staff account: every membership of that person, and whether a bill may go on it (Relay 0.1.11). */
+          staff: z
+            .object({ membershipIds: z.array(uuidSchema), state: z.enum(['open', 'off', 'left']) })
+            .optional(),
         }),
       ),
     })
@@ -345,6 +357,8 @@ const creditBillViewSchema = z.object({
   orderId: uuidSchema.nullable(),
   orderNumber: z.number().int().nullable(),
   invoice: z.object({ id: uuidSchema, number: z.string() }).nullable(),
+  /** A debt moved here from this customer (or colleague). */
+  movedFrom: z.string().nullable(),
   day: day,
   locationName: z.string(),
   dueOn: day,
@@ -374,20 +388,43 @@ export const CREDIT_PAYMENT_LABEL: Record<CreditPaymentMethod, string> = {
   cash: 'Cash, into the open drawer',
 };
 
+/** A repayment by staff may also be what the payroll provider took off their pay. */
+export const CREDIT_ENTRY_METHODS = [...CREDIT_PAYMENT_METHODS, 'wages'] as const;
+export type CreditEntryMethod = (typeof CREDIT_ENTRY_METHODS)[number];
+
 const creditEntryViewSchema = z.object({
   id: uuidSchema,
   kind: z.enum(['payment', 'write_off', 'payout']),
   entryDate: day,
-  method: z.enum(CREDIT_PAYMENT_METHODS).nullable(),
+  method: z.enum(CREDIT_ENTRY_METHODS).nullable(),
   amountMinor: minor,
   reference: z.string().nullable(),
   /** Why it was written off. */
   reason: z.string().nullable(),
+  /** From wages: the days of that pay run. */
+  payRun: z.object({ from: day, to: day }).nullable(),
   locationName: z.string().nullable(),
   byName: z.string(),
   undone: z.object({ byName: z.string(), reason: z.string(), at: z.string() }).nullable(),
 });
 export type CreditEntryView = z.infer<typeof creditEntryViewSchema>;
+
+export const creditAccountViewSchema = z.object({
+  openedOn: day,
+  openedByName: z.string(),
+  held: z.object({ byName: z.string(), reason: z.string(), at: z.string() }).nullable(),
+  /** Bills with something on the account, oldest due first. */
+  bills: z.array(creditBillViewSchema),
+  entries: z.array(creditEntryViewSchema),
+});
+export type CreditAccountView = z.infer<typeof creditAccountViewSchema>;
+/** Where a payment can be taken. */
+export const paymentPlaceSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  today: day,
+  drawerOpen: z.boolean(),
+});
 
 export const customerDetailSchema = customerRowSchema.extend({
   /** The account their debt is on (1050), under the business's own name for it. */
@@ -419,16 +456,9 @@ export const customerDetailSchema = customerRowSchema.extend({
   favorites: z.array(
     z.object({ name: z.string(), quantity: z.number().int(), bills: z.number().int() }),
   ),
-  account: z
-    .object({
-      openedOn: day,
-      openedByName: z.string(),
-      held: z.object({ byName: z.string(), reason: z.string(), at: z.string() }).nullable(),
-      /** Bills with something on the account, oldest due first. */
-      bills: z.array(creditBillViewSchema),
-      entries: z.array(creditEntryViewSchema),
-    })
-    .nullable(),
+  account: creditAccountViewSchema.nullable(),
+  /** Debts moved to or from them, and requests to, newest first. */
+  transfers: z.array(creditTransferSchema),
   /** Write-offs asked for that wait for a second person, and whether the reader is the only one who may agree. */
   writeOff: customerWriteOffSchema,
   /** Copies of them that were merged into this one, latest first. */
@@ -436,9 +466,7 @@ export const customerDetailSchema = customerRowSchema.extend({
   /** Locations whose Relay has bills or payments the cloud may not have yet: the balance may still change. */
   notInSync: z.array(z.string()),
   /** Where a payment can be taken: the reader's locations. */
-  locations: z.array(
-    z.object({ id: uuidSchema, name: z.string(), today: day, drawerOpen: z.boolean() }),
-  ),
+  locations: z.array(paymentPlaceSchema),
 });
 export type CustomerDetail = z.infer<typeof customerDetailSchema>;
 
@@ -541,9 +569,11 @@ export const creditPaymentInputSchema = z.object({
     .refine((s) => digitsOf(s).length < 12, 'Never type a card number here')
     .nullish(),
 });
+export type CreditPaymentInput = z.infer<typeof creditPaymentInputSchema>;
 export const creditPayoutInputSchema = creditPaymentInputSchema.extend({
   method: z.enum(CREDIT_PAYOUT_METHODS),
 });
+export type CreditPayoutInput = z.infer<typeof creditPayoutInputSchema>;
 export const creditSettingsSchema = z.object({
   /** For new accounts. */
   limitMinor: limitSchema,

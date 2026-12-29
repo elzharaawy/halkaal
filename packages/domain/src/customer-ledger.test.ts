@@ -29,6 +29,7 @@ describe('customer ledger', () => {
       paidMinor: 10_000,
       writtenOffMinor: 0,
       paidBackMinor: 0,
+      movedMinor: 0,
       closingMinor: 6_444,
     });
     // Undone in January: December keeps its figures, January takes the payment back.
@@ -50,7 +51,8 @@ describe('customer ledger', () => {
             l.refundedMinor -
             l.paidMinor -
             l.writtenOffMinor +
-            l.paidBackMinor,
+            l.paidBackMinor +
+            l.movedMinor,
         );
         expect(ledgerOf(all, addDays(to, 1), '2027-12-31').openingMinor).toBe(l.closingMinor);
         expect(l.closingMinor).toBe(

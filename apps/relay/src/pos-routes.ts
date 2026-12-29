@@ -468,7 +468,7 @@ export function registerPosRoutes(
       if (b.covers !== undefined) state.covers = b.covers;
       if (b.note !== undefined) state.note = b.note;
       if (b.customerId !== undefined)
-        state.customerId = b.customerId ? auth.hq.customers.known(b.customerId).id : null;
+        state.customerId = b.customerId ? auth.hq.customers.customer(b.customerId).id : null;
       if (b.billRequested !== undefined)
         state.billRequestedAt = b.billRequested
           ? (state.billRequestedAt ?? time.at.toISOString())
@@ -907,11 +907,14 @@ export function registerPosRoutes(
   });
 
   app.get('/api/v1/locations/:locationId/customers', async (req) => {
-    await auth.pos(req);
+    const claims = await auth.pos(req);
     here(parse(locationParam, req.params).locationId);
     const query = parse(posCustomerQuerySchema, req.query);
     const { location } = auth.venue().snapshot;
-    return { customers: await store.read((db) => auth.hq.customers.find(db, query, location)) };
+    const showsStaff = claims.perms.includes('customers:manage');
+    return {
+      customers: await store.read((db) => auth.hq.customers.find(db, query, location, showsStaff)),
+    };
   });
 
   /** Added here, also without internet; the cloud gets them as an event. An account is only ever opened in HQ. */
@@ -957,10 +960,17 @@ export function registerPosRoutes(
     const b = parse(takePaymentSchema, req.body);
     auth.takesPayments(claims);
     const { identity, snapshot } = auth.venue();
+    const { customers } = auth.hq;
     // Checked before the change (the PIN takes its own turn); without a PIN `checkCredit` says whether one is needed.
     const approver =
       b.method === 'account' && b.approval
-        ? await auth.authorise(claims, 'customers:manage', b.approval)
+        ? await auth.authorise(
+            claims,
+            'customers:manage',
+            b.approval,
+            // A manager's own bill needs another one, although they may approve everybody else's.
+            customers.isOwn(b.customerId, claims.mid),
+          )
         : null;
     const result = await store.write(identity, async (w) => {
       const state = await loadState(w.db, id);
@@ -969,14 +979,15 @@ export function registerPosRoutes(
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
       const plan = checkPayment(orderFor(state, money), b);
       const customerId = b.method === 'account' ? b.customerId : null;
+      const onStaffAccount = customerId !== null && customers.isStaff(customerId);
       if (customerId) {
         checkCredit(
-          await auth.hq.customers.credit(w.db, customerId, snapshot.location),
+          await customers.credit(w.db, customerId, snapshot.location),
           b.amountMinor,
-          approver !== null || claims.perms.includes('customers:manage'),
+          customers.approverOf(customerId, claims, approver),
         );
-        // Whose bill it is, unless staff already said so.
-        state.customerId ??= customerId;
+        // Whose bill it is, unless staff already said so. A colleague is no customer.
+        if (!onStaffAccount) state.customerId ??= customerId;
       }
       const now = new Date();
       const payment: PaymentRecord = {
@@ -993,7 +1004,8 @@ export function registerPosRoutes(
         takenByMembershipId: claims.mid,
         takenByName: nameOf(claims.mid),
         reason: null,
-        approvedByName: approver?.name ?? null,
+        // On a staff account somebody always approved it: whoever took it, when it needed no PIN.
+        approvedByName: approver?.name ?? (onStaffAccount ? nameOf(claims.mid) : null),
         customerId,
         createdAt: now.toISOString(),
       };
@@ -1050,6 +1062,12 @@ export function registerPosRoutes(
       const given: { record: PaymentRecord; lines: RefundLineRecord[] }[] = [];
       // One payment record, and one event, for each way it goes back (like the cloud's route).
       for (const t of refundTenders(orderFor(state, money), plan, b)) {
+        if (t.customerId)
+          auth.hq.customers.assertNotOwn(
+            t.customerId,
+            [claims.mid, approver?.membershipId],
+            'refunds a bill to',
+          );
         const refund: PaymentRecord = {
           id: newId(),
           kind: 'refund',

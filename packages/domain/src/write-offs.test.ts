@@ -7,6 +7,7 @@ const row = (amountMinor: number, more: object = {}): WriteOffRegister['rows'][n
   day: '2026-12-22',
   writtenOffOn: '2026-12-22',
   customerId: null,
+  staff: false,
   customerName: 'Lena Ortiz',
   amountMinor,
   reason: 'Moved away',
@@ -50,6 +51,7 @@ describe('the write-off register', () => {
       alone: false,
       account: null,
       owedOn: null,
+      staffOwedOn: null,
       books: { registerMinor: 0, typedMinor: 1_500, balanceMinor: 1_500, matches: true },
       notInSync: [],
     });

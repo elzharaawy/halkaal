@@ -61,6 +61,18 @@ CRM). Every name and amount is made up.
 | `second-currency-jump` | The same, a rate far from the last one |
 | `receipt-second-currency` | The paper and the till's receipt screen |
 
+**Slice 6 (§9), drawn and built 2026-12-29.**
+
+| PNG | Screen |
+| --- | --- |
+| `staff-credit` | `/staff/credit`: the accounts, on or off, against 1060 |
+| `staff-account` | `/staff/credit/:id`: bills, repayments, what may be done |
+| `staff-credit-wages` | The same: paid back from wages |
+| `credit-transfer-ask` | A customer's page: asking to move a debt |
+| `credit-transfers` | HQ › Reports › Finance › Credit transfers: what waits, what was moved |
+| `staff-credit-report` | HQ › Reports › Finance › Staff credit: by person, against 1060 |
+| `terminal-staff-credit` | The till: a bill on a staff account, with a manager's PIN |
+
 ## Files
 
 `screens/`: one PNG per board at 2x. `source/`: its static HTML, generated. `tools/`: change a board in `boards-slice-*.mjs`, then run

@@ -74,6 +74,7 @@ describe('the sidebar', () => {
       offlineDevices: 0,
       creditOverLimit: 0,
       writeOffsWaiting: 0,
+      transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
     };
@@ -92,6 +93,7 @@ describe('the sidebar', () => {
       offlineDevices: 2,
       creditOverLimit: 1,
       writeOffsWaiting: 2,
+      transfersWaiting: 1,
       quotationsToInvoice: 3,
       oldRates: 0,
     };
@@ -101,6 +103,7 @@ describe('the sidebar', () => {
     expect(page('guest-credit', { counts })?.count?.n).toBe(1);
     expect(page('quotations', { counts })?.count).toMatchObject({ n: 3, unit: 'to invoice' });
     expect(page('report-write-offs', { counts })?.count).toMatchObject({ n: 2, unit: 'waiting' });
+    expect(page('report-credit-transfers', { counts })?.count).toMatchObject({ n: 1 });
   });
 
   it('finds the current page, also from its detail screens', () => {
@@ -121,6 +124,8 @@ describe('the sidebar', () => {
       ['/reports/sales/items', 'report-sales-items'],
       ['/staff/019b2a00/pay', 'staff'],
       ['/staff/roles', 'roles'],
+      ['/staff/credit/019b2a00', 'staff-credit'],
+      ['/reports/credit-transfers', 'report-credit-transfers'],
       ['/customers/019b2a00/merge', 'customers'],
       ['/customers/segments/019b2a00', 'customer-segments'],
       ['/locations', 'locations'],

@@ -1,23 +1,22 @@
 import type { AccountType } from '@tably/domain';
-import { SYSTEM_ACCOUNT_CODES } from './chart';
+import { isSystemAccount } from './chart';
 import { LedgerError } from './errors';
 import type { ManualLine } from './manual';
 
 /**
- * Accounts a balance transfer never touches: Tably's own, and those a record stands behind (the drawer's count, the sales
+ * Accounts a balance transfer never touches beside Tably's own (`isSystemAccount`): those a record stands behind (the drawer's count, the sales
  * tax report, supplier bills, payroll), or the record and the books would differ.
  */
-export const NO_TRANSFER_CODES: readonly string[] = [
-  ...SYSTEM_ACCOUNT_CODES,
-  '1000',
-  '2100',
-  '2300',
-  '2410',
-  '2420',
-];
+export const NO_TRANSFER_CODES: readonly string[] = ['1000', '2100', '2300', '2410', '2420'];
 
-export const canTransfer = (a: { code: string; type: AccountType; isActive: boolean }): boolean =>
+export const canTransfer = (a: {
+  code: string;
+  type: AccountType;
+  isActive: boolean;
+  isSystem?: boolean;
+}): boolean =>
   a.isActive &&
+  !isSystemAccount(a) &&
   (a.type === 'asset' || a.type === 'liability' || a.type === 'equity') &&
   !NO_TRANSFER_CODES.includes(a.code);
 

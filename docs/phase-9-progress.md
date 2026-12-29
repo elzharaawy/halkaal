@@ -3,16 +3,16 @@
 One short report per slice of `docs/phase-9-plan.md`. If work stops, continue from the first slice that is not marked done. The owner
 approved slices 4b to 7 on 2026-12-29, to be built one after the other.
 
-| Slice | What                                      | State   |
-| ----- | ----------------------------------------- | ------- |
-| 1     | Customer ledger, supplier bills by age    | Done    |
-| 2     | Cash flow statement, balance transfer     | Done    |
-| 3     | Write-off register, kitchen reprint audit | Done    |
-| 4a    | Invoices                                  | Done    |
-| 4b    | Quotations                                | Done    |
-| 5     | Second currency on printed bills          | Done    |
-| 6     | Staff credit, credit transfers            | Next    |
-| 7     | Fixed assets                              | After 6 |
+| Slice | What                                      | State |
+| ----- | ----------------------------------------- | ----- |
+| 1     | Customer ledger, supplier bills by age    | Done  |
+| 2     | Cash flow statement, balance transfer     | Done  |
+| 3     | Write-off register, kitchen reprint audit | Done  |
+| 4a    | Invoices                                  | Done  |
+| 4b    | Quotations                                | Done  |
+| 5     | Second currency on printed bills          | Done  |
+| 6     | Staff credit, credit transfers            | Done  |
+| 7     | Fixed assets                              | Next  |
 
 ## Slice 1: customer ledger, and supplier bills by age
 
@@ -192,3 +192,42 @@ entry changes. **Not rehearsed on a live backup yet.**
 - The manager of one venue may type the rate, although it counts for the whole business: somebody has to do it each day.
 - A rate 20% or more away from the last one is asked about again before it is saved.
 - Printing with the browser's own menu instead of the Print button keeps no rate.
+
+## Slice 6: staff credit and credit transfers
+
+**What works.** The owner turns staff credit on, opens an account for somebody with a limit and the days until a bill is due, and the till can then put a bill on it. A manager who is somebody else has to
+agree to every bill. It is paid back in cash, by card, by bank or from wages; giving it up needs two people, as for guests. A debt can move between two customers, or between two staff: one asks, another
+agrees, and only then it posts. What staff owe equals account 1060, what customers owe still equals 1050, and a transfer changes neither. Off for every business until the owner turns it on.
+
+**Nobody approves their own.** Compared by person, not by role or venue, also for a lone owner: no bill on one's own account by one's own approval, no repayment, limit, hold, write-off or transfer of one's own.
+
+**Wages.** Tably never suggests or decides a deduction. Whoever records the repayment names a posted pay run and says how much of what it already took off was for this debt; never more than the run took off, and never twice.
+
+**Where.** Staff > Staff credit (`/staff/credit`) and each person's page; "Move debt…" on a customer's or a staff account's page; Reports > Finance > Credit transfers and Staff credit; at the till under
+"Guest credit", marked Staff.
+
+**Permissions.** `staff_credit:manage` and `credit:transfer`: owners. `reports:staff_credit` and `reports:credit_transfers`: owners and bookkeepers.
+
+**Migrations.** `0160_staff_credit_transfers`: two new tables, and new columns that start empty or off. `0161_staff_credit_transfers_rules`: their rules, the permissions and account 1060 Owed by staff, with a
+zero balance. No bill, payment, balance or entry changes. **Not rehearsed on a live backup yet.**
+
+**Relay.** In 0.1.11, prepared and not released. An older one is not sent the staff accounts, and the page names those venues.
+
+**Tests.** Lint and typecheck clean; every unit test in all 14 packages; API 885 of 885; browser, on a fresh database: 82 of 82 in three parts. No test was weakened or skipped.
+
+**Found and fixed on the way**
+
+- A till's PIN session could reach HQ's routes for undoing a repayment and taking back a write-off request. They now need an HQ sign-in.
+- A business that already uses 1060 for something of its own keeps it, can still type entries on it, and is told that staff credit cannot be turned on.
+
+**Decided by recommendation, for the owner to look at**
+
+- Every bill on a staff account needs a manager, not only those over the limit.
+- Over the limit, on hold or after they left: refused, also with a manager's PIN. The owner changes the limit in HQ.
+- A new account starts at $100.00 and 30 days.
+- The till shows what a colleague owes only to people who may approve.
+- A lone owner cannot agree to a transfer they asked for themselves: a manager asks.
+- Going over the receiver's limit is shown to whoever agrees, and allowed. A moved debt keeps its oldest due day.
+- A transfer cannot be undone once the receiver has paid part of it: move it back with a new one.
+
+**For the accountant.** Taking money off wages is limited by law and differs per state. A debt given up for staff may count as pay.

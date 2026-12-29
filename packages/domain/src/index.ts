@@ -66,6 +66,8 @@ export * from './sales-breakdowns';
 export * from './purchasing-reports';
 export * from './customer-ledger';
 export * from './write-offs';
+export * from './credit-transfers';
+export * from './staff-credit';
 export * from './kitchen-reprints';
 export * from './supplier-aging';
 export * from './cash-flow';

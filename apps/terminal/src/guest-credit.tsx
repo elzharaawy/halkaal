@@ -21,8 +21,9 @@ import {
   StatusPill,
 } from '@tably/ui';
 import { Search, UserPlus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { api, ApiError } from './api';
+import { ShellContext } from './shell';
 
 /** "Dana" of "Dana Whitfield"; a company keeps its whole name. */
 const shortOf = (c: Pick<PosCustomer, 'name' | 'isCompany'>) =>
@@ -36,6 +37,33 @@ export function creditReason(c: PosCustomer, amountMinor: number): string | null
   if (why.length === 0) return null;
   const text = why.join(', and ');
   return `${text[0]!.toUpperCase()}${text.slice(1)}.`;
+}
+
+/** Why nobody at the till can put this amount on a staff account; null when a manager's yes is all it needs. */
+export function staffRefusal(c: PosCustomer, amountMinor: number): string | null {
+  const { credit } = c;
+  if (!credit?.staff) return null;
+  const { state, shown } = credit.staff;
+  if (state === 'off') return 'Staff credit is off: nothing goes on this account.';
+  if (state === 'left') return 'They no longer work here: nothing goes on this account.';
+  // Without the numbers the server answers.
+  if (!shown) return null;
+  if (credit.hold) return 'This staff account is on hold. It can be taken off hold in HQ.';
+  if (credit.owedMinor + amountMinor > credit.limitMinor)
+    return `This goes over the ${formatMinor(credit.limitMinor)} limit. It can be raised in HQ.`;
+  return null;
+}
+
+type Me = { membershipId: string; canCredit: boolean } | null;
+const isOwn = (c: PosCustomer, me: Me) =>
+  me !== null && (c.membershipIds?.includes(me.membershipId) ?? false);
+
+/** Why a manager's PIN is asked before this goes on the account; null when whoever is signed in may do it. */
+export function creditNeedsPin(c: PosCustomer, amountMinor: number, me: Me): string | null {
+  if (me?.canCredit && !isOwn(c, me)) return null;
+  return c.credit?.staff
+    ? 'A manager approves every bill on a staff account.'
+    : creditReason(c, amountMinor);
 }
 
 /** Customers as someone types; the answer to an older search never replaces a newer one's. */
@@ -82,18 +110,22 @@ function CustomerPicker({
   const [q, setQ] = useState(initial);
   const { found, error } = useCustomers(locationId, q.trim(), credit);
   const detail = (c: PosCustomer) =>
-    credit && c.credit?.hold
-      ? 'On hold: ask a manager'
-      : [
-          c.phoneEnd ? `Phone ends ${c.phoneEnd}` : null,
-          credit && c.credit
-            ? c.credit.owedMinor < 0
-              ? `${formatMinor(-c.credit.owedMinor)} in credit`
-              : `owes ${formatMinor(c.credit.owedMinor)}`
-            : null,
-        ]
-          .filter(Boolean)
-          .join(' · ') || 'No phone';
+    credit && c.credit?.staff && !c.credit.staff.shown
+      ? 'Staff account'
+      : credit && c.credit?.hold
+        ? c.credit.staff
+          ? 'On hold'
+          : 'On hold: ask a manager'
+        : [
+            c.phoneEnd ? `Phone ends ${c.phoneEnd}` : null,
+            credit && c.credit
+              ? c.credit.owedMinor < 0
+                ? `${formatMinor(-c.credit.owedMinor)} in credit`
+                : `owes ${formatMinor(c.credit.owedMinor)}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' · ') || 'No phone';
   return (
     <>
       <div className="relative">
@@ -119,12 +151,8 @@ function CustomerPicker({
       ) : null}
       {found?.length === 0 ? (
         <p className="text-body-lg text-muted-foreground">
-          {q.trim()
-            ? 'Nobody found.'
-            : credit
-              ? 'No guest credit accounts yet.'
-              : 'No customers yet.'}{' '}
-          {credit ? 'Accounts are opened in HQ > Guest Credit.' : 'Add them with New customer.'}
+          {q.trim() ? 'Nobody found.' : credit ? 'No accounts yet.' : 'No customers yet.'}{' '}
+          {credit ? 'Accounts are opened in HQ.' : 'Add them with New customer.'}
         </p>
       ) : null}
       <div role="radiogroup" aria-label="Customers" className="grid min-h-0 gap-1 overflow-y-auto">
@@ -147,6 +175,7 @@ function CustomerPicker({
               <span className="block truncate text-body-lg font-semibold">{c.name}</span>
               <span className="block truncate text-body text-muted-foreground">{detail(c)}</span>
             </span>
+            {credit && c.credit?.staff ? <StatusPill tone="info">Staff</StatusPill> : null}
             {credit && c.credit?.hold ? <StatusPill tone="danger">On hold</StatusPill> : null}
           </button>
         ))}
@@ -167,9 +196,15 @@ export function AccountPanel({
   canPay: boolean;
   onPay: (c: PosCustomer) => void;
 }) {
+  const { me } = useContext(ShellContext);
   const [customer, setCustomer] = useState<PosCustomer | null>(null);
   const credit = customer?.credit ?? null;
-  const reason = customer ? creditReason(customer, amountMinor) : null;
+  const refusal = customer ? staffRefusal(customer, amountMinor) : null;
+  const reason = customer
+    ? credit?.staff
+      ? creditNeedsPin(customer, amountMinor, me)
+      : creditReason(customer, amountMinor)
+    : null;
   const left = credit ? credit.limitMinor - credit.owedMinor - amountMinor : 0;
   return (
     <Card className="flex w-58 shrink-0 flex-col gap-1.5 p-2.5" aria-label="Guest credit">
@@ -181,7 +216,7 @@ export function AccountPanel({
         selected={customer}
         onSelect={setCustomer}
       />
-      {credit ? (
+      {credit && credit.staff?.shown !== false ? (
         <dl className="grid grid-cols-[1fr_auto] gap-y-1 rounded-lg bg-background px-2 py-1.5 text-body-lg tabular-nums">
           <dt className="text-muted-foreground">Owes now</dt>
           <dd className="text-right">{formatMinor(credit.owedMinor)}</dd>
@@ -202,15 +237,20 @@ export function AccountPanel({
           </dd>
         </dl>
       ) : null}
-      {reason ? (
+      {refusal ? (
+        <p role="alert" className="rounded-lg bg-danger-soft px-2 py-1 text-body text-danger">
+          {refusal}
+        </p>
+      ) : reason ? (
         <p className="rounded-lg bg-warning-soft px-2 py-1 text-body text-warning">
-          {reason} A manager must approve it.
+          {reason}
+          {credit?.staff ? '' : ' A manager must approve it.'}
         </p>
       ) : null}
       <Button
         size="lg"
         className="mt-auto"
-        disabled={!canPay || !customer}
+        disabled={!canPay || !customer || refusal !== null}
         onClick={() => customer && onPay(customer)}
       >
         {customer
@@ -404,11 +444,16 @@ export function CreditPaymentDialog({
   // One id for this payment: pressed twice, or again after a lost answer, the cash is taken once.
   const [id] = useState(() => newId());
   const [customer, setCustomer] = useState<PosCustomer | null>(null);
+  const { me } = useContext(ShellContext);
   const [step, setStep] = useState<'who' | 'amount'>('who');
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const owed = customer?.credit?.owedMinor ?? 0;
+  /** What a colleague owes is for managers: whoever takes the cash types what they are given, and the server checks it. */
+  const hidden = customer?.credit?.staff?.shown === false;
+  const own = customer !== null && isOwn(customer, me);
+  const nothing = !hidden && owed <= 0;
   const amountMinor = parseMajor(amount) ?? 0;
   const save = async () => {
     if (!customer) return;
@@ -452,7 +497,9 @@ export function CreditPaymentDialog({
             <div className="flex items-end justify-between gap-2 rounded-lg bg-background px-2 py-1.5">
               <span className="min-w-0 text-body-lg">
                 <span className="block truncate font-semibold">{customer.name}</span>
-                <span className="text-muted-foreground">Owes {formatMinor(owed)}</span>
+                <span className="text-muted-foreground">
+                  {hidden ? 'Staff account' : `Owes ${formatMinor(owed)}`}
+                </span>
               </span>
               <span className="text-amount-lg font-bold tabular-nums" aria-label="Cash taken">
                 {formatMinor(amountMinor)}
@@ -463,17 +510,23 @@ export function CreditPaymentDialog({
                 This location is offline, so the balance may be old.
               </p>
             ) : null}
-            <Button variant="outline" size="lg" onClick={() => setAmount(toMajor(owed))}>
-              All of it, {formatMinor(owed)}
-            </Button>
+            {hidden ? null : (
+              <Button variant="outline" size="lg" onClick={() => setAmount(toMajor(owed))}>
+                All of it, {formatMinor(owed)}
+              </Button>
+            )}
             <AmountPad value={amount} onChange={setAmount} label="Cash taken keypad" />
-            {amountMinor > owed ? (
+            {!hidden && amountMinor > owed ? (
               <p className="text-body text-danger">That is more than they owe.</p>
             ) : null}
           </>
         )}
-        {customer && owed <= 0 && step === 'who' ? (
-          <p className="text-body-lg text-muted-foreground">{customer.name} owes nothing.</p>
+        {customer && step === 'who' && (own || nothing) ? (
+          <p className="text-body-lg text-muted-foreground">
+            {own
+              ? 'This is your own account: somebody else has to take the cash.'
+              : `${customer.name} owes nothing.`}
+          </p>
         ) : null}
         {error ? (
           <p role="alert" className="text-body-lg text-danger">
@@ -490,13 +543,17 @@ export function CreditPaymentDialog({
             {step === 'amount' ? 'Back' : 'Cancel'}
           </Button>
           {step === 'who' ? (
-            <Button size="lg" disabled={!customer || owed <= 0} onClick={() => setStep('amount')}>
+            <Button
+              size="lg"
+              disabled={!customer || own || nothing}
+              onClick={() => setStep('amount')}
+            >
               Next
             </Button>
           ) : (
             <Button
               size="lg"
-              disabled={busy || amountMinor <= 0 || amountMinor > owed}
+              disabled={busy || amountMinor <= 0 || (!hidden && amountMinor > owed)}
               onClick={() => void save()}
             >
               Take {formatMinor(amountMinor)}

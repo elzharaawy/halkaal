@@ -24,6 +24,10 @@ export const PERMISSIONS = [
   'customers:manage',
   /** Give up on what a guest owes (owners only). */
   'customers:write_off',
+  /** Staff credit: turn it on, open accounts, limits, holds, repayments (docs/phase-9-plan.md §9). Never one's own. */
+  'staff_credit:manage',
+  /** Agree to move a debt to somebody else (owners only); never one asked for or owed by oneself. */
+  'credit:transfer',
   /** Invoices: the list, one of them, its PDF (docs/phase-9-plan.md §7). */
   'invoices:view',
   /** Make drafts, issue, send, withdraw one for bills. */
@@ -43,6 +47,10 @@ export const PERMISSIONS = [
   'reports:supplier_aging',
   /** Debts given up: who asked, who agreed (docs/phase-9-plan.md §6). */
   'reports:write_offs',
+  /** What staff owed between two days, against account 1060. */
+  'reports:staff_credit',
+  /** Debts moved from one customer or colleague to another. */
+  'reports:credit_transfers',
   /** Kitchen tickets printed again: who, when and why. */
   'reports:kitchen_reprints',
   'pos:use',

@@ -35,6 +35,7 @@ import {
   AccountDialog,
   CreditPill,
   CustomerTabs,
+  debtorOf,
   FilterChips,
   PaymentDialog,
 } from '../components/customers';
@@ -346,7 +347,12 @@ export default function GuestCreditPage({ loaderData }: Route.ComponentProps) {
         <p className="font-semibold tabular-nums">Total {formatMoney(total)}</p>
       </div>
       {paying ? (
-        <PaymentDialog key={paying.id} customer={paying} locationId={locationId} onClose={close} />
+        <PaymentDialog
+          key={paying.id}
+          debtor={debtorOf(paying)}
+          locationId={locationId}
+          onClose={close}
+        />
       ) : null}
     </div>
   );

@@ -8,6 +8,8 @@ export interface Account {
   readonly type: AccountType;
   readonly currency: CurrencyCode;
   readonly isActive: boolean;
+  /** Only Tably posts to it. Left out: by its code (a business may use the code of a later account for its own). */
+  readonly isSystem?: boolean;
 }
 
 /** A line as the caller supplies it: exactly one of debitMinor / creditMinor, a positive integer. */

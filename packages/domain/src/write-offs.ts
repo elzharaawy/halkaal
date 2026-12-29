@@ -31,6 +31,7 @@ export const writeOffInputSchema = z.object({
   /** Ask and agree in one step: only for the one person who may write off debts at all. */
   own: z.boolean().default(false),
 });
+export type WriteOffInput = z.infer<typeof writeOffInputSchema>;
 export const writeOffAnswerSchema = z.object({
   id: uuidSchema,
   status: z.enum(WRITE_OFF_STATUSES),
@@ -44,6 +45,8 @@ export const writeOffRequestSchema = z.object({
   /** Whose debt it is now (the one kept, after a merge). Null: deleted on request. */
   customerId: uuidSchema.nullable(),
   customerName: z.string(),
+  /** Of a member of staff (1060). */
+  staff: z.boolean(),
   amountMinor: minor,
   reason: z.string(),
   /** Owed when it was asked, and owed now. */
@@ -53,6 +56,8 @@ export const writeOffRequestSchema = z.object({
   askedAt: z.string(),
   /** The reader asked for it: they can take it back, and only a lone owner may agree. */
   mine: z.boolean(),
+  /** The reader owes it: they can neither ask nor agree. */
+  ownDebt: z.boolean(),
   status: z.enum(WRITE_OFF_STATUSES),
   decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
@@ -77,6 +82,7 @@ export const writeOffRowSchema = z.object({
   writtenOffOn: day,
   customerId: uuidSchema.nullable(),
   customerName: z.string(),
+  staff: z.boolean(),
   /** Below zero on the row that takes it back. */
   amountMinor: minor,
   reason: z.string(),
@@ -102,9 +108,10 @@ export const writeOffRegisterSchema = z.object({
   closed: z.array(writeOffRequestSchema),
   /** The reader is the only person who may write off debts. */
   alone: z.boolean(),
-  /** Accounts 6600 and 1050, under the business's own names. */
+  /** Accounts 6600, 1050 and (staff) 1060, under the business's own names. */
   account: namedAccountSchema.nullable(),
   owedOn: namedAccountSchema.nullable(),
+  staffOwedOn: namedAccountSchema.nullable(),
   /** What reached 6600 on these days: this register, entries typed by hand, and the account itself. */
   books: z.object({
     registerMinor: minor,
@@ -137,6 +144,9 @@ export const WRITE_OFF_ANSWER: Record<WriteOffStatus, string> = {
 export const agreedBy = (r: Pick<WriteOffRow, 'agreed'>): string =>
   !r.agreed ? 'No second person' : r.agreed.ownApproval ? 'Own approval' : r.agreed.name;
 
+const owes = (x: { customerName: string; staff: boolean }) =>
+  x.staff ? `${x.customerName} (staff)` : x.customerName;
+
 export const writeOffTables = (r: WriteOffRegister): ReportTable[] => [
   {
     title: 'Written off',
@@ -145,7 +155,7 @@ export const writeOffTables = (r: WriteOffRegister): ReportTable[] => [
       ...r.rows.map((x) =>
         rowOf(
           dayCell(x.day),
-          x.customerName,
+          owes(x),
           x.undo ? `Undone (written off ${x.writtenOffOn})` : 'Written off',
           x.undo ? (x.undone?.reason ?? '') : x.reason,
           x.undo ? '' : x.asked.name,
@@ -163,7 +173,7 @@ export const writeOffTables = (r: WriteOffRegister): ReportTable[] => [
     rows: r.waiting.map((x) =>
       rowOf(
         timeCell(x.askedAt),
-        x.customerName,
+        owes(x),
         x.reason,
         x.askedByName,
         moneyCell(x.amountMinor),
@@ -177,7 +187,7 @@ export const writeOffTables = (r: WriteOffRegister): ReportTable[] => [
     rows: r.closed.map((x) =>
       rowOf(
         timeCell(x.askedAt),
-        x.customerName,
+        owes(x),
         x.reason,
         x.askedByName,
         WRITE_OFF_ANSWER[x.status],

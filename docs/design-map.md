@@ -655,3 +655,17 @@ Slice 5, drawn and **built 2026-12-29** (§8 of the plan). Differences: the roun
 | `second-currency`         | hq              | `/settings/second-currency`                           |
 | `second-currency-jump`    | hq              | The same: a rate far from the last one is asked about |
 | `receipt-second-currency` | terminal, relay | The printed bill and the till's receipt screen        |
+
+Slice 6, drawn and **built 2026-12-29** (§9 of the plan). Differences: the person's name stands above the page, as on a customer's; their bills and repayments are the tables of a customer's
+page; a repayment names its amount first, like a customer's payment; the days of the reports are the range chips. Not drawn: one's own account (nothing can be done on it), staff credit
+turned off, an account 1060 the business uses for something else, agreeing to a transfer, and the requests turned down.
+
+| Image                   | App      | Route / screen                                                                    |
+| ----------------------- | -------- | --------------------------------------------------------------------------------- |
+| `staff-credit`          | hq       | `/staff/credit`                                                                   |
+| `staff-account`         | hq       | `/staff/credit/:id`                                                               |
+| `staff-credit-wages`    | hq       | The same: "Record a repayment", from wages                                        |
+| `credit-transfer-ask`   | hq       | `/customers/:id` and `/staff/credit/:id`: "Move debt…"                            |
+| `credit-transfers`      | hq       | `/reports/credit-transfers`                                                       |
+| `staff-credit-report`   | hq       | `/reports/staff-credit`                                                           |
+| `terminal-staff-credit` | terminal | Paying on an account: the person marked "Staff", then the manager approval dialog |

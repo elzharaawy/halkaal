@@ -1,9 +1,9 @@
 import { schema } from '@tably/db/pg';
 import {
   addDays,
-  DELETED_CUSTOMER,
   writeOffTotals,
-  type CurrencyCode,
+  type writeOffAnswerSchema,
+  type WriteOffInput,
   type WriteOffRegister,
   type WriteOffRequest,
   type WriteOffRow,
@@ -25,8 +25,9 @@ import {
   sql,
   type SQL,
 } from 'drizzle-orm';
+import type { z } from 'zod';
 import type { AccessClaims } from '../auth/claims';
-import { conflict } from '../authz';
+import { assertBusinessWide, conflict } from '../authz';
 import type { Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import { balanceOf, nameOf } from '../finance/bank';
@@ -34,15 +35,19 @@ import { namedAccount } from '../finance/payables';
 import type { LedgerService } from '../ledger/ledger-service';
 import { relaysBehind } from '../relay/behind';
 import {
+  assertNotOwn,
   businessDay,
   dayOfBusiness,
   idsOf,
-  keptCustomers,
   keptId,
   loadAccounts,
   lockAccount,
   lockCustomers,
+  owedCode,
+  peopleOf,
+  type Account,
 } from './accounts';
+import { currencyOf } from './desk';
 
 /*
  * Giving up a debt (docs/phase-9-plan.md §6): a request posts nothing and is answered once. The yes writes the write-off
@@ -50,12 +55,19 @@ import {
  * the account, then the request: the order a merge and a deletion take them in.
  */
 
-const { businesses, customers, guestCreditEntries, memberships, roles, users, writeOffRequests } =
-  schema;
+const { guestCreditEntries, memberships, roles, users, writeOffRequests } = schema;
 type Request = typeof writeOffRequests.$inferSelect;
 
-/** Nobody but this person can sign in to HQ and may write off debts for all locations: they may agree to their own. */
-export async function isAlone(tx: Tx, userId: string, businessId: string): Promise<boolean> {
+/**
+ * Nobody but this person can sign in to HQ and may write off debts for all locations: they may agree to their own request.
+ * Whoever owes it (`debtorUserId`, a member of staff) may not agree, so they do not count.
+ */
+export async function isAlone(
+  tx: Tx,
+  userId: string,
+  businessId: string,
+  debtorUserId: string | null = null,
+): Promise<boolean> {
   const [other] = await tx
     .select({ id: memberships.id })
     .from(memberships)
@@ -64,6 +76,7 @@ export async function isAlone(tx: Tx, userId: string, businessId: string): Promi
     .where(
       and(
         ne(memberships.userId, userId),
+        debtorUserId ? ne(memberships.userId, debtorUserId) : undefined,
         eq(memberships.isActive, true),
         isNull(memberships.locationId),
         or(isNull(memberships.businessId), eq(memberships.businessId, businessId)),
@@ -78,11 +91,17 @@ export async function isAlone(tx: Tx, userId: string, businessId: string): Promi
 }
 
 /** The reader may agree to write-offs, and is the only one who may. */
-export const mayAgreeAlone = async (tx: Tx, c: AccessClaims, businessId: string) =>
+export const mayAgreeAlone = async (
+  tx: Tx,
+  c: AccessClaims,
+  businessId: string,
+  debtorUserId: string | null = null,
+) =>
   c.perms.includes('customers:write_off') &&
   c.lid === null &&
   (c.bid === null || c.bid === businessId) &&
-  (await isAlone(tx, c.sub, businessId));
+  c.sub !== debtorUserId &&
+  (await isAlone(tx, c.sub, businessId, debtorUserId));
 
 async function requestsWhere(
   tx: Tx,
@@ -95,7 +114,7 @@ async function requestsWhere(
     .from(writeOffRequests)
     .where(and(eq(writeOffRequests.businessId, businessId), where))
     .orderBy(desc(writeOffRequests.askedAt), desc(writeOffRequests.id));
-  const people = await namesOf(
+  const people = await peopleOf(
     tx,
     rows.map((r) => r.customerId),
   );
@@ -108,6 +127,7 @@ async function requestsWhere(
       id: r.id,
       customerId: who.erased ? null : who.id,
       customerName: who.name,
+      staff: who.userId !== null,
       amountMinor: r.amountMinor,
       reason: r.reason,
       owedMinor: r.owedMinor,
@@ -115,34 +135,13 @@ async function requestsWhere(
       askedByName: r.askedByName,
       askedAt: r.askedAt.toISOString(),
       mine: r.askedByUserId === c.sub,
+      ownDebt: who.userId === c.sub,
       status: r.status,
       decidedByName: r.decidedByName,
       decidedAt: r.decidedAt?.toISOString() ?? null,
       decisionNote: r.decisionNote,
     };
   });
-}
-
-/** Whose a record is now, by the id it was written with. */
-async function namesOf(tx: Tx, written: readonly string[]) {
-  const kept = await keptCustomers(tx, [...new Set(written)]);
-  const ids = [...new Set([...kept.values()].map((k) => k.id))];
-  const erased = new Set(
-    ids.length
-      ? (
-          await tx
-            .select({ id: customers.id })
-            .from(customers)
-            .where(and(inArray(customers.id, ids), isNotNull(customers.erasedAt)))
-        ).map((r) => r.id)
-      : [],
-  );
-  return new Map(
-    [...kept].map(([was, k]) => [
-      was,
-      { id: k.id, name: erased.has(k.id) ? DELETED_CUSTOMER : k.name, erased: erased.has(k.id) },
-    ]),
-  );
 }
 
 /** What waits for these customers (a kept one and the copies merged into them). */
@@ -162,6 +161,7 @@ export async function askWriteOff(
   owedMinor: number,
   b: { id: string; amountMinor: number; reason: string },
 ): Promise<{ request: Request; isNew: boolean }> {
+  await assertNotOwn(tx, customer.id, [c.sub], 'writes off');
   const [before] = await tx.select().from(writeOffRequests).where(eq(writeOffRequests.id, b.id));
   const [entry] = await tx.select().from(guestCreditEntries).where(eq(guestCreditEntries.id, b.id));
   if (before) {
@@ -266,15 +266,16 @@ export async function agree(
   customerId: string,
 ): Promise<void> {
   const { businessId, amountMinor, id } = request;
-  if (request.askedByUserId === c.sub && !(await isAlone(tx, c.sub, businessId)))
+  await assertNotOwn(tx, customerId, [c.sub], 'writes off');
+  const person = (await peopleOf(tx, [customerId])).get(customerId)!;
+  if (request.askedByUserId === c.sub && !(await isAlone(tx, c.sub, businessId, person.userId)))
     throw forbidden(
       'You asked for this write-off yourself: somebody else who may write off debts has to agree',
       'OWN_REQUEST',
     );
   // The guest may have paid since it was asked.
   const owedMinor = (await loadAccounts(tx, businessId, [customerId])).get(customerId)?.owedMinor;
-  const name = (await namesOf(tx, [customerId])).get(customerId)!.name;
-  checkDebtPayment(amountMinor, owedMinor ?? 0, name);
+  checkDebtPayment(amountMinor, owedMinor ?? 0, person.name);
   const byName = await decide(tx, c, request, 'approved');
   const today = await businessDay(tx, businessId);
   await tx.insert(guestCreditEntries).values({
@@ -288,10 +289,6 @@ export async function agree(
     reason: request.reason,
     byName,
   });
-  const [biz] = await tx
-    .select({ currency: businesses.currency })
-    .from(businesses)
-    .where(eq(businesses.id, businessId));
   const code = await ledger.accountsByCode(tx, businessId);
   await ledger.postInTx(
     tx,
@@ -301,13 +298,41 @@ export async function agree(
       // Of the business: the bills behind it may be of several locations.
       locationId: null,
       entryDate: today,
-      currency: biz!.currency as CurrencyCode,
+      currency: await currencyOf(tx, businessId),
       id,
       amountMinor,
-      owedAccountId: code('1050'),
+      owedAccountId: code(owedCode({ membershipId: person.userId })),
       expenseAccountId: code('6600'),
     }),
   );
+}
+
+/**
+ * Ask to give up a debt of an account the caller holds. With `own` the only person who may write off debts asks and agrees
+ * at once.
+ */
+export async function giveUp(
+  tx: Tx,
+  ledger: LedgerService,
+  c: AccessClaims,
+  customer: { id: string; businessId: string; name: string },
+  account: Account,
+  b: WriteOffInput,
+): Promise<z.infer<typeof writeOffAnswerSchema>> {
+  if (b.own) {
+    if (!c.perms.includes('customers:write_off'))
+      throw forbidden('Only an owner can write off a debt', 'MISSING_PERMISSION');
+    assertBusinessWide(c, customer.businessId);
+  }
+  const { request, isNew } = await askWriteOff(tx, c, customer, account.owedMinor, b);
+  if (!b.own || !isNew) return { id: request.id, status: request.status };
+  if (!(await isAlone(tx, c.sub, customer.businessId, account.staff?.userId)))
+    throw forbidden(
+      'Somebody else may write off debts too: ask, and they agree',
+      'SECOND_PERSON_NEEDED',
+    );
+  await agree(tx, ledger, c, request, customer.id);
+  return { id: request.id, status: 'approved' };
 }
 
 /** Every write-off on its day in the books, its undoing on its own, against account 6600. */
@@ -348,7 +373,7 @@ export async function loadWriteOffRegister(
     left join write_off_requests r on r.id = g.id
     where g.business_id = ${businessId} and g.kind = 'write_off' and e.entry_date between ${from}::date and ${to}::date
     order by e.entry_date desc, e.entry_no desc`);
-  const people = await namesOf(
+  const people = await peopleOf(
     tx,
     found.map((r) => r.customer_id),
   );
@@ -362,6 +387,7 @@ export async function loadWriteOffRegister(
       writtenOffOn: r.written_off_on,
       customerId: who.erased ? null : who.id,
       customerName: who.name,
+      staff: who.userId !== null,
       amountMinor: r.undo ? -Number(r.amount) : Number(r.amount),
       reason: r.reason ?? '',
       // From before two people were needed: whoever wrote it off, alone.
@@ -414,6 +440,7 @@ export async function loadWriteOffRegister(
     alone: await mayAgreeAlone(tx, c, businessId),
     account: await namedAccount(tx, businessId, '6600'),
     owedOn: await namedAccount(tx, businessId, '1050'),
+    staffOwedOn: await namedAccount(tx, businessId, '1060'),
     books: {
       registerMinor: totals.costMinor,
       typedMinor,

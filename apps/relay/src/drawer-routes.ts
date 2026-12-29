@@ -307,8 +307,10 @@ export function registerDrawerRoutes(
       if (b.customerId) {
         const { customers } = auth.hq;
         const { name } = customers.known(b.customerId);
+        customers.assertNotOwn(b.customerId, [claims.mid], 'takes a payment for');
         const credit = await customers.credit(w.db, b.customerId, auth.venue().snapshot.location);
-        checkDebtPayment(b.amountMinor, credit?.owedMinor ?? 0, name);
+        const shown = !credit?.staff || claims.perms.includes('customers:manage');
+        checkDebtPayment(b.amountMinor, credit?.owedMinor ?? 0, name, shown);
       }
       const now = await drawerCash(w.db, shift);
       if (b.kind === 'out' && b.amountMinor > now.expectedMinor)
