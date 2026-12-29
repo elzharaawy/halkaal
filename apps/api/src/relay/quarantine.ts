@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/pg';
 import { HELD_BEHIND, type RelayEventEnvelope } from '@tably/domain';
-import { and, asc, count, eq } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, or, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { AppError } from '../errors';
 import { scrubHeldEvent } from '../online/retention';
@@ -46,15 +46,24 @@ async function tryApply(
   }
 }
 
-/** The open quarantine of this order or shift at the location, if any. */
-async function isHeld(tx: Tx, locationId: string, aggregateId: string): Promise<boolean> {
+/** What an event is about: its order or shift, and the other bill when items went from one to another. */
+function aggregatesOf(event: { aggregateId: string; payload: unknown }): string[] {
+  const other = (event.payload as { other?: { id?: unknown } } | null)?.other?.id;
+  return typeof other === 'string' ? [event.aggregateId, other] : [event.aggregateId];
+}
+
+/** Whether anything about these orders or shifts is in open quarantine at the location. */
+async function isHeld(tx: Tx, locationId: string, ids: string[]): Promise<boolean> {
   const [row] = await tx
     .select({ id: syncQuarantine.id })
     .from(syncQuarantine)
     .where(
       and(
         eq(syncQuarantine.locationId, locationId),
-        eq(syncQuarantine.aggregateId, aggregateId),
+        or(
+          inArray(syncQuarantine.aggregateId, ids),
+          inArray(sql`${syncQuarantine.payload}->'other'->>'id'`, ids),
+        ),
         eq(syncQuarantine.status, 'open'),
       ),
     )
@@ -76,7 +85,7 @@ export async function applyOrQuarantine(
 ): Promise<Reason | null> {
   const reason = refuse
     ? refuse
-    : (await isHeld(tx, ctx.locationId, event.aggregateId))
+    : (await isHeld(tx, ctx.locationId, aggregatesOf(event)))
       ? {
           code: HELD_BEHIND,
           message: 'An earlier event of the same order or shift is in quarantine',
@@ -111,7 +120,7 @@ export async function heldCount(tx: Tx, deviceId: string): Promise<number> {
 
 /**
  * Replay a quarantined event once its cause is fixed (say an account added to the chart): the open events of its
- * order or shift go again oldest first, each in its own savepoint, until one fails again; that one and the rest
+ * order or shift, and of the bills it was joined with or gave items to, go again as the Relay sent them, each in its own savepoint, until one fails again; that one and the rest
  * stay, with the new reason.
  */
 export async function replay(
@@ -120,18 +129,24 @@ export async function replay(
   aggregate: { locationId: string; aggregateId: string },
   byName: string,
 ) {
-  const rows = await tx
+  const open = await tx
     .select()
     .from(syncQuarantine)
     .where(
-      and(
-        eq(syncQuarantine.locationId, aggregate.locationId),
-        eq(syncQuarantine.aggregateId, aggregate.aggregateId),
-        eq(syncQuarantine.status, 'open'),
-      ),
+      and(eq(syncQuarantine.locationId, aggregate.locationId), eq(syncQuarantine.status, 'open')),
     )
-    .orderBy(asc(syncQuarantine.occurredAt), asc(syncQuarantine.seq))
+    // Not by when it happened: a tablet that was cut off sends later what it did earlier.
+    .orderBy(asc(syncQuarantine.quarantinedAt), asc(syncQuarantine.seq))
     .for('update');
+  const about = new Set([aggregate.aggregateId]);
+  for (let before = 0; before !== about.size;) {
+    before = about.size;
+    for (const row of open) {
+      const ids = aggregatesOf(row);
+      if (ids.some((id) => about.has(id))) for (const id of ids) about.add(id);
+    }
+  }
+  const rows = open.filter((r) => about.has(r.aggregateId));
   let replayed = 0;
   for (const [i, row] of rows.entries()) {
     const ctx = await ctxFor(row);

@@ -3,6 +3,7 @@ import {
   chargedQuantity,
   discountLabel,
   money,
+  type CarriedDiscounts,
   type DiscountLimit,
   type GivenDiscount,
   type LineComp,
@@ -25,6 +26,7 @@ export interface DiscountLine {
   readonly comps?: readonly LineComp[] | null | undefined;
   readonly alcohol?: boolean | undefined;
   readonly discount?: GivenDiscount | null | undefined;
+  readonly carried?: CarriedDiscounts | null | undefined;
 }
 
 export interface LineDiscount {
@@ -48,8 +50,38 @@ const atMost = (d: Pick<GivenDiscount, 'limit'>, base: number, used = 0) =>
   d.limit ? Math.min(share(base, d.limit.ppm), Math.max(0, d.limit.maxMinor - used)) : Infinity;
 
 /**
+ * What each discount a line brought along comes to now: less when fewer are charged for than when it was worked out, never
+ * more (docs/phase-10-plan.md §4).
+ */
+export function carriedNow(line: DiscountLine) {
+  const charged = line.status === 'void' ? 0 : chargedQuantity(line);
+  return (line.carried?.shares ?? []).map((s) => ({
+    ...s,
+    amountMinor: Math.floor((s.amountMinor * Math.min(charged, s.quantity)) / s.quantity),
+  }));
+}
+const sumOf = (
+  shares: readonly { on: 'bill' | 'item'; amountMinor: number; given: GivenDiscount }[],
+  on: 'bill' | 'item',
+  byStaff = false,
+) =>
+  shares.reduce((n, s) => n + (s.on === on && (!byStaff || s.given.limit) ? s.amountMinor : 0), 0);
+
+/** A line without the discounts it brought: those of whole bills (one is given anew, or taken off), or its own. */
+export function withoutCarried(
+  line: Pick<DiscountLine, 'carried'>,
+  on: 'bill' | 'item',
+): CarriedDiscounts | null {
+  if (!line.carried) return null;
+  const shares = line.carried.shares.filter((s) => s.on !== on);
+  const apart = on === 'bill' ? false : line.carried.apart;
+  return apart || shares.length > 0 ? { apart, shares } : null;
+}
+
+/**
  * What each line has off. A line or bill always keeps at least a cent, and what staff gave without a manager never
- * grows past their limit when the bill does.
+ * grows past their limit when the bill does. A line that came from another bill has what it brought, and no share in the
+ * discount of the bill it is on now.
  */
 export function discountsOf(
   lines: readonly DiscountLine[],
@@ -60,16 +92,31 @@ export function discountsOf(
     .map((l) => {
       const base = l.unitPriceMinor * chargedQuantity(l);
       const d = l.discount;
-      const itemMinor =
-        d && base > 0 ? Math.max(0, Math.min(raw(d, base), atMost(d, base), base - 1)) : 0;
-      return { l, itemMinor, left: base - itemMinor };
+      const brought = carriedNow(l);
+      const broughtItem = Math.min(base, sumOf(brought, 'item'));
+      const own =
+        d && base > 0
+          ? Math.max(0, Math.min(raw(d, base), atMost(d, base), base - broughtItem - 1))
+          : 0;
+      const itemMinor = own + broughtItem;
+      return {
+        l,
+        itemMinor,
+        staffMinor: (d?.limit ? own : 0) + sumOf(brought, 'item', true),
+        broughtMinor: Math.min(base - itemMinor, sumOf(brought, 'bill')),
+        left: base - itemMinor,
+      };
     });
+  // Moved items brought a cent too much for a bill of their own: something is always left to pay.
+  const last = rows.findLast((r) => r.broughtMinor > 0);
+  if (last && rows.every((r) => r.broughtMinor === r.left)) last.broughtMinor -= 1;
   const shares = new Map<string, number>();
   if (bill) {
-    const on = rows.filter((r) => r.left > 0 && (bill.includesAlcohol || !r.l.alcohol));
+    const own = rows.filter((r) => !r.l.carried?.apart);
+    const on = own.filter((r) => r.left > 0 && (bill.includesAlcohol || !r.l.alcohol));
     const base = on.reduce((n, r) => n + r.left, 0);
-    const all = rows.reduce((n, r) => n + r.left, 0);
-    const byStaff = rows.reduce((n, r) => n + (r.l.discount?.limit ? r.itemMinor : 0), 0);
+    const all = own.reduce((n, r) => n + r.left, 0);
+    const byStaff = own.reduce((n, r) => n + r.staffMinor, 0);
     const off = Math.max(0, Math.min(raw(bill, base), atMost(bill, base, byStaff), base, all - 1));
     if (off > 0)
       allocate(
@@ -78,34 +125,63 @@ export function discountsOf(
       ).forEach((m, i) => shares.set(on[i]!.l.id, m.amountMinor));
   }
   return new Map(
-    rows.map((r) => [r.l.id, { itemMinor: r.itemMinor, billMinor: shares.get(r.l.id) ?? 0 }]),
+    rows.map((r) => [
+      r.l.id,
+      { itemMinor: r.itemMinor, billMinor: r.broughtMinor + (shares.get(r.l.id) ?? 0) },
+    ]),
   );
+}
+
+/** One line's discounts apart: its own, what it brought, and its share in the bill's. They add up to `off`. */
+export function discountParts(line: DiscountLine, off: LineDiscount) {
+  let itemLeft = off.itemMinor;
+  let billLeft = off.billMinor;
+  const brought = carriedNow(line).map((s) => {
+    const amountMinor = Math.min(s.amountMinor, s.on === 'item' ? itemLeft : billLeft);
+    if (s.on === 'item') itemLeft -= amountMinor;
+    else billLeft -= amountMinor;
+    return { ...s, amountMinor };
+  });
+  return { brought, ownMinor: itemLeft, billMinor: billLeft };
 }
 
 /** Everything off a bill, item by item and as a whole, for the receipt, the order panel and the reports. */
 export function discountRows(order: Pick<Order, 'lines' | 'discount'>) {
-  const live = order.lines.filter((l) => l.status !== 'void');
-  const rows: {
-    given: GivenDiscount;
-    /** Null: the whole bill's. */
-    line: Order['lines'][number] | null;
-    label: string;
-    amountMinor: number;
-  }[] = live.flatMap((l) => {
-    const amountMinor = (l.discountMinor ?? 0) - (l.billDiscountMinor ?? 0);
-    return l.discount && amountMinor > 0
-      ? [{ given: l.discount, line: l, label: discountLabel(l.discount), amountMinor }]
-      : [];
-  });
-  const billMinor = live.reduce((n, l) => n + (l.billDiscountMinor ?? 0), 0);
-  if (order.discount && billMinor > 0)
-    rows.push({
-      given: order.discount,
-      line: null,
-      label: discountLabel(order.discount),
-      amountMinor: billMinor,
+  type Line = Order['lines'][number];
+  const rows = new Map<
+    string,
+    {
+      given: GivenDiscount;
+      /** Null: the whole bill's. */
+      line: Line | null;
+      label: string;
+      amountMinor: number;
+    }
+  >();
+  const add = (given: GivenDiscount, line: Line | null, amountMinor: number) => {
+    if (amountMinor <= 0) return;
+    const row = rows.get(given.id);
+    if (row) row.amountMinor += amountMinor;
+    else rows.set(given.id, { given, line, label: discountLabel(given), amountMinor });
+  };
+  const live = order.lines
+    .filter((l) => l.status !== 'void')
+    .map((l) => {
+      const billMinor = l.billDiscountMinor ?? 0;
+      return {
+        l,
+        parts: discountParts(l, { itemMinor: (l.discountMinor ?? 0) - billMinor, billMinor }),
+      };
     });
-  return rows;
+  for (const { l, parts } of live) {
+    if (l.discount) add(l.discount, l, parts.ownMinor);
+    for (const s of parts.brought) if (s.on === 'item') add(s.given, l, s.amountMinor);
+  }
+  for (const { parts } of live) {
+    if (order.discount) add(order.discount, null, parts.billMinor);
+    for (const s of parts.brought) if (s.on === 'bill') add(s.given, null, s.amountMinor);
+  }
+  return [...rows.values()];
 }
 
 /** The discount asked for, as the list has it; one typed by hand has no id. */
@@ -134,7 +210,7 @@ export interface DiscountPlan {
 /**
  * Check a discount and work out what it comes to. `by.manager`: someone with `orders:discount` gives it, or a manager's
  * PIN was right; otherwise it must stay within `limit`, or the answer is 403 `APPROVAL_REQUIRED`. A discount already there
- * is replaced: one per item and one per bill. More than staff may give, or typed by hand, needs a reason too.
+ * is replaced: one per item and one per bill; the caller takes off what lines brought (`withoutCarried`). More than staff may give, or typed by hand, needs a reason too.
  */
 export function planDiscount(
   order: {
@@ -169,8 +245,10 @@ export function planDiscount(
   };
   const withIt = (d: GivenDiscount) => {
     const lines = line
-      ? order.lines.map((l) => (l.id === line.id ? { ...l, discount: d } : l))
-      : order.lines;
+      ? order.lines.map((l) =>
+          l.id === line.id ? { ...l, discount: d, carried: withoutCarried(l, 'item') } : l,
+        )
+      : order.lines.map((l) => ({ ...l, carried: withoutCarried(l, 'bill') }));
     const bill = line ? order.discount : d;
     const off = discountsOf(lines, bill);
     const amountMinor = line
@@ -199,10 +277,14 @@ export function planDiscount(
     .filter((l) => l.status !== 'void')
     .reduce((n, l) => n + l.unitPriceMinor * chargedQuantity(l), 0);
   let staff = free.amountMinor;
-  for (const l of free.lines)
-    if (l.id !== lineId && l.discount?.limit) staff += free.off.get(l.id)?.itemMinor ?? 0;
-  if (line && free.bill?.limit)
-    staff += [...free.off.values()].reduce((n, x) => n + x.billMinor, 0);
+  for (const l of free.lines) {
+    const off = free.off.get(l.id);
+    if (!off) continue;
+    const parts = discountParts(l, off);
+    if (l.id !== lineId && l.discount?.limit) staff += parts.ownMinor;
+    if (line && free.bill?.limit) staff += parts.billMinor;
+    staff += sumOf(parts.brought, 'item', true) + sumOf(parts.brought, 'bill', true);
+  }
   const tooMuch =
     wanted.discountId === null ||
     free.amountMinor > share(base, limit.ppm) ||
@@ -231,6 +313,12 @@ export function checkRemoveDiscount(
 ): void {
   if (order.hasPayments)
     throw conflict('HAS_PAYMENTS', 'Someone has already paid: the discount stays on this bill');
-  const d = lineId === null ? order.discount : order.lines.find((l) => l.id === lineId)?.discount;
-  if (!d) throw conflict('NO_DISCOUNT', 'There is no discount there');
+  const line = order.lines.find((l) => l.id === lineId);
+  const brought = (l: DiscountLine, on: 'bill' | 'item') =>
+    l.carried?.shares.some((s) => s.on === on);
+  const there =
+    lineId === null
+      ? order.discount || order.lines.some((l) => l.status !== 'void' && brought(l, 'bill'))
+      : line && (line.discount || brought(line, 'item'));
+  if (!there) throw conflict('NO_DISCOUNT', 'There is no discount there');
 }

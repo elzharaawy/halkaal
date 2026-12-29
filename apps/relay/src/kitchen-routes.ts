@@ -6,7 +6,7 @@ import {
   type KitchenItem,
   type KitchenTicket,
 } from '@tably/domain';
-import type { KitchenTicketState, OrderState } from '@tably/pos-core';
+import type { OrderState } from '@tably/pos-core';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -14,7 +14,7 @@ import { RelayError, type DeviceContext, type RelayAuth } from './auth';
 import type { RelayDb } from './db';
 import { localAvailability } from './pos-routes';
 import { onlineOf } from './online-routes';
-import { kitchenTicketOf } from './tickets';
+import { kitchenTicketOf, ticketState } from './tickets';
 import type { Store } from './store';
 
 const { liveOrders, liveTickets, itemAvailability } = schema;
@@ -22,15 +22,7 @@ type TicketRow = typeof liveTickets.$inferSelect;
 
 const idParam = z.object({ id: z.uuid() });
 
-const stateOf = (t: TicketRow): KitchenTicketState => ({
-  id: t.id,
-  orderId: t.orderId,
-  locationId: t.locationId,
-  stationId: t.stationId,
-  status: t.status,
-  sentAt: t.sentAt.toISOString(),
-  doneAt: t.doneAt ? t.doneAt.toISOString() : null,
-});
+const stateOf = ticketState;
 
 async function ordersOf(db: RelayDb, ids: string[]): Promise<Map<string, OrderState>> {
   if (ids.length === 0) return new Map();
@@ -98,7 +90,10 @@ export function registerKitchenRoutes(
       );
       // Tickets of cancelled orders leave the board; paid orders still need cooking.
       const live = (t: TicketRow) => orders.get(t.orderId)?.status !== 'void';
-      const today = done.filter((t) => live(t) && orders.get(t.orderId)?.tradingDay === day);
+      // Part of a ticket that moved to another bill was sent, and is counted, once.
+      const today = done.filter(
+        (t) => live(t) && t.splitFromId === null && orders.get(t.orderId)?.tradingDay === day,
+      );
       const seconds = today.map((t) => (t.doneAt!.getTime() - t.sentAt.getTime()) / 1000);
       return {
         location: {

@@ -578,6 +578,12 @@ export const HQ_PAGES = [
     feature: 'storefront',
   },
   {
+    key: 'waiters-bills',
+    label: 'Waiters’ bills',
+    path: '/locations/:locationId/bills',
+    permissions: ['location:manage'],
+  },
+  {
     key: 'labour-rules',
     label: 'Labour rules',
     path: '/locations/:locationId/labour',

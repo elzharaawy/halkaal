@@ -13,6 +13,7 @@ import { Button, cn, Modal, ModalContent, SegmentedControl, tableStateLook } fro
 import { Clock, Globe, Plus, QrCode, ReceiptText, Wallet, WifiOff } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
+import { isMine } from './bills';
 import { pos, useQueue } from './offline';
 import { useOnlineOrders, useTableOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
@@ -239,7 +240,7 @@ export function FloorScreen({
 
   const mine: OpenEntry[] = [
     ...(floor?.tables ?? [])
-      .filter((t) => t.order && t.order.openedByName === me.displayName)
+      .filter((t) => t.order && isMine(t.order, me))
       .map((t) => {
         const o = t.order!;
         const state = tableState(o, now);

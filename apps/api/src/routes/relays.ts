@@ -1215,6 +1215,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
             lastSyncAt: iso(stream?.lastBatchAt),
             tablets: tabletsAt(loc.id, 'terminal'),
             kitchenScreens: tabletsAt(loc.id, 'kds'),
+            version: stream?.softwareVersion ?? null,
           };
         }),
       };

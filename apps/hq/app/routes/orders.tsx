@@ -170,7 +170,19 @@ export default function OrdersPage({ loaderData }: Route.ComponentProps) {
                   ) : null}
                 </TableCell>
                 <TableCell>
-                  <StatusPill tone={TONE[o.status]}>{ORDER_LIST_STATUS_LABEL[o.status]}</StatusPill>
+                  {o.mergedInto ? (
+                    <StatusPill tone="neutral">Joined</StatusPill>
+                  ) : (
+                    <StatusPill tone={TONE[o.status]}>
+                      {ORDER_LIST_STATUS_LABEL[o.status]}
+                    </StatusPill>
+                  )}
+                  {o.mergedInto ? (
+                    <span className="block text-body-sm text-muted-foreground">
+                      Into{' '}
+                      <OrderLink id={o.mergedInto.orderId}>#{o.mergedInto.orderNumber}</OrderLink>
+                    </span>
+                  ) : null}
                   {o.refundedMinor > 0 ? (
                     <span className="block text-body-sm text-muted-foreground tabular-nums">
                       {formatMoney(o.refundedMinor)} back

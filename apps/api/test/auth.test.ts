@@ -135,6 +135,7 @@ describe('staff PIN on a registered terminal', () => {
         approves: [
           'orders:void',
           'orders:discount',
+          'orders:change_others',
           'customers:manage',
           'payments:refund',
           'shifts:manage',

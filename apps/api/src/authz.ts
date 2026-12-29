@@ -59,6 +59,14 @@ export function isUniqueViolation(err: unknown): boolean {
   return false;
 }
 
+/** The name of the unique constraint or index a write ran into; null for any other error. */
+export function violatedConstraint(err: unknown): string | null {
+  type E = { code?: string; constraint?: string; cause?: unknown };
+  for (let e = err as E | undefined; e; e = e.cause as E | undefined)
+    if (e.code === '23505') return e.constraint ?? 'unknown';
+  return null;
+}
+
 export const conflict = (message: string, code = 'CONFLICT') => new AppError(409, code, message);
 
 /** Menu and other business-level settings need business-wide access: not limited to one location. */

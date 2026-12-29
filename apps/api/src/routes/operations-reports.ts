@@ -33,7 +33,7 @@ import {
   type VoidsRefundsReport,
 } from '@tably/domain';
 import { compsOf } from '@tably/pos-core';
-import { and, asc, between, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, between, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { withTenant, type Db, type Tx } from '../db';
@@ -139,6 +139,7 @@ async function bumpedTickets(
           locs.map((l) => l.id),
         ),
         isNotNull(kitchenTickets.doneAt),
+        isNull(kitchenTickets.splitFromId),
         between(kitchenTickets.sentAt, start, end),
       ),
     );
@@ -685,6 +686,7 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
           .where(
             and(
               inArray(kitchenTickets.locationId, ids),
+              isNull(kitchenTickets.splitFromId),
               between(kitchenTickets.sentAt, start, end),
             ),
           );

@@ -19,6 +19,8 @@ export interface Staff {
   canRefund: boolean;
   /** Cash out and closing outside the tolerance without a manager's PIN. */
   canManageShifts: boolean;
+  /** Another waiter's bill, where the venue protects them, without a manager's PIN. */
+  canChangeOthers: boolean;
   locationId: string;
 }
 

@@ -26,6 +26,7 @@ import { loadOrders } from '../routes/orders';
 import {
   relayEventSchema,
   type OrderEventPayload,
+  type OrderMoveEventPayload,
   type OrderStatePayload,
   type PaymentRecordPayload,
   type RelayEventPayload,
@@ -38,6 +39,7 @@ const {
   diningTables,
   orders,
   orderLines,
+  orderMoves,
   orderCounters,
   kitchenTickets,
   menuItems,
@@ -149,16 +151,8 @@ async function keptCustomer(tx: Tx, relay: RelayScope, id: string): Promise<stri
   return c.erasedAt ? null : kept;
 }
 
-/**
- * Write the order as the event says it now is (events carry the resulting state, so applying one is an
- * overwrite). Lines no longer in the state were pending lines removed on the Relay: they go here too.
- */
-async function applyOrderState(
-  tx: Tx,
-  relay: RelayScope,
-  s: OrderStatePayload,
-  tickets: TicketStatePayload[] = [],
-) {
+/** The order's own row, as the event says it now is. */
+async function applyOrderRow(tx: Tx, relay: RelayScope, s: OrderStatePayload) {
   sameLocation(relay, s);
   if (s.orgId !== relay.orgId || s.businessId !== relay.businessId)
     throw new ApplyError('WRONG_LOCATION', 'The order belongs to another business');
@@ -176,6 +170,13 @@ async function applyOrderState(
     // Left out by a Relay from before discounts: what the cloud has stays (here and on the lines).
     discount: s.discount,
     customerId: s.customerId ? await keptCustomer(tx, relay, s.customerId) : s.customerId,
+    // Left out by a Relay older than 0.1.11: what the cloud has stays.
+    serverMembershipId: s.serverMembershipId,
+    serverName: s.serverName,
+    splitAt: s.splitAt === undefined ? undefined : at(s.splitAt),
+    mergedInto: s.mergedInto,
+    receiptPrintedAt: s.receiptPrintedAt === undefined ? undefined : at(s.receiptPrintedAt),
+    receiptPrintId: s.receiptPrintId,
   };
   let tableArea = s.tableArea ?? null;
   if (s.tableArea === undefined && s.tableId) {
@@ -198,13 +199,13 @@ async function applyOrderState(
       openedByMembershipId: s.openedByMembershipId,
       openedByName: s.openedByName ?? 'Staff',
       openedAt: new Date(s.openedAt),
-      // Set once: the Relay does not move orders, so later events say nothing new about it.
       tableArea,
       ...row,
     })
     .onConflictDoUpdate({
       target: orders.id,
-      set: row,
+      // The area goes with the guests when they move to another table.
+      set: { ...row, tableArea: s.tableArea },
       // Never take over an order of another location (ids come from the Relay).
       setWhere: eq(orders.locationId, relay.locationId),
     })
@@ -224,7 +225,19 @@ async function applyOrderState(
       target: [orderCounters.locationId, orderCounters.tradingDay],
       set: { lastNumber: sql`greatest(${orderCounters.lastNumber}, excluded.last_number)` },
     });
+}
 
+/**
+ * Write the order as the event says it now is (events carry the resulting state, so applying one is an
+ * overwrite). Lines no longer in the state were pending lines removed on the Relay: they go here too.
+ */
+async function applyOrderState(
+  tx: Tx,
+  relay: RelayScope,
+  s: OrderStatePayload,
+  tickets: TicketStatePayload[] = [],
+) {
+  await applyOrderRow(tx, relay, s);
   // Tickets before lines: sent lines point at their ticket.
   for (const t of tickets) await applyTicket(tx, relay, t);
 
@@ -252,6 +265,7 @@ async function applyOrderState(
       comps: l.comps,
       alcohol: l.alcohol,
       discount: l.discount,
+      carried: l.carried,
     };
     if (compedQuantity(l) > l.quantity)
       throw new ApplyError('INVALID_EVENT', 'More of a line was given free than was ordered');
@@ -314,7 +328,13 @@ async function applyOrderState(
   if (anonymised) await scrubPosOrders(tx, [s.id]);
 }
 
-async function applyTicket(tx: Tx, relay: RelayScope, t: TicketStatePayload) {
+async function applyTicket(
+  tx: Tx,
+  relay: RelayScope,
+  t: TicketStatePayload,
+  /** It went to another bill: whether the kitchen is done with it is for its own events to say. */
+  moved = false,
+) {
   sameLocation(relay, t);
   const state = { status: t.status, doneAt: at(t.doneAt) };
   const [saved] = await tx
@@ -326,15 +346,57 @@ async function applyTicket(tx: Tx, relay: RelayScope, t: TicketStatePayload) {
       orderId: t.orderId,
       stationId: t.stationId,
       sentAt: new Date(t.sentAt),
+      splitFromId: t.splitFromId,
       ...state,
     })
     .onConflictDoUpdate({
       target: kitchenTickets.id,
-      set: state,
+      set: moved ? { orderId: t.orderId, splitFromId: t.splitFromId } : state,
       setWhere: eq(kitchenTickets.locationId, relay.locationId),
     })
     .returning({ id: kitchenTickets.id });
   if (!saved) throw new ApplyError('WRONG_LOCATION', 'That ticket id belongs to another location');
+}
+
+/**
+ * A table moved, bills joined, items moved, a bill handed over or opened with a PIN. Both bills come in one event and are
+ * written in this one step: the other bill first (it may be new), then its tickets and lines leave the first.
+ */
+async function applyMove(tx: Tx, ctx: ApplyContext, e: OrderMoveEventPayload) {
+  if (e.orderId !== e.order.id || e.move.orderId !== e.order.id)
+    throw new ApplyError('INVALID_EVENT', 'The event names another order than it carries');
+  if ((e.move.toOrderId ?? undefined) !== e.other?.id)
+    throw new ApplyError('INVALID_EVENT', 'The event does not carry the bill the items went to');
+  if (e.other) {
+    await applyOrderRow(tx, ctx, e.other);
+    for (const t of e.tickets ?? []) await applyTicket(tx, ctx, t, true);
+    if (e.other.lines.length)
+      await tx
+        .update(orderLines)
+        .set({ orderId: e.other.id })
+        .where(
+          and(
+            eq(orderLines.orderId, e.order.id),
+            inArray(
+              orderLines.id,
+              e.other.lines.map((l) => l.id),
+            ),
+          ),
+        );
+    await applyOrderState(tx, ctx, e.other);
+  }
+  await applyOrderState(tx, ctx, e.order);
+  await tx
+    .insert(orderMoves)
+    .values({
+      ...e.move,
+      orgId: ctx.orgId,
+      locationId: ctx.locationId,
+      // The tablet it was done on.
+      deviceId: uuidSchema.safeParse(e.by.deviceId).success ? e.by.deviceId : ctx.deviceId,
+      happenedAt: new Date(e.move.happenedAt),
+    })
+    .onConflictDoNothing({ target: orderMoves.id });
 }
 
 /**
@@ -910,6 +972,22 @@ export async function applyEvent(
           tradingDay: dayOf(relay, e.occurredAt),
         })
         .onConflictDoNothing({ target: kitchenReprints.id });
+      return;
+    }
+    case 'order.moved':
+    case 'order.merged':
+    case 'order.items_moved':
+    case 'order.handed_over':
+    case 'order.unlocked':
+      return applyMove(tx, relay, e);
+    case 'receipt.printed': {
+      const { row } = await loadOrder(tx, e.orderId);
+      if (row.locationId !== relay.locationId)
+        throw new ApplyError('WRONG_LOCATION', 'That order belongs to another location');
+      await tx
+        .update(orders)
+        .set({ receiptPrintedAt: new Date(e.occurredAt), receiptPrintId: e.printId })
+        .where(and(eq(orders.id, row.id), isNull(orders.receiptPrintedAt)));
       return;
     }
     case 'receipt.rate_kept':

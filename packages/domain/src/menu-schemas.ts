@@ -227,6 +227,8 @@ export const posMenuSchema = z.object({
   stations: z.array(z.object({ id: uuidSchema, name: z.string() })),
   /** Staff discounts (missing in a copy from before there were any). */
   discounts: posDiscountsSchema.optional(),
+  /** The location protects each waiter's bills (missing in a copy from before that). */
+  protectWaiterBills: z.boolean().optional(),
   categories: z.array(
     z.object({
       id: uuidSchema,

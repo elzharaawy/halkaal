@@ -15,8 +15,21 @@ export function checkNewOrder(input: { type: Order['type']; tableId?: string | n
 }
 
 /** Changes need an open order, and the version the client last saw (when it sends one). */
-export function checkChange(order: { status: string; version: number }, version?: number): void {
-  if (order.status !== 'open') throw conflict('ORDER_CLOSED', 'This order is closed');
+export function checkChange(
+  order: {
+    status: string;
+    version: number;
+    mergedInto?: { orderNumber: number } | null | undefined;
+  },
+  version?: number,
+): void {
+  if (order.status !== 'open')
+    throw conflict(
+      'ORDER_CLOSED',
+      order.mergedInto
+        ? `This bill was joined into #${order.mergedInto.orderNumber}`
+        : 'This order is closed',
+    );
   if (version !== undefined && version !== order.version)
     throw conflict(
       'VERSION_CONFLICT',

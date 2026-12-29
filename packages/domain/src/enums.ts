@@ -20,6 +20,8 @@ export const PERMISSIONS = [
   'orders:void',
   /** Give a discount above what staff may, or one typed by hand (docs/promotions-plan.md). */
   'orders:discount',
+  /** Change a bill that is another waiter's, where a venue protects them (docs/phase-10-plan.md part 2). */
+  'orders:change_others',
   /** Customers and guest credit: their details, limits, payments; approves a bill over a limit or on hold. */
   'customers:manage',
   /** Give up on what a guest owes (owners only). */

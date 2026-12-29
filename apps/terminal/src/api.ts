@@ -2,6 +2,11 @@ import type {
   ApprovalAlert,
   Floor,
   GiveDiscount,
+  HandOver,
+  MergeOrder,
+  MoveItems,
+  MoveOrder,
+  Unlocked,
   Order,
   PairedDevice,
   Payment,
@@ -194,7 +199,15 @@ export const api = {
   order: (id: string) => request<Order>(`/orders/${id}`),
   updateOrder: (
     id: string,
-    body: { version?: number; covers?: number; note?: string | null; billRequested?: boolean },
+    body: {
+      version?: number;
+      covers?: number;
+      note?: string | null;
+      billRequested?: boolean;
+      customerId?: string | null;
+      /** Being split on this tablet: nothing is moved off or onto the bill meanwhile. */
+      split?: boolean;
+    },
     commandId?: string,
   ) => request<Order>(`/orders/${id}`, { method: 'PATCH', body, commandId }),
   addLine: (
@@ -250,12 +263,31 @@ export const api = {
       body,
     }),
   receipt: (id: string) => request<Receipt>(`/orders/${id}/receipt`),
-  /** Before the browser prints: the bill keeps the second currency's rate it is printed with. */
-  receiptPrinting: (id: string) =>
-    request<Receipt>(`/orders/${id}/receipt/printing`, { method: 'POST', body: {} }),
+  /**
+   * Before the browser prints: the bill keeps the second currency's rate it is printed with, and says COPY when it is not
+   * the first print of a paid receipt. `printId` stays the same when one print is asked for again.
+   */
+  receiptPrinting: (id: string, printId: string) =>
+    request<Receipt>(`/orders/${id}/receipt/printing`, { method: 'POST', body: { printId } }),
   /** On a Relay: the bill to the venue's receipt printer (409 NO_RECEIPT_PRINTER when there is none). */
-  printReceipt: (id: string) =>
-    request<PrintQueued>(`/orders/${id}/receipt/print`, { method: 'POST', body: {} }),
+  printReceipt: (id: string, printId: string) =>
+    request<PrintQueued>(`/orders/${id}/receipt/print`, { method: 'POST', body: { printId } }),
+  // Tables and waiters. `id` in the body is the action's own: sent again, it is done once.
+  moveTable: (id: string, body: MoveOrder) =>
+    request<Order>(`/orders/${id}/move`, { method: 'POST', body }),
+  /** Everything on this bill onto another; answers that one. */
+  mergeOrder: (id: string, body: MergeOrder) =>
+    request<Order>(`/orders/${id}/merge`, { method: 'POST', body }),
+  moveItems: (id: string, body: MoveItems) =>
+    request<{ from: Order; to: Order }>(`/orders/${id}/move-items`, { method: 'POST', body }),
+  handOver: (id: string, body: HandOver) =>
+    request<Order>(`/orders/${id}/hand-over`, { method: 'POST', body }),
+  /** A manager's PIN opens another waiter's bill for whoever is signed in. */
+  unlock: (id: string, { membershipId, pin }: Approval) =>
+    request<Unlocked>(`/orders/${id}/unlock`, {
+      method: 'POST',
+      body: { approval: { membershipId, pin } },
+    }),
   /** On a Relay: a kitchen ticket again, marked. Changes nothing on the order. */
   reprint: (id: string, ticketId: string, reason: string, commandId: string) =>
     request<ReprintResult>(`/orders/${id}/tickets/${ticketId}/reprint`, {

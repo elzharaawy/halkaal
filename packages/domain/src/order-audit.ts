@@ -89,6 +89,12 @@ export type OrderAuditSignOffInput = z.infer<typeof orderAuditSignOffInputSchema
 const RELAY_EVENTS: Record<string, string> = {
   'payment.captured': 'Payment',
   'refund.issued': 'Refund',
+  'order.moved': 'Table moved',
+  'order.merged': 'Bills joined',
+  'order.items_moved': 'Items moved',
+  'order.handed_over': 'Bill handed over',
+  'order.unlocked': 'Bill opened with a PIN',
+  'receipt.printed': 'Receipt printed',
   'shift.opened': 'Drawer opened',
   'shift.counted': 'Drawer counted',
   'shift.closed': 'Drawer closed',

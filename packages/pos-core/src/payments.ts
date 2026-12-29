@@ -410,7 +410,7 @@ export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
     orderNumber: order.orderNumber,
     tableName: order.tableName,
     orderType: order.type,
-    serverName: order.openedByName,
+    serverName: order.serverName ?? order.openedByName,
     openedAt: order.openedAt,
     closedAt: order.closedAt,
     timezone: place.timezone,
@@ -439,5 +439,6 @@ export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
     balanceMinor: order.balanceMinor,
     footer: settings.footer ?? DEFAULT_RECEIPT_FOOTER,
     logoPhotoId: settings.logoPhotoId,
+    copy: order.status === 'paid' && Boolean(order.receiptPrintedAt),
   };
 }

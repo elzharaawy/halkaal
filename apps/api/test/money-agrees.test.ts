@@ -814,6 +814,85 @@ describe('any order of things', () => {
           else if (o.status === 'open') o = await pay(o, 'card', o.balanceMinor);
           bills.push(o.id);
         },
+        // Two bills that change items, are joined and go to somebody else: not a cent more or less, and nothing posted.
+        shuffle: async () => {
+          const reductions = async (o: Order) => {
+            if (upTo(2))
+              await attempt(
+                api('POST', `/orders/${o.id}/discount`, manager, {
+                  lineId: upTo(2) ? live(o)[0]!.id : null,
+                  discountId: null,
+                  ...(upTo(2)
+                    ? { kind: 'percent', value: 10_000 * (1 + upTo(60)) }
+                    : { kind: 'amount', value: 1 + upTo(900) }),
+                  reason: 'Long wait',
+                }),
+              );
+            if (upTo(3) === 0)
+              await attempt(
+                api('POST', `/orders/${o.id}/comps`, manager, {
+                  lines: [{ lineId: live(o).at(-1)!.id, quantity: 1 }],
+                  reason: 'Regular guest',
+                }),
+              );
+            return get(o.id);
+          };
+          let a = await reductions(await order([1 + upTo(4), upTo(3), 1 + upTo(4)]));
+          let b = await reductions(await order([1 + upTo(3), upTo(2), upTo(3)]));
+          const codes = ['1000', '1010', '1050', '1060', '2100', '2200', '4000', '4900'];
+          const before = await balances();
+          /** Both bills together. Tax is worked out per line, so a line cut in two may differ by its one cent. */
+          const both = () => {
+            const [net, tax, total] = (['subtotalMinor', 'taxMinor', 'totalMinor'] as const).map(
+              (key) => a[key] + b[key],
+            ) as [number, number, number];
+            expect(total).toBe(net + tax);
+            return { net, tax };
+          };
+          let was = both();
+          const same = (step: string, cut = false) => {
+            const now = both();
+            const say = `seed ${seed}, ${step} after ${done.join(' ')}`;
+            expect(now.net, say).toBe(was.net);
+            expect(Math.abs(now.tax - was.tax), say).toBeLessThanOrEqual(cut ? 1 : 0);
+            was = now;
+          };
+          for (let n = upTo(4); n > 0; n--) {
+            const back = upTo(2) === 1;
+            const [from, to] = back ? [b, a] : [a, b];
+            const line = one(live(from));
+            const quantity = 1 + upTo(line.quantity);
+            if (live(from).length === 1 && quantity === line.quantity) continue;
+            const moved = await post<{ from: Order; to: Order }>(`/orders/${from.id}/move-items`, {
+              id: newId(),
+              version: from.version,
+              lines: [{ lineId: line.id, quantity }],
+              toOrderId: to.id,
+              toVersion: to.version,
+            });
+            [a, b] = back ? [moved.to, moved.from] : [moved.from, moved.to];
+            same('items moved', quantity < line.quantity);
+          }
+          if (upTo(2)) {
+            b = await post<Order>(`/orders/${a.id}/merge`, {
+              id: newId(),
+              toOrderId: b.id,
+              version: a.version,
+              toVersion: b.version,
+            });
+            a = await get(a.id);
+            expect([a.status, a.totalMinor]).toEqual(['void', 0]);
+            same('joined');
+          }
+          for (const code of codes) expect((await balances())(code), code).toBe(before(code));
+          for (const o of [a, b]) {
+            if (o.status !== 'open') continue;
+            if (o.balanceMinor > 0)
+              await pay(o, one(['cash', 'card', 'account']), o.balanceMinor, upTo(4));
+            else await post(`/orders/${o.id}/close`, {});
+            bills.push(o.id);
+          }
+        },
         // On paper, with a second currency that changes: only a line to read.
         print: async () => {
           if (!bills.length) return;
@@ -832,7 +911,11 @@ describe('any order of things', () => {
           expect(r.second?.kept ?? true).toBe(true);
           const again = await post<Receipt>(`/orders/${id}/receipt/printing`, {});
           if (r.second) expect(again.second).toEqual(r.second);
-          expect(await get(id)).toEqual(was);
+          // Kept: that a paid bill was printed (the next one says COPY). Nothing else.
+          expect(await get(id)).toEqual({
+            ...was,
+            receiptPrintedAt: was.receiptPrintedAt ?? expect.any(String),
+          });
           for (const code of ['1000', '1010', '1050', '2100'])
             expect((await balances())(code)).toBe(before(code));
         },
@@ -1393,6 +1476,8 @@ describe('any order of things', () => {
         const name = one([
           'sell',
           'sell',
+          'shuffle',
+          'shuffle',
           'refund',
           'refund',
           'debt',

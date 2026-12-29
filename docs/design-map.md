@@ -240,7 +240,8 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 - Kept: Seat and Course pickers (not in the image, needed to fire courses), "Cancel order".
 - Later: Hold. Split and Bill came with slice 5.
 - Added in phase 10, not in the image: "Find an item" with the quantity pad in one row under the categories, and "Print bill"
-  beside Discount and Split bill (`13 phase 10/order-search.png`, `order-print-bill.png`).
+  beside Discount and Split bill (`13 phase 10/order-search.png`, `order-print-bill.png`); "Move or hand over", and the notice on
+  another waiter's protected bill (`13 phase 10/till-move-menu.png`, `till-protected.png`).
 
 **Terminal modifier picker** (`terminal-04-modifier-picker.png`)
 
@@ -699,3 +700,21 @@ Three additions to the staff terminal, built 2026-12-29 in the design it has. Th
 | `relay-bill`                     | terminal | The same at a Relay venue                                                   |
 | `receipt-paid`                   | terminal | The receipt of that bill once paid, as it always was                        |
 | `floor-totals`                   | terminal | Floor plan: total, guests and minutes on busy tables, small round ones too  |
+
+Part 2, tables and waiters, has mockups in `screens/` (source in `source/`, generator in `tools/`) and pictures of what was built beside them:
+
+| Mockup             | Built                | App      | Route / screen                                                     |
+| ------------------ | -------------------- | -------- | ------------------------------------------------------------------ |
+| `move-menu`        | `till-move-menu`     | terminal | Order view > Move or hand over                                     |
+| `move-table`       | `till-move-table`    | terminal | The same: Move to another table                                    |
+| `join-bills`       | `till-join`          | terminal | The same: Join with another bill                                   |
+| `move-items`       | `till-move-items`    | terminal | The same: Move some items                                          |
+| `hand-over`        | `till-hand-over`     | terminal | The same: Hand over                                                |
+| `protected-bill`   | `till-protected`     | terminal | Order view: another waiter's bill where the location protects them |
+| `protected-pin`    | `till-protected-pin` | terminal | The same: a manager's PIN opens it for 15 minutes                  |
+| `receipt-copy`     | `receipt-copied`     | terminal | Receipt: the second print of a paid bill                           |
+| –                  | `kds-moved`          | kds      | Board: the new table and waiter on tickets that were already there |
+| `hq-protect-bills` | `hq-protect`         | hq       | `/locations/:locationId/bills`                                     |
+| `hq-order-history` | `hq-order-moves`     | hq       | The order panel (`?order=<id>`): Timeline and Audit                |
+
+Different from the mockups: a bill that is part paid says so once it is chosen, not in the list; the HQ history is in the order panel, not a page.

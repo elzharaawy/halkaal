@@ -293,7 +293,10 @@ export function DiscountDialog({
             <h3 className="font-semibold">The bill after it</h3>
             <Row label="Subtotal">{formatMoney(menuSubtotal(shown))}</Row>
             {discountRows(shown).map((d) => (
-              <Row key={d.given.id} label={d.line ? `${d.label} on ${d.line.name}` : d.label}>
+              <Row
+                key={`${d.given.id}:${d.line?.id ?? ''}`}
+                label={d.line ? `${d.label} on ${d.line.name}` : d.label}
+              >
                 −{formatMoney(d.amountMinor)}
               </Row>
             ))}
@@ -352,7 +355,7 @@ export function AppliedDiscounts({
     const label = d.line ? `${d.label} on ${d.line.name}` : d.label;
     return (
       <div
-        key={d.given.id}
+        key={`${d.given.id}:${d.line?.id ?? ''}`}
         className="col-span-2 flex items-start justify-between gap-1 text-primary"
         data-testid="discount-row"
       >

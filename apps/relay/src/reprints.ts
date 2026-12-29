@@ -6,19 +6,14 @@ import {
   type KitchenTicket,
   type ReprintResult,
 } from '@tably/domain';
-import {
-  checkChange,
-  type EventActor,
-  type KitchenTicketState,
-  type OrderState,
-} from '@tably/pos-core';
+import { checkChange, type EventActor, type OrderState } from '@tably/pos-core';
 import { and, asc, eq, inArray, ne } from 'drizzle-orm';
 import { RelayError, type Venue } from './auth';
 import type { RelayDb } from './db';
 import { kitchenTicket } from './print-layouts';
 import { KEEP_PRINTED_MS, queuePrints, type PrinterRow } from './printing';
 import type { Writer } from './store';
-import { kitchenTicketOf } from './tickets';
+import { kitchenTicketOf, ticketState } from './tickets';
 
 /*
  * Kitchen tickets printed again (docs/phase-9-plan.md §6.2). Nothing about the order, its ticket or its times changes:
@@ -46,19 +41,36 @@ async function loadTicket(db: RelayDb, venue: Venue, ticketId: string) {
   const state = order.data as OrderState;
   const tableName = (id: string | null) =>
     venue.snapshot.tables.find((t) => t.id === id)?.name ?? null;
-  const ticket: KitchenTicketState = {
-    ...row,
-    sentAt: row.sentAt.toISOString(),
-    doneAt: row.doneAt?.toISOString() ?? null,
-  };
-  const view = kitchenTicketOf(ticket, state, tableName);
+  const view = kitchenTicketOf(ticketState(row), state, tableName);
   // What was voided since is not to be made, and nothing of a cancelled order is.
   const lines = state.status === 'void' ? [] : view.lines.filter((l) => l.status !== 'void');
   return { state, sentAt: row.sentAt, ticket: { ...view, lines } };
 }
 
+const printedItself = async (db: RelayDb, ticketId: string): Promise<boolean> =>
+  (
+    await db
+      .select({ id: printJobs.id })
+      .from(printJobs)
+      .where(
+        and(
+          eq(printJobs.kind, 'kitchen'),
+          eq(printJobs.ref, ticketId),
+          eq(printJobs.status, 'printed'),
+        ),
+      )
+      .limit(1)
+  ).length > 0;
+
 /** Whether a ticket came out of any printer. Printed jobs are kept a week: older tickets count as printed. */
 async function hadPrinted(db: RelayDb, ticketId: string, sentAt: Date, at: Date): Promise<boolean> {
+  // Cut off another when its items moved: its paper is that one's.
+  const [cut] = await db
+    .select({ from: liveTickets.splitFromId })
+    .from(liveTickets)
+    .where(eq(liveTickets.id, ticketId));
+  if (cut?.from && !(await printedItself(db, ticketId)))
+    return hadPrinted(db, cut.from, sentAt, at);
   const jobs = await db
     .select({ status: printJobs.status })
     .from(printJobs)

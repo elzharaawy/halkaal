@@ -1,14 +1,16 @@
-import { newId } from '@tably/domain';
+import { newId, type GivenDiscount } from '@tably/domain';
 import { describe, expect, it } from 'vitest';
 import { fixtures } from './fixtures';
 import {
   addLineLocal,
   cancelLocal,
+  discountLocal,
   mergeLocalFloor,
   openLocal,
   removeLineLocal,
   sendLocal,
   TableTaken,
+  undiscountLocal,
   updateLineLocal,
   updateOrderLocal,
 } from './local-order';
@@ -31,6 +33,72 @@ function open() {
   });
   return { f, order };
 }
+
+describe('whose bill it is, and discounts items brought along, without the Relay', () => {
+  it('a bill opened here is its waiter’s, on the floor too', () => {
+    const f = fixtures();
+    const staffId = newId();
+    const order = openLocal({
+      id: newId(),
+      locationId: f.locationId,
+      type: 'dine_in',
+      tableId: f.tables.one,
+      covers: 2,
+      menu: f.menu,
+      floor: f.floor,
+      known: [],
+      staffName: 'Marco Rossi',
+      staffId,
+      now,
+    });
+    expect(order).toMatchObject({ serverMembershipId: staffId, serverName: 'Marco Rossi' });
+    const table = mergeLocalFloor(f.floor, [order]).tables.find((t) => t.id === f.tables.one);
+    expect(table?.order).toMatchObject({ serverMembershipId: staffId, serverName: 'Marco Rossi' });
+  });
+
+  it('a new discount replaces what an item brought from another bill, and taking it off takes that too', () => {
+    const { f, order } = open();
+    const added = addLineLocal(order, f.menu, {
+      lineId: newId(),
+      menuItemId: f.water.id,
+      quantity: 2,
+      modifierOptionIds: [],
+      seat: null,
+      course: 1,
+    });
+    const sent = sendLocal(added, now);
+    const given: GivenDiscount = {
+      id: newId(),
+      discountId: null,
+      name: 'Regulars',
+      kind: 'percent',
+      value: 100_000,
+      includesAlcohol: true,
+      reason: null,
+      at: now.toISOString(),
+      byName: 'Ana Costa',
+      approvedByName: null,
+      limit: null,
+      afterBill: false,
+    };
+    const line = {
+      ...sent.lines[0]!,
+      carried: {
+        apart: true,
+        shares: [{ given, on: 'bill' as const, amountMinor: 60, quantity: 2 }],
+      },
+    };
+    const brought = { ...sent, lines: [line] };
+    const wanted = { lineId: null, discountId: null, kind: 'percent' as const, value: 500_000 };
+    const by = { manager: true, reason: 'Friends', byName: 'Ana Costa', approvedByName: null, now };
+    // $6.00 of water at half price, not half of what was left after the old 60 cents.
+    expect(discountLocal(brought, f.menu, wanted, by)).toMatchObject({
+      subtotalMinor: 300,
+      discountMinor: 300,
+    });
+    expect(undiscountLocal(brought, null)).toMatchObject({ subtotalMinor: 600, discountMinor: 0 });
+  });
+});
 
 describe('orders taken on the tablet without the Relay', () => {
   it('opens an order with no number yet, at the table', () => {

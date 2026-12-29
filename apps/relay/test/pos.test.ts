@@ -1812,10 +1812,16 @@ describe('printing to network printers (ESC/POS on the LAN)', () => {
     const receipt = await print();
     expect(receipt).not.toContain('NOT PAID');
     expect(receipt).toMatch(row('Paid in full', total));
+    // The paid receipt again is a copy; it and the unpaid bills before it were none.
+    for (const first of [bill, part, receipt]) expect(first).not.toContain('COPY');
+    const again = await print();
+    expect(again).toMatch(/COPY\n/);
+    expect(again).toMatch(row('Paid in full', total));
     const jobs = await r.db.select().from(schema.printJobs);
     expect(jobs.filter((j) => j.kind === 'receipt').map((j) => j.title.split(' ')[0])).toEqual([
       'Bill',
       'Bill',
+      'Receipt',
       'Receipt',
     ]);
     await front.off();

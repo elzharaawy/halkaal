@@ -13,6 +13,7 @@ import {
 } from '@tably/domain';
 import { Badge, Button, cn, Input, Modal, ModalContent, ModalFooter, StatusPill } from '@tably/ui';
 import {
+  ArrowLeftRight,
   Check,
   Gift,
   ChevronLeft,
@@ -31,10 +32,13 @@ import {
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
+import { lockedBy, unlocks, useUnlocks } from './bills';
 import { AppliedDiscounts, DiscountDialog } from './discount';
 import { CustomerDialog } from './guest-credit';
 import { clock } from './floor';
+import { MoveBillDialog, UnlockDialog } from './move-bill';
 import { pos, useQueue } from './offline';
+import { useOnlineOrders } from './online-feed';
 import { photos, usePhoto } from './photos';
 import { PrintAgainDialog } from './print-again';
 import { findItems, QuickAdd, quantityOf } from './quick-add';
@@ -349,7 +353,16 @@ const LINE_PILL = {
   void: { tone: 'danger', label: 'Void' },
 } as const;
 
-function LineRow({ line, onClick }: { line: OrderLine; onClick: () => void }) {
+function LineRow({
+  line,
+  disabled,
+  onClick,
+}: {
+  line: OrderLine;
+  /** Another waiter's bill: to look at only. */
+  disabled: boolean;
+  onClick: () => void;
+}) {
   const void_ = line.status === 'void';
   const pill = LINE_PILL[line.status];
   const free = void_ ? 0 : compedQuantity(line);
@@ -357,9 +370,10 @@ function LineRow({ line, onClick }: { line: OrderLine; onClick: () => void }) {
     <li className="border-b">
       <button
         type="button"
+        disabled={disabled}
         onClick={onClick}
         className={cn(
-          'flex w-full gap-1.5 px-2 py-1.5 text-left text-title-sm transition-colors hover:bg-muted',
+          'flex w-full gap-1.5 px-2 py-1.5 text-left text-title-sm transition-colors enabled:hover:bg-muted',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary',
           line.status === 'pending' && 'bg-primary-soft/60',
           void_ && 'opacity-60',
@@ -503,6 +517,7 @@ export function OrderScreen({
   device,
   me,
   onBack,
+  onOpen,
   onPay,
   onSplit,
   onPrintBill,
@@ -511,6 +526,8 @@ export function OrderScreen({
   device: PairedDevice['device'];
   me: Staff;
   onBack: () => void;
+  /** Another bill: this one was joined into it. */
+  onOpen: (orderId: string) => void;
   onPay: () => void;
   onSplit: () => void;
   onPrintBill: () => void;
@@ -534,6 +551,11 @@ export function OrderScreen({
   const [reprinting, setReprinting] = useState<string | null>(null);
   const [discounting, setDiscounting] = useState(false);
   const [naming, setNaming] = useState(false);
+  const [moving, setMoving] = useState(false);
+  /** Asking for a manager's PIN to change another waiter's bill. */
+  const [unlocking, setUnlocking] = useState(false);
+  const opened = useUnlocks();
+  const { feed } = useOnlineOrders();
   const { relayDown, online } = useContext(ShellContext);
   const queue = useQueue();
   // Changes made offline are not on the Relay yet: the bill cannot be paid, and when they have all gone
@@ -602,7 +624,16 @@ export function OrderScreen({
             'This order was changed on another device. It has been refreshed; please try again.',
           );
         } else if (e instanceof ApiError && e.code === 'ORDER_CLOSED') {
-          onBack();
+          // Joined into another bill on another tablet: say which one instead of closing without a word.
+          const now = await pos.order(orderId).catch(() => null);
+          if (now?.mergedInto) setOrder(now);
+          else onBack();
+        } else if (e instanceof ApiError && e.code === 'NOT_YOUR_BILL') {
+          // Handed over, protected since, or the time a PIN opened it for is over.
+          unlocks.remove(me.membershipId, orderId);
+          setOrder(await pos.order(orderId).catch(() => order));
+          await refreshMenu();
+          setError(e.message);
         } else {
           setError(e instanceof ApiError ? e.message : 'Something went wrong');
           void refreshMenu();
@@ -611,7 +642,7 @@ export function OrderScreen({
         setBusy(false);
       }
     },
-    [order, orderId, onBack, refreshMenu],
+    [order, orderId, onBack, refreshMenu, me.membershipId],
   );
 
   const category = menu?.categories.find((c) => c.id === categoryId) ?? menu?.categories[0];
@@ -640,6 +671,43 @@ export function OrderScreen({
       </>
     );
   }
+
+  if (order.mergedInto) {
+    const { orderId: into, orderNumber } = order.mergedInto;
+    return (
+      <>
+        <TopBar>
+          <span className="text-title-sm text-muted-foreground">Ordering</span>
+        </TopBar>
+        <main className="m-auto flex max-w-60 flex-col items-center gap-2 text-center text-body-lg">
+          <h1 className="text-title font-semibold">
+            Bill {orderRef(order.orderNumber)} was joined into {orderRef(orderNumber)}
+          </h1>
+          <p className="text-muted-foreground">
+            Everything on it is there now. If you just added something here, add it there.
+          </p>
+          <div className="flex gap-1">
+            <Button variant="outline" size="lg" onClick={onBack}>
+              Back to the floor
+            </Button>
+            <Button size="lg" onClick={() => onOpen(into)}>
+              Open {orderRef(orderNumber)}
+            </Button>
+          </div>
+        </main>
+      </>
+    );
+  }
+
+  /** Whose bill it is, when this person may only look at it. */
+  const waiter = lockedBy(order, {
+    menu,
+    me,
+    online: (feed.list?.orders ?? []).some((o) => o.orderId === order.id),
+    open: opened,
+  });
+  /** Nothing on the bill can be changed now. */
+  const off = busy || waiter !== null;
 
   const addItem = (item: PosItem, optionIds: string[], quantity: number, note: string) =>
     run((version) =>
@@ -707,8 +775,10 @@ export function OrderScreen({
               </h1>
               <p className="truncate text-body-lg text-muted-foreground">
                 {orderRef(order.orderNumber)}
-                {order.openedByName ? ` · ${shortName(order.openedByName)}` : ''} · opened{' '}
-                {clock(order.openedAt)}
+                {order.serverName || order.openedByName
+                  ? ` · ${shortName(order.serverName ?? order.openedByName!)}`
+                  : ''}{' '}
+                · opened {clock(order.openedAt)}
               </p>
             </div>
             {order.billRequestedAt ? (
@@ -717,6 +787,23 @@ export function OrderScreen({
               <StatusPill tone="info">Open</StatusPill>
             )}
           </div>
+          {waiter ? (
+            <div role="note" className="flex items-center gap-1 border-b bg-warning-soft px-2 py-1">
+              <div className="min-w-0 flex-1">
+                <p className="text-title-sm font-semibold">{shortName(waiter)}&rsquo;s bill</p>
+                <p className="text-body">
+                  Look and print only. A manager&rsquo;s PIN lets you change it.
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                disabled={relayDown || unsynced || !online}
+                onClick={() => setUnlocking(true)}
+              >
+                Change bill
+              </Button>
+            </div>
+          ) : null}
           {order.type === 'dine_in' ? (
             <div className="flex items-center justify-between border-b px-2 py-1 text-body-lg text-muted-foreground">
               Covers
@@ -725,7 +812,7 @@ export function OrderScreen({
                   variant="ghost"
                   size="icon"
                   aria-label="Fewer guests"
-                  disabled={busy || covers <= 1}
+                  disabled={off || covers <= 1}
                   onClick={() =>
                     void run((v) => pos.updateOrder(order.id, { version: v, covers: covers - 1 }))
                   }
@@ -737,7 +824,7 @@ export function OrderScreen({
                   variant="ghost"
                   size="icon"
                   aria-label="More guests"
-                  disabled={busy || covers >= 100}
+                  disabled={off || covers >= 100}
                   onClick={() =>
                     void run((v) => pos.updateOrder(order.id, { version: v, covers: covers + 1 }))
                   }
@@ -749,7 +836,7 @@ export function OrderScreen({
           ) : null}
           <button
             type="button"
-            disabled={busy || !online}
+            disabled={off || !online}
             onClick={() => setNaming(true)}
             className="flex h-6 shrink-0 items-center justify-between gap-1 border-b px-2 text-body-lg text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary disabled:opacity-60"
           >
@@ -779,7 +866,12 @@ export function OrderScreen({
                 ) : null}
                 <ul>
                   {lines.map((l) => (
-                    <LineRow key={l.id} line={l} onClick={() => setEditing(l.id)} />
+                    <LineRow
+                      key={l.id}
+                      line={l}
+                      disabled={waiter !== null}
+                      onClick={() => setEditing(l.id)}
+                    />
                   ))}
                 </ul>
               </section>
@@ -804,7 +896,7 @@ export function OrderScreen({
               </dd>
               <AppliedDiscounts
                 order={order}
-                busy={busy}
+                busy={off}
                 onRemove={(lineId, label) =>
                   void run((v) => pos.undiscount(order.id, lineId, v), `Took ${label} off again`)
                 }
@@ -830,7 +922,7 @@ export function OrderScreen({
                   variant="outline"
                   size="lg"
                   className="gap-0.5 px-1 text-body"
-                  disabled={busy || !hasSent}
+                  disabled={off || !hasSent}
                   onClick={() => setDiscounting(true)}
                 >
                   <Percent aria-hidden /> Discount
@@ -839,7 +931,7 @@ export function OrderScreen({
                   variant="outline"
                   size="lg"
                   className="gap-0.5 px-1 text-body"
-                  disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
+                  disabled={off || order.pendingCount > 0 || relayDown || unsynced}
                   onClick={onSplit}
                 >
                   <Split aria-hidden /> Split bill
@@ -860,7 +952,7 @@ export function OrderScreen({
                 size="lg"
                 className="gap-0.5 px-1 text-body"
                 variant={order.pendingCount > 0 ? 'primary' : 'outline'}
-                disabled={busy || order.pendingCount === 0}
+                disabled={off || order.pendingCount === 0}
                 onClick={() =>
                   void run(
                     async (v) => (await pos.send(order.id, v)).order,
@@ -875,7 +967,7 @@ export function OrderScreen({
                 <Button
                   size="lg"
                   disabled={
-                    busy || order.pendingCount > 0 || relayDown || unsynced || !me.canTakePayments
+                    off || order.pendingCount > 0 || relayDown || unsynced || !me.canTakePayments
                   }
                   title={me.canTakePayments ? undefined : 'Your role does not take payments'}
                   onClick={onPay}
@@ -903,11 +995,23 @@ export function OrderScreen({
                   <ReceiptText aria-hidden /> Bill asked for
                 </Button>
               ) : null}
+              <Button
+                variant="ghost"
+                className="px-1"
+                disabled={off || relayDown || unsynced || !online}
+                onClick={() => {
+                  setInfo(null);
+                  setError(null);
+                  setMoving(true);
+                }}
+              >
+                <ArrowLeftRight aria-hidden /> Move or hand over
+              </Button>
               {order.balanceMinor > 0 && order.paidMinor === 0 && order.pendingCount === 0 ? (
                 <Button
                   variant="ghost"
                   className="px-1"
-                  disabled={busy}
+                  disabled={off}
                   onClick={() => setComping('bill')}
                 >
                   <Gift aria-hidden /> Give the whole bill free
@@ -917,7 +1021,7 @@ export function OrderScreen({
                 <Button
                   variant="ghost"
                   className="px-1"
-                  disabled={busy}
+                  disabled={off}
                   onClick={() => {
                     if (window.confirm('Cancel this order? Unsent items will be discarded.'))
                       void run((v) => pos.cancel(order.id, v)).then(onBack);
@@ -930,7 +1034,7 @@ export function OrderScreen({
             {order.balanceMinor === 0 && billable && order.pendingCount === 0 ? (
               <Button
                 size="lg"
-                disabled={busy || unchecked}
+                disabled={off || unchecked}
                 onClick={() =>
                   void run(async (v) => {
                     const closed = await pos.closeFree(order.id, v);
@@ -1014,7 +1118,7 @@ export function OrderScreen({
               <button
                 key={item.id}
                 type="button"
-                disabled={busy}
+                disabled={off}
                 onClick={() => tapItem(item)}
                 className="flex flex-col gap-1 rounded-lg border bg-surface p-1.5 text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
               >
@@ -1034,6 +1138,35 @@ export function OrderScreen({
           </div>
         </section>
       </main>
+
+      {unlocking && waiter ? (
+        <UnlockDialog
+          orderId={order.id}
+          orderNumber={order.orderNumber}
+          waiter={waiter}
+          me={me}
+          onClose={() => setUnlocking(false)}
+          onOpened={() => {
+            setUnlocking(false);
+            setError(null);
+            setInfo('The bill is open to you for 15 minutes');
+          }}
+        />
+      ) : null}
+      {moving ? (
+        <MoveBillDialog
+          order={order}
+          me={me}
+          onOrder={setOrder}
+          onOpen={onOpen}
+          onDone={(changed, text) => {
+            setMoving(false);
+            setOrder(changed);
+            setInfo(text);
+          }}
+          onClose={() => setMoving(false)}
+        />
+      ) : null}
 
       {picking ? (
         <ModifierDialog

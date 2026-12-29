@@ -130,6 +130,7 @@ function SignIn({
         canCredit: claims.perms.includes('customers:manage'),
         canRefund: claims.perms.includes('payments:refund'),
         canManageShifts: claims.perms.includes('shifts:manage'),
+        canChangeOthers: claims.perms.includes('orders:change_others'),
         locationId: claims.lid ?? '',
       });
     } catch (e) {
@@ -236,7 +237,7 @@ export function App() {
   const [me, setMe] = useState<Staff | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<View>({ name: 'floor' });
-  useEffect(() => setActor(me?.displayName ?? null), [me]);
+  useEffect(() => setActor(me?.displayName ?? null, me?.membershipId), [me]);
 
   // Changes made while the Relay was out of reach go out when it answers (also after a reload).
   useEffect(() => startReplay(), []);
@@ -437,6 +438,7 @@ export function App() {
                   device={device}
                   me={me}
                   onBack={() => setView({ name: 'floor' })}
+                  onOpen={(orderId) => setView({ name: 'order', orderId })}
                   onPay={() => setView({ name: 'pay', orderId: view.orderId, from: 'order' })}
                   onSplit={() => setView({ name: 'split', orderId: view.orderId })}
                   onPrintBill={() =>

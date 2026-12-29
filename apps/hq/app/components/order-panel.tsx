@@ -19,7 +19,11 @@ import {
   type BadgeTone,
 } from '@tably/ui';
 import {
+  ArrowLeftRight,
   Ban,
+  LockOpen,
+  Merge,
+  UserCheck,
   Check,
   ChefHat,
   Clock,
@@ -100,6 +104,9 @@ export function OrderPanel() {
                 order.tableName ? `Table ${order.tableName}` : 'Takeaway',
                 `${order.covers} ${order.covers === 1 ? 'cover' : 'covers'}`,
                 order.openedByName,
+                order.serverName && order.serverName !== order.openedByName
+                  ? `now ${order.serverName}’s bill`
+                  : null,
               ]
                 .filter(Boolean)
                 .join(' · ')
@@ -123,6 +130,7 @@ export function OrderPanel() {
 
 function Status({ order: o }: { order: OrderDetails }) {
   if (o.status === 'open') return <StatusPill tone="info">Open</StatusPill>;
+  if (o.mergedInto) return <StatusPill tone="neutral">Joined</StatusPill>;
   if (o.status === 'void') return <StatusPill tone="danger">Cancelled</StatusPill>;
   if (o.money && o.money.refundedMinor > 0)
     return (
@@ -182,6 +190,12 @@ function Details({ order: o }: { order: OrderDetails }) {
         tabIndex={0}
         className="min-h-0 flex-1 overflow-auto px-3 py-2.5 focus-visible:outline-none"
       >
+        {o.mergedInto ? (
+          <p role="note" className="mb-2 rounded-md bg-info-soft px-1.5 py-1 text-body">
+            Joined into <OrderLink id={o.mergedInto.orderId}>#{o.mergedInto.orderNumber}</OrderLink>
+            . Everything on it is on that bill.
+          </p>
+        ) : null}
         {tab === 'timeline' ? <Timeline order={o} /> : null}
         {tab === 'items' ? <Items order={o} /> : null}
         {tab === 'payments' && o.money ? <Money order={o} money={o.money} /> : null}
@@ -208,6 +222,11 @@ const EVENT: Record<TimelineEvent['kind'], { icon: LucideIcon; tone: string }> =
   refund: { icon: Undo2, tone: 'bg-danger-soft text-danger' },
   closed: { icon: Check, tone: 'bg-muted text-muted-foreground' },
   cancelled: { icon: Ban, tone: 'bg-danger-soft text-danger' },
+  moved: { icon: ArrowLeftRight, tone: 'bg-info-soft text-info' },
+  joined: { icon: Merge, tone: 'bg-info-soft text-info' },
+  items_moved: { icon: ArrowLeftRight, tone: 'bg-info-soft text-info' },
+  handed_over: { icon: UserCheck, tone: 'bg-info-soft text-info' },
+  unlocked: { icon: LockOpen, tone: 'bg-warning-soft text-warning' },
   waiting: { icon: Clock, tone: 'bg-warning-soft text-warning' },
 };
 

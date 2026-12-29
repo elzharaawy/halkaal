@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { spawn, execSync, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -51,13 +52,13 @@ async function clearOrder(
   }
 }
 
-/** The open orders this spec makes: at its own table, and takeaways with nothing but E2E items on them. */
+/** The open orders this spec makes: at its own tables, and takeaways with nothing but E2E items on them. */
 async function sweep(
   request: APIRequestContext,
   base: string,
   headers: Record<string, string>,
   locationId: string,
-  tableId?: string,
+  tableIds: (string | undefined)[],
 ) {
   try {
     const floor = await (
@@ -66,7 +67,9 @@ async function sweep(
     const mine = (o: { lines: { name: string }[] }) =>
       o.lines.every((l) => l.name.startsWith('E2E '));
     const ids = [
-      floor.tables.find((t: { id: string }) => t.id === tableId)?.order?.id,
+      ...floor.tables
+        .filter((t: { id: string }) => tableIds.includes(t.id))
+        .map((t: { order: { id: string } | null }) => t.order?.id),
       ...floor.takeaways.filter(mine).map((o: { id: string }) => o.id),
     ].filter(Boolean) as string[];
     for (const id of ids) await clearOrder(request, base, headers, id);
@@ -140,7 +143,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
   let marcoId = '';
   let owner: Record<string, string> = {};
   let locationId = '';
-  const created: { tableId?: string; managerId?: string } = {};
+  const created: { tableId?: string; secondTableId?: string; managerId?: string } = {};
   // A second manager, with a PIN of six digits.
   const zoe = { name: `Zoe ${Date.now().toString(36)}`, pin: '975310' };
   const tablet = (staff?: string) => ({
@@ -180,6 +183,13 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       })
     ).json();
     created.tableId = table.id;
+    const second = await (
+      await request.post(`${API}/locations/${locationId}/tables`, {
+        headers: owner,
+        data: { name: `${tableName} B`, area: 'Offline room', seats: 2, posX: 80, posY: 50 },
+      })
+    ).json();
+    created.secondTableId = second.id;
     const hired = await request.post(`${API}/staff`, {
       headers: owner,
       data: { displayName: zoe.name, roleKey: 'manager', locationId, pin: zoe.pin },
@@ -262,8 +272,9 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await expect(offline).toBeVisible();
     await tile('lasagne').click();
     await expect(order.getByText(items.lasagne.name)).toBeVisible();
-    // Paying waits for the Relay.
+    // Paying waits for the Relay, and so does moving, joining and handing over.
     await expect(page.getByRole('button', { name: /^Pay / })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Move or hand over' })).toBeDisabled();
     await page.getByRole('button', { name: /Send to kitchen \(3\)/ }).click();
     await expect(page.getByRole('button', { name: /^Send to kitchen/ })).toBeDisabled();
 
@@ -573,6 +584,70 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       tableOrder.lines.map((l: { id: string }) => l.id).sort(),
     );
 
+    // Tables and waiters on the Relay: the bill goes to another table, one espresso's bill is made and joined back, and Ana
+    // takes it over. The cloud gets all of it: same lines, same total, and who did what.
+    await page.getByRole('button', { name: 'Move or hand over' }).click();
+    const move = page.getByRole('dialog');
+    await move.getByRole('button', { name: /^Move to another table/ }).click();
+    await move.getByRole('button', { name: new RegExp(`^${tableName} B`) }).click();
+    await move.getByRole('button', { name: `Move to ${tableName} B` }).click();
+    await expect(page.getByRole('heading', { name: `Table ${tableName} B` })).toBeVisible();
+    await page.getByRole('button', { name: 'Move or hand over' }).click();
+    await move.getByRole('button', { name: /^Move some items/ }).click();
+    await move.getByRole('button', { name: `More: ${items.espresso.name}` }).click();
+    await move
+      .getByRole('group', { name: 'Free tables' })
+      .getByRole('button', { name: new RegExp(`^${tableName}\\D*4 seats`) })
+      .click();
+    await move.getByRole('button', { name: `Move 1 item to ${tableName}` }).click();
+    await expect(order.getByRole('status')).toContainText(`Moved 1 item to table ${tableName}`);
+    await expect(order.getByText(items.espresso.name)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Move or hand over' }).click();
+    await move.getByRole('button', { name: /^Hand over/ }).click();
+    await move.getByRole('button', { name: /^Ana Costa/ }).click();
+    await move.getByRole('button', { name: 'Hand over to Ana' }).click();
+    await expect(order.getByRole('status')).toHaveText('This is Ana Costa’s bill now');
+    const relayFloor = await (
+      await request.get(`${RELAY}/api/v1/locations/${locationId}/floor`, { headers: tablet(marco) })
+    ).json();
+    const espresso = relayFloor.tables.find((t: { id: string }) => t.id === table.id).order;
+    const [from, into] = [await onRelay(espresso.id), await onRelay(seated.id)];
+    expect(from.totalMinor + into.totalMinor).toBe(owed);
+    const back = await request.post(`${RELAY}/api/v1/orders/${from.id}/merge`, {
+      headers: tablet(marco),
+      data: {
+        id: randomUUID(),
+        toOrderId: into.id,
+        version: from.version,
+        toVersion: into.version,
+      },
+    });
+    expect(back.ok(), await back.text()).toBe(true);
+    await expect
+      .poll(async () => (await inCloud(from.id))?.mergedInto?.orderId, { timeout: 60_000 })
+      .toBe(seated.id);
+    const movedOrder = await inCloud(seated.id);
+    expect(movedOrder).toMatchObject({
+      tableName: `${tableName} B`,
+      openedByName: 'Marco Rossi',
+      serverName: 'Ana Costa',
+      balanceMinor: owed,
+    });
+    expect(movedOrder.lines.map((l: { name: string }) => l.name).sort()).toEqual(
+      names(tableOrder).sort(),
+    );
+    const { timeline } = await (
+      await request.get(`${API}/orders/${seated.id}/details`, { headers: owner })
+    ).json();
+    expect(timeline.map((e: { title: string }) => e.title)).toEqual(
+      expect.arrayContaining([
+        `Moved to table ${tableName} B`,
+        `Items moved to #${from.orderNumber}`,
+        `Bill #${from.orderNumber} joined this one`,
+        'Handed over to Ana Costa',
+      ]),
+    );
+
     // On the venue PC with its Wi-Fi off the browser says it is offline, but the Relay is this same PC: the till works,
     // and so does the console.
     const desk = await page.context().newPage();
@@ -643,7 +718,10 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
         await expect.poll(queued, { timeout: 60_000 }).toBe(0);
         const ana = await signInOnRelay('Ana Costa', '4321');
         await closeOpenDrawer(request, `${RELAY}/api/v1`, tablet(ana), locationId);
-        await sweep(request, `${RELAY}/api/v1`, tablet(ana), locationId, created.tableId);
+        await sweep(request, `${RELAY}/api/v1`, tablet(ana), locationId, [
+          created.tableId,
+          created.secondTableId,
+        ]);
         await expect.poll(queued, { timeout: 60_000 }).toBe(0);
       } catch {
         // Best effort: the cloud sweep below still runs.
@@ -654,11 +732,13 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     if (relayDeviceId)
       await request.delete(`${API}/devices/${relayDeviceId}`, { headers: owner }).catch(() => null);
     // The location is the cloud's again: anything of ours still open there (or left by an earlier failed run).
-    if (locationId) await sweep(request, API, owner, locationId, created.tableId);
-    if (created.tableId)
-      await request
-        .patch(`${API}/tables/${created.tableId}`, { headers: owner, data: { isActive: false } })
-        .catch(() => null);
+    if (locationId)
+      await sweep(request, API, owner, locationId, [created.tableId, created.secondTableId]);
+    for (const id of [created.tableId, created.secondTableId])
+      if (id)
+        await request
+          .patch(`${API}/tables/${id}`, { headers: owner, data: { isActive: false } })
+          .catch(() => null);
     if (created.managerId)
       await request
         .patch(`${API}/staff/${created.managerId}`, { headers: owner, data: { isActive: false } })

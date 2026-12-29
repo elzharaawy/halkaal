@@ -10,7 +10,7 @@ import {
   uuidSchema,
   type KitchenTicket,
 } from '@tably/domain';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -56,7 +56,7 @@ async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTicket[]> 
       id: orders.id,
       orderNumber: orders.orderNumber,
       type: orders.type,
-      serverName: orders.openedByName,
+      serverName: sql<string>`coalesce(${orders.serverName}, ${orders.openedByName})`,
       tableName: diningTables.name,
     })
     .from(orders)
@@ -228,6 +228,8 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
             and(
               eq(kitchenTickets.locationId, d.locationId),
               eq(kitchenTickets.status, 'done'),
+              // Part of a ticket that moved to another bill was sent, and is counted, once.
+              isNull(kitchenTickets.splitFromId),
               eq(orders.tradingDay, day),
             ),
           );

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { discountLabel, givenDiscountSchema, type GivenDiscount } from './discounts';
 import { formatMinor } from './money';
 import { ORDER_STATUSES } from './order-schemas';
+import type { OrderMove } from './order-moves';
 import { METHOD_LABEL } from './payment-list';
 import { paymentSchema } from './payments';
 import { uuidSchema } from './schemas';
@@ -63,6 +64,11 @@ export const TIMELINE_KINDS = [
   'refund',
   'closed',
   'cancelled',
+  'moved',
+  'joined',
+  'items_moved',
+  'handed_over',
+  'unlocked',
   'waiting',
 ] as const;
 export const timelineEventSchema = z.object({
@@ -86,6 +92,10 @@ export const orderDetailsSchema = z.object({
   status: z.enum(ORDER_STATUSES),
   note: z.string().nullable(),
   openedByName: z.string().nullable(),
+  /** Whose bill it is now: another than who opened it once it was handed over. */
+  serverName: z.string().nullable(),
+  /** Joined into this bill: closed with nothing left on it, not cancelled. */
+  mergedInto: z.object({ orderId: uuidSchema, orderNumber: z.number().int() }).nullable(),
   openedAt: z.string(),
   closedAt: z.string().nullable(),
   lines: z.array(orderDetailLineSchema),
@@ -146,6 +156,23 @@ export interface OrderStory {
   })[];
   /** The whole bill's discount. */
   discount: GivenDiscount | null;
+  /** Discounts items brought from another bill; `item` when it was on that item alone. */
+  brought?: readonly { given: GivenDiscount; item: string | null }[];
+  mergedInto?: OrderDetails['mergedInto'];
+  /** Tables moved, bills joined, items moved, handovers, and PINs that opened it; `here`: done on this bill, not onto it. */
+  moves?: readonly (Pick<
+    OrderMove,
+    | 'kind'
+    | 'orderNumber'
+    | 'toOrderNumber'
+    | 'fromTableName'
+    | 'toTableName'
+    | 'fromName'
+    | 'toName'
+    | 'items'
+    | 'byName'
+    | 'approvedByName'
+  > & { at: string; here: boolean })[];
   tickets: readonly {
     id: string;
     station: string | null;
@@ -162,6 +189,64 @@ export interface OrderStory {
 const join = (...parts: (string | null | undefined | false)[]) =>
   parts.filter(Boolean).join(' · ') || null;
 const approved = (name: string | null) => (name ? `approved by ${name}` : null);
+
+/** What brought a discount to this bill, each once; not the bill's own, which is already named. */
+const broughtOf = (o: OrderStory) => [
+  ...new Map(
+    (o.brought ?? []).filter((b) => b.given.id !== o.discount?.id).map((b) => [b.given.id, b]),
+  ).values(),
+];
+
+function moveEvent(m: NonNullable<OrderStory['moves']>[number]): TimelineEvent {
+  const items = m.items.map((i) => `${i.quantity}× ${i.name}`).join(', ');
+  const at = m.at;
+  switch (m.kind) {
+    case 'table':
+      return {
+        kind: 'moved',
+        at,
+        title: `Moved to table ${m.toTableName}`,
+        detail: join(m.fromTableName && `From table ${m.fromTableName}`, m.byName),
+      };
+    case 'merge':
+      return {
+        kind: 'joined',
+        at,
+        title: m.here
+          ? `Joined into #${m.toOrderNumber}`
+          : `Bill #${m.orderNumber} joined this one`,
+        detail: join(items, m.byName),
+      };
+    case 'items':
+      return {
+        kind: 'items_moved',
+        at,
+        title: m.here ? `Items moved to #${m.toOrderNumber}` : `Items moved from #${m.orderNumber}`,
+        detail: join(items, m.byName),
+      };
+    case 'hand_over':
+      return {
+        kind: 'handed_over',
+        at,
+        title: `Handed over to ${m.toName}`,
+        detail: join(m.fromName && `From ${m.fromName}`, m.byName && `by ${m.byName}`),
+      };
+    case 'unlock':
+      return {
+        kind: 'unlocked',
+        at,
+        title: 'Opened with a manager’s PIN',
+        detail: join(m.byName, approved(m.approvedByName)),
+      };
+  }
+}
+const MOVE_DID: Record<OrderMove['kind'], string> = {
+  table: 'Moved the table',
+  merge: 'Joined bills',
+  items: 'Moved items',
+  hand_over: 'Handed the bill over',
+  unlock: 'Changed another waiter’s bill',
+};
 
 /** Everything that happened to a bill, oldest first; an open one ends with what it waits for. */
 export function orderTimeline(o: OrderStory): TimelineEvent[] {
@@ -243,6 +328,8 @@ export function orderTimeline(o: OrderStory): TimelineEvent[] {
   for (const l of o.lines)
     if (l.discount && !l.void) discounted(l.discount, `${l.quantity}× ${l.name}`);
   if (o.discount) discounted(o.discount, 'the whole bill');
+  for (const b of broughtOf(o)) discounted(b.given, b.item ?? 'the whole bill');
+  for (const m of o.moves ?? []) events.push({ ...moveEvent(m), at: m.at });
   for (const r of o.refused)
     events.push({
       kind: 'refused',
@@ -269,7 +356,7 @@ export function orderTimeline(o: OrderStory): TimelineEvent[] {
       title: `Refunded ${formatMinor(p.amountMinor + p.tipMinor)}`,
       detail: join(METHOD_LABEL[p.method], p.reason, p.takenByName, approved(p.approvedByName)),
     });
-  if (o.closedAt)
+  if (o.closedAt && !o.mergedInto)
     events.push(
       o.status === 'void'
         ? { kind: 'cancelled', at: o.closedAt, title: 'Order cancelled', detail: null }
@@ -307,7 +394,16 @@ export function orderStaff(o: OrderStory): OrderDetails['staff'] {
       add(c.approvedByName, 'Approved free items');
     }
   }
-  for (const d of [...o.lines.map((l) => (l.void ? null : l.discount)), o.discount]) {
+  for (const m of o.moves ?? []) {
+    add(m.byName, MOVE_DID[m.kind]);
+    if (m.kind === 'hand_over') add(m.toName, 'Took the bill over');
+    if (m.kind === 'unlock') add(m.approvedByName, 'Let a colleague change the bill');
+  }
+  for (const d of [
+    ...o.lines.map((l) => (l.void ? null : l.discount)),
+    o.discount,
+    ...broughtOf(o).map((b) => b.given),
+  ]) {
     add(d?.byName, 'Gave a discount');
     add(d?.approvedByName, 'Approved a discount');
   }

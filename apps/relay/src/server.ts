@@ -23,6 +23,7 @@ import { LogBook, redact } from './log-book';
 import { registerLeaveRoutes } from './leave-routes';
 import { registerOnlineRoutes, type OnlineLink } from './online-routes';
 import { registerTableRoutes } from './table-routes';
+import { registerMoveRoutes } from './move-routes';
 import { PhotoStore, registerPhotoRoutes } from './photos';
 import { registerPosRoutes } from './pos-routes';
 import { PrinterCommands } from './printer-commands';
@@ -290,7 +291,7 @@ export async function buildRelay(
         error: {
           code: error.code,
           message: error.message,
-          details: error instanceof RelayError ? error.details : undefined,
+          details: error.details,
         },
       });
     }
@@ -315,6 +316,7 @@ export async function buildRelay(
     pairing.state.status === 'paired' && hq.snapshot ? auth.venue() : null,
   );
   registerPosRoutes(app, { auth, store, printing, approvalKey: approvalKey.publicKey });
+  registerMoveRoutes(app, { auth, store });
   online = registerOnlineRoutes(app, { auth, store, printing, link: () => onlineLink });
   tables = registerTableRoutes(app, { auth, store, printing, link: () => onlineLink });
   // Guest data of online orders is cleared after 90 days (plan §12), online or not: at start, then every hour.

@@ -6,6 +6,7 @@ export * from './discounts';
 export * from './payments';
 export * from './drawer';
 export * from './rules';
+export * from './moves';
 export * from './events';
 export * from './sales';
 export * from './quote';

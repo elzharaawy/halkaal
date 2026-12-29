@@ -122,6 +122,8 @@ export const liveFloorRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
             totalMinor: o.totalMinor,
             openedAt: o.openedAt,
             openedByName: o.openedByName,
+            serverMembershipId: o.serverMembershipId,
+            serverName: o.serverName,
             allSent: o.lines.length > 0 && o.pendingCount === 0,
             billRequestedAt: o.billRequestedAt,
             fired: last ? { course: last.course, at: last.sentAt! } : null,

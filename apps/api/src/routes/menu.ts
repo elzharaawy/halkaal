@@ -230,6 +230,7 @@ export async function loadPosMenu(
     taxCategories: menu.taxCategories.map((t) => ({ id: t.id, name: t.name, ratePpm: t.ratePpm })),
     stations: menu.stations.filter((s) => s.isActive).map((s) => ({ id: s.id, name: s.name })),
     discounts: await posDiscounts(tx, loc.businessId),
+    protectWaiterBills: loc.protectWaiterBills,
     categories: menu.categories
       .filter((c) => c.isActive)
       .map((c) => ({

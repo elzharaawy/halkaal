@@ -69,6 +69,7 @@ export function ReceiptPaper({
         ))}
         {receipt.taxNumber ? <div className={muted}>Tax ID {receipt.taxNumber}</div> : null}
         {unpaid ? <div className="mt-1 text-title font-bold">{unpaid}</div> : null}
+        {receipt.copy ? <div className="mt-1 text-title font-bold">COPY</div> : null}
       </header>
       <div className={cn('border-t border-dashed pt-1', muted)}>
         <div>

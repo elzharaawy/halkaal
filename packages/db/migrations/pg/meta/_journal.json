@@ -1149,6 +1149,20 @@
       "when": 1798541558864,
       "tag": "0163_fixed_assets_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1798572091587,
+      "tag": "0164_order_moves",
+      "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1798572100939,
+      "tag": "0165_order_moves_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -49,6 +49,8 @@ export const locationSchema = z.object({
   dayRolloverHour: z.number().int(),
   /** `venue` sells; a `head_office` only carries overheads (no POS, stock or Relay). */
   kind: z.enum(LOCATION_KINDS),
+  /** Only its waiter, or somebody with `orders:change_others`, changes a bill. */
+  protectWaiterBills: z.boolean(),
 });
 export type Location = z.infer<typeof locationSchema>;
 
@@ -67,6 +69,7 @@ export type CreateLocation = z.infer<typeof createLocationSchema>;
 
 export const updateLocationSchema = createLocationSchema
   .omit({ businessId: true, kind: true })
+  .extend({ protectWaiterBills: z.boolean() })
   .partial();
 export type UpdateLocation = z.infer<typeof updateLocationSchema>;
 

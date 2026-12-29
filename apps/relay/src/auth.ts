@@ -118,7 +118,7 @@ const QUEUED_PATHS =
   /^\/api\/v1\/(orders(\/[^/]+(\/(lines(\/[^/]+(\/uncomp)?)?|send|cancel|comps|close))?)?|shifts\/[^/]+\/cash|terminal\/(clock-in|clock-out|break-start|break-end))$/;
 
 /** What a queued change may still do under the token it was made with. */
-const QUEUED_PERMISSIONS = new Set(['pos:use', 'payments:take']);
+const QUEUED_PERMISSIONS = new Set(['pos:use', 'payments:take', 'orders:change_others']);
 
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCK_MINUTES = 15;

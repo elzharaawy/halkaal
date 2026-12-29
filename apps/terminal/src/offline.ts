@@ -80,6 +80,7 @@ const EMPTY: QueueState = {
 let state: QueueState = EMPTY;
 let loaded: Promise<void> | null = null;
 let actor: string | null = null;
+let actorId: string | null = null;
 let waitingForSignIn = false;
 const listeners = new Set<() => void>();
 
@@ -93,8 +94,9 @@ export const queue = {
 export const useQueue = (): QueueState => useSyncExternalStore(queue.subscribe, queue.get);
 
 /** Who is signed in (a change made offline is the Relay's to attribute once it arrives). */
-export const setActor = (name: string | null) => {
+export const setActor = (name: string | null, membershipId: string | null = null) => {
   actor = name;
+  actorId = membershipId;
 };
 
 const changes = async (): Promise<OutboxItem[]> =>
@@ -786,6 +788,7 @@ async function openOffline(
       floor,
       known: known.map((k) => k.order),
       staffName: actor ?? 'This tablet',
+      staffId: actorId,
       now: new Date(),
     });
   } catch (e) {

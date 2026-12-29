@@ -1,11 +1,13 @@
 import {
   approvalAlertSchema,
+  carriedDiscountsSchema,
   givenDiscountSchema,
   keptRateSchema,
   kitchenReprintSchema,
   LINE_STATUSES,
   ORDER_STATUSES,
   ORDER_TYPES,
+  orderMoveSchema,
   uuidSchema,
 } from '@tably/domain';
 import { z } from 'zod';
@@ -79,6 +81,8 @@ export const relayLineSchema = z.object({
   /** Relays older than 0.1.5 know no discounts and leave these out. */
   alcohol: z.boolean().optional(),
   discount: givenDiscountSchema.nullish(),
+  /** Missing from a Relay older than 0.1.11. */
+  carried: carriedDiscountsSchema.nullish(),
   revenueAccountId: uuidSchema.nullable(),
   createdAt: iso,
   voidedAt: iso.nullable(),
@@ -109,6 +113,13 @@ export const orderStateSchema = z.object({
   discount: givenDiscountSchema.nullish(),
   /** Missing from a Relay older than 0.1.6. */
   customerId: uuidSchema.nullish(),
+  /** These are missing from a Relay older than 0.1.11: what the cloud has stays. */
+  serverMembershipId: uuidSchema.nullish(),
+  serverName: z.string().nullish(),
+  splitAt: iso.nullish(),
+  mergedInto: z.object({ orderId: uuidSchema, orderNumber: z.number().int() }).nullish(),
+  receiptPrintedAt: iso.nullish(),
+  receiptPrintId: uuidSchema.nullish(),
   lines: z.array(relayLineSchema),
 });
 export type OrderStatePayload = z.infer<typeof orderStateSchema>;
@@ -121,6 +132,7 @@ export const ticketStateSchema = z.object({
   status: z.enum(['new', 'done']),
   sentAt: iso,
   doneAt: iso.nullable(),
+  splitFromId: uuidSchema.nullish(),
 });
 export type TicketStatePayload = z.infer<typeof ticketStateSchema>;
 
@@ -159,6 +171,34 @@ export const orderEventSchema = z.object({
 });
 
 export type OrderEventPayload = z.infer<typeof orderEventSchema>;
+
+/** A table moved, bills joined, items moved, a bill handed over or opened with a PIN. */
+export const orderMoveEventSchema = z.object({
+  ...base,
+  type: z.enum([
+    'order.moved',
+    'order.merged',
+    'order.items_moved',
+    'order.handed_over',
+    'order.unlocked',
+  ]),
+  orderId: uuidSchema,
+  version: z.number().int().positive(),
+  order: orderStateSchema,
+  /** The bill the items went to. */
+  other: orderStateSchema.optional(),
+  tickets: z.array(ticketStateSchema).optional(),
+  move: orderMoveSchema,
+});
+export type OrderMoveEventPayload = z.infer<typeof orderMoveEventSchema>;
+
+/** The first print of a paid receipt. */
+export const receiptPrintedEventSchema = z.object({
+  ...base,
+  type: z.literal('receipt.printed'),
+  orderId: uuidSchema,
+  printId: uuidSchema,
+});
 
 export const ticketEventSchema = z.object({
   ...base,
@@ -350,6 +390,8 @@ export const receiptRateKeptEventSchema = z.object({
 
 export const relayEventSchema = z.discriminatedUnion('type', [
   orderEventSchema,
+  orderMoveEventSchema,
+  receiptPrintedEventSchema,
   ticketEventSchema,
   availabilityEventSchema,
   devicePairedEventSchema,

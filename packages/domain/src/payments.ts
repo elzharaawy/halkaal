@@ -213,6 +213,8 @@ export const receiptSchema = z.object({
   /** Settings > Receipts: the closing lines, and the logo (`GET /photos/:id?size=full`). */
   footer: z.string(),
   logoPhotoId: uuidSchema.nullable(),
+  /** A paid receipt that was printed before: it says COPY. Left out by an older Relay. */
+  copy: z.boolean().optional(),
 });
 export type Receipt = z.infer<typeof receiptSchema>;
 

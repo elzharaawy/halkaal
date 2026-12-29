@@ -2,9 +2,10 @@
 
 One short report per part. If work stops, continue from the first part that is not marked done.
 
-| Part | What                                                              | State |
-| ---- | ----------------------------------------------------------------- | ----- |
-| 1    | The staff terminal: bill before payment, fast entry, floor totals | Done  |
+| Part | What                                                                 | State |
+| ---- | -------------------------------------------------------------------- | ----- |
+| 1    | The staff terminal: bill before payment, fast entry, floor totals    | Done  |
+| 2    | Tables and waiters: move, join, move items, hand over, protect, COPY | Done  |
 
 ## Part 1: the staff terminal
 
@@ -37,3 +38,41 @@ orders) ran out of time while this PC was overloaded and passed on their second 
 - The pad is one row of keys, and two rows on a tablet held upright. It also goes back to 1 when the options are cancelled.
 - What was typed in the search stays after a tap, so more of the same can be added. Choosing a category clears it.
 - A third digit that would go over 99 is ignored.
+
+## Part 2: tables and waiters
+
+Details and every choice: `docs/phase-10-plan.md`.
+
+**What works**
+
+- **Move a table.** "Move or hand over" on the order screen moves an open order to a free table. The kitchen screen shows the new table on the tickets it already has.
+- **Join bills.** One open bill goes into another. Every item, discount and guest goes along, and the new total is exactly the two added up. The bill that went is marked "Joined into #14", not cancelled. Refused with a clear message when either bill
+  has a payment or is being split.
+- **Move items.** Chosen items, or part of a quantity, go to another open bill or to a free table as a new bill. A discount on the whole bill goes along by its share. Refused like joining.
+- **Hand over.** The bill goes to another waiter. The floor, "My tables", the kitchen screen and the receipt show the new one; reports keep who opened it and who took each payment.
+- **Protect other waiters' bills.** A setting per location, off. On, a colleague can look, print and mark the bill as asked for; anything else needs the permission or a manager's PIN, which opens the bill for 15 minutes.
+- **COPY.** The first print of a paid receipt has no mark, every later one says COPY, on paper and on screen, also from another tablet. NOT PAID bills are as they were.
+- **History.** HQ's order panel lists each move, join and handover, and each PIN that opened a bill: who, when and what.
+
+Nothing is sent to the kitchen again, and nothing moves in stock, sales or the journal until a bill is paid. The same action sent twice is done once. Without the server the buttons are off.
+
+**Where.** Terminal: order screen, split bill, receipt, floor. HQ: Settings > Waiters' bills (also from Locations), the order panel, the orders list, the live floor. Pictures: `docs/design/13 phase 10/` (`till-*`, `receipt-copied`, `kds-moved`, `hq-*`);
+mockups in `screens/`.
+
+**Permissions.** New: `orders:change_others`, "Change another waiter's bill", for Owner and Manager. The migration gives it to those roles, and to a business's own roles that may hire staff and void items, so they can still hire a manager.
+
+**Migrations.** Postgres `0164_order_moves` (table `order_moves`; new empty columns on `orders`, `order_lines`, `kitchen_tickets`, `locations`) and `0165_order_moves_rules` (row-level security, insert-only, the new permission). Relay SQLite `0014_order_moves`. They only add.
+
+**Relay.** In 0.1.11, prepared and not released. The API must be published before that Relay: an older cloud sets the new events aside. HQ warns beside the setting while a venue's Relay is older.
+
+**Tests.** Lint, typecheck and build clean. 726 unit tests in 14 packages. API: 941 of 942 in the full run; the last one holds the exact list of what a manager may approve, which now has the new permission, and passes with it. Browser, on fresh databases: 85 of 85 in three parts, none on a second try. New: `order-moves.test.ts` (money, permissions, two tablets, sent twice), eight tests in `relay-sync.test.ts` (offline, a lost answer, quarantine, takeover), random item moves and joins in `money-agrees.test.ts` with everything else that moves money, `move-bills.spec.ts` (all six on the till, the kitchen screen and HQ), and a move, a split-off, a join and a handover on a real Relay in `relay-offline.spec.ts`. No test was weakened or skipped. One check changed on purpose: printing a paid receipt now keeps that it was printed.
+
+**Decided by recommendation, for the owner to look at.** All 17 are in `docs/phase-10-plan.md` §10. The ones that matter most:
+
+- Joining goes into the bill you choose; sales by staff count the joined items for whoever opened that bill.
+- Moving a whole table is allowed when a part is paid or split: nothing on the bill changes.
+- A line cut in two can differ by one cent of tax, because tax is worked out per line. Joining never changes a cent.
+- Protection covers payments too. A venue with a cashier gives the cashier's role the permission.
+- A manager's PIN opens the bill for 15 minutes, not for one tap.
+- Receipts printed before this version are not known: the next print of an old bill has no COPY.
+- Kitchen paper already printed keeps the old table.

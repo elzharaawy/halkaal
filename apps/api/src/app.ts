@@ -94,6 +94,7 @@ import { relayRoutes } from './routes/relays';
 import { orderDetailRoutes } from './routes/order-details';
 import { photoRoutes } from './routes/photos';
 import { printerRoutes } from './routes/printers';
+import { orderMoveRoutes } from './routes/order-moves';
 import { orderRoutes } from './routes/orders';
 import { tableRoutes } from './routes/tables';
 import { availabilityRoutes } from './routes/availability';
@@ -241,7 +242,8 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
         error: {
           code: error.code,
           message: error.message,
-          details: error instanceof AppError ? error.details : undefined,
+          details:
+            error instanceof AppError || error instanceof PosError ? error.details : undefined,
         },
       });
     }
@@ -367,6 +369,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
         };
       }
       await api.register(orderRoutes, { db, ledger, auth });
+      await api.register(orderMoveRoutes, { db, auth });
       await api.register(orderDetailRoutes, { db });
       await api.register(tableRoutes, { db });
       await api.register(availabilityRoutes, { db });

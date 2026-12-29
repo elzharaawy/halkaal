@@ -38,9 +38,3 @@ export const liveFloorSchema = z.object({
   link: venueLinkSchema,
 });
 export type LiveFloor = z.infer<typeof liveFloorSchema>;
-
-/** Move an open order to a free table. */
-export const moveOrderSchema = z.object({
-  tableId: uuidSchema,
-  version: z.number().int().optional(),
-});

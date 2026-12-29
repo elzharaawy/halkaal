@@ -5360,3 +5360,411 @@ describe('orders from the table at a Relay location (phase 8 slice 7)', () => {
     expect((await requestRow(id)).status).toBe('pending');
   });
 });
+
+describe('tables and waiters at a Relay location (phase 10 part 2)', () => {
+  const NORA_PIN = '8642';
+  const mia = ORG_A.manager!;
+  const approval = { membershipId: mia.membershipId, pin: MANAGER_PIN };
+  let tables: string[];
+  let nora: string;
+  beforeEach(async () => {
+    tables = [];
+    for (const name of ['1', '2', '3', '4'])
+      tables.push(
+        (
+          await ok<{ id: string }>(
+            cloud('POST', `/locations/${loc}/tables`, {
+              name,
+              area: name < '3' ? 'Main' : 'Patio',
+            }),
+            201,
+          )
+        ).id,
+      );
+    await ok(
+      cloud('POST', '/staff', {
+        displayName: 'Nora',
+        roleKey: 'staff',
+        locationId: loc,
+        pin: NORA_PIN,
+      }),
+      201,
+    );
+    const [n] = await owners.db
+      .select({ id: schema.memberships.id })
+      .from(schema.memberships)
+      .innerJoin(schema.users, eq(schema.users.id, schema.memberships.userId))
+      .where(eq(schema.users.displayName, 'Nora'));
+    nora = n!.id;
+  });
+  const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  type Pos = Awaited<ReturnType<typeof staffOn>>;
+  async function bill(pos: Pos, table: number, quantity: number) {
+    const o = await ok<Order>(
+      pos('POST', '/orders', {
+        locationId: loc,
+        type: 'dine_in',
+        tableId: tables[table - 1],
+        covers: 2,
+      }),
+      201,
+    );
+    await ok(pos('POST', `/orders/${o.id}/lines`, { menuItemId: burger, quantity }), 201);
+    return (await ok<{ order: Order }>(pos('POST', `/orders/${o.id}/send`, {}))).order;
+  }
+  const inCloud = (id: string) => ok<Order>(cloud('GET', `/orders/${id}`));
+  const onRelay = (pos: Pos, id: string) => ok<Order>(pos('GET', `/orders/${id}`));
+  const quarantine = () => owners.db.select().from(schema.syncQuarantine);
+  const cloudMoves = () =>
+    owners.db.select().from(schema.orderMoves).orderBy(asc(schema.orderMoves.happenedAt));
+  /** Both sides hold the same bill (what a tablet sees, but for how each prints a date). */
+  const same = async (pos: Pos, id: string) => {
+    const [a, b] = [await onRelay(pos, id), await inCloud(id)];
+    expect(b).toEqual(a);
+    return a;
+  };
+  const join = (pos: Pos, from: Order, to: Order, id = newId()) =>
+    pos('POST', `/orders/${from.id}/merge`, {
+      id,
+      toOrderId: to.id,
+      version: from.version,
+      toVersion: to.version,
+    });
+  const refusal = async (res: ReturnType<Pos>) => {
+    const r = await res;
+    return [r.statusCode, r.json().error?.code];
+  };
+
+  it('moves, joins, splits off items and hands over offline; the cloud has the same bills after a lost answer, and one sale', async () => {
+    const line = net();
+    const tenPercent = await ok<{ id: string }>(
+      cloud('POST', `/businesses/${biz}/discounts`, {
+        name: 'Regular',
+        kind: 'percent',
+        value: 100_000,
+      }),
+      201,
+    );
+    const r = await pairedRelay(line, 2);
+    const pos = await staffOn(r);
+    line.down = true;
+    const a = await bill(pos, 1, 3);
+    const b = await bill(pos, 2, 1);
+    const off = await ok<Order>(
+      pos('POST', `/orders/${a.id}/discount`, {
+        discountId: tenPercent.id,
+        kind: 'percent',
+        value: 100_000,
+      }),
+    );
+    const id = newId();
+    const body = {
+      id,
+      version: off.version,
+      lines: [{ lineId: off.lines[0]!.id, quantity: 1 }],
+      tableId: tables[2],
+      covers: 1,
+    };
+    const split = await ok<{ from: Order; to: Order }>(
+      pos('POST', `/orders/${a.id}/move-items`, body),
+    );
+    // Sent again (another command id, the same action): the same answer.
+    expect(await ok(pos('POST', `/orders/${a.id}/move-items`, body))).toEqual(split);
+    expect(split.from.subtotalMinor + split.to.subtotalMinor).toBe(off.subtotalMinor);
+    const moved = await ok<Order>(
+      pos('POST', `/orders/${split.to.id}/move`, {
+        id: newId(),
+        tableId: tables[3],
+        version: split.to.version,
+      }),
+    );
+    expect(moved.tableName).toBe('4');
+    const joined = await ok<Order>(join(pos, split.from, b));
+    const handed = await ok<Order>(
+      pos('POST', `/orders/${b.id}/hand-over`, {
+        id: newId(),
+        version: joined.version,
+        membershipId: nora,
+      }),
+    );
+    expect(handed).toMatchObject({ serverName: 'Nora', openedByName: ORG_A.staffName });
+    const paid = await ok<{ order: Order }>(
+      pos('POST', `/orders/${b.id}/payments`, {
+        method: 'card',
+        amountMinor: handed.balanceMinor,
+      }),
+      201,
+    );
+    expect(paid.order.status).toBe('paid');
+
+    line.down = false;
+    line.loseAnswerOf = line.batches + 3;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect(await quarantine()).toEqual([]);
+
+    const cloudA = await same(pos, a.id);
+    expect(cloudA).toMatchObject({
+      status: 'void',
+      lines: [],
+      mergedInto: { orderId: b.id, orderNumber: b.orderNumber },
+    });
+    const cloudB = await same(pos, b.id);
+    const cloudC = await same(pos, split.to.id);
+    expect(cloudB.lines.reduce((n, l) => n + l.quantity, 0)).toBe(3);
+    expect(cloudC.lines.reduce((n, l) => n + l.quantity, 0)).toBe(1);
+    const [row] = await owners.db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.id, split.to.id));
+    expect(row!.tableArea).toBe('Patio');
+    const tickets = await owners.db.select().from(schema.kitchenTickets);
+    expect(tickets.map((t) => t.orderId).sort()).toEqual([b.id, b.id, split.to.id].sort());
+    expect(tickets.filter((t) => t.splitFromId)).toHaveLength(1);
+    expect((await cloudMoves()).map((m) => [m.kind, m.byName, m.deviceId !== null])).toEqual([
+      ['items', ORG_A.staffName, true],
+      ['table', ORG_A.staffName, true],
+      ['merge', ORG_A.staffName, true],
+      ['hand_over', ORG_A.staffName, true],
+    ]);
+    const entries = await owners.db.select().from(schema.journalEntries);
+    expect(entries.map((e) => [e.sourceType, e.sourceId])).toEqual([['order', b.id]]);
+    await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
+      expect(await reconcileSales(tx, biz)).toEqual([]),
+    );
+  });
+
+  it('two tablets at once on the Relay never lose or double an item', async () => {
+    const r = await pairedRelay(net());
+    const sam = await staffOn(r);
+    const other = await staffOn(r, { membershipId: nora, pin: NORA_PIN });
+    const a = await bill(sam, 1, 4);
+    const b = await bill(sam, 2, 3);
+    const some = (pos: Pos, from: Order, to: Order) =>
+      pos('POST', `/orders/${from.id}/move-items`, {
+        id: newId(),
+        version: from.version,
+        lines: [{ lineId: from.lines[0]!.id, quantity: 1 }],
+        toOrderId: to.id,
+        toVersion: to.version,
+      });
+    const res = await Promise.all([
+      join(sam, a, b),
+      join(other, b, a),
+      some(sam, a, b),
+      some(other, b, a),
+    ]);
+    expect(res.map((x) => x.statusCode).sort()).toEqual([200, 409, 409, 409]);
+    await r.sync.tick();
+    await r.sync.tick();
+    const lines = await owners.db
+      .select({ quantity: schema.orderLines.quantity })
+      .from(schema.orderLines);
+    expect(lines.reduce((n, l) => n + l.quantity, 0)).toBe(7);
+    expect(await quarantine()).toEqual([]);
+  });
+
+  it('refuses the same things as the cloud: a payment, a split, a stranger', async () => {
+    const r = await pairedRelay(net());
+    const pos = await staffOn(r);
+    const [a, b, c] = [await bill(pos, 1, 2), await bill(pos, 2, 2), await bill(pos, 3, 2)];
+    await ok(pos('POST', `/orders/${b.id}/payments`, { method: 'card', amountMinor: 100 }), 201);
+    expect(await refusal(join(pos, a, await onRelay(pos, b.id)))).toEqual([409, 'HAS_PAYMENTS']);
+    const split = await ok<Order>(pos('PATCH', `/orders/${c.id}`, { split: true }));
+    expect(await refusal(join(pos, a, split))).toEqual([409, 'BILL_IS_SPLIT']);
+    expect(
+      await refusal(
+        pos('POST', `/orders/${a.id}/hand-over`, {
+          id: newId(),
+          version: a.version,
+          membershipId: newId(),
+        }),
+      ),
+    ).toEqual([404, 'NOT_FOUND']);
+    expect(
+      await refusal(pos('POST', `/orders/${a.id}/move`, { id: newId(), tableId: tables[1] })),
+    ).toEqual([409, 'TABLE_OCCUPIED']);
+  });
+
+  it('protects bills without internet; a PIN opens one, and HQ hears who and when', async () => {
+    await ok(cloud('PATCH', `/locations/${loc}`, { protectWaiterBills: true }));
+    const line = net();
+    const r = await pairedRelay(line);
+    const sam = await staffOn(r);
+    const other = await staffOn(r, { membershipId: nora, pin: NORA_PIN });
+    line.down = true;
+    const a = await bill(sam, 1, 1);
+    const add = (pos: Pos) => pos('POST', `/orders/${a.id}/lines`, { menuItemId: burger });
+    expect(await refusal(add(other))).toEqual([403, 'NOT_YOUR_BILL']);
+    expect(
+      await refusal(other('POST', `/orders/${a.id}/payments`, { method: 'card', amountMinor: 5 })),
+    ).toEqual([403, 'NOT_YOUR_BILL']);
+    await ok(other('PATCH', `/orders/${a.id}`, { billRequested: true }));
+    await ok(other('POST', `/orders/${a.id}/unlock`, { approval }));
+    await ok(add(other), 201);
+    const now = await onRelay(sam, a.id);
+    await ok(
+      sam('POST', `/orders/${a.id}/hand-over`, {
+        id: newId(),
+        version: now.version,
+        membershipId: nora,
+      }),
+    );
+    expect(await refusal(add(sam))).toEqual([403, 'NOT_YOUR_BILL']);
+    line.down = false;
+    await r.sync.tick();
+    await r.sync.tick();
+    await same(sam, a.id);
+    expect((await cloudMoves()).map((m) => [m.kind, m.byName, m.approvedByName])).toEqual([
+      ['unlock', 'Nora', mia.name],
+      ['hand_over', ORG_A.staffName, null],
+    ]);
+    // The setting comes down with HQ's data.
+    await ok(cloud('PATCH', `/locations/${loc}`, { protectWaiterBills: false }));
+    await r.sync.tick();
+    await ok(add(sam), 201);
+  });
+
+  it('a change queued offline by whoever had the bill then is taken after a handover', async () => {
+    await ok(cloud('PATCH', `/locations/${loc}`, { protectWaiterBills: true }));
+    const r = await pairedRelay(net());
+    const sam = await staffOn(r);
+    const a = await bill(sam, 1, 1);
+    const token = async (membershipId: string, pin: string) =>
+      (
+        await ok<{ accessToken: string }>(
+          r.app.inject({
+            method: 'POST',
+            url: '/api/v1/auth/pin-login',
+            headers: { 'x-device-token': ORG_A.deviceToken },
+            payload: { membershipId, pin },
+          }),
+        )
+      ).accessToken;
+    const samToken = await token(ORG_A.ids.staffMembership, STAFF_PIN);
+    const then = new Date();
+    await new Promise((done) => setTimeout(done, 30));
+    await ok(
+      sam('POST', `/orders/${a.id}/hand-over`, {
+        id: newId(),
+        version: a.version,
+        membershipId: nora,
+      }),
+    );
+    await new Promise((done) => setTimeout(done, 30));
+    const queued = (at: Date) =>
+      r.app.inject({
+        method: 'POST',
+        url: `/api/v1/orders/${a.id}/lines`,
+        headers: {
+          ...bearer(samToken),
+          'x-device-token': ORG_A.deviceToken,
+          'x-occurred-at': at.toISOString(),
+          'x-tablet-time': new Date().toISOString(),
+        },
+        payload: { menuItemId: burger },
+      });
+    expect((await queued(then)).statusCode).toBe(201);
+    expect((await queued(new Date())).json().error.code).toBe('NOT_YOUR_BILL');
+  });
+
+  it('a bill set aside holds back what touches it, also from the other bill; replay takes all in order', async () => {
+    const r = await pairedRelay(net());
+    const pos = await staffOn(r);
+    const a = await bill(pos, 1, 2);
+    const b = await bill(pos, 2, 1);
+    const joined = await ok<Order>(join(pos, a, b));
+    await ok(pos('PATCH', `/orders/${b.id}`, { covers: 9 }));
+    // The first event of the bill that went cannot be read.
+    const [first] = await r.db
+      .select()
+      .from(sqlite.outbox)
+      .where(eq(sqlite.outbox.aggregateId, a.id))
+      .orderBy(asc(sqlite.outbox.seq))
+      .limit(1);
+    const good = first!.payload;
+    await r.db
+      .update(sqlite.outbox)
+      .set({ payload: { type: 'order.opened' } })
+      .where(eq(sqlite.outbox.id, first!.id));
+    await r.sync.tick();
+    await r.sync.tick();
+    const held = await quarantine();
+    expect(held.map((h) => h.type)).toEqual(
+      expect.arrayContaining(['order.opened', 'order.merged', 'order.updated']),
+    );
+    // Nothing of it was half done: the bill that stays is as it was before.
+    expect((await inCloud(b.id)).lines).toHaveLength(1);
+
+    const broken = held.find((h) => h.type === 'order.opened')!;
+    await owners.db
+      .update(schema.syncQuarantine)
+      .set({ payload: good as Record<string, unknown> })
+      .where(eq(schema.syncQuarantine.id, broken.id));
+    await ok(cloud('POST', `/sync-quarantine/${broken.id}/replay`));
+    expect((await quarantine()).every((h) => h.status === 'replayed')).toBe(true);
+    const after = await same(pos, b.id);
+    expect(after).toMatchObject({ covers: 9, totalMinor: joined.totalMinor });
+    await same(pos, a.id);
+  });
+
+  it('a Relay that takes over knows the waiter, what was moved and what was printed', async () => {
+    await ok(cloud('PATCH', `/locations/${loc}`, { protectWaiterBills: true }));
+    const line = net();
+    const r = await pairedRelay(line);
+    const sam = await staffOn(r);
+    const a = await bill(sam, 1, 3);
+    await ok(
+      sam('POST', `/orders/${a.id}/hand-over`, {
+        id: newId(),
+        version: a.version,
+        membershipId: nora,
+      }),
+    );
+    await ok(sam('POST', `/orders/${a.id}/unlock`, { approval }));
+    await r.sync.tick();
+    await r.sync.tick();
+    const { r: next, code } = await unpairedRelay(net());
+    await ok(
+      cloud('POST', `/locations/${loc}/relays`, { code, name: 'New PC', replace: true }),
+      201,
+    );
+    expect((await next.pairing.tick()).status).toBe('paired');
+    await vi.waitFor(() => expect(next.sync.upload).not.toBeNull());
+    expect((await next.sync.tick()).cloud).toBe('ok');
+    const pos = await staffOn(next);
+    expect(await onRelay(pos, a.id)).toMatchObject({
+      serverName: 'Nora',
+      serverMembershipId: nora,
+    });
+    // Sam's open 15 minutes went along too.
+    await ok(pos('POST', `/orders/${a.id}/lines`, { menuItemId: burger }), 201);
+  });
+
+  it('prints COPY on the second receipt, also after a restart, and the cloud knows it was printed', async () => {
+    const r = await pairedRelay(net());
+    const pos = await staffOn(r);
+    const a = await bill(pos, 1, 1);
+    await ok(
+      pos('POST', `/orders/${a.id}/payments`, { method: 'card', amountMinor: a.totalMinor }),
+      201,
+    );
+    const print = async (on: Pos, printId = newId()) =>
+      (await ok<Receipt>(on('POST', `/orders/${a.id}/receipt/printing`, { printId }))).copy;
+    const first = newId();
+    expect(await print(pos, first)).toBe(false);
+    expect(await print(pos, first)).toBe(false);
+    const dir = relayDirs.get(r)!;
+    await r.app.close();
+    relays.splice(relays.indexOf(r), 1);
+    const again = await startRelay(dir, net());
+    const back = await staffOn(again);
+    expect(await print(back)).toBe(true);
+    await vi.waitFor(() => expect(again.sync.upload).not.toBeNull());
+    await again.sync.tick();
+    await again.sync.tick();
+    const [row] = await owners.db.select().from(schema.orders).where(eq(schema.orders.id, a.id));
+    expect(row!.receiptPrintId).toBe(first);
+    expect(await quarantine()).toEqual([]);
+  });
+});

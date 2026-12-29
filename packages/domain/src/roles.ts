@@ -26,6 +26,11 @@ export const PERMISSION_GROUPS: readonly {
       { key: 'payments:take', label: 'Take payments' },
       { key: 'orders:void', label: 'Void items and give them free' },
       { key: 'orders:discount', label: 'Give discounts above the staff limit' },
+      {
+        key: 'orders:change_others',
+        label: 'Change another waiter’s bill',
+        hint: 'Matters where a location protects them',
+      },
       { key: 'payments:refund', label: 'Refund bills' },
       {
         key: 'shifts:manage',
@@ -183,6 +188,7 @@ export const permissionLabel = (key: string): string =>
 export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'payments:take': 'pos:use',
   'tables:answer': 'pos:use',
+  'orders:change_others': 'pos:use',
   'reports:table_orders': 'reports:read',
   'customers:write_off': 'customers:manage',
   'invoices:manage': 'invoices:view',
@@ -223,6 +229,7 @@ export const beyondAccess = (role: readonly string[], mine: readonly string[]): 
 export const APPROVAL_PERMISSIONS = [
   'orders:void',
   'orders:discount',
+  'orders:change_others',
   'customers:manage',
   'payments:refund',
   'shifts:manage',

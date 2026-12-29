@@ -4,6 +4,7 @@ import {
   formatRate,
   menuSubtotal,
   METHOD_LABEL,
+  newId,
   parseMajor,
   quickTenders,
   splitBill,
@@ -49,6 +50,7 @@ import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom';
 import { api, ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
+import { unlocks } from './bills';
 import { AccountPanel, creditNeedsPin } from './guest-credit';
 import { pos } from './offline';
 import { useLogo } from './photos';
@@ -84,19 +86,30 @@ const taxLabelOf = (order: Order) => {
 
 export const methodLabel = (p: Pick<Payment, 'method'>) => METHOD_LABEL[p.method];
 
-export function useOrder(orderId: string) {
+/** The order as it is now. `splitting`: it is marked as being split first, so nothing is moved off or onto it. */
+export function useOrder(orderId: string, splitting = false) {
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    api.order(orderId).then(
+    const load = async () => {
+      if (splitting)
+        try {
+          return await api.updateOrder(orderId, { split: true });
+        } catch (e) {
+          // Paid in full meanwhile: there is nothing to mark, only to show.
+          if (!(e instanceof ApiError && e.code === 'ORDER_CLOSED')) throw e;
+        }
+      return api.order(orderId);
+    };
+    load().then(
       (o) => live && setOrder(o),
       (e: unknown) => live && setError(e instanceof ApiError ? e.message : 'Could not load'),
     );
     return () => {
       live = false;
     };
-  }, [orderId]);
+  }, [orderId, splitting]);
   return { order, setOrder, error };
 }
 
@@ -331,6 +344,9 @@ export function PaymentScreen({
         setOrder(await api.order(order.id).catch(() => order));
         setError('This order changed on another device. Check the amount and try again.');
       } else {
+        // The time a PIN opened this bill for is over: the order screen asks for it again.
+        if (e instanceof ApiError && e.code === 'NOT_YOUR_BILL' && me)
+          unlocks.remove(me.membershipId, order.id);
         setError(e instanceof ApiError ? e.message : 'The payment did not go through');
       }
     } finally {
@@ -712,7 +728,7 @@ export function SplitScreen({
   onPay: (target: BillTarget) => void;
   onReceipt: () => void;
 }) {
-  const { order, error } = useOrder(orderId);
+  const { order, error } = useOrder(orderId, true);
   const [split, setSplit] = useState<SplitState>(() => splitMemory.get(orderId) ?? freshSplit());
   const { mode, moves, extraSeats, guests, ways } = split;
   const update = (change: Partial<SplitState>) =>
@@ -751,6 +767,13 @@ export function SplitScreen({
 
   if (!order) return <Loading title="Split bill" error={error} onBack={onBack} />;
 
+  /** Going back ends the split, unless a part of it is paid. */
+  const leave = async () => {
+    if (order.status === 'open' && order.payments.length === 0)
+      await api.updateOrder(orderId, { split: false }).catch(() => undefined);
+    onBack();
+  };
+
   // Equal split: once a part is paid, the number of ways is fixed.
   const paidWays = order.payments
     .map((p) => /^\d+ of (\d+)$/.exec(p.label ?? '')?.[1])
@@ -783,7 +806,7 @@ export function SplitScreen({
 
   return (
     <>
-      <Bar title={orderTitle(order)} onBack={onBack} />
+      <Bar title={orderTitle(order)} onBack={() => void leave()} />
       <main className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-display font-semibold">
@@ -1047,18 +1070,18 @@ export function ReceiptScreen({
       live = false;
     };
   }, [orderId]);
+  /** This print's own id, until it is out: asked for again after a lost answer, it is no copy. */
+  const [printId, setPrintId] = useState(newId);
   const logoUrl = useLogo(receipt?.logoPhotoId);
   if (!receipt) return <Loading title={title} error={error} onBack={onDone} />;
 
   /**
-   * What is on the screen; a second currency's rate is kept first, so a later print has the same amount. A bill is read
-   * again: another tablet may have changed the order since.
+   * What is on the screen. The server hears of it first: it keeps a second currency's rate, says whether a paid receipt was
+   * printed before (COPY), and answers the bill as it is now.
    */
   const browserPrint = async () => {
-    const paper =
-      bill || (receipt.second && !receipt.second.kept)
-        ? await api.receiptPrinting(orderId)
-        : receipt;
+    const paper = await api.receiptPrinting(orderId, printId);
+    setPrintId(newId());
     flushSync(() => {
       setReceipt(paper);
       setPrinting({ busy: false, note: null });
@@ -1071,7 +1094,8 @@ export function ReceiptScreen({
     try {
       if (bill) await pos.updateOrder(orderId, { billRequested: true });
       if (!relayLink.get().onRelay) return await browserPrint();
-      const r = await api.printReceipt(orderId);
+      const r = await api.printReceipt(orderId, printId);
+      setPrintId(newId());
       setPrinting({ busy: false, note: `Sent to ${r.printers.join(', ')}` });
     } catch (e) {
       const failed = (error: unknown) =>

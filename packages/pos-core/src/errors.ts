@@ -8,6 +8,7 @@ export class PosError extends Error {
     readonly statusCode: 400 | 403 | 409,
     readonly code: string,
     message: string,
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }

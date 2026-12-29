@@ -49,6 +49,8 @@ export const orderListRowSchema = z.object({
   tableName: z.string().nullable(),
   covers: z.number().int(),
   openedByName: z.string(),
+  /** Joined into this bill: closed with no items left, not cancelled. */
+  mergedInto: z.object({ orderId: uuidSchema, orderNumber: z.number().int() }).nullable(),
   /** Items still on the bill (voided ones left out). */
   items: z.number().int(),
   status: z.enum(ORDER_LIST_STATUSES),

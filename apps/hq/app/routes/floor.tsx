@@ -229,7 +229,7 @@ function TablePanel({
       ) : (
         <>
           <dl className="grid gap-1.5 text-body">
-            <Fact label="Server">{o.openedByName ?? '–'}</Fact>
+            <Fact label="Server">{o.serverName ?? o.openedByName ?? '–'}</Fact>
             <Fact label="Covers">{o.covers}</Fact>
             <Fact label="Seated">
               {at(o.openedAt)} · {minutesSince(o.openedAt, now)} min

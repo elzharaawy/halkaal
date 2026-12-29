@@ -174,6 +174,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
   receipts: [`/locations/${loc}/receipt-settings`],
   locations: null,
   storefront: [`/locations/${loc}/storefront`],
+  'waiters-bills': null,
   'labour-rules': [`/locations/${loc}/labour-settings`],
   plan: null,
   profile: null,
@@ -238,6 +239,7 @@ describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
       // An empty body: 400 once past the permission check, so nothing changes.
       if (!page('settings'))
         expect((await change('PATCH', `/businesses/${biz}`)).statusCode, name).toBe(403);
+      expect(page('waiters-bills'), name).toBe(page('locations'));
       if (!page('locations'))
         expect((await change('PATCH', `/locations/${loc}`)).statusCode, name).toBe(403);
     }

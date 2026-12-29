@@ -7,11 +7,11 @@ import {
   errorResponseSchema,
   floorSchema,
   giveDiscountSchema,
-  moveOrderSchema,
   newId,
   orderSchema,
   pairedDeviceSchema,
   paymentSchema,
+  receiptPrintingSchema,
   receiptSchema,
   refundSchema,
   removeDiscountSchema,
@@ -32,7 +32,7 @@ import {
   type Payment,
   type Receipt,
 } from '@tably/domain';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -55,6 +55,7 @@ import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postRefund } from '../ledger/postings';
 import { settleBill } from '../ledger/settle';
+import { guardWaiter, memberName } from '../orders/moves';
 import { assertNotRelayOwned } from '../relay/owned';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
@@ -82,6 +83,7 @@ import {
   refundTenders,
   priceLine,
   receiptOf,
+  withoutCarried,
   type LineRecord,
   type RefundedSoFar,
 } from '@tably/pos-core';
@@ -99,8 +101,6 @@ const {
   refundLines,
   businesses,
   locations,
-  memberships,
-  users,
   diningTables,
   orderCounters,
   orders,
@@ -176,6 +176,7 @@ export function lineRecord(l: LineRow): LineRecord {
     comps: l.comps,
     alcohol: l.alcohol,
     discount: l.discount,
+    carried: l.carried,
   };
 }
 
@@ -231,6 +232,11 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
         currency: o.currency,
         openedAt: o.openedAt.toISOString(),
         openedByName: o.openedByName,
+        serverMembershipId: o.serverMembershipId ?? o.openedByMembershipId,
+        serverName: o.serverName ?? o.openedByName,
+        splitAt: iso(o.splitAt),
+        mergedInto: o.mergedInto,
+        receiptPrintedAt: iso(o.receiptPrintedAt),
         billRequestedAt: iso(o.billRequestedAt),
         closedAt: iso(o.closedAt),
         discount: o.discount,
@@ -278,11 +284,14 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     orderId: string,
     version: number | undefined,
     change: (tx: Tx, order: OrderRow) => Promise<void>,
+    /** Another waiter may do this on a protected bill too. */
+    { anyWaiter = false } = {},
   ): Promise<Order> {
     return withTenant(db, req.user.org, async (tx) => {
       const order = await lockOrder(tx, req, orderId);
       await assertNotRelayOwned(tx, order.locationId);
       checkChange(order, version);
+      if (!anyWaiter) await guardWaiter(tx, req.user, order);
       await change(tx, order);
       const [updated] = await tx
         .update(orders)
@@ -295,14 +304,13 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     });
   }
 
-  async function whoAmI(tx: Tx, membershipId: string): Promise<string> {
-    const [row] = await tx
-      .select({ name: users.displayName })
-      .from(memberships)
-      .innerJoin(users, eq(users.id, memberships.userId))
-      .where(eq(memberships.id, membershipId));
-    return row?.name ?? 'Staff';
-  }
+  /** Before a manager's PIN is asked for or counted: is this bill this waiter's to change? */
+  const mayChange = (req: FastifyRequest, orderId: string) =>
+    withTenant(db, req.user.org, async (tx) => {
+      const row = await orderToRead(tx, req.user, orderId);
+      if (row.status === 'open') await guardWaiter(tx, req.user, row);
+    });
+  const whoAmI = memberName;
 
   app.get(
     '/terminal/device',
@@ -386,6 +394,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
                       totalMinor: o.totalMinor,
                       openedAt: o.openedAt,
                       openedByName: o.openedByName,
+                      serverMembershipId: o.serverMembershipId,
+                      serverName: o.serverName,
                       allSent: o.lines.length > 0 && o.pendingCount === 0,
                       billRequestedAt: o.billRequestedAt,
                     }
@@ -516,76 +526,31 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         response: { 200: orderSchema, ...errors },
       },
     },
-    async (req) =>
-      mutate(req, req.params.id, req.body.version, async (tx, order) => {
-        const set: Partial<typeof orders.$inferInsert> = {};
-        if (req.body.covers !== undefined) set.covers = req.body.covers;
-        if (req.body.note !== undefined) set.note = req.body.note;
-        if (req.body.billRequested !== undefined)
-          set.billRequestedAt = req.body.billRequested
-            ? (order.billRequestedAt ?? new Date())
-            : null;
-        if (req.body.customerId !== undefined) {
-          if (req.body.customerId) await customerIn(tx, order.businessId, req.body.customerId);
-          set.customerId = req.body.customerId;
-        }
-        if (Object.keys(set).length > 0)
-          await tx.update(orders).set(set).where(eq(orders.id, order.id));
-      }),
-  );
-
-  app.post(
-    '/orders/:id/move',
-    {
-      preHandler: usePos,
-      schema: {
-        tags: ['orders'],
-        summary: 'Move an open order to a free table at the same location',
-        security: bearer,
-        params: idParam,
-        body: moveOrderSchema,
-        response: { 200: orderSchema, ...errors },
-      },
-    },
     async (req) => {
-      const occupied = (orderId?: string) =>
-        new AppError(
-          409,
-          'TABLE_OCCUPIED',
-          'That table already has an open order',
-          orderId ? { orderId } : undefined,
-        );
-      try {
-        return await mutate(req, req.params.id, req.body.version, async (tx, order) => {
-          if (!order.tableId) throw conflict('That order is not at a table', 'NOT_AT_A_TABLE');
-          const [table] = await tx
-            .select()
-            .from(diningTables)
-            .where(
-              and(
-                eq(diningTables.id, req.body.tableId),
-                eq(diningTables.locationId, order.locationId),
-              ),
-            )
-            // Against its removal in HQ at the same moment, like opening an order.
-            .for('share');
-          if (!table || !table.isActive) throw notFound('Table not found');
-          const [there] = await tx
-            .select({ id: orders.id })
-            .from(orders)
-            .where(and(eq(orders.tableId, table.id), eq(orders.status, 'open')));
-          if (there) throw occupied(there.id);
-          // The guests sit there now, so the sale counts for that area.
-          await tx
-            .update(orders)
-            .set({ tableId: table.id, tableArea: table.area })
-            .where(eq(orders.id, order.id));
-        });
-      } catch (err) {
-        // Someone opened that table at the same moment.
-        if (isUniqueViolation(err)) throw occupied();
-        throw err;
-      }
+      const { version, billRequested, ...others } = req.body;
+      // Any colleague may note that the guests asked for the bill.
+      const anyWaiter = Object.values(others).every((v) => v === undefined);
+      return mutate(
+        req,
+        req.params.id,
+        version,
+        async (tx, order) => {
+          const set: Partial<typeof orders.$inferInsert> = {};
+          if (req.body.split !== undefined)
+            set.splitAt = req.body.split ? (order.splitAt ?? new Date()) : null;
+          if (req.body.covers !== undefined) set.covers = req.body.covers;
+          if (req.body.note !== undefined) set.note = req.body.note;
+          if (billRequested !== undefined)
+            set.billRequestedAt = billRequested ? (order.billRequestedAt ?? new Date()) : null;
+          if (req.body.customerId !== undefined) {
+            if (req.body.customerId) await customerIn(tx, order.businessId, req.body.customerId);
+            set.customerId = req.body.customerId;
+          }
+          if (Object.keys(set).length > 0)
+            await tx.update(orders).set(set).where(eq(orders.id, order.id));
+        },
+        { anyWaiter },
+      );
     },
   );
 
@@ -845,6 +810,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       const b = req.body;
       if (!req.user.perms.includes('payments:take'))
         throw forbidden('Your role does not take payments', 'MISSING_PERMISSION');
+      if (b.method === 'account' && b.approval) await mayChange(req, req.params.id);
       let paymentId = '';
       // A PIN is asked for only when the account needs one, so without it `chargeAccount` decides.
       const approver =
@@ -983,18 +949,31 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['orders'],
         summary:
-          "Before the browser prints a receipt: the bill keeps the second currency's rate of its first print",
+          "Before the browser prints a receipt: the bill keeps the second currency's rate of its first print, and a paid receipt's later prints say COPY",
         security: bearer,
         params: idParam,
+        body: receiptPrintingSchema.nullish(),
         response: { 200: receiptSchema, ...errors },
       },
     },
     async (req): Promise<Receipt> =>
       withTenant(db, req.user.org, async (tx) => {
-        const row = await orderToRead(tx, req.user, req.params.id);
+        let row = await orderToRead(tx, req.user, req.params.id);
         await assertNotRelayOwned(tx, row.locationId);
+        let copy = false;
+        if (row.status === 'paid') {
+          const printId = req.body?.printId ?? newId();
+          // Two tablets at once: the second waits here, and then finds the first one's.
+          const [first] = await tx
+            .update(orders)
+            .set({ receiptPrintedAt: new Date(), receiptPrintId: printId })
+            .where(and(eq(orders.id, row.id), isNull(orders.receiptPrintedAt)))
+            .returning();
+          row = first ?? (await orderToRead(tx, req.user, row.id));
+          copy = row.receiptPrintId !== printId;
+        }
         const { rate, kept } = await receiptRate(tx, row);
-        const shown = await receiptFor(tx, row);
+        const shown = { ...(await receiptFor(tx, row)), copy };
         if (!rate || kept || !shown.second) return shown;
         await keepRate(tx, {
           id: newId(),
@@ -1008,7 +987,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           byMembershipId: req.user.mid,
           byName: await nameOf(tx, req.user.sub),
         });
-        return receiptFor(tx, row);
+        return { ...(await receiptFor(tx, row)), copy };
       }),
   );
 
@@ -1029,6 +1008,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req) => {
+      await mayChange(req, req.params.id);
       const approvedBy = await authorise(req, 'orders:void', req.body.approval);
       return mutate(req, req.params.id, req.body.version, async (tx, order) => {
         const line = await lockLine(tx, order, req.params.lineId);
@@ -1078,6 +1058,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     },
     async (req) => {
       const b = req.body;
+      await mayChange(req, req.params.id);
       const approvedByName = await authorise(req, 'orders:void', b.approval);
       return mutate(req, req.params.id, b.version, async (tx, row) => {
         const order = (await loadOrders(tx, [row]))[0]!;
@@ -1121,6 +1102,16 @@ export const orderRoutes: FastifyPluginAsyncZod<{
 
   // ─── discounts ─────────────────────────────────────────────────────────────
 
+  /** The whole bill's discount is given anew or taken off: what its items brought from other whole bills goes too. */
+  async function dropBrought(tx: Tx, order: Order) {
+    for (const l of order.lines)
+      if (l.carried)
+        await tx
+          .update(orderLines)
+          .set({ carried: withoutCarried(l, 'bill') })
+          .where(eq(orderLines.id, l.id));
+  }
+
   app.post(
     '/orders/:id/discount',
     {
@@ -1137,6 +1128,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     },
     async (req) => {
       const b = req.body;
+      if (b.approval) await mayChange(req, req.params.id);
       // A PIN is asked for only above the limit, so without one the rule below decides.
       const approvedByName = b.approval
         ? await authorise(req, 'orders:discount', b.approval)
@@ -1166,9 +1158,18 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         if (plan.lineId)
           await tx
             .update(orderLines)
-            .set({ discount: plan.given })
+            .set({
+              discount: plan.given,
+              carried: withoutCarried(
+                order.lines.find((l) => l.id === plan.lineId)!,
+                'item',
+              ),
+            })
             .where(eq(orderLines.id, plan.lineId));
-        else await tx.update(orders).set({ discount: plan.given }).where(eq(orders.id, row.id));
+        else {
+          await tx.update(orders).set({ discount: plan.given }).where(eq(orders.id, row.id));
+          await dropBrought(tx, order);
+        }
       });
     },
   );
@@ -1192,8 +1193,20 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         const lineId = req.body.lineId ?? null;
         checkRemoveDiscount({ ...order, hasPayments: order.payments.length > 0 }, lineId);
         if (lineId)
-          await tx.update(orderLines).set({ discount: null }).where(eq(orderLines.id, lineId));
-        else await tx.update(orders).set({ discount: null }).where(eq(orders.id, row.id));
+          await tx
+            .update(orderLines)
+            .set({
+              discount: null,
+              carried: withoutCarried(
+                order.lines.find((l) => l.id === lineId)!,
+                'item',
+              ),
+            })
+            .where(eq(orderLines.id, lineId));
+        else {
+          await tx.update(orders).set({ discount: null }).where(eq(orders.id, row.id));
+          await dropBrought(tx, order);
+        }
       }),
   );
 

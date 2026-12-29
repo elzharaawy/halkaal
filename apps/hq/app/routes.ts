@@ -23,6 +23,7 @@ export default [
       route('payroll/:periodId', 'routes/payroll-run.tsx'),
       route('payroll/:periodId/export', 'routes/payroll-export.ts'),
       route('locations/:locationId/labour', 'routes/location-labour.tsx'),
+      route('locations/:locationId/bills', 'routes/location-bills.tsx'),
       route('locations/:locationId/storefront', 'routes/location-storefront.tsx'),
       route('online-orders', 'routes/online-orders.tsx'),
       route('floor', 'routes/floor.tsx'),

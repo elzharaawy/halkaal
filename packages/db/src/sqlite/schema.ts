@@ -120,8 +120,28 @@ export const liveTickets = sqliteTable(
     status: text('status', { enum: ['new', 'done'] }).notNull(),
     sentAt: integer('sent_at', { mode: 'timestamp_ms' }).notNull(),
     doneAt: integer('done_at', { mode: 'timestamp_ms' }),
+    /** Cut off this ticket when part of it moved to another bill. */
+    splitFromId: text('split_from_id'),
   },
   (t) => [index('live_tickets_status_idx').on(t.status, t.sentAt)],
+);
+
+/**
+ * Tables moved, bills joined, items moved, bills handed over or opened with a PIN (`data`: the domain's `OrderMove`).
+ * The id is the tablet's, so an action sent again under another command id is still done once.
+ */
+export const liveOrderMoves = sqliteTable(
+  'live_order_moves',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull(),
+    toOrderId: text('to_order_id'),
+    kind: text('kind').notNull(),
+    byMembershipId: text('by_membership_id'),
+    data: text('data', { mode: 'json' }).notNull(),
+    happenedAt: integer('happened_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [index('live_order_moves_order_idx').on(t.orderId)],
 );
 
 /** Order numbers restart each trading day; the Relay owns the location's counter. */

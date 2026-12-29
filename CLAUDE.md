@@ -234,6 +234,14 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Bill requested** (`orders.bill_requested_at`, `PATCH /orders/:id { billRequested }`): set on the terminal, offline too; adding
   an item clears it. `tableState` (`@tably/domain` `floor-state.ts`) is how a table stands, the same on the terminal and in HQ;
   colours `tableStateLook` (`@tably/ui`). `GET /terminal/staff` marks who is `onShift` (an open time entry there).
+- **Tables and waiters** (`docs/phase-10-plan.md` part 2; pos-core `moves.ts`, `@tably/domain` `order-moves.ts`, API `orders/moves.ts` + `routes/order-moves.ts`, Relay `move-routes.ts` + `waiter.ts`, till `move-bill.tsx` + `bills.ts`):
+  `POST /orders/:id/move|merge|move-items|hand-over`. **Nothing is priced again, sent again, posted or taken from stock**: lines and tickets change their bill. Each is one insert-only `order_moves` row whose id the tablet makes (sent twice, done
+  once; other content 409 `MOVE_EXISTS`) and carries both bills' versions. Joining and moving items are refused with a payment (`HAS_PAYMENTS`), a split (`orders.split_at`, set while Split bill is open; 409 `BILL_IS_SPLIT`) or an online order. Never
+  offline. **Lock order: table, bills by id, tickets.** A line that leaves takes its share of the bill's discount along (`order_lines.carried`, counted by `discountsOf`: **a new reader of discounts must count it**). A bill that was joined is `void` with
+  `merged_into`: not a cancelled one, so a list of cancelled bills leaves it out. A ticket cut in two has `split_from_id` and counts once in the kitchen's times.
+- **Whose bill it is**: `orders.server_membership_id` (a handover changes it), else `opened_by`, which never changes and is what sales by staff go by. **Protected** (`locations.protect_waiter_bills`, off, HQ `/locations/:id/bills`): a change
+  to a colleague's bill needs `orders:change_others` or a PIN that opens it for that person for 15 minutes (`POST /orders/:id/unlock`), else 403 `NOT_YOUR_BILL`. **A new route that changes an order must check it** (pos-core `checkWaiter`). Looking, printing and
+  "bill asked for" stay open.
 - **Live floor** (HQ `/floor`, `routes/live-floor.ts`, `GET /locations/:id/live-floor`, `pos:use`): tables, orders and how far the
   kitchen is. `POST /orders/:id/move` moves an order to a free table (cloud locations only: 409 `RELAY_OWNED`).
 - `orders.version` bumps on every change; clients send it back and get 409 `VERSION_CONFLICT` when stale.
@@ -264,7 +272,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - Terminal: Pay / Split bill on the order screen, `PaymentScreen` (cash with `AmountPad`, quick notes, change due; card),
   `SplitScreen` (by seat, by item, equal), `ReceiptScreen` (print). Split arrangements live on the terminal only.
 - **Bill before payment**: "Print bill" on the order screen (everything sent, money left to pay) opens `ReceiptScreen` with `bill`, from the same receipt routes. `unpaidMark` (`@tably/domain`) is the one place that says
-  NOT PAID, or NOT PAID IN FULL once a part was paid; `ReceiptPaper` and the Relay's `print-layouts.ts` both use it, and a paid bill's receipt has neither. Print marks the bill as asked for first, then keeps the second
+  NOT PAID, or NOT PAID IN FULL once a part was paid; `ReceiptPaper` and the Relay's `print-layouts.ts` both use it, and a paid bill's receipt has neither: its first print has no mark, every later one says **COPY** (`orders.receipt_printed_at`; `printId` keeps one print asked for twice the first). Print marks the bill as asked for first, then keeps the second
   currency's rate like any print; looking does neither.
 - Tips: `payments.tip_minor` on top of the amount (never reduces the balance). Cash tendered = amount + tip + change.
   The sale entry debits tenders with amount + tip and credits the tips to **2200 Tips payable** (`saleEntry({ tips })`),
@@ -1080,7 +1088,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   **REPRINT** when it had printed and **PRINTED LATE** when it never came out. Job and event (`ticket.reprinted`) are one `Store.write`; nothing on the order, its stock or total changes.
   409 `STILL_WAITING`, `NOTHING_TO_PRINT`, `NO_KITCHEN_PRINTER`. "Print again" on the console does the same for tickets that failed (`source: 'console'`). Cloud: `kitchen_reprints` (insert-only, no FK
   to the order, no notes or guest names), `GET /businesses/:id/kitchen-reprints` (`reports:kitchen_reprints`, by scope), HQ `/reports/operations/reprints`, which names venues whose Relay is older than
-  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency, staff credit and phase 10's till (bill before payment, fast entry, floor totals), not released.
+  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency, staff credit and phase 10's till (bill before payment, fast entry, floor totals; tables and waiters, protected bills, COPY), not released.
 - **Console pages** Sync, Software, Logs (`GET /relay/sync-log|software|logs`, `POST /relay/software/check`; all behind `auth.console`,
   all from this PC). The log shown is a `LogBook` (`log-book.ts`): an allow-list of fields, then `redact`. **A new log field is not
   shown until it is added to `FIELDS`; never add one that can hold a secret, a PIN or a guest's details.**

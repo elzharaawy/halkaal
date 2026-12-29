@@ -1,4 +1,10 @@
-import type { ApprovalAlert, KeptRate, KitchenReprint, RelayPrinter } from '@tably/domain';
+import type {
+  ApprovalAlert,
+  KeptRate,
+  KitchenReprint,
+  OrderMove,
+  RelayPrinter,
+} from '@tably/domain';
 import type { LineRecord, OrderRecord } from './orders';
 
 /*
@@ -21,6 +27,8 @@ export interface OrderState extends OrderRecord {
   openedByMembershipId: string | null;
   /** The table's floor area when the order was made; missing on orders from before it was kept. */
   tableArea?: string | null;
+  /** Which print of the paid receipt was the first. */
+  receiptPrintId?: string | null;
   lines: RelayLine[];
 }
 
@@ -32,6 +40,8 @@ export interface KitchenTicketState {
   status: 'new' | 'done';
   sentAt: string;
   doneAt: string | null;
+  /** Cut off this ticket when part of it moved to another bill; missing from a Relay older than 0.1.11. */
+  splitFromId?: string | null;
 }
 
 /** Who did it, and the tablet it was done on. */
@@ -99,6 +109,29 @@ export interface OrderEvent extends Base<OrderEventType> {
   notCollected?: { onlineOrderId: string; reason: string };
   /** `order.sent` with the items of an order from the table a waiter accepted: the cloud notes which bill they are on. */
   tableRequestId?: string;
+}
+
+export type OrderMoveEventType =
+  'order.moved' | 'order.merged' | 'order.items_moved' | 'order.handed_over' | 'order.unlocked';
+
+/**
+ * A table moved, bills joined, items moved, a bill handed over or opened with a PIN (docs/phase-10-plan.md, part 2). One event
+ * for both bills, so the cloud never has an item twice or not at all: `other` is the bill the items went to.
+ */
+export interface OrderMoveEvent extends Base<OrderMoveEventType> {
+  orderId: string;
+  version: number;
+  order: OrderState;
+  other?: OrderState;
+  /** Kitchen tickets that are the other bill's now, those cut off one included. */
+  tickets?: KitchenTicketState[];
+  move: OrderMove;
+}
+
+/** The first print of a paid receipt: every later one says COPY. */
+export interface ReceiptPrintedEvent extends Base<'receipt.printed'> {
+  orderId: string;
+  printId: string;
 }
 
 export interface TicketEvent extends Base<'ticket.bumped' | 'ticket.recalled'> {
@@ -272,6 +305,8 @@ export interface ReceiptRateKeptEvent extends Base<'receipt.rate_kept'> {
 
 export type RelayEvent =
   | OrderEvent
+  | OrderMoveEvent
+  | ReceiptPrintedEvent
   | TicketEvent
   | AvailabilityEvent
   | DevicePairedEvent
@@ -309,6 +344,8 @@ export interface RelayTakeover {
   printers?: RelayPrinter[];
   /** The second currency's rate of the bills above that were printed before. */
   receiptRates?: KeptRate[];
+  /** What was moved and handed over on the bills above, and the PINs that opened them. */
+  moves?: OrderMove[];
 }
 
 /** The aggregate an event belongs to (its order, ticket, item, device or membership). */

@@ -24,6 +24,7 @@ import { loadOrders } from './orders';
 
 const {
   approvalAlerts,
+  orderMoves,
   businesses,
   journalEntries,
   journalLines,
@@ -99,6 +100,11 @@ export const orderDetailRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
               .where(eq(orderLines.orderId, row.id))
           ).map((l) => [l.id, l.at]),
         );
+        const moves = await tx
+          .select()
+          .from(orderMoves)
+          .where(or(eq(orderMoves.orderId, row.id), eq(orderMoves.toOrderId, row.id)))
+          .orderBy(asc(orderMoves.happenedAt), asc(orderMoves.createdAt));
         const [online] = await tx
           .select()
           .from(onlineOrders)
@@ -164,6 +170,29 @@ export const orderDetailRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           closedAt: order.closedAt,
           lines,
           discount: order.discount ?? null,
+          brought: order.lines
+            .filter((l) => l.status !== 'void')
+            .flatMap((l) =>
+              (l.carried?.shares ?? []).map((s) => ({
+                given: s.given,
+                item: s.on === 'item' ? l.name : null,
+              })),
+            ),
+          mergedInto: order.mergedInto ?? null,
+          moves: moves.map((m) => ({
+            kind: m.kind,
+            at: m.happenedAt.toISOString(),
+            here: m.orderId === row.id,
+            orderNumber: m.orderNumber,
+            toOrderNumber: m.toOrderNumber,
+            fromTableName: m.fromTableName,
+            toTableName: m.toTableName,
+            fromName: m.fromName,
+            toName: m.toName,
+            items: m.items,
+            byName: m.byName,
+            approvedByName: m.approvedByName,
+          })),
           tickets: tickets.map((t) => ({
             id: t.id,
             station: (t.stationId && stationName.get(t.stationId)) || null,
@@ -223,6 +252,8 @@ export const orderDetailRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           // An online order's note can carry the guest's name.
           note: online && !may('pos:use') ? null : order.note,
           openedByName: order.openedByName,
+          serverName: order.serverName ?? null,
+          mergedInto: order.mergedInto ?? null,
           openedAt: order.openedAt,
           closedAt: order.closedAt,
           lines: lines.map(({ ticketId: _t, sentAt: _s, voidedAt: _v, note, ...l }) => ({

@@ -213,6 +213,14 @@ describe('ReceiptPaper', () => {
     expect(paper.textContent).not.toContain('Paid in full');
   });
 
+  it('says COPY on a paid receipt that was printed before, and on nothing else', () => {
+    const paid = { ...receipt, closedAt: '2026-03-01T13:00:00Z', paidMinor: 1100, balanceMinor: 0 };
+    const { rerender } = render(<ReceiptPaper receipt={{ ...paid, copy: true }} logoUrl={null} />);
+    expect(screen.getByRole('article', { name: 'Receipt' }).textContent).toContain('COPY');
+    rerender(<ReceiptPaper receipt={paid} logoUrl={null} />);
+    expect(screen.getByRole('article').textContent).not.toContain('COPY');
+  });
+
   it('is the receipt as it was once the bill is paid', () => {
     render(
       <ReceiptPaper

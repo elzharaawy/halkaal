@@ -89,8 +89,9 @@ export function orderOf(
   const {
     orgId: _o,
     businessId: _b,
-    openedByMembershipId: _m,
+    openedByMembershipId,
     tableArea: _a,
+    receiptPrintId: _p,
     lines,
     ...record
   } = state;
@@ -102,11 +103,22 @@ export function orderOf(
   for (const l of money.flatMap((m) => m.lines))
     refunded.set(l.orderLineId, (refunded.get(l.orderLineId) ?? 0) + l.quantity);
   return buildOrder({
-    order: { ...record, discount: record.discount ?? null, customerId: record.customerId ?? null },
+    order: {
+      ...record,
+      billRequestedAt: record.billRequestedAt ?? null,
+      discount: record.discount ?? null,
+      customerId: record.customerId ?? null,
+      serverMembershipId: record.serverMembershipId ?? openedByMembershipId,
+      serverName: record.serverName ?? record.openedByName,
+      splitAt: record.splitAt ?? null,
+      mergedInto: record.mergedInto ?? null,
+      receiptPrintedAt: record.receiptPrintedAt ?? null,
+    },
     lines: sorted.map(({ revenueAccountId: _r, createdAt: _c, voidedAt: _v, ...line }) => ({
       ...line,
       comps: line.comps ?? [],
       discount: line.discount ?? null,
+      carried: line.carried ?? null,
     })),
     payments: money.map((m) => paymentDto(m.record, customerName)),
     refundedQuantity: refunded,

@@ -13,6 +13,7 @@ import {
   pinLoginRequestSchema,
   posCustomerQuerySchema,
   printReceiptSchema,
+  receiptPrintingSchema,
   reprintInputSchema,
   type ReprintResult,
   type PrintQueued,
@@ -63,6 +64,7 @@ import {
   removalOf,
   requireReason,
   ticketsToSend,
+  withoutCarried,
   type EventActor,
   type EventApprover,
   type KitchenTicketState,
@@ -88,6 +90,7 @@ import { keepReceiptRate, receiptRate } from './receipt-rates';
 import { reprintTicket } from './reprints';
 import { authoriseQueued, type AlertFacts } from './refused-approvals';
 import type { Store, Writer } from './store';
+import { guardWaiter } from './waiter';
 
 export { orderOf };
 
@@ -106,7 +109,7 @@ export async function loadState(db: RelayDb, id: string): Promise<OrderState | n
   return row ? (row.data as OrderState) : null;
 }
 
-async function saveState(db: RelayDb, state: OrderState): Promise<void> {
+export async function saveState(db: RelayDb, state: OrderState): Promise<void> {
   await db
     .update(liveOrders)
     .set({
@@ -192,6 +195,8 @@ export function registerPosRoutes(
       approvedBy?: EventApprover | null;
       tickets?: KitchenTicketState[];
     } | void>,
+    /** Another waiter may do this on a protected bill too. */
+    { anyWaiter = false } = {},
   ): Promise<Order> {
     const { identity } = auth.venue();
     const time = eventTime(req);
@@ -199,6 +204,7 @@ export function registerPosRoutes(
       const state = await loadState(w.db, orderId);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       checkChange(state, version);
+      if (!anyWaiter) await guardWaiter(w.db, auth.venue(), claims, state, time.at);
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
       const extra = (await change(state, w, money, time)) ?? {};
       state.version += 1;
@@ -218,6 +224,14 @@ export function registerPosRoutes(
       return order;
     });
   }
+
+  /** Before a manager's PIN is asked for or counted: is this bill this waiter's to change? */
+  const mayChange = (req: FastifyRequest, claims: StaffClaims, orderId: string) =>
+    store.read(async (db) => {
+      const state = await loadState(db, orderId);
+      if (state?.status === 'open')
+        await guardWaiter(db, auth.venue(), claims, state, eventTime(req).at);
+    });
 
   function findLine(state: OrderState, lineId: string): RelayLine {
     const line = state.lines.find((l) => l.id === lineId);
@@ -350,6 +364,8 @@ export function registerPosRoutes(
                   totalMinor: o.totalMinor,
                   openedAt: o.openedAt,
                   openedByName: o.openedByName,
+                  serverMembershipId: o.serverMembershipId,
+                  serverName: o.serverName,
                   allSent: o.lines.length > 0 && o.pendingCount === 0,
                   billRequestedAt: o.billRequestedAt ?? null,
                 }
@@ -465,7 +481,12 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(updateOrderSchema, req.body);
-    return mutate(req, claims, id, b.version, 'order.updated', async (state, _w, _money, time) => {
+    const { version: _v, billRequested: _b, ...others } = b;
+    // Any colleague may note that the guests asked for the bill.
+    const anyWaiter = Object.values(others).every((v) => v === undefined);
+    const change = async (state: OrderState, time: { at: Date }) => {
+      if (b.split !== undefined)
+        state.splitAt = b.split ? (state.splitAt ?? time.at.toISOString()) : null;
       if (b.covers !== undefined) state.covers = b.covers;
       if (b.note !== undefined) state.note = b.note;
       if (b.customerId !== undefined)
@@ -474,7 +495,16 @@ export function registerPosRoutes(
         state.billRequestedAt = b.billRequested
           ? (state.billRequestedAt ?? time.at.toISOString())
           : null;
-    });
+    };
+    return mutate(
+      req,
+      claims,
+      id,
+      b.version,
+      'order.updated',
+      (state, _w, _money, time) => change(state, time),
+      { anyWaiter },
+    );
   });
 
   app.post('/api/v1/orders/:id/lines', async (req, reply) => {
@@ -646,6 +676,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id, lineId } = parse(lineParam, req.params);
     const b = parse(voidLineSchema, req.body);
+    await mayChange(req, claims, id);
     const approver = await auth.authorise(claims, 'orders:void', b.approval);
     const approvedBy = approver?.name ?? null;
     return mutate(req, claims, id, b.version, 'order.line_voided', async (state) => {
@@ -724,6 +755,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(compOrderSchema, req.body);
+    await mayChange(req, claims, id);
     const approver = await authoriseQueued(
       { auth, store },
       req,
@@ -828,6 +860,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(giveDiscountSchema, req.body);
+    await mayChange(req, claims, id);
     // A PIN is asked for only above the limit, so without one the rule in `discountPlan` decides.
     const approver =
       b.approval || req.sealedApproval
@@ -849,8 +882,14 @@ export function registerPosRoutes(
           approvedByName,
           at: time.at,
         });
-        if (plan.lineId) findLine(state, plan.lineId).discount = plan.given;
-        else state.discount = plan.given;
+        if (plan.lineId) {
+          const line = findLine(state, plan.lineId);
+          line.carried = withoutCarried(line, 'item');
+          line.discount = plan.given;
+        } else {
+          for (const l of state.lines) l.carried = withoutCarried(l, 'bill');
+          state.discount = plan.given;
+        }
         return {
           lineIds: plan.lineId ? [plan.lineId] : [],
           reason: b.reason ?? undefined,
@@ -868,8 +907,14 @@ export function registerPosRoutes(
     return mutate(req, claims, id, b.version, 'order.undiscounted', async (state, _w, money) => {
       const lineId = b.lineId ?? null;
       checkRemoveDiscount({ ...state, hasPayments: money.length > 0 }, lineId);
-      if (lineId) findLine(state, lineId).discount = null;
-      else state.discount = null;
+      if (lineId) {
+        const line = findLine(state, lineId);
+        line.carried = withoutCarried(line, 'item');
+        line.discount = null;
+      } else {
+        for (const l of state.lines) l.carried = withoutCarried(l, 'bill');
+        state.discount = null;
+      }
       return { lineIds: lineId ? [lineId] : [] };
     });
   });
@@ -959,6 +1004,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(takePaymentSchema, req.body);
+    await mayChange(req, claims, id);
     auth.takesPayments(claims);
     const { identity, snapshot } = auth.venue();
     const { customers } = auth.hq;
@@ -977,6 +1023,7 @@ export function registerPosRoutes(
       const state = await loadState(w.db, id);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       checkChange(state, b.version);
+      await guardWaiter(w.db, auth.venue(), claims, state, new Date());
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
       const plan = checkPayment(orderFor(state, money), b);
       const customerId = b.method === 'account' ? b.customerId : null;
@@ -1154,15 +1201,39 @@ export function registerPosRoutes(
     return store.read((db) => receiptFor(db, id));
   });
 
+  /**
+   * The first print of a paid receipt is remembered, with its id: a request sent again is still the first. Whether this print
+   * is a copy. The bill itself does not change, so its version stays.
+   */
+  async function isCopy(
+    w: Writer,
+    claims: StaffClaims,
+    id: string,
+    printId: string = newId(),
+  ): Promise<boolean> {
+    const state = await loadState(w.db, id);
+    if (state?.status !== 'paid') return false;
+    if (state.receiptPrintedAt) return state.receiptPrintId !== printId;
+    const at = new Date().toISOString();
+    await w.db
+      .update(liveOrders)
+      .set({ data: { ...state, receiptPrintedAt: at, receiptPrintId: printId } })
+      .where(eq(liveOrders.id, id));
+    w.emit({ type: 'receipt.printed', occurredAt: at, by: actor(claims), orderId: id, printId });
+    return false;
+  }
+
   /** Before a browser prints it: the bill keeps the second currency's rate it is first printed with. */
   app.post('/api/v1/orders/:id/receipt/printing', async (req): Promise<Receipt> => {
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
+    const { printId } = parse(receiptPrintingSchema, req.body ?? {});
     const venue = auth.venue();
     return store.write(venue.identity, async (w) => {
       const { totalMinor } = await receiptFor(w.db, id);
       await keepReceiptRate(w, venue, { orderId: id, totalMinor }, actor(claims));
-      return receiptFor(w.db, id);
+      const copy = await isCopy(w, claims, id, printId);
+      return { ...(await receiptFor(w.db, id)), copy };
     });
   });
 
@@ -1200,7 +1271,8 @@ export function registerPosRoutes(
     const queued = await store.write(identity, async (w) => {
       const { totalMinor } = await receiptFor(w.db, id);
       await keepReceiptRate(w, venue, { orderId: id, totalMinor }, actor(claims));
-      const receipt = await receiptFor(w.db, id);
+      const copy = await isCopy(w, claims, id, b.printId);
+      const receipt = { ...(await receiptFor(w.db, id)), copy };
       const all = await w.db.select().from(schema.printers).orderBy(schema.printers.name);
       const printer = b.printerId
         ? all.find((p) => p.id === b.printerId)

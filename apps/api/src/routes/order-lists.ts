@@ -49,6 +49,11 @@ const uuids = (ids: readonly string[]) =>
     ids.map((id) => sql`${id}::uuid`),
     sql`, `,
   );
+const texts = (all: readonly string[]) =>
+  sql.join(
+    all.map((t) => sql`${t}`),
+    sql`, `,
+  );
 const allOf = (parts: readonly (SQL | null)[]) =>
   sql.join(
     parts.filter((p): p is SQL => p !== null),
@@ -115,7 +120,7 @@ function auditItems(locationIds: readonly string[]) {
     where p.location_id in (${at}) and p.kind = 'refund'
       and (${recent(sql`p.created_at`)} or ${signed('refund', sql`p.id`)})
     union all
-    select 'discount', (d.given->>'id')::uuid, (d.given->>'at')::timestamptz, o.location_id, o.id, o.order_number,
+    (select distinct on (d.given->>'id') 'discount', (d.given->>'id')::uuid, (d.given->>'at')::timestamptz, o.location_id, o.id, o.order_number,
       d.given::text, null, null, null, null, d.given->>'reason', d.given->>'byName', null,
       d.given->>'approvedByName', false
     from orders o
@@ -123,12 +128,18 @@ function auditItems(locationIds: readonly string[]) {
       select o.discount as given
       union all
       select ol.discount from order_lines ol where ol.order_id = o.id and ol.status <> 'void'
+      union all
+      -- Gone along with items that moved to another bill.
+      select s->'given' from order_lines ol
+      cross join lateral jsonb_array_elements(ol.carried->'shares') s
+      where ol.order_id = o.id and ol.status <> 'void' and ol.carried is not null
     ) d
     where o.location_id in (${at}) and o.status <> 'void' and d.given is not null
       and jsonb_typeof(d.given) = 'object'
       and (jsonb_typeof(d.given->'limit') = 'null' or (d.given->>'afterBill')::boolean)
       and (${recent(sql`(d.given->>'at')::timestamptz`)}
         or ${signed('discount', sql`(d.given->>'id')::uuid`)})
+    order by d.given->>'id', o.opened_at, o.id)
     union all
     select 'sync', q.id, q.occurred_at, q.location_id, o.id, o.order_number,
       q.type, null, null, null, null, q.reason, q.resolved_by_name, null, null, q.status = 'open'
@@ -273,6 +284,7 @@ export const orderListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
               tableName: o.tableName,
               covers: o.covers,
               openedByName: o.openedByName ?? 'Unknown',
+              mergedInto: o.mergedInto ?? null,
               items: o.lines.reduce((n, l) => n + (l.status === 'void' ? 0 : l.quantity), 0),
               status: r.standing,
               totalMinor: o.totalMinor,
@@ -342,15 +354,30 @@ export const orderListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
               .where(inArray(refundLines.paymentId, refundIds))
               .orderBy(orderLines.createdAt)
           : [];
-        const discounted = page.rows.filter((r) => r.kind === 'discount').map((r) => r.order_id!);
+        const discounted = page.rows.filter((r) => r.kind === 'discount').map((r) => r.id);
+        // Items that moved took their share along: one discount can be on more than one bill.
         const bills = discounted.length
           ? await loadOrders(
               tx,
-              await tx.select().from(orders).where(inArray(orders.id, discounted)),
+              await tx
+                .select()
+                .from(orders)
+                .where(
+                  sql`${orders.locationId} in (${uuids(places.map((l) => l.id))}) and ${orders.status} <> 'void' and (
+                    ${orders.discount}->>'id' in (${texts(discounted)}) or exists (
+                      select 1 from order_lines ol where ol.order_id = ${orders.id} and (
+                        ol.discount->>'id' in (${texts(discounted)}) or exists (
+                          select 1 from jsonb_array_elements(ol.carried->'shares') s
+                          where s->'given'->>'id' in (${texts(discounted)})))))`,
+                ),
             )
           : [];
         /** What each discount on those bills comes to now, by its own id. */
-        const given = new Map(bills.flatMap(discountRows).map((d) => [d.given.id, d]));
+        const given = new Map<string, ReturnType<typeof discountRows>[number]>();
+        for (const d of bills.flatMap(discountRows)) {
+          const had = given.get(d.given.id);
+          given.set(d.given.id, { ...d, amountMinor: d.amountMinor + (had?.amountMinor ?? 0) });
+        }
         const who = await signerOf(tx, req.user);
         const whatOf = (r: AuditRow): string => {
           if (r.kind === 'void') return `${r.text} × ${r.quantity}`;

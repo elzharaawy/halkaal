@@ -98,8 +98,8 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
   p.text(r.locationName);
   for (const a of r.address) p.text(a);
   if (r.taxNumber) p.text(`Tax ID ${r.taxNumber}`);
-  const unpaid = unpaidMark(r);
-  if (unpaid) p.feed(1).bold(true).large(true).text(unpaid).large(false).bold(false);
+  const mark = unpaidMark(r) ?? (r.copy ? 'COPY' : null);
+  if (mark) p.feed(1).bold(true).large(true).text(mark).large(false).bold(false);
   p.align('left').rule();
   p.text(`Order #${r.orderNumber} - ${r.tableName ? `Table ${r.tableName}` : 'Takeaway'}`);
   p.text(dateTime(r.closedAt ?? r.openedAt, r.timezone));
@@ -147,7 +147,7 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
   }
   const settled = settledLine(r);
   p.bold(true);
-  if (unpaid) p.large(true).row('Balance due', formatMinor(r.balanceMinor)).large(false);
+  if (unpaidMark(r)) p.large(true).row('Balance due', formatMinor(r.balanceMinor)).large(false);
   else if (r.balanceMinor > 0) p.row('Balance due', formatMinor(r.balanceMinor));
   else p.row(settled.label, formatMinor(settled.amountMinor));
   p.bold(false);

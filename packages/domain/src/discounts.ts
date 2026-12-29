@@ -81,6 +81,25 @@ export const givenDiscountSchema = z.object({
 });
 export type GivenDiscount = z.infer<typeof givenDiscountSchema>;
 
+/**
+ * Discounts a line took along when it left a bill (docs/phase-10-plan.md §4), as amounts: what it had off then, for how many
+ * charged. Fewer charged since: less off, never more.
+ */
+export const carriedDiscountsSchema = z.object({
+  /** It has no share in the discount of the whole bill it is on now. */
+  apart: z.boolean(),
+  shares: z.array(
+    z.object({
+      given: givenDiscountSchema,
+      /** `item`: its own discount, when the line was cut in two. */
+      on: z.enum(['bill', 'item']),
+      amountMinor: z.number().int().min(0),
+      quantity: z.number().int().positive(),
+    }),
+  ),
+});
+export type CarriedDiscounts = z.infer<typeof carriedDiscountsSchema>;
+
 export const giveDiscountSchema = z
   .object({
     version: z.number().int().optional(),

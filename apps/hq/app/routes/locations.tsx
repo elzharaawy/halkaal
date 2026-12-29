@@ -295,6 +295,9 @@ export default function Locations({ loaderData }: Route.ComponentProps) {
                     <Button asChild variant="ghost" size="sm">
                       <Link to={`/locations/${l.id}/storefront`}>Storefront</Link>
                     </Button>
+                    <Button asChild variant="ghost" size="sm">
+                      <Link to={`/locations/${l.id}/bills`}>Waiters&rsquo; bills</Link>
+                    </Button>
                   </>
                 ) : null}
                 <Sheet>

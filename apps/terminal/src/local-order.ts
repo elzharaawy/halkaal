@@ -26,6 +26,7 @@ import {
   planDiscount,
   priceLine,
   ticketsToSend,
+  withoutCarried,
   type LineRecord,
 } from '@tably/pos-core';
 
@@ -69,6 +70,8 @@ export function openLocal(input: {
   /** Orders this tablet knows about and has not closed. */
   known: readonly Order[];
   staffName: string;
+  /** Whose bill it is. */
+  staffId?: string | null;
   now: Date;
 }): Order {
   if (input.type === 'dine_in' && !input.tableId)
@@ -98,6 +101,8 @@ export function openLocal(input: {
       currency: input.menu?.currency ?? 'USD',
       openedAt: input.now.toISOString(),
       openedByName: input.staffName,
+      serverMembershipId: input.staffId ?? null,
+      serverName: input.staffId ? input.staffName : null,
       closedAt: null,
     },
     lines: [],
@@ -261,6 +266,10 @@ export function uncompLocal(order: Order, lineId: string): Order {
   );
 }
 
+/** A discount on the whole bill takes the place of what its items brought from another one. */
+const withoutBrought = (order: Order) =>
+  order.lines.map((l) => ({ ...l, carried: withoutCarried(l, 'bill') }));
+
 export interface WantedDiscount {
   /** Null: the whole bill. */
   lineId: string | null;
@@ -305,9 +314,13 @@ export function discountLocal(
   const next = plan.lineId
     ? rebuild(
         order,
-        order.lines.map((l) => (l.id === plan.lineId ? { ...l, discount: plan.given } : l)),
+        order.lines.map((l) =>
+          l.id === plan.lineId
+            ? { ...l, discount: plan.given, carried: withoutCarried(l, 'item') }
+            : l,
+        ),
       )
-    : rebuild(order, order.lines, { discount: plan.given });
+    : rebuild(order, withoutBrought(order), { discount: plan.given });
   if (next.balanceMinor < 0)
     throw conflict('BELOW_PAID', 'More than that has already been paid on this bill');
   return next;
@@ -319,9 +332,11 @@ export function undiscountLocal(order: Order, lineId: string | null): Order {
   return lineId
     ? rebuild(
         order,
-        order.lines.map((l) => (l.id === lineId ? { ...l, discount: null } : l)),
+        order.lines.map((l) =>
+          l.id === lineId ? { ...l, discount: null, carried: withoutCarried(l, 'item') } : l,
+        ),
       )
-    : rebuild(order, order.lines, { discount: null });
+    : rebuild(order, withoutBrought(order), { discount: null });
 }
 
 /** A bill with nothing left to pay is closed without a payment. */
@@ -350,6 +365,8 @@ export function mergeLocalFloor(floor: Floor, local: readonly Order[]): Floor {
           totalMinor: mine.totalMinor,
           openedAt: mine.openedAt,
           openedByName: mine.openedByName,
+          serverMembershipId: mine.serverMembershipId,
+          serverName: mine.serverName,
           allSent: mine.lines.every((l) => l.status !== 'pending'),
           billRequestedAt: mine.billRequestedAt ?? null,
         }

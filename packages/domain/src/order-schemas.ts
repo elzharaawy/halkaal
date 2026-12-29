@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { givenDiscountSchema } from './discounts';
+import { carriedDiscountsSchema, givenDiscountSchema } from './discounts';
 import { approvalSchema, paymentSchema, reasonSchema } from './payments';
 import { uuidSchema } from './schemas';
 
@@ -124,6 +124,9 @@ export const floorTableSchema = diningTableSchema.extend({
       totalMinor: minorSchema,
       openedAt: z.string(),
       openedByName: z.string().nullable(),
+      /** Whose table it is now (missing from an older Relay). */
+      serverMembershipId: uuidSchema.nullish(),
+      serverName: z.string().nullish(),
       allSent: z.boolean(),
       billRequestedAt: z.string().nullable().optional(),
     })
@@ -193,6 +196,8 @@ export const orderLineSchema = z.object({
   alcohol: z.boolean().optional(),
   /** Its own discount, and all it has off before tax: that and its share of the bill's. `netMinor` is after both. */
   discount: givenDiscountSchema.nullish(),
+  /** Discounts it brought from another bill (missing on orders kept from before it existed). */
+  carried: carriedDiscountsSchema.nullish(),
   discountMinor: minorSchema.optional(),
   billDiscountMinor: minorSchema.optional(),
   /** How many of this line have been refunded (closed bills). */
@@ -215,6 +220,15 @@ export const orderSchema = z.object({
   currency: z.string(),
   openedAt: z.string(),
   openedByName: z.string().nullable(),
+  /** Whose bill it is now: who opened it, until it was handed over (missing from an older Relay, like the next three). */
+  serverMembershipId: uuidSchema.nullish(),
+  serverName: z.string().nullish(),
+  /** A tablet is splitting the bill: nothing is moved off or onto it meanwhile. */
+  splitAt: z.string().nullish(),
+  /** Its items went to this bill; it is closed as `void` and has none left. */
+  mergedInto: z.object({ orderId: uuidSchema, orderNumber: z.number().int() }).nullish(),
+  /** The first print of its paid receipt. */
+  receiptPrintedAt: z.string().nullish(),
   /** The guests asked for the bill (missing on orders kept from before it existed). */
   billRequestedAt: z.string().nullable().optional(),
   closedAt: z.string().nullable(),
@@ -263,6 +277,8 @@ export const updateOrderSchema = z.object({
   note: z.string().trim().max(200).nullable().optional(),
   /** The guests asked for the bill. Adding an item takes it back. */
   billRequested: z.boolean().optional(),
+  /** Split bill was opened on a tablet, or left again. */
+  split: z.boolean().optional(),
   /** Whose bill it is; null takes the name off. */
   customerId: uuidSchema.nullable().optional(),
 });

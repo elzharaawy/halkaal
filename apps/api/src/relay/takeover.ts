@@ -21,6 +21,7 @@ const {
   cashMovements,
   orders,
   orderLines,
+  orderMoves,
   kitchenTickets,
   payments,
   refundLines,
@@ -43,13 +44,24 @@ export async function takeoverOf(
   deviceId: string,
 ): Promise<RelayTakeover> {
   const live = await liveData(tx, locationId);
+  const ids = live.orders.map((o) => o.order.id);
+  const moved = ids.length
+    ? await tx
+        .select()
+        .from(orderMoves)
+        .where(or(inArray(orderMoves.orderId, ids), inArray(orderMoves.toOrderId, ids)))
+        .orderBy(asc(orderMoves.happenedAt), asc(orderMoves.createdAt))
+    : [];
   return {
     ...live,
-    printers: await printersBefore(tx, locationId, deviceId),
-    receiptRates: await keptRates(
-      tx,
-      live.orders.map((o) => o.order.id),
+    moves: moved.map(
+      ({ orgId: _o, locationId: _l, deviceId: _d, createdAt: _c, happenedAt, ...m }) => ({
+        ...m,
+        happenedAt: happenedAt.toISOString(),
+      }),
     ),
+    printers: await printersBefore(tx, locationId, deviceId),
+    receiptRates: await keptRates(tx, ids),
   };
 }
 
@@ -209,6 +221,12 @@ export async function statesOf(
       openedByMembershipId: o.openedByMembershipId,
       billRequestedAt: iso(o.billRequestedAt),
       closedAt: iso(o.closedAt),
+      serverMembershipId: o.serverMembershipId,
+      serverName: o.serverName,
+      splitAt: iso(o.splitAt),
+      mergedInto: o.mergedInto,
+      receiptPrintedAt: iso(o.receiptPrintedAt),
+      receiptPrintId: o.receiptPrintId,
       discount: o.discount,
       customerId: o.customerId ? (whose.get(o.customerId)?.id ?? null) : null,
       lines: lines
@@ -232,6 +250,7 @@ export async function statesOf(
           status: t.status as KitchenTicketState['status'],
           sentAt: t.sentAt.toISOString(),
           doneAt: iso(t.doneAt),
+          splitFromId: t.splitFromId,
         })),
       payments: money
         .filter((p) => p.orderId === o.id)

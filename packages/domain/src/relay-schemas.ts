@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { relayCustomersSchema } from './customers';
 import { posMenuSchema } from './menu-schemas';
 import { myShiftSchema } from './labour';
+import { orderMoveSchema } from './order-moves';
 import { diningTableSchema } from './order-schemas';
 import { receiptLogoSchema, receiptSettingsSchema } from './photos';
 import { pinSchema, uuidSchema } from './schemas';
@@ -460,6 +461,7 @@ export const relayTakeoverSchema = z.object({
   printers: z.array(record).optional(),
   /** The second currency's rate of the bills taken over that were printed before (`KeptRate`). */
   receiptRates: z.array(keptRateSchema).optional(),
+  moves: z.array(orderMoveSchema).optional(),
   orders: z.array(
     z.object({
       order: record,
@@ -706,7 +708,11 @@ export const printerNeedsAttention = (p: RelayPrinter): boolean =>
   p.state === 'offline' || p.state === 'paper_out' || p.state === 'paper_low' || p.failed > 0;
 
 /** The terminal's Print button on a Relay: the bill goes to a receipt printer. */
-export const printReceiptSchema = z.object({ printerId: uuidSchema.optional() });
+export const printReceiptSchema = z.object({
+  printerId: uuidSchema.optional(),
+  /** This print, so that the same one sent again is not a copy. */
+  printId: uuidSchema.optional(),
+});
 export const printQueuedSchema = z.object({
   jobIds: z.array(uuidSchema),
   printers: z.array(z.string()),
@@ -782,6 +788,8 @@ export const relayLocationStatusSchema = z.object({
   held: z.number().int(),
   tablets: z.number().int(),
   kitchenScreens: z.number().int(),
+  /** The software it said it runs; null before it said. */
+  version: z.string().nullable(),
 });
 export type RelayLocationStatus = z.infer<typeof relayLocationStatusSchema>;
 

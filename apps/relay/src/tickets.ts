@@ -1,5 +1,18 @@
 import { minuteLabel, type KitchenTicket } from '@tably/domain';
-import { localTime, type KitchenTicketState, type OrderState } from '@tably/pos-core';
+import type { schema } from '@tably/db/sqlite';
+import { localTime, waiterOf, type KitchenTicketState, type OrderState } from '@tably/pos-core';
+
+/** A stored ticket as events and the kitchen read it. */
+export const ticketState = (t: typeof schema.liveTickets.$inferSelect): KitchenTicketState => ({
+  id: t.id,
+  orderId: t.orderId,
+  locationId: t.locationId,
+  stationId: t.stationId,
+  status: t.status,
+  sentAt: t.sentAt.toISOString(),
+  doneAt: t.doneAt ? t.doneAt.toISOString() : null,
+  splitFromId: t.splitFromId,
+});
 
 /** A ticket as the kitchen sees it (display and printed ticket): its lines by course, then time. */
 export function kitchenTicketOf(
@@ -22,7 +35,7 @@ export function kitchenTicketOf(
     orderNumber: order?.orderNumber ?? 0,
     orderType: order?.type === 'takeaway' ? 'takeaway' : 'dine_in',
     tableName: tableName(order?.tableId ?? null),
-    serverName: order?.openedByName ?? null,
+    serverName: order ? waiterOf(order).name : null,
     stationId: t.stationId,
     status: t.status,
     sentAt: t.sentAt,

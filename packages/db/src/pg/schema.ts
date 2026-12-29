@@ -15,6 +15,8 @@ import {
   STORAGE_PLACE_KINDS,
   WASTE_REASONS,
   type DayRollup,
+  ORDER_MOVE_KINDS,
+  type CarriedDiscounts,
   type GivenDiscount,
   type InvoicePrinted,
   type QuotationPrinted,
@@ -174,6 +176,8 @@ export const locations = pgTable(
      * business). Fixed when the location is made.
      */
     kind: text('kind').$type<'venue' | 'head_office'>().notNull().default('venue'),
+    /** Only its waiter, or somebody with `orders:change_others`, changes a bill here. */
+    protectWaiterBills: boolean('protect_waiter_bills').notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -1120,6 +1124,16 @@ export const orders = pgTable(
     openedByMembershipId: uuid('opened_by_membership_id').notNull(),
     openedByName: text('opened_by_name').notNull(),
     openedAt: timestamp('opened_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Whose bill it is since it was handed over; null = whoever opened it (docs/phase-10-plan.md part 2). */
+    serverMembershipId: uuid('server_membership_id'),
+    serverName: text('server_name'),
+    /** Its items went to this bill, so it is closed as `void` with none left. */
+    mergedInto: jsonb('merged_into').$type<{ orderId: string; orderNumber: number }>(),
+    /** A tablet is splitting it: nothing is moved off or onto it meanwhile. */
+    splitAt: timestamp('split_at', { withTimezone: true }),
+    /** The first print of its paid receipt, and which print that was: every other says COPY. */
+    receiptPrintedAt: timestamp('receipt_printed_at', { withTimezone: true }),
+    receiptPrintId: uuid('receipt_print_id'),
     /** The guests asked for the bill; taken back when something is added. */
     billRequestedAt: timestamp('bill_requested_at', { withTimezone: true }),
     /** The discount on the whole bill as it was given (a snapshot); its amount is worked out from the bill. */
@@ -1157,6 +1171,11 @@ export const orders = pgTable(
       columns: [t.openedByMembershipId, t.orgId],
       foreignColumns: [memberships.id, memberships.orgId],
     }),
+    foreignKey({
+      name: 'orders_server_fk',
+      columns: [t.serverMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
     check('orders_type_check', sql`${t.type} in ('dine_in', 'takeaway')`),
     check('orders_status_check', sql`${t.status} in ('open', 'paid', 'void')`),
     index('orders_location_status_idx').on(t.locationId, t.status),
@@ -1176,6 +1195,8 @@ export const kitchenTickets = pgTable(
     status: text('status').notNull().default('new'),
     sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
     doneAt: timestamp('done_at', { withTimezone: true }),
+    /** Cut off this ticket when part of it moved to another bill: the food was sent once, so it is counted there. */
+    splitFromId: uuid('split_from_id'),
   },
   (t) => [
     unique('kitchen_tickets_id_org_unique').on(t.id, t.orgId),
@@ -1247,6 +1268,8 @@ export const orderLines = pgTable(
     alcohol: boolean('alcohol').notNull().default(false),
     /** The discount on this item as it was given. */
     discount: jsonb('discount').$type<GivenDiscount>(),
+    /** Discounts it brought from another bill, as amounts. */
+    carried: jsonb('carried').$type<CarriedDiscounts>(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -5053,6 +5076,73 @@ export const kitchenReprints = pgTable(
   ],
 );
 
+/**
+ * A table moved, bills joined, items moved, a bill handed over or opened with a manager's PIN (docs/phase-10-plan.md part 2).
+ * Insert-only; the id is the tablet's, so the same action sent twice is done once.
+ */
+export const orderMoves = pgTable(
+  'order_moves',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind', { enum: ORDER_MOVE_KINDS }).notNull(),
+    orderId: uuid('order_id').notNull(),
+    orderNumber: integer('order_number').notNull(),
+    toOrderId: uuid('to_order_id'),
+    toOrderNumber: integer('to_order_number'),
+    fromTableId: uuid('from_table_id'),
+    fromTableName: text('from_table_name'),
+    toTableId: uuid('to_table_id'),
+    toTableName: text('to_table_name'),
+    fromMembershipId: uuid('from_membership_id'),
+    fromName: text('from_name'),
+    toMembershipId: uuid('to_membership_id'),
+    toName: text('to_name'),
+    items: jsonb('items')
+      .$type<{ name: string; quantity: number }[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    approvedByName: text('approved_by_name'),
+    /** What was asked for: the same id with something else in it is refused. */
+    content: text('content').notNull(),
+    byMembershipId: uuid('by_membership_id'),
+    byName: text('by_name').notNull(),
+    deviceId: uuid('device_id'),
+    happenedAt: timestamp('happened_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'order_moves_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'order_moves_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'order_moves_to_order_fk',
+      columns: [t.toOrderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'order_moves_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    index('order_moves_order_idx').on(t.orderId),
+    index('order_moves_to_order_idx').on(t.toOrderId),
+    index('order_moves_location_idx').on(t.locationId, t.happenedAt),
+    check(
+      'order_moves_kind_check',
+      sql`${t.kind} in ('table', 'merge', 'items', 'hand_over', 'unlock')`,
+    ),
+  ],
+);
+
 // ─── the second currency on printed bills (docs/phase-9-plan.md §8) ─────────
 
 /** Every rate, and each time it was turned on or off. Insert-only: the row with the highest `seq` counts. */
@@ -5922,6 +6012,7 @@ export const quotationMails = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'order_moves',
   'fixed_assets',
   'depreciation_runs',
   'asset_depreciation',
