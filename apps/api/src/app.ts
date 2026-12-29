@@ -40,6 +40,7 @@ import { storefrontRoutes } from './routes/storefront';
 import { publicRoutes } from './routes/public';
 import { publicQuotationRoutes } from './routes/public-quotations';
 import { quotationRoutes } from './routes/quotations';
+import { secondCurrencyRoutes } from './routes/second-currency';
 import { tableRequestRoutes } from './routes/table-requests';
 import { onlineOrderRoutes } from './routes/online-orders';
 import { assertPricesSet } from './billing/plans';
@@ -370,6 +371,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(discountRoutes, { db });
       await api.register(customerRoutes, { db, ledger });
       await api.register(invoiceRoutes, { db, ledger, mailer });
+      await api.register(secondCurrencyRoutes, { db });
       await api.register(quotationRoutes, {
         db,
         mailer,

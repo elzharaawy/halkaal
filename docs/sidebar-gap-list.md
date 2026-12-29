@@ -21,8 +21,8 @@ built because of this list; it is for choosing what comes next.
 | Finance              | 37      | 23     | 2            | 2       | 10         |
 | Human Resources      | 8       | 8      | 0            | 0       | 0          |
 | Customer App         | 4       | 0      | 0            | 0       | 4          |
-| Settings             | 14      | 8      | 1            | 2       | 3          |
-| **Total**            | **119** | **74** | **10**       | **12**  | **23**     |
+| Settings             | 14      | 8      | 2            | 2       | 2          |
+| **Total**            | **119** | **74** | **11**       | **12**  | **22**     |
 
 ## Overview
 
@@ -181,22 +181,22 @@ built because of this list; it is for choosing what comes next.
 
 ## Settings
 
-| Rayso page        | Rayso address              | Status       | Tably page                                | Note                                                          |
-| ----------------- | -------------------------- | ------------ | ----------------------------------------- | ------------------------------------------------------------- |
-| Company Settings  | `settings/company`         | Built        | `/settings`                               |                                                               |
-| Bill Print        | `settings/bill-print`      | Built        | `/settings/receipts`, `/devices/printers` | Logo, address, tax number, footer; printers                   |
-| Document designs  | `settings/documents`       | Missing      | —                                         |                                                               |
-| Users & Roles     | `settings/roles`           | Built        | `/staff`, `/staff/roles`                  | As Roles & Permissions                                        |
-| User Profile      | `settings/profile`         | Built        | `/settings/profile`                       | Own name and password                                         |
-| Payment Methods   | `settings/payment-methods` | Partly built | Terminal: cash and card                   | Fixed; no page to add or switch off a method                  |
-| Payment Providers | `settings/payments`        | Missing      | —                                         | Postponed: online card payments are switched off              |
-| SMS Credit        | `settings/sms`             | Not needed   | —                                         | Guests get e-mail                                             |
-| Debt Write-Off    | `settings/debt-writeoff`   | Built        | `/customers/:id`, `/reports/write-offs`   | Asked for by a manager, agreed to by an owner                 |
-| Tax Settings      | `settings/tax`             | Built        | `/menu/setup`                             |                                                               |
-| Currency          | `settings/currency`        | Not needed   | —                                         | US dollars only, shown on `/settings`                         |
-| Time Zone         | `settings/timezone`        | Built        | `/locations`                              | Per location                                                  |
-| Reference Numbers | `settings/references`      | Not needed   | —                                         | Orders, purchase orders and journal entries number themselves |
-| Devices           | `settings/devices`         | Built        | `/devices`                                |                                                               |
+| Rayso page        | Rayso address              | Status       | Tably page                                | Note                                                                     |
+| ----------------- | -------------------------- | ------------ | ----------------------------------------- | ------------------------------------------------------------------------ |
+| Company Settings  | `settings/company`         | Built        | `/settings`                               |                                                                          |
+| Bill Print        | `settings/bill-print`      | Built        | `/settings/receipts`, `/devices/printers` | Logo, address, tax number, footer; printers                              |
+| Document designs  | `settings/documents`       | Missing      | —                                         |                                                                          |
+| Users & Roles     | `settings/roles`           | Built        | `/staff`, `/staff/roles`                  | As Roles & Permissions                                                   |
+| User Profile      | `settings/profile`         | Built        | `/settings/profile`                       | Own name and password                                                    |
+| Payment Methods   | `settings/payment-methods` | Partly built | Terminal: cash and card                   | Fixed; no page to add or switch off a method                             |
+| Payment Providers | `settings/payments`        | Missing      | —                                         | Postponed: online card payments are switched off                         |
+| SMS Credit        | `settings/sms`             | Not needed   | —                                         | Guests get e-mail                                                        |
+| Debt Write-Off    | `settings/debt-writeoff`   | Built        | `/customers/:id`, `/reports/write-offs`   | Asked for by a manager, agreed to by an owner                            |
+| Tax Settings      | `settings/tax`             | Built        | `/menu/setup`                             |                                                                          |
+| Currency          | `settings/currency`        | Partly built | `/settings/second-currency`               | Money is in US dollars only; printed bills can show Somali shillings too |
+| Time Zone         | `settings/timezone`        | Built        | `/locations`                              | Per location                                                             |
+| Reference Numbers | `settings/references`      | Not needed   | —                                         | Orders, purchase orders and journal entries number themselves            |
+| Devices           | `settings/devices`         | Built        | `/devices`                                |                                                                          |
 
 ## Tably pages Rayso’s menu does not have
 

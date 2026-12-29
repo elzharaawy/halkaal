@@ -1,7 +1,6 @@
 import { schema } from '@tably/db/pg';
 import {
   addDays,
-  compareVersions,
   complimentaryReportSchema,
   complimentarySummary,
   computeTax,
@@ -34,19 +33,19 @@ import {
   type VoidsRefundsReport,
 } from '@tably/domain';
 import { compsOf } from '@tably/pos-core';
-import { and, asc, between, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, between, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { withTenant, type Db, type Tx } from '../db';
 import { expireTableRequests } from '../online/table-requests';
 import { DISCOUNT_ACCOUNT } from '../ledger/postings';
+import { relayAges } from '../relay/older';
 import { discountsGiven } from '../reports/sales';
 import { COMPLIMENTARY_ACCOUNT } from '../stock/deduct';
 import { scopeOf } from './reports';
 
 const {
   accounts,
-  devices,
   diningTables,
   journalEntries,
   journalLines,
@@ -57,7 +56,6 @@ const {
   orders,
   payments,
   refundLines,
-  relayStreams,
   tableRequests,
 } = schema;
 
@@ -691,34 +689,15 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
             ),
           );
         // Only a Relay prints for the kitchen, and only one new enough says so.
-        const relays = await tx
-          .select({ locationId: devices.locationId, version: relayStreams.softwareVersion })
-          .from(devices)
-          .leftJoin(relayStreams, eq(relayStreams.deviceId, devices.id))
-          .where(
-            and(
-              inArray(devices.locationId, ids),
-              eq(devices.kind, 'relay'),
-              isNull(devices.revokedAt),
-            ),
-          );
+        const relays = await relayAges(tx, ids, REPRINTS_RELAY_VERSION);
         const venues = locs.filter((l) => l.kind === 'venue');
-        const relayAt = (id: string) => relays.find((r) => r.locationId === id);
         return {
           ...header(req.params.businessId, locs, from, to),
           tickets: sent.filter((t) => keep(t.locationId, t.sentAt)).length,
           ...reprintsSummary(rows),
           rows,
-          noRelay: venues.filter((l) => !relayAt(l.id)).map((l) => l.name),
-          oldRelay: venues
-            .filter((l) => {
-              const relay = relayAt(l.id);
-              return (
-                relay &&
-                (!relay.version || compareVersions(relay.version, REPRINTS_RELAY_VERSION) < 0)
-              );
-            })
-            .map((l) => l.name),
+          noRelay: venues.filter((l) => !relays.has(l.id)).map((l) => l.name),
+          oldRelay: venues.filter((l) => relays.get(l.id)?.older).map((l) => l.name),
         };
       }),
   );

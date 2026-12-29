@@ -4879,6 +4879,86 @@ export const kitchenReprints = pgTable(
   ],
 );
 
+// ─── the second currency on printed bills (docs/phase-9-plan.md §8) ─────────
+
+/** Every rate, and each time it was turned on or off. Insert-only: the row with the highest `seq` counts. */
+export const currencyRates = pgTable(
+  'currency_rates',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    seq: integer('seq').notNull(),
+    enabled: boolean('enabled').notNull(),
+    currency: text('currency').notNull(),
+    /** For one dollar, in thousandths; null until one was typed. */
+    rateMilli: bigint('rate_milli', { mode: 'number' }),
+    /** The amount is rounded to a multiple of it, in whole units. */
+    step: integer('step').notNull(),
+    /** When the rate was last typed: other changes do not make it younger. */
+    rateSetAt: timestamp('rate_set_at', { withTimezone: true }),
+    rateSetBy: text('rate_set_by'),
+    byMembershipId: uuid('by_membership_id').notNull(),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('currency_rates_business_fk', t),
+    foreignKey({
+      name: 'currency_rates_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('currency_rates_seq_unique').on(t.businessId, t.seq),
+    check('currency_rates_currency_check', sql`${t.currency} = 'SOS'`),
+    check(
+      'currency_rates_rate_check',
+      sql`${t.rateMilli} is not null and ${t.rateMilli} between 1 and 1000000000 and ${t.rateSetAt} is not null and ${t.rateSetBy} is not null
+        or ${t.rateMilli} is null and ${t.rateSetAt} is null and not ${t.enabled}`,
+    ),
+    check('currency_rates_step_check', sql`${t.step} in (1, 10, 50, 100, 500, 1000, 5000)`),
+    check('currency_rates_seq_check', sql`${t.seq} >= 1`),
+  ],
+);
+
+/** The rate each bill was first printed with. Insert-only, one per bill. */
+export const receiptRates = pgTable(
+  'receipt_rates',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    locationId: uuid('location_id').notNull(),
+    /** No foreign key: a Relay's print may arrive before its order does. */
+    orderId: uuid('order_id').notNull(),
+    currency: text('currency').notNull(),
+    rateMilli: bigint('rate_milli', { mode: 'number' }).notNull(),
+    step: integer('step').notNull(),
+    source: text('source', { enum: ['browser', 'relay'] }).notNull(),
+    printedAt: timestamp('printed_at', { withTimezone: true }).notNull(),
+    byMembershipId: uuid('by_membership_id'),
+    byName: text('by_name').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'receipt_rates_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'receipt_rates_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('receipt_rates_order_unique').on(t.orgId, t.orderId),
+    check(
+      'receipt_rates_check',
+      sql`${t.currency} = 'SOS' and ${t.rateMilli} between 1 and 1000000000
+        and ${t.step} in (1, 10, 50, 100, 500, 1000, 5000) and ${t.source} in ('browser', 'relay')`,
+    ),
+  ],
+);
+
 // ─── invoices (docs/phase-9-plan.md §7) ──────────────────────────────────────
 
 /** How a business's invoices look and are numbered. The last numbers are taken here, last thing in the issuing transaction. */
@@ -5465,6 +5545,8 @@ export const TENANT_TABLES = [
   'invoice_settings_changes',
   'write_off_requests',
   'kitchen_reprints',
+  'currency_rates',
+  'receipt_rates',
   'inventory_method_changes',
   'inventory_method_change_venues',
   'customers',

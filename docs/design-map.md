@@ -647,3 +647,11 @@ waits, older versions, "They answered…" (by phone) and Withdraw on the quotati
 | `quotation-send`   | 4b   | hq         | `/quotations/:id`: the dialog before sending                 |
 | `quotation-guest`  | 4b   | storefront | Storefront `/q/<token>`: the customer answers                |
 | `quotation-yes`    | 4b   | hq         | `/quotations/:id` after a yes                                |
+
+Slice 5, drawn and **built 2026-12-29** (§8 of the plan). Differences: the rounding is saved at once when it is chosen; an old rate and venues with an older Relay each have a line of their own, not drawn.
+
+| Image                     | App             | Route / screen                                        |
+| ------------------------- | --------------- | ----------------------------------------------------- |
+| `second-currency`         | hq              | `/settings/second-currency`                           |
+| `second-currency-jump`    | hq              | The same: a rate far from the last one is asked about |
+| `receipt-second-currency` | terminal, relay | The printed bill and the till's receipt screen        |

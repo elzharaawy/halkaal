@@ -80,6 +80,7 @@ import { randomToken, sha256 } from '../auth/crypto';
 import { relayOnlineRoutes } from './relay-online';
 import { relayTableRoutes } from './relay-table';
 import { relayLeaveRoutes } from './terminal-leave';
+import { currentRate } from '../receipts/second-currency';
 import { withTenant, type Db, type Tx } from '../db';
 import { logoRaster } from '../photos';
 import { drawerExpenseCategories } from '../drawer-expense';
@@ -650,6 +651,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           showTaxNumber: biz.receiptShowTaxNumber,
           logoPhotoId: biz.receiptLogoId,
           logo: await logoRaster(tx, biz.receiptLogoId),
+          second: await currentRate(tx, biz.id),
         },
         menu,
         unavailableItemIds: unavailable.map((u) => u.id).filter((id) => itemIds.includes(id)),

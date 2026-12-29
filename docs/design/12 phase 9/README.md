@@ -53,6 +53,14 @@ CRM). Every name and amount is made up.
 | `quotation-guest` | 4b | Storefront `/q/<token>`: the customer answers |
 | `quotation-yes` | 4b | `/quotations/:id` after a yes |
 
+**Slice 5 (§8), drawn and built 2026-12-29.**
+
+| PNG | Screen |
+| --- | --- |
+| `second-currency` | `/settings/second-currency`: the rate, on or off, the rounding |
+| `second-currency-jump` | The same, a rate far from the last one |
+| `receipt-second-currency` | The paper and the till's receipt screen |
+
 ## Files
 
 `screens/`: one PNG per board at 2x. `source/`: its static HTML, generated. `tools/`: change a board in `boards-slice-*.mjs`, then run

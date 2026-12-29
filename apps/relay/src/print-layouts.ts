@@ -6,6 +6,7 @@ import {
   settledLine,
   type KitchenTicket,
   type Payment,
+  secondLine,
   type Receipt,
   type ReceiptLogo,
 } from '@tably/domain';
@@ -114,6 +115,7 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
   for (const d of r.discounts ?? []) p.row(d.label, `-${formatMinor(d.amountMinor)}`);
   for (const t of r.taxes) p.row(`Tax ${rate(t.ratePpm)}`, formatMinor(t.taxMinor));
   p.bold(true).row('Total', formatMinor(r.totalMinor)).bold(false);
+  if (r.second) p.align('right').text(secondLine(r.second)).align('left');
   p.rule();
   for (const pay of r.payments) {
     if (pay.kind === 'refund') {

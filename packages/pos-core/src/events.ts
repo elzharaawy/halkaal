@@ -1,4 +1,4 @@
-import type { ApprovalAlert, KitchenReprint, RelayPrinter } from '@tably/domain';
+import type { ApprovalAlert, KeptRate, KitchenReprint, RelayPrinter } from '@tably/domain';
 import type { LineRecord, OrderRecord } from './orders';
 
 /*
@@ -265,6 +265,11 @@ export interface TicketReprintedEvent extends Base<'ticket.reprinted'> {
   reprint: KitchenReprint;
 }
 
+/** A bill printed for the first time with the second currency on: the rate it keeps. Nothing of the bill changes. */
+export interface ReceiptRateKeptEvent extends Base<'receipt.rate_kept'> {
+  kept: KeptRate;
+}
+
 export type RelayEvent =
   | OrderEvent
   | TicketEvent
@@ -278,7 +283,8 @@ export type RelayEvent =
   | CustomerAddedEvent
   | TimeEvent
   | ApprovalRefusedEvent
-  | TicketReprintedEvent;
+  | TicketReprintedEvent
+  | ReceiptRateKeptEvent;
 
 export type RelayEventType = RelayEvent['type'];
 
@@ -301,6 +307,8 @@ export interface RelayTakeover {
   timeEntries?: TimeEntryState[];
   /** The printers of the Relay this one replaces, as it last reported them (`@tably/domain` `RelayPrinter`). */
   printers?: RelayPrinter[];
+  /** The second currency's rate of the bills above that were printed before. */
+  receiptRates?: KeptRate[];
 }
 
 /** The aggregate an event belongs to (its order, ticket, item, device or membership). */
@@ -332,6 +340,8 @@ export function aggregateOf(event: RelayEvent): string {
       return event.alert.id;
     case 'ticket.reprinted':
       return event.reprint.id;
+    case 'receipt.rate_kept':
+      return event.kept.id;
     default:
       return event.orderId;
   }

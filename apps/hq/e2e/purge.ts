@@ -210,6 +210,21 @@ export async function purgeMethodChanges(createdByName: string, since: Date) {
   });
 }
 
+/** Remove the rates of the second currency typed since a test started, with what was printed at them. */
+export async function purgeRates(businessId: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(`delete from currency_rates where business_id = $1 and created_at >= $2`, [
+      businessId,
+      since,
+    ]);
+    await q(
+      `delete from receipt_rates where created_at >= $2
+         and location_id in (select id from locations where business_id = $1)`,
+      [businessId, since],
+    );
+  });
+}
+
 /** Remove the report schedules made since a test started, so a failed test leaves nothing that would be sent. */
 export async function purgeSchedules(createdByName: string, since: Date) {
   await inOwnerTransaction(async (q) => {

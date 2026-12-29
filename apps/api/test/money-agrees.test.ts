@@ -10,6 +10,7 @@ import {
   type InvoiceList,
   type Quotation,
   type Order,
+  type Receipt,
   type ProfitLoss,
   type SalesSummary,
   type SalesTaxReport,
@@ -718,6 +719,28 @@ describe('any order of things', () => {
           else if (o.status === 'open') o = await pay(o, 'card', o.balanceMinor);
           bills.push(o.id);
         },
+        // On paper, with a second currency that changes: only a line to read.
+        print: async () => {
+          if (!bills.length) return;
+          const url = `/businesses/${biz}/second-currency`;
+          const before = await balances();
+          await ok(
+            api('PUT', `${url}/rate`, owner, {
+              rateMilli: 1 + upTo(900_000),
+              confirmJump: true,
+            }),
+          );
+          await ok(api('PUT', url, owner, { enabled: upTo(4) > 0, step: one([1, 100, 5000]) }));
+          const id = one(bills);
+          const was = await get(id);
+          const r = await post<Receipt>(`/orders/${id}/receipt/printing`, {});
+          expect(r.second?.kept ?? true).toBe(true);
+          const again = await post<Receipt>(`/orders/${id}/receipt/printing`, {});
+          if (r.second) expect(again.second).toEqual(r.second);
+          expect(await get(id)).toEqual(was);
+          for (const code of ['1000', '1010', '1050', '2100'])
+            expect((await balances())(code)).toBe(before(code));
+        },
         refund: async () => {
           if (!bills.length) return;
           const o = await get(one(bills));
@@ -1115,6 +1138,8 @@ describe('any order of things', () => {
           'supplierBill',
           'settleBill',
           'settleBill',
+          'print',
+          'print',
           'journal',
           'transfer',
           'transfer',

@@ -5,12 +5,16 @@ import {
   FAKE_HUMAN_TOKEN,
   newId,
   RELAY_CLOCK_WARN_MS,
+  secondLine,
+  secondOf,
   type AuditEntry,
   type HqPrinters,
   type KitchenReprintsReport,
+  type Receipt,
   type RelayLeftBehind,
   type RelayRollout,
   type RelayStatus,
+  type SecondCurrency,
 } from '@tably/domain';
 import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
 import relayPkg from '@tably/relay/package.json' with { type: 'json' };
@@ -4618,6 +4622,123 @@ describe('printers and pictures set up in HQ at a Relay location', () => {
     await vi.waitFor(() => expect(next.sync.upload).not.toBeNull());
     await next.sync.tick();
     expect((await here()).printers).toMatchObject([{ id: printerId, name: 'Front bar' }]);
+  });
+
+  // ─── the second currency (docs/phase-9-plan.md §8) ─────────────────────────
+
+  const secondRate = (rateMilli: number) =>
+    ok(
+      cloud('PUT', `/businesses/${biz}/second-currency/rate`, { rateMilli, confirmJump: true }),
+      200,
+    );
+  const turnOn = async (rateMilli: number) => {
+    await secondRate(rateMilli);
+    await ok(cloud('PUT', `/businesses/${biz}/second-currency`, { enabled: true, step: 1 }), 200);
+  };
+  const lineOf = (paper: Buffer) => /about SOS .*\)/.exec(paper.toString('latin1'))?.[0] ?? null;
+  const lineFor = (totalMinor: number, rateMilli: number) =>
+    secondLine(secondOf(totalMinor, { currency: 'SOS', rateMilli, step: 1 }, true)!);
+  const keptInCloud = () => owners.db.select().from(schema.receiptRates);
+
+  it('a bill printed offline keeps its rate: after a restart, a new rate and a lost answer', async () => {
+    const line = net();
+    const s = await burgerAt(line);
+    await ask('POST', '', front(s.p.port));
+    await turnOn(571_500);
+    await s.r.sync.tick();
+    await s.r.sync.tick();
+    const entries = async () =>
+      (await owners.db.execute(sql`select count(*) from journal_entries`)).rows;
+    const before = await entries();
+    const { totalMinor } = await ok<{ totalMinor: number }>(s.pos('GET', `/orders/${s.order.id}`));
+    const print = (pos = s.pos) => ok(pos('POST', `/orders/${s.order.id}/receipt/print`, {}));
+    line.down = true;
+    const papers = s.p.printed.length;
+    await print();
+    await s.r.printing.idle();
+    expect(lineOf(s.p.printed[papers]!)).toBe(lineFor(totalMinor, 571_500));
+    await secondRate(602_000);
+    const dir = relayDirs.get(s.r)!;
+    await s.r.app.close();
+    relays.splice(relays.indexOf(s.r), 1);
+    const back = await startRelay(dir, line);
+    line.down = false;
+    line.loseAnswerOf = line.batches + 1;
+    for (let i = 0; i < 4; i++) await back.sync.tick();
+    expect(await keptInCloud()).toMatchObject([
+      { orderId: s.order.id, rateMilli: 571_500, step: 1, source: 'relay' },
+    ]);
+    // Again, now that the Relay has the new rate: the same paper. Another bill has the new one.
+    const pos = await staffOn(back);
+    await print(pos);
+    await back.printing.idle();
+    expect(lineOf(s.p.printed.at(-1)!)).toBe(lineFor(totalMinor, 571_500));
+    const look = (id: string) =>
+      ok<Receipt>(pos('GET', `/orders/${id}/receipt`)).then((r) => r.second);
+    expect(await look(s.order.id)).toMatchObject({ rateMilli: 571_500, kept: true });
+    expect((await ok<Receipt>(cloud('GET', `/orders/${s.order.id}/receipt`))).second).toMatchObject(
+      { rateMilli: 571_500, kept: true },
+    );
+    const other = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    expect(await look(other.id)).toBeNull();
+    await ok(pos('POST', `/orders/${other.id}/lines`, { menuItemId: burger }), 201);
+    expect(await look(other.id)).toMatchObject({ rateMilli: 602_000, kept: false });
+    // Printed by the tablet's browser instead: kept the same way. The cloud itself prints nothing here.
+    await ok(pos('POST', `/orders/${other.id}/receipt/printing`, {}));
+    await ok(pos('POST', `/orders/${other.id}/receipt/printing`, {}));
+    expect(
+      (await cloud('POST', `/orders/${other.id}/receipt/printing`, {})).json().error.code,
+    ).toMatch(/RELAY_OWNED|NOT_FOUND/);
+    await back.sync.tick();
+    expect(await keptInCloud()).toHaveLength(2);
+    expect(await entries()).toEqual(before);
+  });
+
+  it('a kept rate is saved also when its order is set aside', async () => {
+    const line = net();
+    const s = await burgerAt(line);
+    await turnOn(571_500);
+    await s.r.sync.tick();
+    const other = await ok<{ id: string }>(
+      s.pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(s.pos('POST', `/orders/${other.id}/lines`, { menuItemId: burger }), 201);
+    await ok(s.pos('POST', `/orders/${other.id}/receipt/printing`, {}));
+    await s.r.db
+      .update(sqlite.outbox)
+      .set({ payload: { type: 'order.unknown' } })
+      .where(eq(sqlite.outbox.aggregateId, other.id));
+    await s.r.sync.tick();
+    expect(await owners.db.select().from(schema.orders)).toHaveLength(1);
+    expect(await keptInCloud()).toMatchObject([{ orderId: other.id }]);
+  });
+
+  it('a Relay that takes over prints a bill with the rate it was printed with in the cloud', async () => {
+    await turnOn(571_500);
+    const terminal = await cloudTerminal();
+    const open = await ok<{ id: string }>(
+      terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(terminal('POST', `/orders/${open.id}/lines`, { menuItemId: burger }), 201);
+    const paper = await ok<Receipt>(terminal('POST', `/orders/${open.id}/receipt/printing`, {}));
+    await secondRate(602_000);
+    const r = await pairedRelay(net());
+    const pos = await staffOn(r);
+    const again = await ok<Receipt>(pos('POST', `/orders/${open.id}/receipt/printing`, {}));
+    expect(again.second).toEqual(paper.second);
+    expect(again.second).toMatchObject({ rateMilli: 571_500, kept: true });
+    await r.sync.tick();
+    expect(await keptInCloud()).toMatchObject([{ source: 'browser' }]);
+    // HQ names a venue whose Relay is too old for it.
+    const page = () => ok<SecondCurrency>(cloud('GET', `/businesses/${biz}/second-currency`));
+    expect((await page()).oldRelay).toEqual([]);
+    await owners.db.update(schema.relayStreams).set({ softwareVersion: '0.1.10' });
+    expect((await page()).oldRelay).toEqual([ORG_A.locationName]);
   });
 
   it('prints the logo and footer on receipts, and hands tablets the menu photos, with the internet down', async () => {

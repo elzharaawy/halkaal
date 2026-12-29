@@ -1749,6 +1749,9 @@ describe('printing to network printers (ESC/POS on the LAN)', () => {
       'Paid in full',
     ])
       expect(receipt).toContain(part);
+    // Without a second currency nothing is added, kept or sent.
+    expect(receipt).not.toContain('SOS');
+    expect(await r.db.select().from(schema.liveReceiptRates)).toEqual([]);
     // A kitchen printer is never used for receipts, and the call needs a signed-in tablet.
     expect((await call('POST', `/api/v1/orders/${order.id}/receipt/print`, {})).statusCode).toBe(
       401,

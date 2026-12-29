@@ -9,6 +9,8 @@ export type SystemRole = (typeof SYSTEM_ROLES)[number];
 export const PERMISSIONS = [
   'org:manage',
   'business:manage',
+  /** Type today's rate of the second currency on printed bills. */
+  'currency:rate',
   'location:manage',
   'staff:manage',
   'devices:manage',

@@ -13,6 +13,7 @@ describe('Relay versions', () => {
       // The reprints release is newer than the table orders one it replaces.
       '0.1.9',
       '0.1.10',
+      '0.1.11',
       '0.9.0',
       '0.10.0',
       '1.0.0-alpha',

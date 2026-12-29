@@ -140,6 +140,7 @@ export const PERMISSION_GROUPS: readonly {
       { key: 'location:manage', label: 'Locations, tables and labour rules' },
       { key: 'devices:manage', label: 'Tablets, printers and the Relay' },
       { key: 'business:manage', label: 'Business details and receipts' },
+      { key: 'currency:rate', label: 'Rate of the second currency on bills' },
       { key: 'billing:manage', label: "Tably's plan and billing" },
     ],
   },

@@ -409,3 +409,13 @@ export const printerCommands = sqliteTable('printer_commands', {
   reportedAt: integer('reported_at', { mode: 'timestamp_ms' }),
   createdAt: createdAt(),
 });
+
+/**
+ * The second currency's rate each bill was first printed with (`receipt-rates.ts`): printing it again gives the same amount.
+ * `data` = `@tably/domain` `PrintRate`.
+ */
+export const liveReceiptRates = sqliteTable('live_receipt_rates', {
+  orderId: text('order_id').primaryKey(),
+  data: text('data', { mode: 'json' }).notNull(),
+  printedAt: integer('printed_at', { mode: 'timestamp_ms' }).notNull(),
+});

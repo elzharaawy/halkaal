@@ -24,6 +24,7 @@ const ROLE_PERMISSIONS: Record<SystemRole, readonly Permission[]> = {
     'invoices:view',
     'invoices:manage',
     'quotations:manage',
+    'currency:rate',
     'payments:take',
     'payments:refund',
     'shifts:manage',

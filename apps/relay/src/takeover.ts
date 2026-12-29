@@ -3,6 +3,7 @@ import { relayPrinterInputSchema } from '@tably/domain';
 import { type RelayTakeover } from '@tably/pos-core';
 import { and, eq } from 'drizzle-orm';
 import type { RelayDb } from './db';
+import { saveReceiptRate } from './receipt-rates';
 
 const { liveShifts, liveCashMovements, liveOrders, liveTickets, livePayments, liveTimeEntries } =
   schema;
@@ -124,6 +125,7 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
         })
         .onConflictDoNothing();
   }
+  for (const r of t.receiptRates ?? []) await saveReceiptRate(db, r, new Date());
   // People still clocked in: they take breaks and clock out here (one open entry each, the Relay's own first).
   for (const e of t.timeEntries ?? []) {
     const [held] = await db

@@ -1,6 +1,6 @@
 # Phase 9 plan: who owes what, where the cash went, and the rest of the finance pages
 
-Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6) and 4, invoices and quotations (§7), are built. On 2026-12-29 the owner approved slices 4b to 7 in one go, each still
+Status: **approved 2026-12-28**. Slices 1 (§4), 2 (§5), 3 (§6), 4, invoices and quotations (§7), and 5 (§8) are built. On 2026-12-29 the owner approved slices 4b to 7 in one go, each still
 written out before it is built (§13). The answers to the questions are in §13. Progress and results: `docs/phase-9-progress.md`.
 
 It covers what phase 8 left for later (`docs/phase-8-plan.md` §12) and the rest of the owner's report "System improvements and missing
@@ -646,23 +646,97 @@ read-only organisations get one and the same 404.
 
 ## 8. Slice 5: second currency on printed bills
 
+Status: **built 2026-12-29**; it is part of Relay 0.1.11, prepared and not released.
+
 **Goal.** The bill shows the total in dollars and in one second currency. The books do not change.
 
-**Main decisions**
+**Done when** a bill printed today, and printed again next week after the rate changed, shows the same second amount, on the Relay's printer and from the browser, with
+and without the internet, and no payment, report, drawer or journal entry has changed by a cent.
 
-- **Print only**: one line under the total, "about SOS 000,000 (rate 000)", on receipts from the Relay and from the browser, and on the receipt on screen. Never on a
-  payment, a report or an entry, and no till takes it as payment.
-- The Somali shilling (SOS), off by default per business. The rate is typed by hand; every rate is kept with who and when, and never changed (insert-only).
-- **A bill keeps the rate it was printed with** (answer 2): the rate is saved with the bill the first time it is printed, so printing it again tomorrow
-  gives the same amount.
-- Rounded to what people pay with, set with the currency (for example whole shillings, or the nearest 500).
-- The currency is written as letters (SOS), because receipt printers and the PDF font do not have every sign.
-- "US dollars only" (phase 1) stays true for the money itself.
+### 8.1 Decisions
 
-**Risks.** An old rate misleads guests: HQ warns when it is more than a day old. A Relay without internet prints its last rate. Staff may take the second amount
-as cash and the drawer is then short: the line says "about" and the drawer stays in dollars.
+1. **Print only.** One line under the total: "about SOS 58,500 (rate 571.5)". On receipts from the Relay's printer and the browser, and on the receipt on the till's screen.
+   Never on a payment, a drawer, a report, an invoice, a quotation, the storefront or an entry. No till takes it as payment.
+2. **The Somali shilling (SOS)**, the only one offered, and **off** for every business until somebody turns it on. Written as letters: receipt printers and the PDF font do not
+   have every sign.
+3. **The rate is typed by hand**: shillings for one dollar, up to three decimals. Every rate is kept with who and when; none is ever changed.
+4. **A bill keeps the rate it was first printed with** (answers 2 and 21). It is saved with the bill at the first Print, before the paper comes out. Looking at a receipt on the screen
+   saves nothing: until the first print it shows today's rate.
+5. **The amount follows the bill**: rate × total, so a bill whose total changes after its first print (an item added) shows the new total at the kept rate.
+6. **Rounded** to what people pay with: 1, 10, 50, 100, 500, 1,000 or 5,000 shillings, half to even. It starts at 100 **(recommended)**. The rounding is kept with the rate, so an old bill
+   does not change with it either.
+7. **Turned off later, a bill printed before keeps its line** **(recommended)**: a copy must look like the first paper. A bill first printed while it was off gets a rate only if it is printed again
+   after it was turned on **(recommended)**.
+8. **A total of $0.00 has no second line.**
+9. **Who**: `currency:rate` types the rate (Owner and Manager, also a manager of one venue: the rate is one per business and somebody has to type it each day) **(recommended)**. Turning it on or off
+   and the rounding need `business:manage`. There is no rate per venue.
+10. **A slip of the finger**: a rate 20% or more away from the last one is asked about again (409 `RATE_JUMP`) and saved only when the person says it is right **(recommended)**.
+11. **An old rate**: after 24 hours HQ says so on the page and counts it in the sidebar for people who may type it. Typing the same rate again counts as a new one: it says "still right today".
+    Bills are printed all the same.
 
-**Publish:** Railway API, Vercel HQ and terminal. **Migration:** yes. **New Relay version:** yes, for venues that print through one. **Size: small to medium.**
+### 8.2 Data model
+
+One migration, tenant tables with RLS, both insert-only (no UPDATE or DELETE for the app, a trigger for the owner).
+
+- **`currency_rates`** (business level): `seq` (1, 2, 3 … per business, unique), `enabled`, `currency` (`SOS`), `rate_milli` (shillings for one dollar × 1000: 571.5 = 571_500; null only while it was
+  never set), `step` (whole shillings), `rate_set_at` (when the rate was last typed: a change of the rounding does not make an old rate young), `by_membership_id`, `by_name`, `created_at`. The row with the highest `seq` is what counts. Two people at
+  once queue on the business row.
+- **`receipt_rates`**: `order_id` (unique: one per bill; no foreign key, as a Relay's print may arrive before its order, like `kitchen_reprints`), `location_id`, `currency`, `rate_milli`, `step`, `source` (`browser` / `relay`), `printed_at`,
+  `by_membership_id`, `by_name`.
+- On the Relay: SQLite `live_receipt_rates`, the same for its own bills.
+- Permission `currency:rate` for the Owner and Manager roles, and for own roles that have `business:manage`. No other existing row changes: no order, payment, balance or entry.
+
+### 8.3 Journal entries
+
+None. `test/money-agrees.test.ts` prints bills with the second currency on, and every figure must be what it was without.
+
+### 8.4 API and permissions
+
+- `GET /businesses/:id/second-currency` (`currency:rate`; any scope reaching the business): now, whether the rate is old, who set what, and the venues whose Relay is too old to print it.
+- `PUT /businesses/:id/second-currency/rate` `{ rate, confirmJump? }` (`currency:rate`).
+- `PUT /businesses/:id/second-currency` `{ enabled, step }` (`business:manage`, whole business; 409 `NO_RATE` when it is turned on without a rate).
+- `GET /orders/:id/receipt` carries `second: { currency, amount, rateMilli, kept } | null`, worked out in one place (`receiptOf` in pos-core), for the till, the Relay and the browser.
+- `POST /orders/:id/receipt/printing` (`pos:use`): keeps the rate and answers the receipt to print. The till calls it before the browser prints. On the cloud 409 `RELAY_OWNED` at a Relay location.
+  Sent twice, it is kept once.
+- `GET /me/nav-counts` gets `oldRates` (null without the permission).
+
+### 8.5 Relay and offline
+
+- The rate goes down with the receipt settings (`receipt.second`, left out by an older cloud). `POST /orders/:id/receipt/print` keeps the rate, queues the paper and writes the event in one transaction. Without the
+  internet it prints with the last rate it has.
+- New event `receipt.rate_kept` with the rate used. The cloud saves it as it was printed, also when HQ has another rate by then. The first one wins.
+- A Relay that takes over gets the kept rates of the bills it takes over.
+- A tablet cut off from its Relay prints nothing, as before.
+- **One new version, 0.1.11**: table orders, reprints, this and staff credit (slice 6). Older Relays go on printing without the line, and HQ names them.
+
+### 8.6 Screens
+
+Mockups in `docs/design/12 phase 9/`.
+
+| Screen                                  | Mockup                    |
+| --------------------------------------- | ------------------------- |
+| Settings > Second currency              | `second-currency`         |
+| The same, a rate far from the last one  | `second-currency-jump`    |
+| The paper and the till's receipt screen | `receipt-second-currency` |
+
+### 8.7 Tests, written first
+
+- The amount: worked out by hand for each rounding, half to even, and a property test that it is within half a step of rate × total and exact in BigInt.
+- A bill printed, the rate changed, printed again: the same amount; the same after a restart of the Relay and after a lost answer. Two prints at once: one kept rate.
+- Off: receipts, their bytes from the Relay's printer and the API's answer are as before.
+- With it on: random sales, refunds and prints change nothing in the books, reports and drawer (`money-agrees`).
+- Permissions: a waiter cannot type a rate; a manager of one venue can, but cannot turn it on or change the rounding; another organisation gets 404 / 403; nothing can be updated or deleted in the database.
+- A rate 20% away is refused until confirmed. A rate older than 24 hours is counted.
+- Relay: the paper has the line, offline too; the event arrives once and before its order too; the takeover hands kept rates over.
+
+### 8.8 Not included
+
+Other currencies, a rate from the internet, a rate per venue, taking shillings at the till, and the second amount on invoices, quotations, X and Z reports or the storefront.
+
+**Risks.** An old rate misleads guests: HQ warns. Staff may take the second amount as cash and the drawer is then short: the line says "about" and the drawer stays in dollars. Printing with the browser's own menu instead of the
+Print button keeps no rate.
+
+**Publish:** Railway API, Vercel HQ and terminal. **Migration:** yes. **New Relay version:** yes (0.1.11), for venues that print through one.
 
 ## 9. Slice 6: staff credit and credit transfers, with their reports
 
@@ -721,7 +795,7 @@ Order for each slice: the database migration, the API, the web apps, then the Re
 | 7 Fixed assets                   | Yes              | Yes         | Yes       | –               | –          | –                 | No                        |
 
 - At a Relay venue the till comes from the Relay, not from Vercel. Relay 0.1.9 is prepared and not released: its table orders go out with slice 3's reprints as **0.1.10**, when the
-  owner says so. Slices 5 and 6 can share one later version, or each have its own.
+  owner says so. Since 2026-12-29 it is **0.1.11**, one version with slices 5 and 6 as well; 0.1.10 is never released by itself.
 - The owner runs the migrations on the live database, after a rehearsal on a local copy of a fresh backup.
 
 ## 12. Later
@@ -744,7 +818,7 @@ payment.
 8. **Printing a kitchen ticket again**: everybody who takes orders, with a reason and without a manager's PIN. Every reprint shows who did it, when and why.
 9. **Asking for a write-off**: a manager of one venue may. Somebody with the right to approve (`customers:write_off`) must agree.
 10. **Undoing a write-off**: one person, and the register shows who.
-11. **The Relay**: one release, 0.1.10, with table orders (prepared as 0.1.9) and reprints. It is not released until the owner says so.
+11. **The Relay**: one release, 0.1.10, with table orders (prepared as 0.1.9) and reprints. It is not released until the owner says so. (Replaced by 23.)
 
 ### For slice 4, answered 2026-12-28
 
@@ -762,7 +836,7 @@ payment.
 20. **Staff credit**: approved, which replaces the "no" of 2026-12-24. Off by default, the report equals 1060, nobody approves their own credit or transfer, and Tably never decides a wage deduction.
 21. **Second currency**: printed bills only, off by default, each bill keeps its first printed rate, the books stay in US dollars.
 22. **Fixed assets**: a month posts once, the register equals 1500 less 1590, and buying equipment is never booked twice.
-23. **One new Relay version** for table orders, reprints, slice 5 and slice 6. Not released.
+23. **One new Relay version** for table orders, reprints, slice 5 and slice 6: 0.1.11. Not released.
 
 What a slice's text leaves open is decided by the recommendation, marked **(recommended)**, and listed for the owner in the progress report.
 

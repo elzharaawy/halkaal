@@ -528,6 +528,12 @@ export const HQ_PAGES = [
     businessWide: true,
   },
   {
+    key: 'second-currency',
+    label: 'Second currency',
+    path: '/settings/second-currency',
+    permissions: ['currency:rate'],
+  },
+  {
     key: 'invoice-settings',
     label: 'Invoices',
     path: '/settings/invoices',
@@ -599,5 +605,7 @@ export const navCountsSchema = z.object({
   writeOffsWaiting: z.number().int().nullable(),
   /** Quotations with a yes whose draft invoice nobody issued yet. */
   quotationsToInvoice: z.number().int().nullable(),
+  /** Businesses whose second currency has a rate from more than a day ago. */
+  oldRates: z.number().int().nullable(),
 });
 export type NavCounts = z.infer<typeof navCountsSchema>;

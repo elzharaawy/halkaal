@@ -5,6 +5,7 @@ import { myShiftSchema } from './labour';
 import { diningTableSchema } from './order-schemas';
 import { receiptLogoSchema, receiptSettingsSchema } from './photos';
 import { pinSchema, uuidSchema } from './schemas';
+import { keptRateSchema, printRateSchema } from './second-currency';
 import { drawerExpenseCategorySchema } from './shifts';
 
 /*
@@ -348,7 +349,13 @@ export const relaySnapshotSchema = z.object({
     currency: z.string(),
   }),
   /** Settings > Receipts (missing in a copy from before it existed: `DEFAULT_RECEIPT_SETTINGS`). */
-  receipt: receiptSettingsSchema.extend({ logo: receiptLogoSchema.nullable() }).optional(),
+  receipt: receiptSettingsSchema
+    .extend({
+      logo: receiptLogoSchema.nullable(),
+      /** The second currency bills are printed with; null while it is off, left out by an older cloud. */
+      second: printRateSchema.nullish(),
+    })
+    .optional(),
   /** The location's POS menu (archived items left out; items 86'd here kept, see unavailableItemIds). */
   menu: posMenuSchema,
   /** Items 86'd at this location in HQ (the Relay's own 86s, made on its kitchen screen, come on top). */
@@ -451,6 +458,8 @@ export const relayTakeoverSchema = z.object({
   timeEntries: z.array(record).optional(),
   /** The printers of the Relay this one replaces, as it last reported them. */
   printers: z.array(record).optional(),
+  /** The second currency's rate of the bills taken over that were printed before (`KeptRate`). */
+  receiptRates: z.array(keptRateSchema).optional(),
   orders: z.array(
     z.object({
       order: record,

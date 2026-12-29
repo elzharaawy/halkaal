@@ -28,6 +28,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { and2, assertLocationAccess, locationScope } from '../authz';
 import { loadAccounts } from '../customers/accounts';
+import { oldRates } from '../receipts/second-currency';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
 import { yesWithDraft } from '../quotations/write';
@@ -89,7 +90,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       schema: {
         tags: ['hq'],
         summary:
-          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs waiting, quotations to invoice (null = no permission)',
+          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs waiting, quotations to invoice, old rates of the second currency (null = no permission)',
         security: bearer,
         querystring: z.object({ locationId: uuidSchema.optional() }),
         response: { 200: navCountsSchema, ...errors },
@@ -179,6 +180,15 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
                 .where(and2(where, yesWithDraft!)),
             )
           : null;
+        const rates = c.perms.includes('currency:rate')
+          ? await oldRates(
+              tx,
+              (
+                await tx.selectDistinct({ id: locations.businessId }).from(locations).where(where)
+              ).map((l) => l.id),
+              now,
+            )
+          : null;
         return {
           lowStock,
           ordersToReview,
@@ -186,6 +196,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           creditOverLimit,
           writeOffsWaiting,
           quotationsToInvoice,
+          oldRates: rates,
         };
       }),
   );

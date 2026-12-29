@@ -83,6 +83,7 @@ import { kitchenTicketOf } from './tickets';
 import { receipt as receiptLayout } from './print-layouts';
 import { queueKitchenTickets, queuePrints, type PrintService } from './printing';
 import { parse } from './parse';
+import { keepReceiptRate, receiptRate } from './receipt-rates';
 import { reprintTicket } from './reprints';
 import { authoriseQueued, type AlertFacts } from './refused-approvals';
 import type { Store, Writer } from './store';
@@ -1124,6 +1125,7 @@ export function registerPosRoutes(
       address: snapshot.location.address,
       timezone: snapshot.location.timezone,
       settings: snapshot.receipt,
+      second: await receiptRate(db, auth.venue(), id),
     });
   }
 
@@ -1131,6 +1133,18 @@ export function registerPosRoutes(
     await auth.pos(req);
     const { id } = parse(idParam, req.params);
     return store.read((db) => receiptFor(db, id));
+  });
+
+  /** Before a browser prints it: the bill keeps the second currency's rate it is first printed with. */
+  app.post('/api/v1/orders/:id/receipt/printing', async (req): Promise<Receipt> => {
+    const claims = await auth.pos(req);
+    const { id } = parse(idParam, req.params);
+    const venue = auth.venue();
+    return store.write(venue.identity, async (w) => {
+      const { totalMinor } = await receiptFor(w.db, id);
+      await keepReceiptRate(w, venue, { orderId: id, totalMinor }, actor(claims));
+      return receiptFor(w.db, id);
+    });
   });
 
   /** A kitchen ticket printed again: changes nothing on the order, and is recorded with the print job. */
@@ -1159,11 +1173,14 @@ export function registerPosRoutes(
    * browser's print. A change with a command id, so a retried tap prints once.
    */
   app.post('/api/v1/orders/:id/receipt/print', async (req): Promise<PrintQueued> => {
-    await auth.pos(req);
+    const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(printReceiptSchema, req.body ?? {});
-    const { identity, snapshot } = auth.venue();
+    const venue = auth.venue();
+    const { identity, snapshot } = venue;
     const queued = await store.write(identity, async (w) => {
+      const { totalMinor } = await receiptFor(w.db, id);
+      await keepReceiptRate(w, venue, { orderId: id, totalMinor }, actor(claims));
       const receipt = await receiptFor(w.db, id);
       const all = await w.db.select().from(schema.printers).orderBy(schema.printers.name);
       const printer = b.printerId

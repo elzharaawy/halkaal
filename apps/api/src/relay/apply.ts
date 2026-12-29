@@ -14,6 +14,7 @@ import { setAvailability } from '../availability';
 import { keptId } from '../customers/accounts';
 import { addTillCustomer, postDrawerCredit } from '../customers/till';
 import type { Tx } from '../db';
+import { keepRate } from '../receipts/second-currency';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postDrawerExpense } from '../drawer-expense';
 import { postCashMovement, postDrawerClose, postRefund } from '../ledger/postings';
@@ -910,6 +911,20 @@ export async function applyEvent(
         .onConflictDoNothing({ target: kitchenReprints.id });
       return;
     }
+    case 'receipt.rate_kept':
+      await keepRate(tx, {
+        id: e.kept.id,
+        orderId: e.kept.orderId,
+        rateMilli: e.kept.rateMilli,
+        step: e.kept.step,
+        orgId: relay.orgId,
+        locationId: relay.locationId,
+        source: 'relay',
+        printedAt: new Date(e.occurredAt),
+        byMembershipId: e.by.membershipId,
+        byName: e.by.name ?? 'Staff',
+      });
+      return;
     case 'pin.locked':
       // The lock itself happened on the Relay; record it so HQ sees it (the later of the two wins).
       await tx

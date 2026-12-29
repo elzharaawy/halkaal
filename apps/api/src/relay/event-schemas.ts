@@ -1,6 +1,7 @@
 import {
   approvalAlertSchema,
   givenDiscountSchema,
+  keptRateSchema,
   kitchenReprintSchema,
   LINE_STATUSES,
   ORDER_STATUSES,
@@ -340,6 +341,13 @@ export const ticketReprintedEventSchema = z.object({
   reprint: kitchenReprintSchema,
 });
 
+/** The second currency's rate a bill keeps from its first print. */
+export const receiptRateKeptEventSchema = z.object({
+  ...base,
+  type: z.literal('receipt.rate_kept'),
+  kept: keptRateSchema,
+});
+
 export const relayEventSchema = z.discriminatedUnion('type', [
   orderEventSchema,
   ticketEventSchema,
@@ -354,5 +362,6 @@ export const relayEventSchema = z.discriminatedUnion('type', [
   timeEventSchema,
   approvalRefusedEventSchema,
   ticketReprintedEventSchema,
+  receiptRateKeptEventSchema,
 ]);
 export type RelayEventPayload = z.infer<typeof relayEventSchema>;

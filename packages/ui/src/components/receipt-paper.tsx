@@ -2,6 +2,7 @@ import {
   formatMinor,
   formatRate,
   METHOD_LABEL,
+  secondLine,
   settledLine,
   type Payment,
   type Receipt,
@@ -97,6 +98,9 @@ export function ReceiptPaper({
           <div key={t.ratePpm}>{row(`Tax ${formatRate(t.ratePpm)}`, formatMinor(t.taxMinor))}</div>
         ))}
         {row('Total', formatMinor(receipt.totalMinor), 'text-title font-bold')}
+        {receipt.second ? (
+          <div className="text-right tabular-nums">{secondLine(receipt.second)}</div>
+        ) : null}
       </div>
       <div className="grid gap-0.5 border-t border-dashed pt-1">
         {receipt.payments.map((p) =>

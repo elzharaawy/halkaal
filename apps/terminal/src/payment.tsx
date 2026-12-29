@@ -46,6 +46,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { api, ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
 import { AccountPanel, creditReason } from './guest-credit';
@@ -1028,20 +1029,32 @@ export function ReceiptScreen({ orderId, onDone }: { orderId: string; onDone: ()
   const logoUrl = useLogo(receipt?.logoPhotoId);
   if (!receipt) return <Loading title="Receipt" error={error} onBack={onDone} />;
 
+  /** What is on the screen; a second currency's rate is kept first, so a later print has the same amount. */
+  const browserPrint = async () => {
+    const paper =
+      receipt.second && !receipt.second.kept ? await api.receiptPrinting(orderId) : receipt;
+    flushSync(() => {
+      setReceipt(paper);
+      setPrinting({ busy: false, note: null });
+    });
+    window.print();
+  };
   // On a Relay the bill goes to the venue's receipt printer; without one (or on the cloud) the browser prints.
   const print = async () => {
-    if (!relayLink.get().onRelay) return window.print();
     setPrinting({ busy: true, note: null });
     try {
+      if (!relayLink.get().onRelay) return await browserPrint();
       const r = await api.printReceipt(orderId);
       setPrinting({ busy: false, note: `Sent to ${r.printers.join(', ')}` });
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'NO_RECEIPT_PRINTER') {
-        setPrinting({ busy: false, note: null });
-        window.print();
-      } else {
-        setPrinting({ busy: false, note: e instanceof ApiError ? e.message : 'Could not print' });
-      }
+      const failed = (error: unknown) =>
+        setPrinting({
+          busy: false,
+          note: error instanceof ApiError ? error.message : 'Could not print',
+        });
+      if (e instanceof ApiError && e.code === 'NO_RECEIPT_PRINTER')
+        await browserPrint().catch(failed);
+      else failed(e);
     }
   };
 

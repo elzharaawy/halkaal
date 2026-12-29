@@ -147,6 +147,7 @@ export function SettingsTabs() {
   const tabs = [
     { to: '/settings', label: 'Taxes & currency', permission: 'business:manage', end: true },
     { to: '/settings/receipts', label: 'Receipts', permission: 'business:manage' },
+    { to: '/settings/second-currency', label: 'Second currency', permission: 'currency:rate' },
     { to: '/settings/invoices', label: 'Invoices', permission: 'business:manage' },
     { to: '/locations', label: 'Locations', permission: 'location:manage' },
     {

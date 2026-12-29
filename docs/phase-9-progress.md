@@ -3,16 +3,16 @@
 One short report per slice of `docs/phase-9-plan.md`. If work stops, continue from the first slice that is not marked done. The owner
 approved slices 4b to 7 on 2026-12-29, to be built one after the other.
 
-| Slice | What                                      | State                |
-| ----- | ----------------------------------------- | -------------------- |
-| 1     | Customer ledger, supplier bills by age    | Done                 |
-| 2     | Cash flow statement, balance transfer     | Done                 |
-| 3     | Write-off register, kitchen reprint audit | Done                 |
-| 4a    | Invoices                                  | Done                 |
-| 4b    | Quotations                                | Done                 |
-| 5     | Second currency on printed bills          | Waits for a yes      |
-| 6     | Staff credit, credit transfers            | Waits for a decision |
-| 7     | Fixed assets                              | Waits for a yes      |
+| Slice | What                                      | State   |
+| ----- | ----------------------------------------- | ------- |
+| 1     | Customer ledger, supplier bills by age    | Done    |
+| 2     | Cash flow statement, balance transfer     | Done    |
+| 3     | Write-off register, kitchen reprint audit | Done    |
+| 4a    | Invoices                                  | Done    |
+| 4b    | Quotations                                | Done    |
+| 5     | Second currency on printed bills          | Done    |
+| 6     | Staff credit, credit transfers            | Next    |
+| 7     | Fixed assets                              | After 6 |
 
 ## Slice 1: customer ledger, and supplier bills by age
 
@@ -167,3 +167,28 @@ invoice or balance changes. **Not rehearsed on a live backup yet.**
 - Staff may write down an answer given by phone also after the last day.
 - When a tax rate changed between the yes and the invoice, the draft keeps the accepted amounts and says that the rate changed.
 - Nobody gets an e-mail when a customer answers; the count in the sidebar shows it.
+
+## Slice 5: second currency on printed bills
+
+**What works.** One line under the total of a printed bill: "about SOS 58,500 (rate 571.5)". It is on the Relay's printer, on the browser's print and on the till's receipt screen.
+The rate is typed by hand. A bill keeps the rate it was first printed with, also after the rate changes or the line is turned off. Off for every business until the owner turns it on.
+No payment, report, drawer or journal entry changes: the money test prints bills between random sales, refunds and debts, and every figure is what it was without.
+
+**Where.** Settings > Second currency (`/settings/second-currency`): the rate, on or off, the rounding, how it looks, and who typed every rate. The sidebar counts a rate older than a day.
+
+**Permission.** `currency:rate` types the rate: owners and managers. Turning it on or off and the rounding: whoever may change the business (owners).
+
+**Migrations.** `0158_second_currency`: two new tables, for rates and for what each bill was printed with. `0159_second_currency_rules`: their rules and the permission. No order, payment, balance or
+entry changes. **Not rehearsed on a live backup yet.**
+
+**Relay.** 0.1.11 is prepared, not released. An older one goes on printing without the line, and the page names those venues.
+
+**Tests.** Lint and typecheck clean; every unit test in all 14 packages; API 862 of 862; browser, on a fresh database: 81 of 81 in three parts. No test was weakened or skipped.
+
+**Decided by recommendation, for the owner to look at**
+
+- The amount is rounded to 100 shillings to start with. The owner may choose 1 to 5,000.
+- A bill printed before the line was turned off keeps it when it is printed again. A bill first printed while it was off gets the line only if it is printed again after it was turned on.
+- The manager of one venue may type the rate, although it counts for the whole business: somebody has to do it each day.
+- A rate 20% or more away from the last one is asked about again before it is saved.
+- Printing with the browser's own menu instead of the Print button keeps no rate.

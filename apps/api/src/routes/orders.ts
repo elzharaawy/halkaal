@@ -38,9 +38,12 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
+import { nameOf } from '../finance/bank';
+import { keepRate, receiptRate } from '../receipts/second-currency';
 import { assertVenue } from '../head-office';
 import { makeAuthorise } from '../approval';
 import { chargeAccount, customerIn, keptCustomers, lockAccount } from '../customers/accounts';
+import type { AccessClaims } from '../auth/claims';
 import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postRefund } from '../ledger/postings';
@@ -897,6 +900,42 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     },
   );
 
+  async function orderToRead(tx: Tx, c: AccessClaims, id: string) {
+    const [row] = await tx.select().from(orders).where(eq(orders.id, id));
+    if (!row) throw notFound('Order not found');
+    if (!canAccessLocation(c, { id: row.locationId, businessId: row.businessId }))
+      throw forbidden('That order is outside your access', 'OUT_OF_SCOPE');
+    return row;
+  }
+
+  async function receiptFor(tx: Tx, row: typeof orders.$inferSelect): Promise<Receipt> {
+    const order = (await loadOrders(tx, [row]))[0]!;
+    const [place] = await tx
+      .select({ business: businesses, location: locations })
+      .from(locations)
+      .innerJoin(businesses, eq(businesses.id, locations.businessId))
+      .where(eq(locations.id, row.locationId));
+    if (!place) throw notFound('Location not found');
+    const { business: biz, location: loc } = place;
+    return receiptOf(order, {
+      businessName: biz.name,
+      legalName: biz.legalName,
+      taxNumber: biz.taxNumber,
+      locationName: loc.name,
+      address: [loc.addressLine1, [loc.city, loc.postcode].filter(Boolean).join(' ')].filter(
+        (x): x is string => !!x,
+      ),
+      timezone: loc.timezone,
+      settings: {
+        footer: biz.receiptFooter,
+        showAddress: biz.receiptShowAddress,
+        showTaxNumber: biz.receiptShowTaxNumber,
+        logoPhotoId: biz.receiptLogoId,
+      },
+      second: await receiptRate(tx, row),
+    });
+  }
+
   app.get(
     '/orders/:id/receipt',
     {
@@ -910,35 +949,44 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req): Promise<Receipt> =>
+      withTenant(db, req.user.org, async (tx) =>
+        receiptFor(tx, await orderToRead(tx, req.user, req.params.id)),
+      ),
+  );
+
+  app.post(
+    '/orders/:id/receipt/printing',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          "Before the browser prints a receipt: the bill keeps the second currency's rate of its first print",
+        security: bearer,
+        params: idParam,
+        response: { 200: receiptSchema, ...errors },
+      },
+    },
+    async (req): Promise<Receipt> =>
       withTenant(db, req.user.org, async (tx) => {
-        const [row] = await tx.select().from(orders).where(eq(orders.id, req.params.id));
-        if (!row) throw notFound('Order not found');
-        if (!canAccessLocation(req.user, { id: row.locationId, businessId: row.businessId }))
-          throw forbidden('That order is outside your access', 'OUT_OF_SCOPE');
-        const order = (await loadOrders(tx, [row]))[0]!;
-        const [place] = await tx
-          .select({ business: businesses, location: locations })
-          .from(locations)
-          .innerJoin(businesses, eq(businesses.id, locations.businessId))
-          .where(eq(locations.id, row.locationId));
-        if (!place) throw notFound('Location not found');
-        const { business: biz, location: loc } = place;
-        return receiptOf(order, {
-          businessName: biz.name,
-          legalName: biz.legalName,
-          taxNumber: biz.taxNumber,
-          locationName: loc.name,
-          address: [loc.addressLine1, [loc.city, loc.postcode].filter(Boolean).join(' ')].filter(
-            (x): x is string => !!x,
-          ),
-          timezone: loc.timezone,
-          settings: {
-            footer: biz.receiptFooter,
-            showAddress: biz.receiptShowAddress,
-            showTaxNumber: biz.receiptShowTaxNumber,
-            logoPhotoId: biz.receiptLogoId,
-          },
+        const row = await orderToRead(tx, req.user, req.params.id);
+        await assertNotRelayOwned(tx, row.locationId);
+        const { rate, kept } = await receiptRate(tx, row);
+        const shown = await receiptFor(tx, row);
+        if (!rate || kept || !shown.second) return shown;
+        await keepRate(tx, {
+          id: newId(),
+          orgId: row.orgId,
+          locationId: row.locationId,
+          orderId: row.id,
+          rateMilli: rate.rateMilli,
+          step: rate.step,
+          source: 'browser',
+          printedAt: new Date(),
+          byMembershipId: req.user.mid,
+          byName: await nameOf(tx, req.user.sub),
         });
+        return receiptFor(tx, row);
       }),
   );
 

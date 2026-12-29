@@ -1044,6 +1044,10 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - **Receipt settings** (HQ `/settings/receipts`, `GET|PUT /locations/:id/receipt-settings`, `PUT|DELETE .../receipt-logo`): logo, footer and
   what to show are the business's, the address the location's. They go down in the snapshot, logo included as a 1-bit raster
   (`escpos.ts` `image()`), so they print offline; `receiptOf` applies them. Screens show a receipt with `ReceiptPaper` (`@tably/ui`).
+- **Second currency** (`docs/phase-9-plan.md` §8; `@tably/domain` `second-currency.ts`, `routes/second-currency.ts`, `receipts/second-currency.ts`, HQ `/settings/second-currency`): one line under the total of a **printed bill**, Somali shillings
+  (SOS), off by default. Never money: nothing is paid, reported or posted in it. The rate (`currency_rates`, insert-only, the highest `seq` counts) is typed by hand (`currency:rate`, any scope); on / off and the rounding are `business:manage`. **A bill
+  keeps the rate of its first print** (`receipt_rates`, one per order, no FK): `POST /orders/:id/receipt/printing` before the browser prints, `live_receipt_rates` and event `receipt.rate_kept` on a Relay (0.1.11, `SECOND_CURRENCY_RELAY_VERSION`). Reading a
+  receipt keeps nothing. A new way to print a bill must keep the rate first.
 - **Printing**: kitchen tickets and receipts print from the Relay to network ESC/POS printers (TCP 9100), also
   offline. Printers live on the Relay (SQLite `printers`, console Printing page, routes in `printer-routes.ts`
   under `auth.console`); the send route queues `print_jobs` in its `Store.write` (`queueKitchenTickets`, one per
@@ -1055,7 +1059,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   **REPRINT** when it had printed and **PRINTED LATE** when it never came out. Job and event (`ticket.reprinted`) are one `Store.write`; nothing on the order, its stock or total changes.
   409 `STILL_WAITING`, `NOTHING_TO_PRINT`, `NO_KITCHEN_PRINTER`. "Print again" on the console does the same for tickets that failed (`source: 'console'`). Cloud: `kitchen_reprints` (insert-only, no FK
   to the order, no notes or guest names), `GET /businesses/:id/kitchen-reprints` (`reports:kitchen_reprints`, by scope), HQ `/reports/operations/reprints`, which names venues whose Relay is older than
-  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.10** is prepared with table orders and reprints, not released.
+  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency and staff credit, not released.
 - **Console pages** Sync, Software, Logs (`GET /relay/sync-log|software|logs`, `POST /relay/software/check`; all behind `auth.console`,
   all from this PC). The log shown is a `LogBook` (`log-book.ts`): an allow-list of fields, then `redact`. **A new log field is not
   shown until it is added to `FIELDS`; never add one that can hold a secret, a PIN or a guest's details.**

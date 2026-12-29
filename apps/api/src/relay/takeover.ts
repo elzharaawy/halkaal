@@ -13,6 +13,7 @@ import {
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
 import { keptCustomers } from '../customers/accounts';
 import type { Tx } from '../db';
+import { keptRates } from '../receipts/second-currency';
 import { lineRecord } from '../routes/orders';
 
 const {
@@ -42,7 +43,14 @@ export async function takeoverOf(
   deviceId: string,
 ): Promise<RelayTakeover> {
   const live = await liveData(tx, locationId);
-  return { ...live, printers: await printersBefore(tx, locationId, deviceId) };
+  return {
+    ...live,
+    printers: await printersBefore(tx, locationId, deviceId),
+    receiptRates: await keptRates(
+      tx,
+      live.orders.map((o) => o.order.id),
+    ),
+  };
 }
 
 /** The printers of the location's last other Relay, so replacing a broken venue PC does not mean typing them in again. */

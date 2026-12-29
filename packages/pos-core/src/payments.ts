@@ -14,8 +14,10 @@ import {
   type OrderLine,
   type PaymentMethod,
   type PosCredit,
+  type PrintRate,
   type Receipt,
   type ReceiptSettings,
+  secondOf,
   type TakePayment,
 } from '@tably/domain';
 import { discountRows } from './discounts';
@@ -342,6 +344,8 @@ export interface ReceiptPlace {
   readonly timezone: string;
   /** Settings > Receipts; left out (an old copy on a Relay): the defaults. */
   readonly settings?: ReceiptSettings | null;
+  /** The second currency: the rate of the bill's first print (`kept`), else today's. */
+  readonly second?: { readonly rate: PrintRate | null; readonly kept: boolean };
 }
 
 /** The receipt: lines before tax, tax per rate, total, payments, tips and refunds. */
@@ -379,6 +383,7 @@ export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
       .sort(([a], [b]) => b - a)
       .map(([ratePpm, taxMinor]) => ({ ratePpm, taxMinor })),
     totalMinor: order.totalMinor,
+    second: secondOf(order.totalMinor, place.second?.rate, place.second?.kept ?? false),
     payments: order.payments,
     paidMinor: order.paidMinor,
     tipsMinor: order.tipsMinor,

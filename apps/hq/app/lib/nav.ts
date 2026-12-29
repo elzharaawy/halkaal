@@ -163,6 +163,7 @@ export const NAV: readonly Module[] = [
     items: [
       'settings',
       'receipts',
+      'second-currency',
       'invoice-settings',
       'locations',
       'storefront',
@@ -235,6 +236,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   printers: 'receipt printer kitchen tickets test print escpos epson paper',
   receipts: 'receipt logo footer address tax number bill printing',
   settings: 'business name tax id company',
+  'second-currency': 'somali shilling sos exchange rate bills receipts',
   'invoice-settings': 'bank details how to pay invoice number terms due days',
   'inventory-method': 'accounting cost of sales recipe simple audit food cost',
   locations: 'venues time zone',
@@ -250,6 +252,7 @@ const COUNTS: Partial<Record<HqPageKey, { of: keyof NavCounts; unit: string; sho
   'guest-credit': { of: 'creditOverLimit', unit: 'over the limit', show: false },
   quotations: { of: 'quotationsToInvoice', unit: 'to invoice', show: false },
   'report-write-offs': { of: 'writeOffsWaiting', unit: 'waiting', show: false },
+  'second-currency': { of: 'oldRates', unit: 'old rate', show: false },
   'online-orders': { of: 'ordersToReview', unit: 'to review', show: false },
   devices: { of: 'offlineDevices', unit: 'offline', show: false },
 };

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { allocate, money, multiply } from './money';
 import type { OrderLine } from './order-schemas';
 import { uuidSchema } from './schemas';
+import { receiptSecondSchema } from './second-currency';
 
 /**
  * Payments. Cash keeps what was handed over and the change; card payments are taken on a separate
@@ -188,6 +189,8 @@ export const receiptSchema = z.object({
   /** Tax per rate, e.g. one line "Tax 8.875%". */
   taxes: z.array(z.object({ ratePpm: z.number().int(), taxMinor: z.number().int() })),
   totalMinor: z.number().int(),
+  /** The total in the second currency, to read only; left out by an older Relay. */
+  second: receiptSecondSchema.nullish(),
   payments: z.array(paymentSchema),
   paidMinor: z.number().int(),
   /** Tips given with the payments, shown under the total; not part of the bill. */

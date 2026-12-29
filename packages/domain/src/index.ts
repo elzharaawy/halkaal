@@ -72,3 +72,4 @@ export * from './cash-flow';
 export * from './transfers';
 export * from './invoices';
 export * from './quotations';
+export * from './second-currency';
