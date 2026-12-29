@@ -19,7 +19,8 @@ jobs:
   verify:
     name: Lint, typecheck, build, test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The API tests alone take 12 to 20 minutes, depending on the machine GitHub gives.
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:18-alpine
