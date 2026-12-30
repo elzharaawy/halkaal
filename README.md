@@ -160,3 +160,4 @@ Postgres 18 and Redis service containers, plus the Playwright smoke test.
   `API_URL`, the Relay's `RELAY_API_URL`; check your own `.env` uses `127.0.0.1` too), but the Vite and HQ dev servers
   still listen on `localhost`. Force IPv4: `NODE_OPTIONS=--dns-result-order=ipv4first pnpm test:e2e` (and the same for
   `pnpm dev`). In PowerShell: `$env:NODE_OPTIONS='--dns-result-order=ipv4first'; pnpm test:e2e`.
+- **`demo website `**
