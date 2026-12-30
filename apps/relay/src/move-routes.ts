@@ -15,6 +15,7 @@ import {
   checkChange,
   checkJoinable,
   checkTakesItems,
+  inBillOrder,
   moveContent,
   movedItems,
   moveExists,
@@ -49,6 +50,8 @@ import { guardWaiter, saveMove } from './waiter';
 const { liveOnlineOrders, liveOrderMoves, liveOrders, liveTickets, orderCounters } = schema;
 const idParam = z.object({ id: z.uuid() });
 const conflict = (code: string, message: string) => new RelayError(409, code, message);
+/** The bill with its lines as it shows them: what a plan starts from, as in the cloud. */
+const inOrder = (s: OrderState): OrderState => ({ ...s, lines: inBillOrder(s.lines) });
 const notFound = (message: string) => new RelayError(404, 'NOT_FOUND', message);
 
 export function registerMoveRoutes(
@@ -220,13 +223,13 @@ export function registerMoveRoutes(
       checkChange(from, version);
       checkChange(into, toVersion);
 
-      const plan = planJoin(from, into);
+      const plan = planJoin(inOrder(from), inOrder(into));
       const tickets = await w.db
         .update(liveTickets)
         .set({ orderId: into.id })
         .where(eq(liveTickets.orderId, from.id))
         .returning();
-      into.lines.push(...plan.lines);
+      into.lines = [...plan.into, ...plan.lines];
       Object.assign(into, {
         covers: plan.covers,
         note: plan.note,
@@ -293,7 +296,7 @@ export function registerMoveRoutes(
       checkChange(from, b.version);
       if (onto) checkChange(onto, b.toVersion);
 
-      const plan = planMoveItems(from, b.lines, { newId, onto });
+      const plan = planMoveItems(inOrder(from), b.lines, { newId, onto: onto && inOrder(onto) });
       const table = onto ? null : await freeTable(w.db, b.tableId!);
       let to = onto;
       if (table) {
@@ -366,7 +369,7 @@ export function registerMoveRoutes(
         tickets.push(ticketState(next));
       }
 
-      target.lines.push(...plan.goes);
+      target.lines = [...plan.onto, ...plan.goes];
       if (onto) {
         target.billRequestedAt = null;
         target.version += 1;

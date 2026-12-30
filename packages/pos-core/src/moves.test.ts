@@ -1,4 +1,11 @@
-import { chargedQuantity, compedQuantity, type GivenDiscount, type LineComp } from '@tably/domain';
+import {
+  chargedQuantity,
+  compedQuantity,
+  splitBySeat,
+  splitEvenly,
+  type GivenDiscount,
+  type LineComp,
+} from '@tably/domain';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { checkRemoveDiscount, discountRows, planDiscount } from './discounts';
@@ -118,6 +125,31 @@ const code = (fn: () => unknown) => {
   return null;
 };
 
+const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
+/**
+ * A random test that says first how to run its failure again: `FC_SEED` and `FC_PATH` give the same case. `FC_RUNS` tries
+ * more of them. `fc.assert` answers later: not waited for, its failure is an error of no test.
+ */
+async function always<T>(property: fc.Property<T>, numRuns: number) {
+  let result: fc.RunDetails<T> | undefined;
+  await fc.assert(property, {
+    numRuns: Number(env?.FC_RUNS ?? numRuns),
+    ...(env?.FC_SEED ? { seed: Number(env.FC_SEED) } : {}),
+    ...(env?.FC_PATH ? { path: env.FC_PATH } : {}),
+    noDefaultPlugins: true,
+    plugins: [() => ({ onAllRunsComplete: (r) => void (result = r) })],
+  });
+  if (!result) throw new Error('The random cases did not run');
+  if (!result.failed) return;
+  const name = expect.getState().currentTestName?.split(' > ').at(-1);
+  throw new Error(
+    `Random case failed: seed ${result.seed}, path "${result.counterexamplePath}". Again: FC_SEED=${result.seed} ` +
+      `FC_PATH="${result.counterexamplePath}" pnpm --filter @tably/pos-core test moves -t "${name}"\n` +
+      `${String(result.errorInstance)}\n${JSON.stringify(result.counterexample)}`,
+    { cause: result.errorInstance },
+  );
+}
+
 // ─── any bill ───────────────────────────────────────────────────────────────
 
 const LIMIT = { ppm: 200_000, maxMinor: 1_500 };
@@ -170,8 +202,8 @@ const anyBill = (from: number) =>
 // ─── join ───────────────────────────────────────────────────────────────────
 
 describe('joining two bills', () => {
-  it('comes to the two bills added up: items, every discount, tax and total', () => {
-    fc.assert(
+  it('comes to the two bills added up: items, every discount, tax and total', async () => {
+    await always(
       fc.property(anyBill(0), anyBill(20), (from, into) => {
         const [a, b] = [order(from), order(into)];
         const plan = planJoin(from, into);
@@ -197,12 +229,12 @@ describe('joining two bills', () => {
             discountMinor: l.discountMinor,
           });
       }),
-      { numRuns: 400 },
+      400,
     );
   });
 
-  it('can be done again and again, through a third bill', () => {
-    fc.assert(
+  it('can be done again and again, through a third bill', async () => {
+    await always(
       fc.property(anyBill(0), anyBill(20), anyBill(40), (a, b, c) => {
         const whole = [a, b, c].map(order);
         const ab = { ...b, lines: [...b.lines, ...planJoin(a, b).lines] };
@@ -210,7 +242,32 @@ describe('joining two bills', () => {
         expect(abc.totalMinor).toBe(whole.reduce((n, o) => n + o.totalMinor, 0));
         expect(given(abc)).toEqual(given(...whole));
       }),
+      400,
     );
+  });
+
+  it('a bill whose last cent is kept by the rule comes along at that cent, whichever of the two it is', () => {
+    // An item that arrived with all of its price off, on a bill whose other items were voided since: $0.01 is left.
+    const lonely = bill([
+      line(1, 100, 1, {
+        carried: {
+          apart: true,
+          shares: [{ given: off(1, 'amount', 100), on: 'bill', amountMinor: 100, quantity: 1 }],
+        },
+      }),
+      line(2, 500, 1, { status: 'void' }),
+    ]);
+    const other = bill([line(3, 700)]);
+    expect(order(lonely).subtotalMinor).toBe(1);
+    for (const [from, into] of [
+      [lonely, other],
+      [other, lonely],
+    ] as const) {
+      const plan = planJoin(from, into);
+      const all = order({ lines: [...plan.into, ...plan.lines], discount: into.discount });
+      expect(all.subtotalMinor).toBe(701);
+      expect(given(all)).toEqual(given(order(from), order(into)));
+    }
   });
 
   it('keeps the discount of the bill that stays for what is ordered later, and gives none to what arrived', () => {
@@ -281,8 +338,44 @@ describe('moving items', () => {
     });
   const live = (lines: readonly LineRecord[]) => lines.filter((l) => l.status !== 'void');
 
-  it('loses, doubles and reprices nothing: both bills together come to what the one did', () => {
-    fc.assert(
+  /**
+   * Whether each bill can have a cent to pay, worked out another way than the rules do: how much of the discounts fits on
+   * the other bill at most. (For lines that brought nothing along.)
+   */
+  function leavesBoth(
+    from: MovingBill<LineRecord>,
+    items: { lineId: string; quantity: number }[],
+    paysThere: boolean,
+  ) {
+    const was = order(from);
+    if (was.subtotalMinor === 0) return true;
+    const whole = was.lines.reduce((n, l) => n + (l.billDiscountMinor ?? 0), 0);
+    const lines = was.lines
+      .filter((l) => l.status !== 'void')
+      .map((l) => {
+        const charged = chargedQuantity(l);
+        const along = Math.min(items.find((i) => i.lineId === l.id)?.quantity ?? 0, charged);
+        return {
+          base: [l.unitPriceMinor * (charged - along), l.unitPriceMinor * along] as const,
+          own: l.discountMinor! - l.billDiscountMinor!,
+          counts: Boolean(from.discount?.includesAlcohol) || !l.alcohol,
+        };
+      });
+    const most = ([0, 1] as const).map((side) => {
+      const there = side === 0 ? 1 : 0;
+      const own = lines.map((l) => Math.min(l.base[there], l.own));
+      const room = lines.reduce((n, l, i) => n + (l.counts ? l.base[there] - own[i]! : 0), 0);
+      const placed = own.reduce((n, x) => n + x, 0) + Math.min(whole, room);
+      return lines.reduce((n, l) => n + l.base[side], 0) - (was.discountMinor! - placed);
+    });
+    const needs = ([0, 1] as const).filter(
+      (side) => lines.some((l) => l.base[side] > 0) && !(side === 1 && paysThere),
+    );
+    return was.subtotalMinor >= needs.length && needs.every((side) => most[side]! >= 1);
+  }
+
+  it('loses, doubles and reprices nothing: both bills together come to what the one did', async () => {
+    await always(
       fc.property(
         anyBill(0),
         anyBill(20),
@@ -292,6 +385,11 @@ describe('moving items', () => {
           const everything = live(from.lines).reduce((n, l) => n + l.quantity, 0);
           fc.pre(items.length > 0 && items.reduce((n, i) => n + i.quantity, 0) < everything);
           const [a, b] = [order(from), order(into)];
+          const says = code(() => planMoveItems(from, items, { newId, onto: into }));
+          expect(says).toEqual(
+            leavesBoth(from, items, b.subtotalMinor > 0) ? null : [409, 'NOTHING_LEFT_TO_PAY'],
+          );
+          if (says) return;
           const plan = planMoveItems(from, items, { newId, onto: into });
           const left = order({ lines: plan.stay, discount: plan.discount });
           const there = order({ lines: [...into.lines, ...plan.goes], discount: into.discount });
@@ -301,9 +399,23 @@ describe('moving items', () => {
             a.discountMinor! + b.discountMinor!,
           );
           expect(given(left, there)).toEqual(given(a, b));
-          // Tax is worked out per line: a line cut in two may round by a cent, one that goes whole may not.
+          // Tax is worked out per line: a line cut in two may round by a cent. One that goes or stays whole may not, unless a
+          // cent of discount had to change places to leave something to pay on a bill, which then has just that cent.
+          let round = 0;
+          for (const l of from.lines) {
+            const parts = [...left.lines, ...there.lines].filter(
+              (x) => x.id === l.id || plan.cut.some((c) => c.from === l.id && c.to === x.id),
+            );
+            const sum = (key: 'netMinor' | 'taxMinor') => parts.reduce((n, x) => n + x[key], 0);
+            const was = a.lines.find((x) => x.id === l.id)!;
+            const isCut = plan.cut.some((c) => c.from === l.id);
+            const lent = l.status !== 'void' && sum('netMinor') !== was.netMinor;
+            if (lent) expect([left.subtotalMinor, there.subtotalMinor]).toContain(1);
+            if (lent || isCut) round += 1;
+            else if (l.status !== 'void') expect(sum('taxMinor')).toBe(was.taxMinor);
+          }
           const tax = left.taxMinor + there.taxMinor - a.taxMinor - b.taxMinor;
-          expect(Math.abs(tax)).toBeLessThanOrEqual(plan.cut.length);
+          expect(Math.abs(tax)).toBeLessThanOrEqual(round);
 
           for (const l of from.lines) {
             const mine = [...plan.stay, ...plan.goes].filter(
@@ -328,7 +440,234 @@ describe('moving items', () => {
           expect(new Set(ids).size).toBe(ids.length);
         },
       ),
-      { numRuns: 600 },
+      600,
+    );
+  });
+
+  /** GitHub's random test found this one (2026-12-30, run 116): 2 x $1.00, 57.25% off them and $0.83 off the bill. */
+  it('two items with $0.02 left to pay come to $0.02 on two bills, not $0.03', () => {
+    const gone = (n: number) => line(n, 100, 1, { status: 'void', taxRatePpm: 0 });
+    const from = bill(
+      [
+        gone(0),
+        line(1, 100, 2, {
+          taxRatePpm: 0,
+          status: 'pending',
+          alcohol: false,
+          discount: off(1, 'percent', 572_501, { includesAlcohol: false }),
+          comps: [],
+        }),
+        gone(2),
+        gone(3),
+        gone(4),
+      ],
+      off(9, 'amount', 83, { includesAlcohol: false }),
+    );
+    const into = bill([gone(20)]);
+    expect(order(from).totalMinor).toBe(2);
+    const plan = planMoveItems(from, [{ lineId: line(1, 1).id, quantity: 1 }], {
+      newId,
+      onto: into,
+    });
+    const left = order({ lines: plan.stay, discount: plan.discount });
+    const there = order({ lines: [...into.lines, ...plan.goes], discount: null });
+    expect([left.totalMinor, there.totalMinor]).toEqual([1, 1]);
+    expect(given(left, there)).toEqual(given(order(from)));
+  });
+
+  it('whole items leave a cent on each bill too, when there are two', () => {
+    // $3.98 off $4.00: the first item's share is all of its $1.00.
+    const from = bill([line(1, 100), line(2, 300)], off(1, 'amount', 398));
+    expect(order(from).lines.map((l) => l.netMinor)).toEqual([0, 2]);
+    const plan = planMoveItems(from, [{ lineId: line(1, 1).id, quantity: 1 }], { newId });
+    const left = order({ lines: plan.stay, discount: plan.discount });
+    const there = order({ lines: plan.goes, discount: null });
+    expect([left.subtotalMinor, there.subtotalMinor]).toEqual([1, 1]);
+    expect(given(left, there)).toEqual(given(order(from)));
+  });
+
+  /** Few cents, a lot off: where rounding has the least room. */
+  const tightLine = (n: number, most: number) =>
+    fc
+      .record({
+        price: fc.integer({ min: 1, max: most }),
+        quantity: fc.integer({ min: 1, max: 3 }),
+        free: fc.boolean(),
+        alcohol: fc.boolean(),
+        discount: fc.option(fc.tuple(fc.boolean(), fc.integer({ min: 1, max: 999_999 })), {
+          nil: null,
+        }),
+      })
+      .map((l) =>
+        line(n, l.price, l.quantity, {
+          alcohol: l.alcohol,
+          comps: l.free ? [free(1)] : [],
+          discount: l.discount
+            ? off(
+                n,
+                l.discount[0] ? 'percent' : 'amount',
+                l.discount[0] ? l.discount[1] : 1 + (l.discount[1] % (l.price * l.quantity)),
+              )
+            : null,
+        }),
+      );
+  const tightBill = (from: number, count: number, most: number) =>
+    fc
+      .record({
+        lines: fc
+          .array(fc.nat(), { minLength: 1, maxLength: count })
+          .chain((x) => fc.tuple(...x.map((_, i) => tightLine(from + i, most)))),
+        discount: fc.option(
+          fc.record({ cents: fc.integer({ min: 1, max: most * 6 }), all: fc.boolean() }),
+          { nil: null },
+        ),
+      })
+      .map((b) =>
+        bill(
+          b.lines as LineRecord[],
+          b.discount
+            ? off(from + 9, 'amount', b.discount.cents, { includesAlcohol: b.discount.all })
+            : null,
+        ),
+      );
+  const wants = fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 5, maxLength: 5 });
+
+  /** Every way to share the discounts out over the parts, tried one by one: is there one that leaves each bill a cent? */
+  function canBeSplit(from: MovingBill<LineRecord>, items: { lineId: string; quantity: number }[]) {
+    const was = order(from);
+    const parts = live(from.lines).flatMap((l) => {
+      const charged = chargedQuantity(l);
+      const along = Math.min(items.find((i) => i.lineId === l.id)?.quantity ?? 0, charged);
+      return [
+        { l, side: 0, base: l.unitPriceMinor * (charged - along) },
+        { l, side: 1, base: l.unitPriceMinor * along },
+      ].filter((p) => p.base > 0);
+    });
+    const pays = [0, 1].filter((side) => parts.some((p) => p.side === side));
+    const gifts = discountRows(was).map((r) => ({
+      left: r.amountMinor,
+      on: parts.map((p) =>
+        r.line ? r.line.id === p.l.id : r.given.includesAlcohol || !p.l.alcohol,
+      ),
+    }));
+    const seen = new Set<string>();
+    const tryAll = (g: number, room: number[]): boolean => {
+      if (g === gifts.length)
+        return pays.every((side) => parts.some((p, i) => p.side === side && room[i]! > 0));
+      const key = `${g}:${room.join()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      const share = (i: number, left: number, now: number[]): boolean => {
+        if (i === parts.length) return left === 0 && tryAll(g + 1, now);
+        for (let c = gifts[g]!.on[i] ? Math.min(left, now[i]!) : 0; c >= 0; c--)
+          if (share(i + 1, left - c, now.with(i, now[i]! - c))) return true;
+        return false;
+      };
+      return share(0, gifts[g]!.left, room);
+    };
+    return tryAll(
+      0,
+      parts.map((p) => p.base),
+    );
+  }
+
+  it('is refused for its cents only when no way to share the discounts out would do', async () => {
+    let refused = 0;
+    let done = 0;
+    await always(
+      fc.property(tightBill(0, 3, 4), wants, (from, want) => {
+        const items = pick(from, want);
+        const everything = live(from.lines).reduce((n, l) => n + l.quantity, 0);
+        fc.pre(items.length > 0 && items.reduce((n, i) => n + i.quantity, 0) < everything);
+        const was = JSON.stringify(from);
+        const says = code(() => planMoveItems(from, items, { newId }));
+        expect(JSON.stringify(from)).toBe(was);
+        if (says) expect(says).toEqual([409, 'NOTHING_LEFT_TO_PAY']);
+        expect(says === null).toBe(canBeSplit(from, items));
+        if (says) refused += 1;
+        else done += 1;
+      }),
+      3000,
+    );
+    if (!env?.FC_PATH) expect(Math.min(refused, done)).toBeGreaterThan(50);
+  });
+
+  it('any moves and joins one after another keep every cent and every discount, with items voided and given free between', async () => {
+    const step = fc.record({
+      what: fc.constantFrom('move', 'move', 'new', 'join', 'void', 'free'),
+      a: fc.nat(3),
+      b: fc.nat(3),
+      which: fc.nat(9),
+      want: wants,
+    });
+    await always(
+      fc.property(
+        tightBill(0, 4, 300),
+        tightBill(20, 3, 300),
+        fc.array(step, { minLength: 1, maxLength: 9 }),
+        (one, two, steps) => {
+          type Tab = MovingBill<LineRecord>;
+          let tabs: Tab[] = [one, two];
+          const net = () => tabs.map((t) => order(t).subtotalMinor);
+          for (const s of steps) {
+            const a = tabs[s.a % tabs.length]!;
+            const b = tabs[s.b % tabs.length]!;
+            const l = live(a.lines)[s.which % Math.max(1, live(a.lines).length)];
+            if (s.what === 'void' || s.what === 'free') {
+              // Not a move: what these take off is theirs to say.
+              if (!l) continue;
+              const now =
+                s.what === 'void'
+                  ? { ...l, status: 'void' as const }
+                  : { ...l, comps: [free(l.quantity)] };
+              tabs = tabs.map((t) =>
+                t === a ? { ...a, lines: a.lines.map((x) => (x === l ? now : x)) } : t,
+              );
+              continue;
+            }
+            const before = net();
+            const gifts = given(...tabs.map(order));
+            if (s.what === 'join') {
+              if (a === b) continue;
+              const plan = planJoin(a, b);
+              tabs = [
+                ...tabs.filter((t) => t !== a && t !== b),
+                { ...b, lines: [...plan.into, ...plan.lines] },
+              ];
+            } else {
+              const onto = s.what === 'move' && a !== b ? b : undefined;
+              const items = pick(a, s.want);
+              const says = code(() => planMoveItems(a, items, { newId, onto }));
+              if (says) {
+                expect(['NOTHING_CHOSEN', 'WHOLE_BILL', 'NOTHING_LEFT_TO_PAY']).toContain(says[1]);
+                continue;
+              }
+              const plan = planMoveItems(a, items, { newId, onto });
+              tabs = [
+                ...tabs.filter((t) => t !== a && t !== onto),
+                { ...a, lines: plan.stay, discount: plan.discount },
+                { ...bill([]), ...onto, lines: [...plan.onto, ...plan.goes] },
+              ];
+            }
+            const sum = (list: number[]) => list.reduce((n, x) => n + x, 0);
+            expect(sum(net())).toBe(sum(before));
+            expect(given(...tabs.map(order))).toEqual(gifts);
+            for (const o of tabs.map(order)) {
+              expect(o.subtotalMinor).toBeGreaterThanOrEqual(0);
+              for (const x of o.lines) {
+                expect(x.netMinor).toBeGreaterThanOrEqual(0);
+                expect(x.taxMinor).toBeGreaterThanOrEqual(0);
+              }
+              // Paid in parts, it is still the same bill.
+              for (const parts of [splitBySeat(o.lines, 3), splitEvenly(o.totalMinor, 3)]) {
+                expect(parts.reduce((n, p) => n + p.totalMinor, 0)).toBe(o.totalMinor);
+                for (const p of parts) expect(p.totalMinor).toBeGreaterThanOrEqual(0);
+              }
+            }
+          }
+        },
+      ),
+      1500,
     );
   });
 
@@ -441,11 +780,21 @@ describe('a discount that went along', () => {
     expect(at({ quantity: 9 })).toBe(400);
   });
 
-  it('never leaves a bill at nothing', () => {
-    const from = bill([line(1, 100), line(2, 100)], off(1, 'percent', 995_000));
-    const plan = planMoveItems(from, [{ lineId: line(1, 1).id, quantity: 1 }], { newId });
-    expect(order({ lines: plan.goes, discount: null }).subtotalMinor).toBeGreaterThan(0);
-    expect(order({ lines: plan.stay, discount: plan.discount }).subtotalMinor).toBeGreaterThan(0);
+  it('never leaves a bill at nothing: with two cents each keeps one, with one cent the move is refused', () => {
+    const at = (value: number) => {
+      const from = bill([line(1, 100), line(2, 100)], off(1, 'percent', value));
+      const plan = planMoveItems(from, [{ lineId: line(1, 1).id, quantity: 1 }], { newId });
+      return [
+        order({ lines: plan.goes, discount: null }).subtotalMinor,
+        order({ lines: plan.stay, discount: plan.discount }).subtotalMinor,
+      ];
+    };
+    expect(at(990_000)).toEqual([1, 1]);
+    // Two bills of a cent each would be a cent more than the guests owe.
+    expect(
+      order(bill([line(1, 100), line(2, 100)], off(1, 'percent', 995_000))).subtotalMinor,
+    ).toBe(1);
+    expect(code(() => at(995_000))).toEqual([409, 'NOTHING_LEFT_TO_PAY']);
   });
 
   it('is replaced by a new discount on the whole bill, and comes off with it', () => {

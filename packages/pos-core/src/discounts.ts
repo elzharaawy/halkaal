@@ -78,16 +78,9 @@ export function withoutCarried(
   return apart || shares.length > 0 ? { apart, shares } : null;
 }
 
-/**
- * What each line has off. A line or bill always keeps at least a cent, and what staff gave without a manager never
- * grows past their limit when the bill does. A line that came from another bill has what it brought, and no share in the
- * discount of the bill it is on now.
- */
-export function discountsOf(
-  lines: readonly DiscountLine[],
-  bill: GivenDiscount | null | undefined,
-): Map<string, LineDiscount> {
-  const rows = lines
+/** What each line has off whatever bill it is on: its own discount, and what it brought. */
+const rowsOf = (lines: readonly DiscountLine[]) =>
+  lines
     .filter((l) => l.status !== 'void')
     .map((l) => {
       const base = l.unitPriceMinor * chargedQuantity(l);
@@ -107,9 +100,36 @@ export function discountsOf(
         left: base - itemMinor,
       };
     });
-  // Moved items brought a cent too much for a bill of their own: something is always left to pay.
+
+/**
+ * Moved items brought a cent too much for a bill of their own (the others were voided or given free since): something is
+ * always left to pay, and this line keeps it. That depends on what else is on the bill, so a move writes it down.
+ */
+function centKeeper(rows: ReturnType<typeof rowsOf>) {
   const last = rows.findLast((r) => r.broughtMinor > 0);
-  if (last && rows.every((r) => r.broughtMinor === r.left)) last.broughtMinor -= 1;
+  return last && rows.every((r) => r.broughtMinor === r.left) ? last : undefined;
+}
+export const keepsLastCent = (lines: readonly DiscountLine[]): string | null =>
+  centKeeper(rowsOf(lines))?.l.id ?? null;
+
+/** What lines have off by themselves, without the discount of a bill they are on and without its last cent. */
+export const offAlone = (lines: readonly DiscountLine[]): Map<string, LineDiscount> =>
+  new Map(
+    rowsOf(lines).map((r) => [r.l.id, { itemMinor: r.itemMinor, billMinor: r.broughtMinor }]),
+  );
+
+/**
+ * What each line has off. A line or bill always keeps at least a cent, and what staff gave without a manager never
+ * grows past their limit when the bill does. A line that came from another bill has what it brought, and no share in the
+ * discount of the bill it is on now.
+ */
+export function discountsOf(
+  lines: readonly DiscountLine[],
+  bill: GivenDiscount | null | undefined,
+): Map<string, LineDiscount> {
+  const rows = rowsOf(lines);
+  const last = centKeeper(rows);
+  if (last) last.broughtMinor -= 1;
   const shares = new Map<string, number>();
   if (bill) {
     const own = rows.filter((r) => !r.l.carried?.apart);

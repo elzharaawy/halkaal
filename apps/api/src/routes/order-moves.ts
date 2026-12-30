@@ -163,12 +163,27 @@ export const orderMoveRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService 
     return ids.map((id) => all.find((o) => o.id === id)!);
   }
 
+  /** In the order the bill shows them (`loadOrders`): odd cents of a discount go by place. */
   const linesOf = (tx: Tx, orderId: string): Promise<LineRow[]> =>
     tx
       .select()
       .from(orderLines)
       .where(eq(orderLines.orderId, orderId))
-      .orderBy(asc(orderLines.createdAt), asc(orderLines.id));
+      .orderBy(asc(orderLines.course), asc(orderLines.createdAt), asc(orderLines.id));
+
+  /** A line that was there and now has its last cent written down (`settleCent`); mostly none. */
+  async function saveSettled<L extends { id: string; carried?: LineRow['carried'] | undefined }>(
+    tx: Tx,
+    were: readonly L[],
+    are: readonly L[],
+  ) {
+    for (const l of are)
+      if (!were.includes(l))
+        await tx
+          .update(orderLines)
+          .set({ discount: null, carried: l.carried ?? null })
+          .where(eq(orderLines.id, l.id));
+  }
 
   /** pos-core reads times as text; the database has them as dates. */
   const forRules = (rows: LineRow[]) =>
@@ -254,14 +269,21 @@ export const orderMoveRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService 
           checkChange(from, version);
           checkChange(into, toVersion);
 
+          const there = forRules(await linesOf(tx, into.id));
           const plan = planJoin(
             { ...from, lines: forRules(await linesOf(tx, from.id)) },
-            { ...into, lines: forRules(await linesOf(tx, into.id)) },
+            { ...into, lines: there },
           );
+          await saveSettled(tx, there, plan.into);
           for (const l of plan.lines)
             await tx
               .update(orderLines)
-              .set({ orderId: into.id, seat: l.seat, carried: l.carried ?? null })
+              .set({
+                orderId: into.id,
+                seat: l.seat,
+                discount: l.discount ?? null,
+                carried: l.carried ?? null,
+              })
               .where(eq(orderLines.id, l.id));
           await tx
             .update(kitchenTickets)
@@ -346,7 +368,11 @@ export const orderMoveRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService 
           if (onto) checkChange(onto, toVersion);
 
           const rows = await linesOf(tx, from.id);
-          const plan = planMoveItems({ ...from, lines: forRules(rows) }, lines, { newId, onto });
+          const there = onto ? forRules(await linesOf(tx, onto.id)) : [];
+          const plan = planMoveItems({ ...from, lines: forRules(rows) }, lines, {
+            newId,
+            onto: onto && { ...onto, lines: there },
+          });
           const table = onto ? null : await assertFree(tx, wanted, from.locationId);
           const who = await whoOf(tx, req);
           let to = onto;
@@ -404,6 +430,7 @@ export const orderMoveRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService 
               .insert(kitchenTickets)
               .values({ ...whole!, id: t.cutId, orderId: target.id, splitFromId: t.id });
           }
+          await saveSettled(tx, there, plan.onto);
           const cutFrom = new Map(plan.cut.map((c) => [c.to, c.from]));
           for (const l of plan.goes) {
             const set = {

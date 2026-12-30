@@ -5534,6 +5534,142 @@ describe('tables and waiters at a Relay location (phase 10 part 2)', () => {
     );
   });
 
+  it('shares a discount out as the cloud does, line by line, and refuses the same move for its last cent', async () => {
+    const items = (await ok<{ taxCategories: { id: string }[]; categories: { id: string }[] }>(
+      cloud('GET', `/businesses/${biz}/menu`),
+    ))!;
+    const dollar = (
+      await ok<{ id: string }>(
+        cloud('POST', `/businesses/${biz}/menu-items`, {
+          categoryId: items.categories[0]!.id,
+          taxCategoryId: items.taxCategories[0]!.id,
+          name: 'Dollar',
+          basePriceMinor: 100,
+        }),
+        201,
+      )
+    ).id;
+    const more: string[] = [];
+    for (let n = 0; n < 16; n++)
+      more.push(
+        (
+          await ok<{ id: string }>(
+            cloud('POST', `/locations/${loc}/tables`, { name: `T${n}`, area: 'Yard' }),
+            201,
+          )
+        ).id,
+      );
+    type Ask = (method: 'GET' | 'POST', url: string, body?: unknown) => ReturnType<Pos>;
+    const look = (o: Order) => ({
+      status: o.status,
+      net: o.subtotalMinor,
+      off: o.discountMinor,
+      tax: o.taxMinor,
+      total: o.totalMinor,
+      lines: o.lines.map((l) => [l.course, l.quantity, l.netMinor, l.taxMinor, l.discountMinor]),
+    });
+    /** The same bills, whoever keeps them. */
+    const play = async (ask: Ask, free: string[]) => {
+      const seat = async (lines: [quantity: number, course: number][]) => {
+        const o = await ok<Order>(
+          ask('POST', '/orders', {
+            locationId: loc,
+            type: 'dine_in',
+            tableId: free.shift(),
+            covers: 2,
+          }),
+          201,
+        );
+        for (const [quantity, course] of lines)
+          await ok(
+            ask('POST', `/orders/${o.id}/lines`, { menuItemId: dollar, quantity, course }),
+            201,
+          );
+        return (await ok<{ order: Order }>(ask('POST', `/orders/${o.id}/send`, {}))).order;
+      };
+      const off = (o: Order, kind: string, value: number, lineId: string | null = null) =>
+        ok<Order>(
+          ask('POST', `/orders/${o.id}/discount`, {
+            lineId,
+            discountId: null,
+            kind,
+            value,
+            reason: 'Long wait',
+          }),
+        );
+      const move = (o: Order, lineId: string, onto?: Order) =>
+        ask('POST', `/orders/${o.id}/move-items`, {
+          id: newId(),
+          version: o.version,
+          lines: [{ lineId, quantity: 1 }],
+          ...(onto
+            ? { toOrderId: onto.id, toVersion: onto.version }
+            : { tableId: free.shift(), covers: 1 }),
+        });
+      type Both = { from: Order; to: Order };
+      const seen: unknown[] = [];
+      const keep = (was: Order[], are: Order[]) => {
+        const net = (list: Order[]) => list.reduce((n, o) => n + o.subtotalMinor, 0);
+        expect(net(are)).toBe(net(was));
+        seen.push([...was, ...are].map(look));
+      };
+
+      // The one GitHub found: two at $1.00, 57.25% off them, then $0.83 off the bill. $0.02 is left.
+      let a = await seat([[2, 1]]);
+      a = await off(a, 'percent', 572_501, a.lines[0]!.id);
+      a = await off(a, 'amount', 83);
+      expect(a.subtotalMinor).toBe(2);
+      const two = await ok<Both>(move(a, a.lines[0]!.id));
+      expect([two.from.subtotalMinor, two.to.subtotalMinor]).toEqual([1, 1]);
+      keep([a], [two.from, two.to]);
+
+      // Ordered in another order than the bill shows them, with a cent that cannot be divided.
+      let b = await seat([
+        [1, 3],
+        [1, 1],
+        [1, 2],
+      ]);
+      b = await off(b, 'amount', 100);
+      const c = await seat([[1, 1]]);
+      const some = await ok<Both>(move(b, b.lines[2]!.id, c));
+      keep([b, c], [some.from, some.to]);
+      for (const l of [...some.from.lines, ...some.to.lines])
+        expect(l.netMinor).toBe([...b.lines, ...c.lines].find((x) => x.id === l.id)!.netMinor);
+      const joined = await ok<Order>(
+        ask('POST', `/orders/${some.from.id}/merge`, {
+          id: newId(),
+          toOrderId: some.to.id,
+          version: some.from.version,
+          toVersion: some.to.version,
+        }),
+      );
+      keep([some.from, some.to], [joined]);
+
+      // One cent left for two bills: no way, and nothing is changed.
+      let d = await seat([[2, 1]]);
+      d = await off(d, 'amount', 199);
+      expect(d.subtotalMinor).toBe(1);
+      const no = await move(d, d.lines[0]!.id);
+      expect([no.statusCode, no.json().error.code]).toEqual([409, 'NOTHING_LEFT_TO_PAY']);
+      expect(no.json().error.message).toMatch(/nothing to pay/);
+      expect(await ok(ask('GET', `/orders/${d.id}`))).toEqual(d);
+      return { seen, orders: [two.from, two.to, joined, d] };
+    };
+    const inTheCloud = await play((m, url, body) => cloud(m, url, body), more.slice(0, 8));
+    const moved = (await cloudMoves()).length;
+    expect(moved).toBe(3);
+
+    const r = await pairedRelay(net());
+    const pos = await staffOn(r, { membershipId: mia.membershipId, pin: MANAGER_PIN });
+    const here = await play((m, url, body) => pos(m, url, body), more.slice(8));
+    expect(here.seen).toEqual(inTheCloud.seen);
+    await r.sync.tick();
+    await r.sync.tick();
+    expect(await quarantine()).toEqual([]);
+    for (const o of here.orders) await same(pos, o.id);
+    expect(await cloudMoves()).toHaveLength(moved + 3);
+  });
+
   it('two tablets at once on the Relay never lose or double an item', async () => {
     const r = await pairedRelay(net());
     const sam = await staffOn(r);

@@ -76,3 +76,13 @@ mockups in `screens/`.
 - A manager's PIN opens the bill for 15 minutes, not for one tap.
 - Receipts printed before this version are not known: the next print of an old bill has no COPY.
 - Kitchen paper already printed keeps the old table.
+
+### Corrected on 2026-12-30: one cent too much or too little
+
+GitHub's random test found a bill of $0.02 that became two bills of $0.02 and $0.01.
+
+- **Cause.** A bill always keeps at least a cent to pay. That cent was added when the bill was read, and depended on what else was on it. A move that left one bill with everything off added a cent; joining a bill whose last cent was kept that way lost one. Each discount on a cut line was also rounded by itself.
+- **Now.** The discounts are shared out so that both bills keep a cent, and the last cent is written down before a bill changes company. Before tax the bills add up to exactly the original. Nothing changes for bills with more than a few cents left to pay, but for one odd cent of two or more discounts on a line that is cut.
+- **Refused** (409 `NOTHING_LEFT_TO_PAY`): only moving items, and only when no way to share the discounts leaves each bill a cent. Joining is never refused for this.
+- **Also.** The cloud and the Relay planned a move from another order of the lines than the bill shows, so an odd cent could change lines. Both use the bill's order now. Splitting a bill to pay it in parts did not have the fault.
+- **Tests.** The case from GitHub, whole items, joining, the same bills in the cloud and on a real Relay, and random moves and joins one after another. The random tests print their seed and the command to run a failure again. One older test expected the cent too much (two bills of a cent from one cent); it now expects the refusal. Lint, typecheck and build clean; 731 unit tests in 14 packages; API 943 of 943; browser, on fresh databases: 85 of 85 in three parts, none on a second try. The random tests also ran 380,000 cases.

@@ -20,17 +20,18 @@ What holds for all of it:
 
 ### 2. The rules that refuse
 
-| Code             | When                                                                        | Move table | Join | Move items | Hand over |
-| ---------------- | --------------------------------------------------------------------------- | ---------- | ---- | ---------- | --------- |
-| `ORDER_CLOSED`   | A bill is paid, cancelled or was joined into another (the message names it) | yes        | yes  | yes        | yes       |
-| `HAS_PAYMENTS`   | A bill has a payment                                                        | no         | yes  | yes        | no        |
-| `BILL_IS_SPLIT`  | A bill is being split on a tablet                                           | no         | yes  | yes        | no        |
-| `ONLINE_ORDER`   | A bill is an online order: the guest follows it by its own number           | –          | yes  | yes        | no        |
-| `TABLE_OCCUPIED` | The table has an open bill (its id comes along)                             | yes        | –    | yes        | –         |
-| `NOT_AT_A_TABLE` | A takeaway has no table to move from                                        | yes        | –    | –          | –         |
-| `SAME_BILL`      | Both are the same bill                                                      | –          | yes  | yes        | –         |
-| `WHOLE_BILL`     | Everything on the bill was chosen: move the table or join the bills         | –          | –    | yes        | –         |
-| `NOT_YOUR_BILL`  | Protected, and neither the permission nor a PIN (§6)                        | yes        | yes  | yes        | yes       |
+| Code                  | When                                                                               | Move table | Join | Move items | Hand over |
+| --------------------- | ---------------------------------------------------------------------------------- | ---------- | ---- | ---------- | --------- |
+| `ORDER_CLOSED`        | A bill is paid, cancelled or was joined into another (the message names it)        | yes        | yes  | yes        | yes       |
+| `HAS_PAYMENTS`        | A bill has a payment                                                               | no         | yes  | yes        | no        |
+| `BILL_IS_SPLIT`       | A bill is being split on a tablet                                                  | no         | yes  | yes        | no        |
+| `ONLINE_ORDER`        | A bill is an online order: the guest follows it by its own number                  | –          | yes  | yes        | no        |
+| `TABLE_OCCUPIED`      | The table has an open bill (its id comes along)                                    | yes        | –    | yes        | –         |
+| `NOT_AT_A_TABLE`      | A takeaway has no table to move from                                               | yes        | –    | –          | –         |
+| `SAME_BILL`           | Both are the same bill                                                             | –          | yes  | yes        | –         |
+| `WHOLE_BILL`          | Everything on the bill was chosen: move the table or join the bills                | –          | –    | yes        | –         |
+| `NOT_YOUR_BILL`       | Protected, and neither the permission nor a PIN (§6)                               | yes        | yes  | yes        | yes       |
+| `NOTHING_LEFT_TO_PAY` | Discounts leave too few cents: one of the two bills would have nothing to pay (§4) | –          | –    | yes        | –         |
 
 ### 3. Join two bills
 
@@ -51,6 +52,9 @@ A discount on one item goes with it. A discount on the **whole bill** is worked 
 - **Join**: only the lines that arrive carry something. Nothing changes for the lines that were there. Items, discounts, tax and total are exactly the two bills added up.
 - **Move items**: the lines that stay carry their shares too; a $ amount off the bill is then used up. A % stays for what is ordered later, and its staff limit goes down by what it has given.
 - Part of a quantity: the line is cut in two. Its own discount and shares are divided to the cent. What is charged for moves before what was given free. Tax is worked out per line, so a line cut in two can differ by a cent of tax.
+- **Before tax, the bills after a move are exactly the bills before it**, never a cent more or less, and no line or bill is below zero. The parts of a cut line are worked out together. When a bill would be left with nothing to pay, a cent of a discount changes places with the other bill (`keepACent`), only between items that discount counts for, and each discount stays what it was. It is refused (`NOTHING_LEFT_TO_PAY`, nothing changed) only when no such way exists: one cent is left for two bills, or the discount does not count for anything on the other bill (a food discount and only alcohol there).
+- The cent a bill always keeps depends on what else is on it, so a move or a join writes it down on its line first (`settleCent`), on both bills.
+- Odd cents go by the place of a line, so the cloud and the Relay both plan from the order the bill shows (course, time, id).
 - A new discount on the whole bill replaces what its lines carry; taking the bill's discount off takes those off too.
 - The books, the discount report, the X and Z reports and the receipt count carried shares under the discount they came from.
 

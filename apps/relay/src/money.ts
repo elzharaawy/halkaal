@@ -2,6 +2,7 @@ import { schema } from '@tably/db/sqlite';
 import { type Order, type Payment } from '@tably/domain';
 import {
   buildOrder,
+  inBillOrder,
   type OrderState,
   type RefundedSoFar,
   type PaymentRecord,
@@ -95,10 +96,7 @@ export function orderOf(
     lines,
     ...record
   } = state;
-  const sorted = [...lines].sort(
-    (a, b) =>
-      a.course - b.course || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-  );
+  const sorted = inBillOrder(lines);
   const refunded = new Map<string, number>();
   for (const l of money.flatMap((m) => m.lines))
     refunded.set(l.orderLineId, (refunded.get(l.orderLineId) ?? 0) + l.quantity);
