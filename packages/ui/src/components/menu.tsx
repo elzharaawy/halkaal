@@ -40,3 +40,20 @@ export const MenuItem = React.forwardRef<
   />
 ));
 MenuItem.displayName = 'MenuItem';
+
+/** Who or what the actions below are about. */
+export const MenuLabel = React.forwardRef<
+  React.ComponentRef<typeof DropdownMenu.Label>,
+  React.ComponentPropsWithoutRef<typeof DropdownMenu.Label>
+>(({ className, ...props }, ref) => (
+  <DropdownMenu.Label
+    ref={ref}
+    className={cn('px-1.5 py-1 text-body leading-tight', className)}
+    {...props}
+  />
+));
+MenuLabel.displayName = 'MenuLabel';
+
+export function MenuSeparator() {
+  return <DropdownMenu.Separator className="-mx-0.5 my-0.5 h-px bg-border" />;
+}

@@ -1,7 +1,20 @@
 import type { HqPageKey, NavCounts } from '@tably/domain';
-import { cn, Input, SidebarCount, SidebarGroup, SidebarItem, SidebarNav } from '@tably/ui';
+import {
+  cn,
+  Input,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  SidebarCount,
+  SidebarGroup,
+  SidebarItem,
+  SidebarNav,
+  sidebarRailItemClass,
+  Tooltip,
+  UnreadDot,
+} from '@tably/ui';
 import { Lock, Search, Star } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Link, useFetcher, useLocation, useNavigate } from 'react-router';
 import {
   currentPage,
@@ -106,6 +119,56 @@ function PageRow({
 const total = (item: NavItem | NavModule) =>
   pagesOf(item).reduce((sum, p) => sum + (p.count?.n ?? 0), 0);
 
+const sum = (item: NavItem | NavModule) => {
+  const n = total(item);
+  return n > 0 ? <SidebarCount count={n} unit="to look at" /> : null;
+};
+
+const starredPages = (modules: NavModule[], favourites: readonly HqPageKey[]) => {
+  const all = modules.flatMap(pagesOf);
+  return favourites.flatMap((k) => all.find((p) => p.key === k) ?? []);
+};
+
+/** A module's pages and groups; one group is open at a time. */
+function ModuleItems({
+  module,
+  active,
+  starred,
+  group,
+  onGroup,
+}: {
+  module: NavModule;
+  active: HqPageKey | null;
+  starred: ReadonlySet<string>;
+  group: string | null;
+  onGroup: (label: string | null) => void;
+}) {
+  const row = (page: NavPage) => (
+    <PageRow
+      key={page.key}
+      page={page}
+      active={page.key === active}
+      starred={starred.has(page.key)}
+    />
+  );
+  return module.items.map((item) =>
+    'pages' in item ? (
+      <SidebarGroup
+        key={item.label}
+        label={item.label}
+        open={group === item.label}
+        active={pagesOf(item).some((p) => p.key === active)}
+        badge={sum(item)}
+        onToggle={() => onGroup(group === item.label ? null : item.label)}
+      >
+        {item.pages.map(row)}
+      </SidebarGroup>
+    ) : (
+      row(item)
+    ),
+  );
+}
+
 /** Which module and group someone opened (or closed) by hand; forgotten when they go to another page. */
 interface Opened {
   at: string;
@@ -114,17 +177,17 @@ interface Opened {
 }
 
 /**
- * The navigation of HQ: find a page, favourites, then the modules. One module and one group in it are open at a time;
- * by default those of the current page. `shortcut` lets Ctrl/Cmd + K focus the search (the desktop sidebar's).
+ * The navigation of HQ: favourites, then the modules. One module and one group in it are open at a time; by default those
+ * of the current page. `search` adds "Find a page" on top (the menu panel's; a wide window has the top bar's search).
  */
 export function AppNav({
   modules,
   favourites,
-  shortcut = false,
+  search = false,
 }: {
   modules: NavModule[];
   favourites: readonly HqPageKey[];
-  shortcut?: boolean;
+  search?: boolean;
 }) {
   const { pathname, key: visit } = useLocation();
   const navigate = useNavigate();
@@ -147,33 +210,17 @@ export function AppNav({
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!shortcut) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
-        // Hidden on a narrow window: leave the browser's own shortcut alone.
-        if (!input.current?.offsetParent) return;
-        e.preventDefault();
-        input.current.focus();
-        input.current.select();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [shortcut]);
-  useEffect(() => {
     list.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' });
   }, [pathname]);
 
   const starred = new Set<string>(favourites);
-  const all = modules.flatMap(pagesOf);
-  const favouritePages = favourites.flatMap((k) => all.find((p) => p.key === k) ?? []);
+  const favouritePages = starredPages(modules, favourites);
 
   /** Down and up move through the results from the search box and back. */
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!query) return;
     if (e.key === 'Escape') {
       e.preventDefault();
-      e.stopPropagation(); // the mobile menu stays open
       setTyped({ at: visit, text: '' });
       input.current?.focus();
       return;
@@ -190,46 +237,30 @@ export function AppNav({
     stops[Math.min(stops.length - 1, Math.max(0, at + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus();
   };
 
-  const row = (page: NavPage) => (
-    <PageRow
-      key={page.key}
-      page={page}
-      active={page.key === active}
-      starred={starred.has(page.key)}
-    />
-  );
-  const sum = (item: NavItem | NavModule) => {
-    const n = total(item);
-    return n > 0 ? <SidebarCount count={n} unit="to look at" /> : null;
-  };
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
-      <div className="relative px-2 pb-1" role="search">
-        <Search
-          className="pointer-events-none absolute left-3.5 top-1.5 size-2 text-muted-foreground"
-          aria-hidden
-        />
-        <Input
-          ref={input}
-          type="search"
-          value={query}
-          onChange={(e) => setTyped({ at: visit, text: e.target.value })}
-          placeholder="Find a page"
-          aria-label="Find a page"
-          aria-keyshortcuts={shortcut ? 'Control+K Meta+K' : undefined}
-          autoComplete="off"
-          className="pl-4.5"
-        />
-        {shortcut && !query ? (
-          <kbd
-            className="pointer-events-none absolute right-3.5 top-1.5 text-caption text-muted-foreground"
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      data-finding={query ? true : undefined}
+      onKeyDown={onKeyDown}
+    >
+      {search ? (
+        <div className="relative px-2 pb-1" role="search">
+          <Search
+            className="pointer-events-none absolute left-3.5 top-1.5 size-2 text-muted-foreground"
             aria-hidden
-          >
-            Ctrl K
-          </kbd>
-        ) : null}
-      </div>
+          />
+          <Input
+            ref={input}
+            type="search"
+            value={query}
+            onChange={(e) => setTyped({ at: visit, text: e.target.value })}
+            placeholder="Find a page"
+            aria-label="Find a page"
+            autoComplete="off"
+            className="pl-4.5"
+          />
+        </div>
+      ) : null}
       <SidebarNav ref={list} className="gap-0">
         {query.trim() ? (
           <>
@@ -298,27 +329,13 @@ export function AppNav({
                     })
                   }
                 >
-                  {m.items.map((item) =>
-                    'pages' in item ? (
-                      <SidebarGroup
-                        key={item.label}
-                        label={item.label}
-                        open={open.group === item.label}
-                        active={has(item)}
-                        badge={sum(item)}
-                        onToggle={() =>
-                          setOpened({
-                            ...open,
-                            group: open.group === item.label ? null : item.label,
-                          })
-                        }
-                      >
-                        {item.pages.map(row)}
-                      </SidebarGroup>
-                    ) : (
-                      row(item)
-                    ),
-                  )}
+                  <ModuleItems
+                    module={m}
+                    active={active}
+                    starred={starred}
+                    group={open.group}
+                    onGroup={(group) => setOpened({ ...open, group })}
+                  />
                 </SidebarGroup>
               );
             })}
@@ -326,5 +343,128 @@ export function AppNav({
         )}
       </SidebarNav>
     </div>
+  );
+}
+
+/** What an icon of the narrow sidebar opens: a small panel beside it with the pages. */
+function RailPanel({
+  label,
+  icon,
+  here = false,
+  count = 0,
+  children,
+}: {
+  label: string;
+  icon: ReactNode;
+  /** The page shown is one of them. */
+  here?: boolean;
+  /** Things to look at behind it: a dot, and the number in words. */
+  count?: number;
+  children: ReactNode;
+}) {
+  // Closed again by going to a page: `visit` changes with every navigation.
+  const { key: visit } = useLocation();
+  const [openAt, setOpenAt] = useState<string | null>(null);
+  const words = count > 0 ? `${label}, ${count} to look at` : label;
+  return (
+    <Popover open={openAt === visit} onOpenChange={(open) => setOpenAt(open ? visit : null)}>
+      <Tooltip side="right" label={count > 0 ? `${label} · ${count} to look at` : label}>
+        <PopoverTrigger aria-label={words} data-here={here} className={sidebarRailItemClass}>
+          {icon}
+          {count > 0 ? <UnreadDot /> : null}
+        </PopoverTrigger>
+      </Tooltip>
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={20}
+        aria-label={label}
+        className="flex w-32 flex-col p-1"
+      >
+        <p className="px-1.5 pb-0.5 pt-0.25 font-semibold">{label}</p>
+        {children}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function RailModule({
+  module: m,
+  active,
+  starred,
+}: {
+  module: NavModule;
+  active: HqPageKey | null;
+  starred: ReadonlySet<string>;
+}) {
+  const { pathname } = useLocation();
+  const home =
+    m.items.find((i) => 'pages' in i && i.pages.some((p) => p.key === active))?.label ?? null;
+  const [opened, setOpened] = useState({ at: pathname, group: home });
+  const pages = pagesOf(m);
+  const count = total(m);
+  const here = pages.some((p) => p.key === active);
+  // A role with one page in a module goes straight to it.
+  const only = pages.length === 1 ? pages[0]! : null;
+  if (only) {
+    const words = [
+      only.label,
+      only.count ? `${only.count.n} ${only.count.unit}` : null,
+      only.locked ? 'not in your plan' : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return (
+      <Tooltip side="right" label={words}>
+        <Link
+          to={only.to}
+          aria-label={words}
+          aria-current={here ? 'page' : undefined}
+          data-here={here}
+          className={sidebarRailItemClass}
+        >
+          <m.icon aria-hidden />
+          {count > 0 ? <UnreadDot /> : null}
+        </Link>
+      </Tooltip>
+    );
+  }
+  return (
+    <RailPanel label={m.label} icon={<m.icon aria-hidden />} here={here} count={count}>
+      <ModuleItems
+        module={m}
+        active={active}
+        starred={starred}
+        group={opened.at === pathname ? opened.group : home}
+        onGroup={(group) => setOpened({ at: pathname, group })}
+      />
+    </RailPanel>
+  );
+}
+
+/** The same navigation as a bar of icons: starred pages, then the modules. */
+export function RailNav({
+  modules,
+  favourites,
+}: {
+  modules: NavModule[];
+  favourites: readonly HqPageKey[];
+}) {
+  const active = currentPage(useLocation().pathname);
+  const starred = new Set<string>(favourites);
+  const favouritePages = starredPages(modules, favourites);
+  return (
+    <SidebarNav className="w-full items-center gap-1 px-0">
+      {favouritePages.length ? (
+        <RailPanel label="Favourites" icon={<Star aria-hidden />}>
+          {favouritePages.map((p) => (
+            <PageRow key={p.key} page={p} active={p.key === active} starred withIcon />
+          ))}
+        </RailPanel>
+      ) : null}
+      {modules.map((m) => (
+        <RailModule key={m.key} module={m} active={active} starred={starred} />
+      ))}
+    </SidebarNav>
   );
 }

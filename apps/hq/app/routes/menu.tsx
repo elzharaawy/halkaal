@@ -14,7 +14,7 @@ import {
 } from '@tably/ui';
 import { ImageIcon, Plus, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useFetcher } from 'react-router';
+import { Link, useFetcher, useLocation, useSearchParams } from 'react-router';
 import {
   Field,
   FormError,
@@ -363,13 +363,35 @@ function ItemCost({
   );
 }
 
+/** `?item=<id>` (HQ's search) opens that item; opening it again later does so too, hence the visit in the key. */
 export default function MenuItems({ loaderData }: Route.ComponentProps) {
+  const [params] = useSearchParams();
+  const { key: visit } = useLocation();
+  const asked = params.get('item');
+  const item = loaderData.menu.items.find((i) => i.id === asked);
+  return (
+    <MenuBuilder key={item ? `${item.id}-${visit}` : ''} loaderData={loaderData} opened={item} />
+  );
+}
+
+function MenuBuilder({
+  loaderData,
+  opened,
+}: Pick<Route.ComponentProps, 'loaderData'> & { opened: MenuItem | undefined }) {
   const { menu, businessId, businessName, costs } = loaderData;
   const costOf = new Map(costs.map((c) => [c.menuItemId, c]));
   const canAdd = menu.categories.length > 0 && menu.taxCategories.length > 0;
-  const [categoryId, setCategoryId] = useState(menu.categories[0]?.id ?? null);
+  const [categoryId, setCategoryId] = useState(
+    opened?.categoryId ?? menu.categories[0]?.id ?? null,
+  );
   const [notice, setNotice] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | 'new' | null>(null);
+  const [editing, setEditing] = useState<string | 'new' | null>(opened?.id ?? null);
+  const panel = useRef<HTMLDivElement>(null);
+  // Below the list on a narrow window: bring it into view.
+  const openedId = opened?.id;
+  useEffect(() => {
+    if (openedId) panel.current?.scrollIntoView({ block: 'nearest' });
+  }, [openedId]);
   const category = menu.categories.find((c) => c.id === categoryId) ?? menu.categories[0];
   const items = menu.items.filter((i) => i.categoryId === category?.id);
   const editItem = menu.items.find((i) => i.id === editing);
@@ -484,7 +506,7 @@ export default function MenuItems({ loaderData }: Route.ComponentProps) {
           </div>
         </section>
 
-        <div className="lg:col-span-2 xl:col-span-1">
+        <div ref={panel} className="lg:col-span-2 xl:col-span-1">
           {editing ? (
             <EditPanel
               menu={menu}

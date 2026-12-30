@@ -1,10 +1,11 @@
-import type {
-  HqPageKey,
-  Location,
-  HqApprovalAlert,
-  NavCounts,
-  RelayLocationStatus,
-  SubscriptionView,
+import {
+  tradingDay,
+  type HqApprovalAlert,
+  type HqPageKey,
+  type Location,
+  type NavCounts,
+  type RelayLocationStatus,
+  type SubscriptionView,
 } from '@tably/domain';
 import {
   Avatar,
@@ -21,19 +22,24 @@ import {
   Sidebar,
   SidebarFooter,
   SidebarHeader,
+  sidebarRailItemClass,
+  SidebarRail,
+  Tooltip,
 } from '@tably/ui';
 import { LogOut, Menu, Moon, Sun } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Form, Link, Outlet, useFetcher, useLocation, useMatches } from 'react-router';
 import { PlanBanner } from '../components/plan-banner';
 import { RouteError } from '../components/route-error';
-import { AppNav, useNavCounts } from '../components/app-nav';
+import { AppNav, RailNav, useNavCounts } from '../components/app-nav';
 import { ApprovalAlerts, useApprovalAlerts } from '../components/approval-alerts';
 import { BillingBanner } from '../components/billing-banner';
 import { LocationClock } from '../components/location-clock';
 import { OrderPanel } from '../components/order-panel';
-import { RelayCard, SyncPill, useRelayStatus } from '../components/relay-status';
+import { RelayCard, RelayIcon, useRelayStatus } from '../components/relay-status';
+import { TopBar } from '../components/top-bar';
 import { api, apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
+import { lookCookie, readLook, type Look } from '../lib/look';
 import { navFor } from '../lib/nav';
 import { requirePageAccess } from '../lib/page-access.server';
 import { readLocationId } from '../lib/session.server';
@@ -86,6 +92,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     counts: counts.ok ? counts.data : null,
     favourites: favourites.ok ? favourites.data.keys : [],
     alerts: alerts.ok ? alerts.data.alerts : [],
+    look: readLook(request.headers.get('Cookie')),
+    // Which key to name beside the search, known before the page is live.
+    mac: /Mac|iPhone|iPad/.test(request.headers.get('User-Agent') ?? ''),
   };
 }
 
@@ -142,37 +151,52 @@ function LocationSwitcher({
   locations,
   currentLocationId,
   orgName,
+  compact = false,
 }: {
   locations: Location[];
   currentLocationId: string | null;
   orgName: string;
+  /** The narrow sidebar's: initials only, the names in a tooltip. */
+  compact?: boolean;
 }) {
   const submit = useSwitch();
   const current = locations.find((l) => l.id === currentLocationId);
   const caption = current?.businessName ?? orgName;
+  const initials = (
+    <Avatar name={caption} tone="primary" size="sm" className="size-4.5 rounded-md text-body-sm" />
+  );
   return (
     <Select
       value={currentLocationId ?? 'all'}
       disabled={locations.length <= 1}
       onValueChange={(value) => submit({ intent: 'location', locationId: value })}
     >
-      <SelectTrigger
-        aria-label="Location"
-        className="h-7 gap-1.5 px-1.5 text-left disabled:opacity-100 [&>svg]:shrink-0"
-      >
-        <Avatar
-          name={caption}
-          tone="primary"
-          size="sm"
-          className="size-4.5 rounded-md text-body-sm"
-        />
-        <span className="flex min-w-0 flex-1 flex-col leading-tight">
-          <span className="truncate text-caption text-muted-foreground">{caption}</span>
-          <span className="truncate font-semibold">
-            <SelectValue />
+      {compact ? (
+        <Tooltip side="right" label={`${caption} · ${current?.name ?? 'All locations'}`}>
+          <SelectTrigger
+            aria-label="Location"
+            className="size-5 justify-center border-0 bg-transparent p-0 disabled:opacity-100 [&>svg]:hidden"
+          >
+            {initials}
+            <span className="sr-only">
+              <SelectValue />
+            </span>
+          </SelectTrigger>
+        </Tooltip>
+      ) : (
+        <SelectTrigger
+          aria-label="Location"
+          className="h-7 gap-1.5 px-1.5 text-left disabled:opacity-100 [&>svg]:shrink-0"
+        >
+          {initials}
+          <span className="flex min-w-0 flex-1 flex-col leading-tight">
+            <span className="truncate text-caption text-muted-foreground">{caption}</span>
+            <span className="truncate font-semibold">
+              <SelectValue />
+            </span>
           </span>
-        </span>
-      </SelectTrigger>
+        </SelectTrigger>
+      )}
       <SelectContent>
         {locations.length > 1 ? <SelectItem value="all">All locations</SelectItem> : null}
         {locations.map((l) => (
@@ -219,6 +243,13 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const counts = useNavCounts(loaderData.counts);
   const alerts = useApprovalAlerts(loaderData.alerts);
   const relayHere = relayStatus.relays.find((r) => r.locationId === currentLocationId);
+  const [look, setLook] = useState(loaderData.look);
+  const changeLook = (change: Partial<Look>) => {
+    const next = { ...look, ...change };
+    document.cookie = lookCookie(next, window.location.protocol === 'https:');
+    setLook(next);
+  };
+  const collapsed = look.sidebar === 'collapsed';
   // The mobile menu, open until the next page: `visit` changes with every navigation.
   const { key: visit } = useLocation();
   const [menuAt, setMenuAt] = useState<string | null>(null);
@@ -238,8 +269,13 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
     counts,
   });
 
+  // Whose day the top bar shows: like the times on the pages, the selected location's, else the first venue's.
+  const place = locations.find((l) => l.id === currentLocationId) ?? venue ?? locations[0];
+  const syncLink = perms.includes('devices:manage') ? '/devices/sync' : null;
+  const role = me.membership.role.replace('_', ' ');
+
   /** The sidebar's content: the same on the left of a wide screen and in the menu of a narrow one. */
-  const sidebar = (desktop: boolean) => (
+  const sidebar = (inMenu: boolean) => (
     <>
       <div className="grid grid-cols-[minmax(0,1fr)] gap-1 px-2 pb-1">
         <OrganisationSwitcher organisations={organisations} orgId={me.organisation.id} />
@@ -249,15 +285,9 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
           orgName={me.organisation.name}
         />
       </div>
-      <AppNav modules={modules} favourites={favourites} shortcut={desktop} />
+      <AppNav modules={modules} favourites={favourites} search={inMenu} />
       <SidebarFooter className="border-t">
-        {relayHere ? (
-          <RelayCard
-            relay={relayHere}
-            now={relayStatus.now}
-            linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
-          />
-        ) : null}
+        {relayHere ? <RelayCard relay={relayHere} now={relayStatus.now} linkTo={syncLink} /> : null}
         <div className="flex items-center gap-1">
           <Link
             to="/settings/profile"
@@ -268,7 +298,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
             <span className="min-w-0 flex-1 leading-tight">
               <span className="block truncate font-medium">{me.user.displayName}</span>
               <span className="block truncate text-caption capitalize text-muted-foreground">
-                {me.membership.role.replace('_', ' ')}
+                {role}
               </span>
             </span>
           </Link>
@@ -285,61 +315,109 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
   return (
     <LocationClock locations={locations} currentLocationId={currentLocationId}>
       <div className="flex h-dvh bg-background print:block print:h-auto">
-        <Sidebar className="max-lg:hidden print:hidden">
-          <SidebarHeader>
-            <BrandMark />
-            <span className="text-title-sm font-bold">Tably</span>
-            <span className="text-caption font-semibold text-muted-foreground">HQ</span>
-          </SidebarHeader>
-          {sidebar(true)}
-        </Sidebar>
+        {collapsed ? (
+          <SidebarRail aria-label="Sidebar" className="max-lg:hidden print:hidden">
+            <div className="flex h-8 items-center">
+              <BrandMark />
+            </div>
+            <LocationSwitcher
+              compact
+              locations={locations}
+              currentLocationId={currentLocationId}
+              orgName={me.organisation.name}
+            />
+            <RailNav modules={modules} favourites={favourites} />
+            <div className="flex w-full flex-col items-center gap-1 border-t py-1.5">
+              {relayHere ? (
+                <RelayIcon relay={relayHere} now={relayStatus.now} linkTo={syncLink} />
+              ) : null}
+              <Tooltip side="right" label={`${me.user.displayName} · ${role}`}>
+                <Link
+                  to="/settings/profile"
+                  aria-label={`${me.user.displayName}, your profile`}
+                  className={sidebarRailItemClass}
+                >
+                  <Avatar name={me.user.displayName} size="sm" />
+                </Link>
+              </Tooltip>
+            </div>
+          </SidebarRail>
+        ) : (
+          <Sidebar aria-label="Sidebar" className="max-lg:hidden print:hidden">
+            <SidebarHeader>
+              <BrandMark />
+              <span className="text-title-sm font-bold">Tably</span>
+              <span className="text-caption font-semibold text-muted-foreground">HQ</span>
+            </SidebarHeader>
+            {sidebar(false)}
+          </Sidebar>
+        )}
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface px-4 max-lg:px-2 print:hidden">
-            <Sheet open={menuAt === visit} onOpenChange={(open) => setMenuAt(open ? visit : null)}>
-              <SheetTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Open the menu"
-                  className="size-6 lg:hidden [&_svg]:size-2.5"
-                >
-                  <Menu />
-                </Button>
-              </SheetTrigger>
-              <SheetContent
-                side="left"
-                title="Tably HQ"
-                // The panel, not the search box inside it: that would bring up a phone's keyboard.
-                onOpenAutoFocus={(e) => {
-                  e.preventDefault();
-                  (e.currentTarget as HTMLElement).focus();
-                }}
-                className="w-[min(88%,320px)] gap-1.5 px-0 pb-0 pt-2 [&>div:first-child]:pl-3"
+          <TopBar
+            page={page}
+            menu={
+              <Sheet
+                open={menuAt === visit}
+                onOpenChange={(open) => setMenuAt(open ? visit : null)}
               >
-                <div className="flex h-full flex-col">{sidebar(false)}</div>
-              </SheetContent>
-            </Sheet>
-            <div className="min-w-0 flex-1 leading-tight">
-              {page ? (
-                <>
-                  <div className="text-body-sm text-muted-foreground">{page.section}</div>
-                  <h1 className="truncate text-title font-semibold">{page.title}</h1>
-                </>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-1.5">
-              {/* A phone has no room for it; the menu's Relay card says the same. */}
-              <div className="max-sm:hidden">
-                <SyncPill
-                  relays={relayStatus.relays}
-                  linkTo={perms.includes('devices:manage') ? '/devices/sync' : null}
-                />
-              </div>
-              <ThemeToggle />
-              <Avatar name={me.user.displayName} tone="primary" title={me.user.displayName} />
-            </div>
-          </header>
+                <SheetTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    aria-label="Open the menu"
+                    className="lg:hidden"
+                  >
+                    <Menu aria-hidden />
+                  </Button>
+                </SheetTrigger>
+                <SheetContent
+                  side="left"
+                  title="Tably HQ"
+                  // The panel, not the search box inside it: that would bring up a phone's keyboard.
+                  onOpenAutoFocus={(e) => {
+                    e.preventDefault();
+                    (e.currentTarget as HTMLElement).focus();
+                  }}
+                  // Esc first clears "Find a page"; the panel closes with the next one.
+                  onEscapeKeyDown={(e) => {
+                    if (e.target instanceof Element && e.target.closest('[data-finding]'))
+                      e.preventDefault();
+                  }}
+                  className="w-[min(88%,320px)] gap-1.5 px-0 pb-0 pt-2 [&>div:first-child]:pl-3"
+                >
+                  <div className="flex h-full flex-col">{sidebar(true)}</div>
+                </SheetContent>
+              </Sheet>
+            }
+            sidebar={{
+              collapsed,
+              toggle: () => changeLook({ sidebar: collapsed ? 'expanded' : 'collapsed' }),
+            }}
+            modules={modules}
+            mac={loaderData.mac}
+            relays={relayStatus.relays}
+            person={{
+              name: me.user.displayName,
+              role,
+              permissions: perms,
+              everywhere: me.membership.locationId === null,
+            }}
+            day={
+              place
+                ? {
+                    // By the server's clock, kept fresh by the poll: the day turns on an open page too.
+                    today: tradingDay(
+                      new Date(relayStatus.now),
+                      place.timezone,
+                      place.dayRolloverHour,
+                    ),
+                    place: place.name,
+                  }
+                : null
+            }
+            theme={<ThemeToggle />}
+          />
           {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}
           <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 max-sm:p-2 [&>*]:shrink-0 print:block print:overflow-visible print:p-0">
             <div className="contents print:hidden">

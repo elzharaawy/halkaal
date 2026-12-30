@@ -22,6 +22,14 @@ export const weekday = (iso: string) => dateText(iso, { weekday: 'long' });
 export const longDay = (iso: string) =>
   dateText(iso, { weekday: 'long', month: 'long', day: 'numeric' });
 
+/** "Thu, Dec 24". */
+export const shortDay = (iso: string) =>
+  dateText(iso, { weekday: 'short', month: 'short', day: 'numeric' });
+
+/** The dashboard of one day: today's own page, or the custom range from that day to itself. */
+export const dayHref = (day: string, today: string): string =>
+  day === today ? '/' : `/?range=custom&from=${day}&to=${day}`;
+
 type Days = Pick<Dashboard, 'range' | 'from' | 'to'>;
 
 /** What the figures are compared with: "last Thursday", "the week before", "Nov 3 to Nov 26". */

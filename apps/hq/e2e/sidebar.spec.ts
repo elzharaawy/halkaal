@@ -79,13 +79,17 @@ test('groups: one open at a time, three levels, the current page highlighted', a
 });
 
 test('find a page by another word for it, with the keyboard', async ({ page }) => {
+  // The menu panel's box; a wide window has the top bar's search (`top-bar.spec.ts`).
+  await page.setViewportSize({ width: 900, height: 800 });
   await signIn(page);
   const box = page.getByRole('searchbox', { name: 'Find a page' });
-  // The shortcut works once the page is live.
-  await expect(async () => {
-    await page.keyboard.press('Control+k');
-    await expect(box).toBeFocused({ timeout: 500 });
-  }).toPass();
+  const menu = page.getByRole('dialog', { name: 'Tably HQ' });
+  const openMenu = async () => {
+    await page.getByRole('button', { name: 'Open the menu' }).click();
+    await expect(menu).toBeVisible({ timeout: 500 });
+  };
+  // It opens once the page is live.
+  await expect(openMenu).toPass();
   await box.fill('zzz');
   await expect(main(page).getByText('No page matches.')).toBeVisible();
   await box.fill('tax');
@@ -98,6 +102,8 @@ test('find a page by another word for it, with the keyboard', async ({ page }) =
   await box.fill('schedule');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Rota' })).toBeVisible();
+  await expect(menu).toHaveCount(0);
+  await openMenu();
   await expect(box).toHaveValue('');
   await expect(current(page)).toHaveText('Rota');
 });

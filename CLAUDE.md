@@ -168,6 +168,15 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   (`routes/hq-shell.ts`; low stock (`stock/low.ts` `isLow`: below par, also at zero and never moved once the first count is posted), online orders waiting, devices silent for 2 min; tablets behind an active Relay are not
   counted), polled through `/nav-counts`. Favourites: `page_favourites`, per membership. In e2e, move with `openPage`
   (`e2e/nav.ts`) and scope in-page links to `getByRole('main')`. What Rayso has and Tably lacks: `docs/sidebar-gap-list.md`.
+- **Top bar** (`components/top-bar.tsx`, `docs/design/14 update design/`): sidebar button, search, trading day, sync pill, full screen, account menu. It shrinks by its own
+  width (container queries), in this order: search, sync pill, date. The day is `tradingDay` on the location's clock; picking one opens the dashboard's
+  custom range (`dayHref`). Never a button that does nothing: language, direction, messages and reservations are "Later" in the design map.
+- **Look** (`lib/look.ts`, cookie `tably_look`): personal, read by the server so no page flashes; each value is checked against its list. So far `sidebar`:
+  `expanded` or `collapsed` (72px of icons, `RailNav`, dots for live counts). Below 1024px the menu panel, which alone has "Find a page".
+- **Search** (`components/hq-search.tsx`, `lib/search.ts`, `routes/search.ts`, `POST /businesses/:id/search`, `routes/hq-search.ts`): pages, orders by number, menu
+  items, stock items, customers; each group is null without its permission, its plan or the whole business where its page needs that. **What is typed may be a
+  guest's name or phone: it travels in a body, never in an address, and never into an SQL value** (a failed query logs them); names are compared in memory.
+  Only the last 4 digits of a phone come back. `/menu?item=<id>` opens an item in the menu builder.
 - **Dashboard** (`/`, `routes/overview.tsx`, `GET /businesses/:id/dashboard`, `routes/dashboard.ts`, `reports/dashboard.ts`): each
   part is null without its permission. Current figures are `loadSalesSummary`'s, so they equal the sales report's; the
   average order is net sales **after refunds** over the orders, here and in every sales report but the staff one; the

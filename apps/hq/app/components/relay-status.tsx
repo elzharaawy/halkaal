@@ -1,5 +1,5 @@
 import type { RelayLocationStatus, RelaySyncState } from '@tably/domain';
-import { StatusPill, cn } from '@tably/ui';
+import { sidebarRailItemClass, StatusPill, Tooltip, UnreadDot, cn } from '@tably/ui';
 import { Cloud, CloudOff, Server, TriangleAlert } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { Link, useFetcher } from 'react-router';
@@ -93,17 +93,21 @@ function MaybeLink({
   to,
   children,
   className,
+  title,
 }: {
   to: string | null;
   children: ReactNode;
   className: string;
+  title?: string;
 }) {
   return to ? (
-    <Link to={to} className={className}>
+    <Link to={to} className={className} title={title}>
       {children}
     </Link>
   ) : (
-    <div className={className}>{children}</div>
+    <div className={className} title={title}>
+      {children}
+    </div>
   );
 }
 
@@ -136,13 +140,54 @@ export function RelayCard({
   );
 }
 
-/** Header pill (design: Dashboard, "All locations synced"). */
+/** The same in the narrow sidebar: the icon with a dot in the state's colour, the words in its tooltip. */
+export function RelayIcon({
+  relay,
+  now,
+  linkTo,
+}: {
+  relay: RelayLocationStatus;
+  now: number;
+  linkTo: string | null;
+}) {
+  const state = RELAY_STATE[relay.state];
+  const clock = useClockOf()(relay.locationId);
+  const icon = (
+    <>
+      <Server aria-hidden />
+      <UnreadDot tone={state.tone} />
+      <span className="sr-only">Relay: {state.label}</span>
+    </>
+  );
+  return (
+    <Tooltip
+      side="right"
+      label={`Relay · ${state.label} · ${relayDetail(relay, now, clock)}`}
+      className="max-w-48"
+    >
+      {linkTo ? (
+        <Link to={linkTo} className={sidebarRailItemClass}>
+          {icon}
+        </Link>
+      ) : (
+        <span className={sidebarRailItemClass}>{icon}</span>
+      )}
+    </Tooltip>
+  );
+}
+
+/** Header pill (design: Dashboard, "All locations synced"). Where the bar is narrow only its icon shows. */
 export function SyncPill({
   relays,
   linkTo,
+  labelClassName,
+  className,
 }: {
   relays: readonly RelayLocationStatus[];
   linkTo: string | null;
+  /** When to hide the words (they stay for screen readers and as a tooltip). */
+  labelClassName?: string;
+  className?: string;
 }) {
   const summary = syncSummary(relays);
   if (!summary) return null;
@@ -157,13 +202,18 @@ export function SyncPill({
   return (
     <MaybeLink
       to={linkTo}
+      title={summary.label}
       className={cn(
-        'flex h-4.5 items-center gap-0.5 rounded-full px-1.5 text-body-sm font-medium',
+        'flex h-3.5 min-w-0 items-center justify-center gap-0.75 rounded-full px-1.5 text-caption font-medium',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
         tone,
+        className,
       )}
     >
-      <Icon className="size-2" aria-hidden />
-      <span role="status">{summary.label}</span>
+      <Icon className="size-1.75 shrink-0" aria-hidden />
+      <span role="status" className={cn('truncate', labelClassName)}>
+        {summary.label}
+      </span>
     </MaybeLink>
   );
 }

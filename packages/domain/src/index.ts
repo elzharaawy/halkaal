@@ -77,3 +77,4 @@ export * from './invoices';
 export * from './quotations';
 export * from './second-currency';
 export * from './order-moves';
+export * from './hq-search';

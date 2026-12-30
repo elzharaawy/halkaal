@@ -163,3 +163,49 @@ export function SidebarCount({
 export function SidebarFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={cn('flex flex-col gap-1 p-2', className)} {...props} />;
 }
+
+/** The narrow sidebar: 72px of module icons (design: "Sidebar rail"). */
+export function SidebarRail({ className, ...props }: React.HTMLAttributes<HTMLElement>) {
+  return (
+    <aside
+      className={cn(
+        'flex h-full w-9 shrink-0 flex-col items-center border-r bg-surface text-foreground',
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** One icon of the rail, 40 by 36. For `asChild` in a trigger or around a link. */
+export const sidebarRailItemClass = cn(
+  'relative flex h-4.5 w-5 shrink-0 items-center justify-center rounded-md transition-colors',
+  'hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-expanded:bg-muted',
+  '[&_svg]:size-2.25 [&_svg]:shrink-0 [&_svg]:text-muted-foreground',
+  'data-[here=true]:bg-primary-soft data-[here=true]:[&_svg]:text-primary',
+);
+
+/** Something to look at behind an icon. The number is said by the icon's name and tooltip. */
+export function UnreadDot({
+  tone = 'warning',
+  className,
+}: {
+  tone?: 'success' | 'warning' | 'danger' | 'neutral';
+  className?: string;
+}) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        'absolute right-0.5 top-0.5 size-1 rounded-full ring-2 ring-surface',
+        {
+          success: 'bg-success',
+          warning: 'bg-warning',
+          danger: 'bg-danger',
+          neutral: 'bg-muted-foreground',
+        }[tone],
+        className,
+      )}
+    />
+  );
+}

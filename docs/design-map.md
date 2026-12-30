@@ -152,13 +152,14 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
 - **Refused manager PIN** (a PIN given offline that the Relay refused) has no design: a danger banner on every HQ page with the
   amount, table, staff member and "Mark as seen", and a red bar under the terminal's top bar with "Manager has seen it" (asks a
   manager's PIN). Pictures: `pin-refused-hq.png`, `pin-refused.png` in the same folder (`e2e/relay-offline.spec.ts`).
+- The top bar was built again from `14 update design` (see there): sidebar button, search, trading day, full screen, account menu.
 - Later: notifications bell.
 
 **HQ Dashboard** (`Dashboard.png`, `/`; built as `Dashboard – built.png`)
 
 - Matches: the day line with "trading since", Today / Week / Month / Custom and Export, four tiles, Sales by hour with bars, the
   dashed line of last week and "Now 14:06", Relay status with its warning, Top items, Low stock with Reorder.
-- Differs on purpose: dollars and "before tax"; the current sidebar; no search for orders or guests in the top bar.
+- Differs on purpose: dollars and "before tax"; the current sidebar. (The search for orders and guests came with `14 update design`.)
 - The comparison stops at the same time of day (a line under the title says so); what last week still brought after it is a
   lighter line. "Average bill" is per bill, as in the sales report, not per cover. The tiles' lines are the last 14 full days;
   Open tables has a bar instead (its past is not kept). "Share" bars are against the best seller. Relays show "synced 12s
@@ -718,3 +719,28 @@ Part 2, tables and waiters, has mockups in `screens/` (source in `source/`, gene
 | `hq-order-history` | `hq-order-moves`     | hq       | The order panel (`?order=<id>`): Timeline and Audit                |
 
 Different from the mockups: a bill that is part paid says so once it is chosen, not in the list; the HQ history is in the order panel, not a page.
+
+## HQ top bar, template customizer and notifications (`docs/design/14 update design/`)
+
+The Figma pictures and their measurements are in `docs/update-design.md`; `built-*.png` (light, and `-dark`) are pictures of what was built, taken by
+`e2e/top-bar.spec.ts` with `SIDEBAR_SHOTS=<folder>`. Built in three parts; part 1 is done.
+
+| Image                                                   | App | Route / screen                                                    | Status |
+| ------------------------------------------------------- | --- | ----------------------------------------------------------------- | ------ |
+| `top-bar-dashboard-tools`                               | hq  | The top bar of every page (`components/top-bar.tsx`)              | built  |
+| `built-top-bar-1440` … `-390`                           | hq  | The same at 1440, 1280, 1024, 768 and 390px, with a Relay offline | built  |
+| `built-rail`                                            | hq  | The collapsed sidebar, 72px, with a module's pages open           | built  |
+| `built-search`, `built-search-customer`                 | hq  | The search dialog (Ctrl K / ⌘K)                                   | built  |
+| `built-calendar`, `built-account`                       | hq  | The trading day's calendar; the account menu                      | built  |
+| `dashboard-customizer-open`                             | hq  | Template customizer (drawer); replaces the sun / moon button      | part 2 |
+| `notifications-popover`, `dashboard-notifications-open` | hq  | The bell's popover                                                | part 3 |
+| `notifications-page`                                    | hq  | `/notifications`                                                  | part 3 |
+| `dashboard-messages-open`, `messages-page`              | –   | Messages                                                          | later  |
+
+- **Later, and no button for it until then**: language (EN), direction (LTR / RTL), messages, reservations.
+- Matches: sizes, order and gaps of the bar (36px buttons, 288px search, 24px sides), the 72px bar of icons with 40x36 buttons.
+- Differs on purpose: the date is written the American way ("Thu, Dec 17") and is the location's trading day; "Ctrl K" where the person is not on a
+  Mac; the sidebar keeps today's menu, and its icons open a panel with the module's pages (the prototype's do nothing). The sun / moon button stays
+  until part 2. The narrow bar has no switch between organisations: expand the sidebar for it.
+- Without a picture, built from the design system: the search dialog, the calendar, the account menu, the module panels, and the bar below 1440px. It goes
+  by its own width, not the window's, so a collapsed sidebar leaves room for more: the search becomes an icon first, then the sync pill, then the date goes.

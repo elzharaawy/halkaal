@@ -6,6 +6,7 @@ export default [
     // An error in a page keeps the sidebar around it.
     layout('routes/page-frame.tsx', [
       index('routes/overview.tsx'),
+      route('search', 'routes/search.ts'),
       route('locations', 'routes/locations.tsx'),
       route('staff', 'routes/staff.tsx'),
       route('staff/job-roles', 'routes/staff-job-roles.tsx'),
