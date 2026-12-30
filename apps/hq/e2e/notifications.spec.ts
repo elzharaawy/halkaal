@@ -90,6 +90,11 @@ async function signIn(page: Page) {
       `update organisations set notifications_from = now() - interval '2 days' where id = $1`,
       [camden.org],
     );
+    // A tablet an earlier test used does not fall silent in the middle of this one.
+    await q.query(
+      `update devices set last_seen_at = now() where org_id = $1 and last_seen_at > now() - interval '5 minutes'`,
+      [camden.org],
+    );
     await q.query(
       `update memberships set created_at = least(created_at, now() - interval '2 days') where id = $1`,
       [rows[0]!.id],
@@ -137,9 +142,11 @@ const lowBasil = (minutesAgo = 0) =>
 const printer = (name = 'E2E kitchen printer', minutesAgo = 0) =>
   happened('printer_problem', name, { state: 'paper_out', failed: 2 }, minutesAgo);
 
-/** A debt somebody else asked to write off. */
+/** A debt somebody else asked to write off. The guest is remembered: other tests' requests stay theirs. */
+let guests: string[] = [];
 async function writeOffAsked() {
   const guest = randomUUID();
+  guests.push(guest);
   await asOwner(async (q) => {
     await q.query(
       `insert into customers (id, org_id, business_id, name, consent_on, added_by_name)
@@ -160,8 +167,9 @@ test.afterEach(async () => {
   if (!camden) return;
   await asOwner(async (q) => {
     await q.query(`delete from notification_events where dedupe_key like 'E2E %'`);
-    await q.query(`delete from write_off_requests where reason = 'E2E moved away'`);
-    await q.query(`delete from customers where name = 'E2E Nadia'`);
+    await q.query('delete from write_off_requests where customer_id = any($1)', [guests]);
+    await q.query(`delete from customers where id = any($1) and name = 'E2E Nadia'`, [guests]);
+    guests = [];
     await q.query('delete from stock_levels where stock_item_id = $1', [camden.basil]);
     await q.query(`delete from stock_items where id = $1 and name = 'E2E basil'`, [camden.basil]);
     if (began) {
@@ -192,16 +200,15 @@ test('the bell: a dot when something new comes in, the latest four, and a click 
   await page.waitForTimeout(500); // the page is live
 
   // By itself, with the 15-second poll.
+  // All now, one after the other: whatever an earlier test did, such as a refund, is older than these four.
   await writeOffAsked();
-  await printer('E2E kitchen printer', 6);
-  await happened(
-    'device_offline',
-    'E2E bar tablet',
-    { device: 'terminal', lastSeenAt: new Date(Date.now() - 20 * 60_000).toISOString() },
-    4,
-  );
-  await happened('device_online', 'E2E till', { device: 'terminal', offlineMs: 720_000 }, 3);
-  await lowBasil(2);
+  await printer('E2E kitchen printer');
+  await happened('device_offline', 'E2E bar tablet', {
+    device: 'terminal',
+    lastSeenAt: new Date(Date.now() - 20 * 60_000).toISOString(),
+  });
+  await happened('device_online', 'E2E till', { device: 'terminal', offlineMs: 720_000 });
+  await lowBasil();
   // (The tablet is no device of this location any more, so nobody has to look at it: not new.)
   await expect(bell(page)).toHaveAccessibleName('Notifications, 4 new', { timeout: 25_000 });
 
@@ -215,7 +222,7 @@ test('the bell: a dot when something new comes in, the latest four, and a click 
   await expect(panel(page).getByText('4 new')).toBeVisible();
   await expect(rows.nth(0)).toContainText('Low stock');
   await expect(rows.nth(0)).toContainText('Fresh basil · 180 g left, par 500 g');
-  await expect(rows.nth(0)).toContainText('2 min ago');
+  await expect(rows.nth(0)).toContainText(/just now|1 min ago/);
   await expect(rows.nth(1)).toContainText('Device back online');
   await expect(rows.nth(3)).toContainText('Out of paper · 2 not printed');
   const box = (await panel(page).boundingBox())!;
@@ -232,13 +239,13 @@ test('the bell: a dot when something new comes in, the latest four, and a click 
   await expect(panel(page)).toHaveCount(0);
   await expect(bell(page)).toHaveAccessibleName('Notifications, 3 new');
 
-  // A request leads to where it is answered.
+  // A request leads to where it is answered. (Its own: one another test had answered is in the list too.)
   await bell(page).click();
   await panel(page).getByRole('link', { name: 'View all notifications' }).click();
   await expect(page).toHaveURL(/\/notifications$/);
   await page
     .getByRole('main')
-    .getByRole('button', { name: /Write-off to approve/ })
+    .getByRole('button', { name: /^Write-off to approve ?, new \$42\.50 · asked by Ana Costa/ })
     .click();
   await expect(page).toHaveURL(/\/reports\/write-offs$/);
   await expect(bell(page)).toHaveAccessibleName('Notifications, 2 new');
@@ -277,6 +284,9 @@ test('the page: today and earlier, by type, only the new ones, older ones in pag
   await expect(
     today.getByRole('button', { name: /^Low stock ?, new Fresh basil · 180 g left/ }),
   ).toBeVisible();
+  await expect(
+    today.getByRole('listitem').filter({ hasText: 'Fresh basil · 180 g left' }),
+  ).toContainText(/[23] min ago/);
   await expect(main.getByText('E2E long ago')).toHaveCount(0);
   await shot(page, 'notifications-page');
   await page.setViewportSize({ width: 390, height: 844 });
