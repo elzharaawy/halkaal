@@ -723,7 +723,7 @@ Different from the mockups: a bill that is part paid says so once it is chosen, 
 ## HQ top bar, template customizer and notifications (`docs/design/14 update design/`)
 
 The Figma pictures and their measurements are in `docs/update-design.md`; `built-*.png` (light, and `-dark`) are pictures of what was built, taken by
-`e2e/top-bar.spec.ts` and `e2e/notifications.spec.ts` with `SIDEBAR_SHOTS=<folder>`. Built in three parts; parts 1 (top bar) and 3 (notifications) are done.
+`e2e/top-bar.spec.ts`, `e2e/notifications.spec.ts` and `e2e/customizer.spec.ts` with `SIDEBAR_SHOTS=<folder>`.
 
 | Image                                                   | App | Route / screen                                                    | Status |
 | ------------------------------------------------------- | --- | ----------------------------------------------------------------- | ------ |
@@ -732,7 +732,7 @@ The Figma pictures and their measurements are in `docs/update-design.md`; `built
 | `built-rail`                                            | hq  | The collapsed sidebar, 72px, with a module's pages open           | built  |
 | `built-search`, `built-search-customer`                 | hq  | The search dialog (Ctrl K / ⌘K)                                   | built  |
 | `built-calendar`, `built-account`                       | hq  | The trading day's calendar; the account menu                      | built  |
-| `dashboard-customizer-open`                             | hq  | Template customizer (drawer); replaces the sun / moon button      | part 2 |
+| `dashboard-customizer-open`                             | hq  | Template customizer (`built-customizer`, `-custom`, `-phone`)     | built  |
 | `notifications-popover`, `dashboard-notifications-open` | hq  | The bell's popover (`built-notifications-popover`)                | built  |
 | `notifications-page`                                    | hq  | `/notifications` (`built-notifications-page`, `-phone`, `-empty`) | built  |
 | `dashboard-messages-open`, `messages-page`              | –   | Messages                                                          | later  |
@@ -740,10 +740,20 @@ The Figma pictures and their measurements are in `docs/update-design.md`; `built
 - **Later, and no button for it until then**: language (EN), direction (LTR / RTL), messages, reservations.
 - Matches: sizes, order and gaps of the bar (36px buttons, 288px search, 24px sides), the 72px bar of icons with 40x36 buttons.
 - Differs on purpose: the date is written the American way ("Thu, Dec 17") and is the location's trading day; "Ctrl K" where the person is not on a
-  Mac; the sidebar keeps today's menu, and its icons open a panel with the module's pages (the prototype's do nothing). The sun / moon button stays
-  until part 2. The narrow bar has no switch between organisations: expand the sidebar for it.
+  Mac; the sidebar keeps today's menu, and its icons open a panel with the module's pages (the prototype's do nothing). The narrow
+  bar has no switch between organisations: expand the sidebar for it.
 - Without a picture, built from the design system: the search dialog, the calendar, the account menu, the module panels, and the bar below 1440px. It goes
   by its own width, not the window's, so a collapsed sidebar leaves room for more: the search becomes an icon first, then the sync pill, then the date goes.
+
+**Template customizer**
+
+- Matches: the drawer (384px; heading, sections, 40px tracks, 28px colours, the pencil, 40px font list, "Reset to Default"), the custom sidebar's row and
+  its colours. `built-look-*` are eight looks on the dashboard, `built-red-theme-delete` a button that deletes in the red theme.
+- Differs on purpose: no "Direction" (later); Red is `#B91C1C`, not `#DC2626`, which is danger's; the dark theme has a line that says what a Light and a
+  Dark top bar are there; "Layout" is left out where the page is no wider than the box, "Sidebar style" below 1024px; the colours of a sidebar are swatches.
+- Small grey text is a little darker in HQ's light theme (`#5A687D`, was `#64748B`): on a grey track it had 4.3:1. Danger and info on their own soft
+  grounds (3.9:1 and 4.2:1, light theme) are the design's and the same in every look: change them in the design system, for every app, or not at all.
+- Without a picture: every colour's dark version, the three colours behind the pencil, the phone.
 
 **Notifications**
 

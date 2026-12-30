@@ -284,7 +284,8 @@ describe("HQ's search", () => {
       } finally {
         await owners.pool.query('alter table customers_away rename to customers');
       }
-      const log = lines.join('');
+      // Without the logger's own numbers: a clock at ...555 is not a phone number.
+      const log = lines.join('').replace(/"(time|pid|responseTime)":[\d.]+/g, '');
       expect(log).toContain('/search');
       expect(log).toContain('unhandled error');
       expect(log).not.toMatch(/sarah|collins|555|0181/i);

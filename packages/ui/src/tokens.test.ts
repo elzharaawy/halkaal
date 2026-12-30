@@ -49,7 +49,9 @@ describe('tokens match the design (docs/design/03 launch screens/tokens.json)', 
     }
     for (const [name, px] of Object.entries(design.radius)) {
       expect(tokens.radius[name as keyof typeof tokens.radius]).toBe(`${px}px`);
-      if (name !== 'pill') expect(css).toContain(`--radius-${name}: ${px}px;`);
+      if (name === 'pill') continue;
+      expect(block('light')).toContain(`--tably-radius-${name}: ${px}px;`);
+      expect(css).toContain(`--radius-${name}: var(--tably-radius-${name});`);
     }
     for (const [name, px] of Object.entries(design.size))
       expect(tokens.size[camel(name) as keyof typeof tokens.size]).toBe(px);

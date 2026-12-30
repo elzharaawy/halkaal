@@ -129,7 +129,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   separately and shares only enums/conventions. Generated migrations live in `packages/db/migrations/*`;
   hand-written SQL (RLS, grants, triggers) goes in a `--custom` migration. Never hand-edit an applied migration.
 - **UI:** 8px grid with 4px half-steps (Tailwind spacing step = 8px: `p-0.5` = 4px, `h-4.5` = 36px, `h-5` = 40px),
-  radius 6/8/10/12 (`rounded-sm/md/lg/xl`), Inter, type scale `text-caption` ... `text-amount-lg`. Colours are the
+  radius 6/8/10/12 (`rounded-sm/md/lg/xl`, variables `--tably-radius-*`), Inter (`--tably-font`), type scale `text-caption` ... `text-amount-lg`. Colours are the
   design tokens as Tailwind colours: `bg-background` (page), `bg-surface` (cards, inputs, bars), `bg-muted`,
   `border-border`, `text-foreground` / `text-muted-foreground` (tokens `text` / `text-muted`), `bg-primary`,
   `bg-primary-soft`, `text-on-primary`, and `success|warning|danger|info` each with a `-soft` background.
@@ -171,8 +171,13 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Top bar** (`components/top-bar.tsx`, `docs/design/14 update design/`): sidebar button, search, trading day, sync pill, full screen, account menu. It shrinks by its own
   width (container queries), in this order: search, sync pill, date. The day is `tradingDay` on the location's clock; picking one opens the dashboard's
   custom range (`dayHref`). Never a button that does nothing: language, direction, messages and reservations are "Later" in the design map.
-- **Look** (`lib/look.ts`, cookie `tably_look`): personal, read by the server so no page flashes; each value is checked against its list. So far `sidebar`:
-  `expanded` or `collapsed` (72px of icons, `RailNav`, dots for live counts). Below 1024px the menu panel, which alone has "Find a page".
+- **Look** (`lib/look.ts`, cookie `tably_look`): personal, read by the server so no page flashes; each value is checked against its list.
+  Changed in the Template Customizer (`components/customizer.tsx`) with `useLook()`, whose one store is the cookie; `entry.server.tsx` reads it for every page, refused ones too (**never a
+  loader on the root route**: a refused page would lose HQ's sidebar), and `root.tsx` puts it on `<html>`
+  (`data-color|radius|font`, `.dark`) and the bars carry `data-shell`. **Colours are in `packages/ui/src/look.ts` only** (each light and dark), written to `look.css`
+  by `pnpm --filter @tably/ui look`; only HQ loads it, so the other apps never change. `look.test.ts` holds every combination to 4.5:1. A look changes `--tably-*`
+  variables on the screen only: paper stays light, Inter. **Success, warning, danger and info never change**; in the red and rose themes `variant="destructive"` is
+  outlined. `sidebar`: `expanded` or `collapsed` (72px of icons, `RailNav`, dots for live counts). Below 1024px the menu panel, which alone has "Find a page".
 - **Search** (`components/hq-search.tsx`, `lib/search.ts`, `routes/search.ts`, `POST /businesses/:id/search`, `routes/hq-search.ts`): pages, orders by number, menu
   items, stock items, customers; each group is null without its permission, its plan or the whole business where its page needs that. **What is typed may be a
   guest's name or phone: it travels in a body, never in an address, and never into an SQL value** (a failed query logs them); names are compared in memory.

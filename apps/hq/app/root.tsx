@@ -6,21 +6,39 @@ import {
   Scripts,
   ScrollRestoration,
 } from 'react-router';
+import { useEffect } from 'react';
+import { CARRY_OVER_THEME, lookAttributes } from './lib/look';
+import { useLook } from './lib/use-look';
 import type { Route } from './+types/root';
 import './app.css';
 
 export const meta: Route.MetaFunction = () => [{ title: 'Tably HQ' }];
 
-// Apply the saved theme before first paint to avoid a light/dark flash.
-const themeScript = `try{if(localStorage.getItem('tably-theme')==='dark')document.documentElement.classList.add('dark')}catch(e){}`;
+/** Paper is white: a page printed in the dark theme would come out in pale text (and codes nobody can scan). */
+function usePrintInLight(dark: boolean) {
+  useEffect(() => {
+    if (!dark) return;
+    const root = document.documentElement.classList;
+    const light = () => root.remove('dark');
+    const back = () => root.add('dark');
+    window.addEventListener('beforeprint', light);
+    window.addEventListener('afterprint', back);
+    return () => {
+      window.removeEventListener('beforeprint', light);
+      window.removeEventListener('afterprint', back);
+    };
+  }, [dark]);
+}
 
 export function Layout({ children }: { children: React.ReactNode }) {
+  const [look] = useLook();
+  usePrintInLight(look.mode === 'dark');
   return (
-    <html lang="en-US" suppressHydrationWarning>
+    <html lang="en-US" {...lookAttributes(look)} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <script dangerouslySetInnerHTML={{ __html: CARRY_OVER_THEME }} />
         <Meta />
         <Links />
       </head>

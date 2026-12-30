@@ -11,6 +11,7 @@ import {
   Avatar,
   BrandMark,
   Button,
+  cn,
   Select,
   SelectContent,
   SelectItem,
@@ -26,23 +27,25 @@ import {
   SidebarRail,
   Tooltip,
 } from '@tably/ui';
-import { LogOut, Menu, Moon, Sun } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { LogOut, Menu } from 'lucide-react';
+import { useState } from 'react';
 import { Form, Link, Outlet, useFetcher, useLocation, useMatches } from 'react-router';
 import { PlanBanner } from '../components/plan-banner';
 import { RouteError } from '../components/route-error';
 import { AppNav, RailNav, useNavCounts } from '../components/app-nav';
 import { ApprovalAlerts, useApprovalAlerts } from '../components/approval-alerts';
 import { BillingBanner } from '../components/billing-banner';
+import { TemplateCustomizer } from '../components/customizer';
 import { LocationClock } from '../components/location-clock';
 import { OrderPanel } from '../components/order-panel';
 import { RelayCard, RelayIcon, useRelayStatus } from '../components/relay-status';
 import { TopBar } from '../components/top-bar';
 import { api, apiOrThrow, getAuth, requireSignIn } from '../lib/api.server';
-import { lookCookie, readLook, type Look } from '../lib/look';
+import { shellOf } from '../lib/look';
 import { navFor } from '../lib/nav';
 import { requirePageAccess } from '../lib/page-access.server';
 import { readLocationId } from '../lib/session.server';
+import { useLook } from '../lib/use-look';
 import type { Route } from './+types/app-layout';
 
 export const middleware: Route.MiddlewareFunction[] = [requireSignIn, requirePageAccess];
@@ -92,7 +95,6 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     counts: counts.ok ? counts.data : null,
     favourites: favourites.ok ? favourites.data.keys : [],
     alerts: alerts.ok ? alerts.data.alerts : [],
-    look: readLook(request.headers.get('Cookie')),
     // Which key to name beside the search, known before the page is live.
     mac: /Mac|iPhone|iPad/.test(request.headers.get('User-Agent') ?? ''),
   };
@@ -104,36 +106,6 @@ export interface PageHandle {
   title: string;
   /** A title that depends on the page's data (falls back to `title`). */
   titleFrom?: (loaderData: unknown) => string | null;
-}
-
-function ThemeToggle() {
-  const [dark, setDark] = useState(
-    () => typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
-  );
-  const toggle = () => {
-    const next = !dark;
-    document.documentElement.classList.toggle('dark', next);
-    localStorage.setItem('tably-theme', next ? 'dark' : 'light');
-    setDark(next);
-  };
-  // Paper is white: a page printed in the dark theme would come out in pale text (and codes nobody can scan).
-  useEffect(() => {
-    if (!dark) return;
-    const root = document.documentElement.classList;
-    const light = () => root.remove('dark');
-    const back = () => root.add('dark');
-    window.addEventListener('beforeprint', light);
-    window.addEventListener('afterprint', back);
-    return () => {
-      window.removeEventListener('beforeprint', light);
-      window.removeEventListener('afterprint', back);
-    };
-  }, [dark]);
-  return (
-    <Button variant="outline" size="icon" onClick={toggle} aria-label="Toggle dark mode">
-      {dark ? <Sun /> : <Moon />}
-    </Button>
-  );
 }
 
 function useSwitch() {
@@ -243,12 +215,8 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
   const counts = useNavCounts(loaderData.counts);
   const alerts = useApprovalAlerts(loaderData.alerts);
   const relayHere = relayStatus.relays.find((r) => r.locationId === currentLocationId);
-  const [look, setLook] = useState(loaderData.look);
-  const changeLook = (change: Partial<Look>) => {
-    const next = { ...look, ...change };
-    document.cookie = lookCookie(next, window.location.protocol === 'https:');
-    setLook(next);
-  };
+  const [look, changeLook] = useLook();
+  const shell = shellOf(look.tone);
   const collapsed = look.sidebar === 'collapsed';
   // The mobile menu, open until the next page: `visit` changes with every navigation.
   const { key: visit } = useLocation();
@@ -316,7 +284,11 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
     <LocationClock locations={locations} currentLocationId={currentLocationId}>
       <div className="flex h-dvh bg-background print:block print:h-auto">
         {collapsed ? (
-          <SidebarRail aria-label="Sidebar" className="max-lg:hidden print:hidden">
+          <SidebarRail
+            aria-label="Sidebar"
+            data-shell={shell}
+            className="max-lg:hidden print:hidden"
+          >
             <div className="flex h-8 items-center">
               <BrandMark />
             </div>
@@ -343,7 +315,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
             </div>
           </SidebarRail>
         ) : (
-          <Sidebar aria-label="Sidebar" className="max-lg:hidden print:hidden">
+          <Sidebar aria-label="Sidebar" data-shell={shell} className="max-lg:hidden print:hidden">
             <SidebarHeader>
               <BrandMark />
               <span className="text-title-sm font-bold">Tably</span>
@@ -356,6 +328,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
         <div className="flex min-w-0 flex-1 flex-col">
           <TopBar
             page={page}
+            shell={shellOf(look.topbar)}
             menu={
               <Sheet
                 open={menuAt === visit}
@@ -373,6 +346,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
                 </SheetTrigger>
                 <SheetContent
                   side="left"
+                  data-shell={shell}
                   title="Tably HQ"
                   // The panel, not the search box inside it: that would bring up a phone's keyboard.
                   onOpenAutoFocus={(e) => {
@@ -421,10 +395,16 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
                 ? { unread: counts.notifications, places: locations.length }
                 : null
             }
-            theme={<ThemeToggle />}
+            customizer={<TemplateCustomizer />}
           />
           {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}
-          <main className="flex flex-1 flex-col gap-3 overflow-auto p-4 max-sm:p-2 [&>*]:shrink-0 print:block print:overflow-visible print:p-0">
+          <main
+            className={cn(
+              'flex flex-1 flex-col gap-3 overflow-auto p-4 max-sm:p-2 [&>*]:shrink-0 print:block print:overflow-visible print:p-0',
+              // Boxed: 960px in the middle; the page still scrolls at the window's edge.
+              look.layout === 'boxed' && 'lg:px-[max(32px,calc((100%-960px)/2))] print:px-0',
+            )}
+          >
             <div className="contents print:hidden">
               {subscription ? (
                 <BillingBanner

@@ -8,11 +8,12 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
-        primary: 'bg-primary text-on-primary hover:bg-primary/90',
+        primary: 'bg-primary text-on-primary hover:bg-primary-hover',
         secondary: 'bg-muted text-foreground hover:bg-border',
         outline: 'border border-border bg-surface text-foreground hover:bg-muted',
         ghost: 'text-foreground hover:bg-muted',
-        destructive: 'bg-danger text-on-primary hover:bg-danger/90',
+        destructive:
+          'inset-ring inset-ring-destructive-line bg-destructive text-on-destructive hover:bg-destructive-hover',
       },
       /** Design: 36px for the back office (md), 56px touch for terminal and kitchen (lg). */
       size: {

@@ -12,6 +12,7 @@ export * from './components/popover';
 export * from './components/tooltip';
 export * from './components/calendar';
 export * from './components/switch';
+export * from './components/choice';
 export * from './components/table-state';
 export * from './components/sheet';
 export * from './components/sidebar';

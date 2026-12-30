@@ -42,8 +42,15 @@ test('sign in, see the design system, toggle dark mode, sign out', async ({ page
     .evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(bg).toBe('rgb(15, 118, 110)');
 
-  await page.getByRole('button', { name: 'Toggle dark mode' }).click();
+  await page.getByRole('button', { name: 'Template Customizer' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Template Customizer' });
+  await drawer
+    .getByRole('radiogroup', { name: 'Theme mode' })
+    .getByRole('radio', { name: 'Dark' })
+    .click();
   await expect(page.locator('html')).toHaveClass(/dark/);
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/login/);

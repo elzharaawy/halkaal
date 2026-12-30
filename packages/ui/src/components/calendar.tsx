@@ -140,7 +140,7 @@ export function Calendar({ today, value = null, max, onPick, className }: Calend
                         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
                         'disabled:pointer-events-none disabled:opacity-40',
                         day === today && 'font-semibold text-primary',
-                        day === value && 'bg-primary text-on-primary hover:bg-primary/90',
+                        day === value && 'bg-primary text-on-primary hover:bg-primary-hover',
                       )}
                     >
                       {Number(day.slice(8))}

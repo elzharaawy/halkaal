@@ -431,10 +431,8 @@ test('nothing overlaps at any width: the search shrinks first, then the sync pil
       };
     };
     const seen = [];
-    for (const width of [1440, 1280, 1024, 768, 390]) {
-      await page.setViewportSize({ width, height: 900 });
-      seen.push(await wide(width));
-      const wrong = await page.evaluate(() => {
+    const wrong = () =>
+      page.evaluate(() => {
         const row = document.querySelector('header > div')!;
         const boxes = [...row.children]
           .map((el) => ({
@@ -454,7 +452,11 @@ test('nothing overlaps at any width: the search shrinks first, then the sync pil
           out.push('the page scrolls sideways');
         return out;
       });
-      expect(wrong, `${width}px`).toEqual([]);
+    const widths = [1440, 1280, 1024, 768, 390];
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 900 });
+      seen.push(await wide(width));
+      expect(await wrong(), `${width}px`).toEqual([]);
       await shot(page, `top-bar-${width}`);
     }
     expect(seen).toEqual([
@@ -464,6 +466,18 @@ test('nothing overlaps at any width: the search shrinks first, then the sync pil
       { width: 768, search: false, pill: false, day: true },
       { width: 390, search: false, pill: false, day: false },
     ]);
+    // Nor in the customizer's other fonts, whose letters are wider.
+    for (const font of ['dm-sans', 'source-serif']) {
+      await page.evaluate(async (f) => {
+        document.documentElement.dataset.font = f;
+        document.body.getBoundingClientRect(); // asks for the font's files
+        await document.fonts.ready;
+      }, font);
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 });
+        expect(await wrong(), `${font}, ${width}px`).toEqual([]);
+      }
+    }
     // The icons still say it, and the menu panel is where it was.
     await expect(bar(page).getByTitle('Camden High St offline')).toBeVisible();
     await bar(page).getByRole('button', { name: 'Search orders, items, guests' }).click();

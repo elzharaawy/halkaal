@@ -18,6 +18,7 @@ import { TradingDay } from './trading-day';
  */
 export function TopBar({
   page,
+  shell,
   menu,
   sidebar,
   modules,
@@ -26,9 +27,11 @@ export function TopBar({
   person,
   day,
   bell,
-  theme,
+  customizer,
 }: {
   page: { section: string; title: string } | undefined;
+  /** Its own colours (`shellOf`); none = the page's. */
+  shell: string | undefined;
   /** The menu panel and its button, below 1024px. */
   menu: ReactNode;
   sidebar: { collapsed: boolean; toggle: () => void };
@@ -40,12 +43,15 @@ export function TopBar({
   day: { today: string; place: string } | null;
   /** Null = this person's role hears of nothing. */
   bell: { unread: number; places: number } | null;
-  theme: ReactNode;
+  customizer: ReactNode;
 }) {
   const may = (permission: string) => person.permissions.includes(permission);
   const toggle = sidebar.collapsed ? 'Expand the sidebar' : 'Collapse the sidebar';
   return (
-    <header className="@container/bar h-8 shrink-0 border-b bg-surface print:hidden">
+    <header
+      data-shell={shell}
+      className="@container/bar h-8 shrink-0 border-b bg-surface text-foreground print:hidden"
+    >
       <div className="flex h-full items-center gap-1 px-3 @max-[640px]/bar:gap-0.5 @max-[640px]/bar:px-1.5">
         {menu}
         <Tooltip label={toggle}>
@@ -91,7 +97,7 @@ export function TopBar({
         />
         <FullScreenButton />
         {bell ? <NotificationBell {...bell} /> : null}
-        {theme}
+        {customizer}
         <AccountMenu name={person.name} role={person.role} />
       </div>
     </header>
