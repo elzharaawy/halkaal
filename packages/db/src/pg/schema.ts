@@ -11,6 +11,8 @@ import {
   STOCK_MOVEMENT_KINDS,
   INVENTORY_METHODS,
   METHOD_CHANGE_STATUSES,
+  NOTIFICATION_EVENT_KINDS,
+  NOTIFICATION_KINDS,
   STORAGE_PLACE_CHANGES,
   STORAGE_PLACE_KINDS,
   WASTE_REASONS,
@@ -85,6 +87,8 @@ export const organisations = pgTable('organisations', {
   slug: text('slug').notNull().unique(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
+  /** When notifications began here: nothing older is one, but what still waited for an answer. */
+  notificationsFrom: timestamp('notifications_from', { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const businesses = pgTable(
@@ -1477,6 +1481,10 @@ export const payments = pgTable(
       sql`(${t.kind} = 'refund' and ${t.tenderedMinor} is null and ${t.changeMinor} = 0) or (${t.kind} = 'payment' and ${t.method} = 'cash' and ${t.tenderedMinor} is not null and ${t.tenderedMinor} = ${t.amountMinor} + ${t.tipMinor} + ${t.changeMinor} and ${t.changeMinor} >= 0) or (${t.kind} = 'payment' and ${t.method} in ('card', 'account') and ${t.tenderedMinor} is null and ${t.changeMinor} = 0)`,
     ),
     index('payments_order_idx').on(t.orderId),
+    // The bell looks for new refunds every few seconds.
+    index('payments_refund_idx')
+      .on(t.locationId, t.createdAt)
+      .where(sql`${t.kind} = 'refund'`),
   ],
 );
 
@@ -6011,7 +6019,63 @@ export const quotationMails = pgTable(
   ],
 );
 
+/**
+ * What HQ's bell tells of that no other table keeps: stock that fell below par, a device that went silent or came back, a
+ * printer that needs somebody. Written once each and never changed. Everything else is read from its own record.
+ */
+export const notificationEvents = pgTable(
+  'notification_events',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    kind: text('kind', { enum: NOTIFICATION_EVENT_KINDS }).notNull(),
+    /** The stock item, the device or the printer (which only its Relay keeps, so there is no foreign key). */
+    subjectId: uuid('subject_id').notNull(),
+    /** Its name then. Never a guest's. */
+    subject: text('subject').notNull(),
+    data: jsonb('data').$type<Record<string, string | number>>().notNull(),
+    /** What makes it one event: the same thing noticed twice is written once. */
+    dedupeKey: text('dedupe_key').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    locationFk('notification_events_location_fk', t),
+    businessFk('notification_events_business_fk', t),
+    unique('notification_events_once').on(t.kind, t.subjectId, t.dedupeKey),
+    index('notification_events_location_idx').on(t.locationId, t.at),
+    check(
+      'notification_events_kind_check',
+      sql`${t.kind} in ('low_stock', 'device_offline', 'device_online', 'printer_problem')`,
+    ),
+  ],
+);
+
+/** Which notifications somebody has read. Kept per membership, like the starred pages. */
+export const notificationReads = pgTable(
+  'notification_reads',
+  {
+    orgId: orgId(),
+    membershipId: uuid('membership_id').notNull(),
+    kind: text('kind', { enum: NOTIFICATION_KINDS }).notNull(),
+    /** The record the notification is about: an online order, a refund, an event above, … */
+    sourceId: uuid('source_id').notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.membershipId, t.kind, t.sourceId] }),
+    foreignKey({
+      name: 'notification_reads_membership_fk',
+      columns: [t.membershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+  ],
+);
+
 export const TENANT_TABLES = [
+  'notification_events',
+  'notification_reads',
   'order_moves',
   'fixed_assets',
   'depreciation_runs',

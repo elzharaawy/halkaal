@@ -37,6 +37,10 @@ export function useNavCounts(initial: NavCounts | null): NavCounts | null {
   return fetcher.data?.counts ?? initial;
 }
 
+/** The last poll's counts, for a page that follows them; null before the first one. The layout does the polling. */
+export const usePolledCounts = (): NavCounts | null =>
+  useFetcher<{ counts: NavCounts | null }>({ key: 'nav-counts' }).data?.counts ?? null;
+
 /** One page: its link, its count or lock, and the star that keeps it under Favourites. */
 function PageRow({
   page,

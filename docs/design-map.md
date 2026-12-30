@@ -153,7 +153,7 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   amount, table, staff member and "Mark as seen", and a red bar under the terminal's top bar with "Manager has seen it" (asks a
   manager's PIN). Pictures: `pin-refused-hq.png`, `pin-refused.png` in the same folder (`e2e/relay-offline.spec.ts`).
 - The top bar was built again from `14 update design` (see there): sidebar button, search, trading day, full screen, account menu.
-- Later: notifications bell.
+- The bell and `/notifications` came with `14 update design` (see there).
 
 **HQ Dashboard** (`Dashboard.png`, `/`; built as `Dashboard – built.png`)
 
@@ -723,7 +723,7 @@ Different from the mockups: a bill that is part paid says so once it is chosen, 
 ## HQ top bar, template customizer and notifications (`docs/design/14 update design/`)
 
 The Figma pictures and their measurements are in `docs/update-design.md`; `built-*.png` (light, and `-dark`) are pictures of what was built, taken by
-`e2e/top-bar.spec.ts` with `SIDEBAR_SHOTS=<folder>`. Built in three parts; part 1 is done.
+`e2e/top-bar.spec.ts` and `e2e/notifications.spec.ts` with `SIDEBAR_SHOTS=<folder>`. Built in three parts; parts 1 (top bar) and 3 (notifications) are done.
 
 | Image                                                   | App | Route / screen                                                    | Status |
 | ------------------------------------------------------- | --- | ----------------------------------------------------------------- | ------ |
@@ -733,8 +733,8 @@ The Figma pictures and their measurements are in `docs/update-design.md`; `built
 | `built-search`, `built-search-customer`                 | hq  | The search dialog (Ctrl K / ⌘K)                                   | built  |
 | `built-calendar`, `built-account`                       | hq  | The trading day's calendar; the account menu                      | built  |
 | `dashboard-customizer-open`                             | hq  | Template customizer (drawer); replaces the sun / moon button      | part 2 |
-| `notifications-popover`, `dashboard-notifications-open` | hq  | The bell's popover                                                | part 3 |
-| `notifications-page`                                    | hq  | `/notifications`                                                  | part 3 |
+| `notifications-popover`, `dashboard-notifications-open` | hq  | The bell's popover (`built-notifications-popover`)                | built  |
+| `notifications-page`                                    | hq  | `/notifications` (`built-notifications-page`, `-phone`, `-empty`) | built  |
 | `dashboard-messages-open`, `messages-page`              | –   | Messages                                                          | later  |
 
 - **Later, and no button for it until then**: language (EN), direction (LTR / RTL), messages, reservations.
@@ -744,3 +744,13 @@ The Figma pictures and their measurements are in `docs/update-design.md`; `built
   until part 2. The narrow bar has no switch between organisations: expand the sidebar for it.
 - Without a picture, built from the design system: the search dialog, the calendar, the account menu, the module panels, and the bar below 1440px. It goes
   by its own width, not the window's, so a collapsed sidebar leaves room for more: the search becomes an icon first, then the sync pill, then the date goes.
+
+**Notifications**
+
+- Matches: the popover (384px, title and "N new", four rows with a round icon, "View all notifications"), the page (title with "N unread", "Mark all as
+  read", All / Unread, the type filter, Today and Earlier, 44px icon tiles, a dot on a new one, the type at the end of the row, "Showing all N notifications").
+- Differs on purpose: no reservations, reports or stock transfers (not among what Tably tells of); refunds only, not every payment; the types are Orders,
+  Inventory, Devices, Approvals and Payments; the page is called "Notifications" in the top bar, as in the sidebar, not "Activity"; in the popover read
+  rows are grey and new ones have the page's dot, as the latest four may be read already.
+- Without a picture: loading (grey rows), "Nothing has happened yet", "Your notifications did not load" with Try again, "You have read everything", the
+  phone, older ones in pages of 25 (Older, Newest). The bell is left out for somebody whose role hears of nothing.

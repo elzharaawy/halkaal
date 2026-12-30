@@ -4,6 +4,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Db } from './db';
 import type { LedgerService } from './ledger/ledger-service';
 import { postEveryMonth } from './finance/assets';
+import { noteEveryDevice } from './notifications/events';
 import { expireEveryOrg } from './online/online-orders';
 import { anonymiseEveryOrg } from './online/retention';
 import { rollStaleDays } from './reports/rollup-job';
@@ -21,6 +22,7 @@ export const QUEUE_NAMES = {
   guestMail: 'online-guest-mail',
   methodChange: 'inventory-method-change',
   assetMonths: 'fixed-asset-months',
+  deviceNotices: 'device-notices',
 } as const;
 
 /** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
@@ -47,6 +49,9 @@ export const METHOD_CHANGE_EVERY_MS = 5 * 60 * 1000;
 /** How often fixed assets are looked at for a month to post: due on its last day, made up when a run was missed. */
 export const ASSET_MONTHS_EVERY_MS = 60 * 60 * 1000;
 
+/** How often devices are looked at for one that went silent, or came back: HQ's bell tells of it. */
+export const DEVICE_NOTICES_EVERY_MS = 60 * 1000;
+
 export interface LedgerPostingJob {
   orgId: string;
   draft: JournalEntryDraft;
@@ -69,6 +74,7 @@ export interface Queues {
   guestMail: Queue;
   methodChange: Queue;
   assetMonths: Queue;
+  deviceNotices: Queue;
   close(): Promise<void>;
 }
 
@@ -141,6 +147,11 @@ export function startQueues(
     .upsertJobScheduler('hourly', { every: ASSET_MONTHS_EVERY_MS }, { name: 'post' })
     .catch(() => undefined);
 
+  const deviceNotices = new Queue(QUEUE_NAMES.deviceNotices, { connection });
+  void deviceNotices
+    .upsertJobScheduler('every-min', { every: DEVICE_NOTICES_EVERY_MS }, { name: 'note' })
+    .catch(() => undefined);
+
   const workers = [
     new Worker<LedgerPostingJob>(
       QUEUE_NAMES.ledgerPosting,
@@ -201,6 +212,7 @@ export function startQueues(
       },
       { connection },
     ),
+    new Worker(QUEUE_NAMES.deviceNotices, async () => noteEveryDevice(db), { connection }),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -219,6 +231,7 @@ export function startQueues(
   guestMail.on('error', onError);
   methodChange.on('error', onError);
   assetMonths.on('error', onError);
+  deviceNotices.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
@@ -237,6 +250,7 @@ export function startQueues(
     guestMail,
     methodChange,
     assetMonths,
+    deviceNotices,
     async close() {
       await Promise.allSettled([
         ...workers.map((w) => w.close()),
@@ -250,6 +264,7 @@ export function startQueues(
         guestMail.close(),
         methodChange.close(),
         assetMonths.close(),
+        deviceNotices.close(),
       ]);
     },
   };

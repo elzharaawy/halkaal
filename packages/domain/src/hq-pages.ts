@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { type Permission } from './enums';
+import { NOTIFICATION_PERMISSIONS } from './notifications';
 import { type Feature } from './plans';
 import { REPORTS, type ReportKey } from './report-schemas';
 
@@ -31,6 +32,13 @@ export const HQ_PAGES = [
     path: '/online-orders',
     permissions: ['pos:use'],
     feature: 'storefront',
+  },
+  // The bell's list. What is in it follows the reader's permissions, like the page each one leads to.
+  {
+    key: 'notifications',
+    label: 'Notifications',
+    path: '/notifications',
+    permissions: NOTIFICATION_PERMISSIONS,
   },
   // What happens at the tables now; the same right as the tablets' floor.
   { key: 'live-floor', label: 'Live floor', path: '/floor', permissions: ['pos:use'] },
@@ -642,5 +650,7 @@ export const navCountsSchema = z.object({
   quotationsToInvoice: z.number().int().nullable(),
   /** Businesses whose second currency has a rate from more than a day ago. */
   oldRates: z.number().int().nullable(),
+  /** What is new to this person in the bell, at every location they may see; it stops counting at 100. */
+  notifications: z.number().int().nullable(),
 });
 export type NavCounts = z.infer<typeof navCountsSchema>;

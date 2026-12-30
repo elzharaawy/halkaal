@@ -57,6 +57,7 @@ export * from './online-orders';
 export * from './table-orders';
 export * from './hq-pages';
 export * from './approval-alerts';
+export * from './notifications';
 export * from './dashboard';
 export * from './order-details';
 export * from './order-list';

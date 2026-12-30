@@ -94,7 +94,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   published storefront, for the public API, `public_online_order_by_token()`, an online order's ids from its status token's
   hash, `online_order_expiry_targets(now)`, org ids, for the expiry job, and `online_guest_retention_targets(before)`, org ids, for the
   guest data retention job, and `online_guest_mail_targets(since)`, org ids, for guests' e-mails, and
-  `stock_method_change_targets()`, ids of the inventory method changes that are due).
+  `stock_method_change_targets()`, ids of the inventory method changes that are due, and `device_notice_targets(silent_since)`, org ids, for the devices job).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
   entries and lines. Reverse with `reverse()`; never edit.
@@ -177,6 +177,13 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   items, stock items, customers; each group is null without its permission, its plan or the whole business where its page needs that. **What is typed may be a
   guest's name or phone: it travels in a body, never in an address, and never into an SQL value** (a failed query logs them); names are compared in memory.
   Only the last 4 digits of a phone come back. `/menu?item=<id>` opens an item in the menu builder.
+- **Notifications** (`@tably/domain` `notifications.ts`, `apps/api/src/notifications/`, `routes/notifications.ts`, `GET /me/notifications`, `POST .../read|read-all`; HQ bell
+  `components/notifications.tsx`, `/notifications`): **read from the records themselves** (`feed.ts`: online orders, quarantined events, write-off and transfer requests, refused PINs, refunds), one branch
+  per kind with the permission of the page it leads to (`NOTIFICATION_KIND`) and the reader's locations. Only what no record keeps is an event of its own (`notification_events`, insert-only, unique per
+  kind, subject and key): stock falling below par (trigger `stock_levels_note_low`, once per fall), devices silent for 5 min and back (job `device-notices`, `noteEveryDevice`), printers (`notePrinters`).
+  `notification_reads` = who read what, per membership. New = not read **and** still to deal with (`live`), at most 30 days old; nothing from before `organisations.notifications_from` or before the person joined,
+  except what still waits (`waits`). The bell's number is `NavCounts.notifications`: one query, stops at 100, each branch needs an index on its place. **No guest's name, phone or e-mail, no reason and no
+  note, ever.** A click posts to `/notifications/open`, where `openingOf` works out the page on the server and sets HQ to its location when needed. **A new kind**: `NOTIFICATION_KIND`, `notificationText`, a source, `openingOf`, `oneOfEach` in the test.
 - **Dashboard** (`/`, `routes/overview.tsx`, `GET /businesses/:id/dashboard`, `routes/dashboard.ts`, `reports/dashboard.ts`): each
   part is null without its permission. Current figures are `loadSalesSummary`'s, so they equal the sales report's; the
   average order is net sales **after refunds** over the orders, here and in every sales report but the staff one; the

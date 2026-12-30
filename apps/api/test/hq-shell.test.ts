@@ -77,6 +77,7 @@ const days = 'from=2026-12-01&to=2026-12-07';
 /** What each page's loader asks the API for. Null: the page shows nothing the API keeps from a signed-in member. */
 const DATA: Record<HqPageKey, string[] | null> = {
   overview: null,
+  notifications: ['/me/notifications'],
   'online-orders': [`/locations/${loc}/online-orders`],
   'live-floor': [`/locations/${loc}/live-floor`],
   'live-shifts': [`/businesses/${biz}/live-shifts?${days}`],
@@ -265,6 +266,7 @@ describe('live counts', () => {
       transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
+      notifications: 0,
     });
 
     // Stock: below par, at par, no par, archived.
@@ -378,6 +380,7 @@ describe('live counts', () => {
       transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
+      notifications: 1,
     });
     expect(await counts(owner, otherLocation)).toEqual({
       lowStock: 2,
@@ -388,6 +391,7 @@ describe('live counts', () => {
       transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
+      notifications: 1,
     });
     expect(await counts(owner)).toEqual({
       lowStock: 3,
@@ -398,6 +402,7 @@ describe('live counts', () => {
       transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
+      notifications: 1,
     });
 
     // The Devices page says the same: the tablet behind the Relay is marked, not called offline.
@@ -422,6 +427,7 @@ describe('live counts', () => {
       transfersWaiting: null,
       quotationsToInvoice: null,
       oldRates: null,
+      notifications: 0,
     });
     expect(await counts(tokens.staff!)).toEqual({
       lowStock: null,
@@ -432,6 +438,7 @@ describe('live counts', () => {
       transfersWaiting: null,
       quotationsToInvoice: null,
       oldRates: null,
+      notifications: 1,
     });
     // Someone of one location gets that location's, and is refused another's.
     expect(await counts(tokens['location manager']!)).toEqual({
@@ -443,6 +450,7 @@ describe('live counts', () => {
       transfersWaiting: null,
       quotationsToInvoice: 0,
       oldRates: 0,
+      notifications: 1,
     });
     const url = (id: string) => `/me/nav-counts?locationId=${id}`;
     expect((await get(tokens['location manager']!, url(otherLocation))).statusCode).toBe(403);

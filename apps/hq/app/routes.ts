@@ -7,6 +7,7 @@ export default [
     layout('routes/page-frame.tsx', [
       index('routes/overview.tsx'),
       route('search', 'routes/search.ts'),
+      route('notifications', 'routes/notifications.tsx'),
       route('locations', 'routes/locations.tsx'),
       route('staff', 'routes/staff.tsx'),
       route('staff/job-roles', 'routes/staff-job-roles.tsx'),
@@ -167,6 +168,8 @@ export default [
     route('report-schedule', 'routes/report-schedule.ts'),
     route('relay-status', 'routes/relay-status.ts'),
     route('nav-counts', 'routes/nav-counts.ts'),
+    route('notifications/latest', 'routes/notifications-latest.ts'),
+    route('notifications/open', 'routes/notifications-open.ts'),
     route('approval-alerts', 'routes/approval-alerts.ts'),
     route('page-favourites', 'routes/page-favourites.ts'),
     route('logout', 'routes/logout.tsx'),

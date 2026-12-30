@@ -66,7 +66,9 @@ export function QuerySelect({
   return (
     <Form method="get" onChange={(e) => submit(e.currentTarget)}>
       {[...params].map(([k, v]) =>
-        k === name || k === 'offset' ? null : <input key={k} type="hidden" name={k} value={v} />,
+        k === name || k === 'offset' || k === 'before' ? null : (
+          <input key={k} type="hidden" name={k} value={v} />
+        ),
       )}
       <label htmlFor={id} className="sr-only">
         {label}

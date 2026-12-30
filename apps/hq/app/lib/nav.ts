@@ -41,6 +41,7 @@ export const NAV: readonly Module[] = [
     icon: LayoutDashboard,
     items: [
       'overview',
+      'notifications',
       'live-floor',
       'live-shifts',
       'orders',
@@ -197,6 +198,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'cash-flow': 'cash in out money statement bank opening closing',
   transfer: 'quick transfer move balances between accounts equity',
   overview: 'overview home',
+  notifications: 'activity alerts bell news unread',
   'live-floor': 'live monitor tables seated covers bill requested move table',
   'live-shifts': 'cash drawer cash-up till float over short',
   orders: 'bills checks history search',

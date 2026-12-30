@@ -98,6 +98,7 @@ import type { LedgerService } from '../ledger/ledger-service';
 import { policyOf, rolesOf } from './clock';
 import { addDays, publishedShifts, workweekStartOf } from './rota';
 import { loadPosMenu } from './menu';
+import { notePrinters } from '../notifications/events';
 import { finishCommands, waitingCommands } from './printers';
 
 const {
@@ -1292,6 +1293,14 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           } else applied += 1;
           last = event.seq;
         }
+        if (printers && !relay.revokedAt)
+          await notePrinters(
+            tx,
+            { orgId: relay.orgId, businessId: ctx.businessId, locationId: relay.locationId },
+            stream!.printers,
+            printers,
+            receivedAt,
+          );
         await tx
           .update(relayStreams)
           .set({

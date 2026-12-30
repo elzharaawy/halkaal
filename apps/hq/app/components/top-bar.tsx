@@ -7,6 +7,7 @@ import { searchable } from '../lib/search';
 import { AccountMenu } from './account-menu';
 import { FullScreenButton } from './full-screen';
 import { HqSearch } from './hq-search';
+import { NotificationBell } from './notifications';
 import { SyncPill } from './relay-status';
 import { TradingDay } from './trading-day';
 
@@ -24,6 +25,7 @@ export function TopBar({
   relays,
   person,
   day,
+  bell,
   theme,
 }: {
   page: { section: string; title: string } | undefined;
@@ -36,6 +38,8 @@ export function TopBar({
   person: { name: string; role: string; permissions: readonly string[]; everywhere: boolean };
   /** The trading day where HQ is; null = no location yet. */
   day: { today: string; place: string } | null;
+  /** Null = this person's role hears of nothing. */
+  bell: { unread: number; places: number } | null;
   theme: ReactNode;
 }) {
   const may = (permission: string) => person.permissions.includes(permission);
@@ -86,6 +90,7 @@ export function TopBar({
           className="shrink-0 max-w-32 @max-[900px]/bar:size-4.5 @max-[900px]/bar:px-0"
         />
         <FullScreenButton />
+        {bell ? <NotificationBell {...bell} /> : null}
         {theme}
         <AccountMenu name={person.name} role={person.role} />
       </div>

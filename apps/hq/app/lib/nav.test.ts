@@ -44,6 +44,7 @@ describe('the sidebar', () => {
   it('hides what a role cannot use, and groups left with nothing', () => {
     expect(labels({ permissions: ['pos:use'] })).toEqual([
       'overview',
+      'notifications',
       'live-floor',
       'online-orders',
       'leave',
@@ -77,6 +78,7 @@ describe('the sidebar', () => {
       transfersWaiting: 0,
       quotationsToInvoice: 0,
       oldRates: 0,
+      notifications: 0,
     };
     expect(page('online-orders', core)?.locked).toBe(true);
     expect(page('online-orders', { ...core, counts })).toMatchObject({
@@ -96,6 +98,7 @@ describe('the sidebar', () => {
       transfersWaiting: 1,
       quotationsToInvoice: 3,
       oldRates: 0,
+      notifications: 0,
     };
     expect(page('stock-items', { counts })?.count).toEqual({ n: 3, unit: 'low', show: true });
     expect(page('devices', { counts })?.count?.n).toBe(2);

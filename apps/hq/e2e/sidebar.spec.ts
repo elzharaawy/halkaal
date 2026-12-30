@@ -323,6 +323,7 @@ test('a role sees only its pages, and typing the address of another is refused',
   // One page left in Staff: shown as the page itself.
   await expect(nav.getByRole('link')).toHaveText([
     'Dashboard',
+    'Notifications',
     'Live floor',
     'Online orders',
     'Leave',

@@ -165,6 +165,9 @@ export async function purgeCatalogue(names: {
       args,
     );
     await q(`delete from stock_item_units where stock_item_id in ${item}`, [items]);
+    await q(`delete from notification_events where kind = 'low_stock' and subject_id in ${item}`, [
+      items,
+    ]);
     await q(`delete from stock_items where name = any($1)`, [items]);
     await q(`delete from suppliers where name = any($1)`, [suppliers]);
     const category = `(select id from stock_categories where name = any($1))`;

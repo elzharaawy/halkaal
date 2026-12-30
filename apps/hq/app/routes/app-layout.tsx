@@ -416,6 +416,11 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
                   }
                 : null
             }
+            bell={
+              typeof counts?.notifications === 'number'
+                ? { unread: counts.notifications, places: locations.length }
+                : null
+            }
             theme={<ThemeToggle />}
           />
           {/* Sections keep their height and the page scrolls (a long table must not squeeze the header). */}

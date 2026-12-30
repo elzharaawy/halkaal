@@ -1163,6 +1163,20 @@
       "when": 1798572100939,
       "tag": "0165_order_moves_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 166,
+      "version": "7",
+      "when": 1798650141572,
+      "tag": "0166_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 167,
+      "version": "7",
+      "when": 1798650192202,
+      "tag": "0167_notifications_rules",
+      "breakpoints": true
     }
   ]
 }

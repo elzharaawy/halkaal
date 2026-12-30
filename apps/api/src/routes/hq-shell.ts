@@ -28,6 +28,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { and2, assertLocationAccess, locationScope } from '../authz';
 import { loadAccounts } from '../customers/accounts';
+import { countUnread } from '../notifications/feed';
 import { oldRates } from '../receipts/second-currency';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
@@ -95,7 +96,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
       schema: {
         tags: ['hq'],
         summary:
-          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs and debts to move waiting, quotations to invoice, old rates of the second currency (null = no permission)',
+          'Live counts for the sidebar: stock below par, online orders waiting for an answer, devices offline, guest credit over its limit, write-offs and debts to move waiting, quotations to invoice, old rates of the second currency, my new notifications everywhere I may look (null = no permission)',
         security: bearer,
         querystring: z.object({ locationId: uuidSchema.optional() }),
         response: { 200: navCountsSchema, ...errors },
@@ -207,6 +208,7 @@ export const hqShellRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db
           transfersWaiting,
           quotationsToInvoice,
           oldRates: rates,
+          notifications: await countUnread(tx, c, now),
         };
       }),
   );
