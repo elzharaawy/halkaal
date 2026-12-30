@@ -83,3 +83,4 @@ Postgres 18 and Redis service containers, plus the Playwright smoke test.
   volume. Run `pnpm db:reset`.
 - **API tests: "need Postgres"**: run `pnpm db:up` first.
 - **`ERR_PNPM_IGNORED_BUILDS`**: approve the package with `pnpm approve-builds`.
+- **`demo website `**
