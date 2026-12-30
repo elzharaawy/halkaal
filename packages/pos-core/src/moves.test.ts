@@ -7,7 +7,7 @@ import {
   type LineComp,
 } from '@tably/domain';
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { checkRemoveDiscount, discountRows, planDiscount } from './discounts';
 import { PosError } from './errors';
 import {
@@ -124,6 +124,9 @@ const code = (fn: () => unknown) => {
   }
   return null;
 };
+
+// Thousands of random cases need more than Vitest's 5 s on a busy machine: GitHub tests every package at once.
+vi.setConfig({ testTimeout: 60_000 });
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
 /**
