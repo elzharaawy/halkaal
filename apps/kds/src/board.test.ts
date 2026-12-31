@@ -1,16 +1,28 @@
-import type { KitchenTicket } from '@tably/domain';
+import type {
+  KitchenAsk,
+  KitchenBoard,
+  KitchenLine,
+  KitchenTicket,
+  LineKitchen,
+} from '@tably/domain';
 import { describe, expect, it } from 'vitest';
 import {
+  arrived,
   byCourse,
   filterTickets,
   formatElapsed,
+  leftToMake,
   packColumns,
+  stationCards,
   stationChips,
   summary,
   ticketSubtitle,
   ticketTitle,
   ticketTone,
   unseenWithoutStation,
+  waitsForWaiter,
+  withStep,
+  withTicket,
 } from './board';
 import { chosenStation } from './api';
 
@@ -85,7 +97,8 @@ describe('stations', () => {
 describe('a screen set to one kitchen', () => {
   it('still shows that kitchen after a reload', () => {
     localStorage.clear();
-    expect(chosenStation.get()).toBe('all');
+    // A new screen has none: it begins on the start page.
+    expect(chosenStation.get()).toBeNull();
     chosenStation.set('grill');
     expect(chosenStation.get()).toBe('grill');
     localStorage.clear();
@@ -168,5 +181,116 @@ describe('labels', () => {
     expect(summary({ tickets: [], averageTicketSeconds: null }, NOW)).toBe(
       '0 open tickets · no tickets bumped yet today · 0 over target',
     );
+  });
+});
+
+describe('items on a ticket', () => {
+  const kitchen = (over: Partial<LineKitchen>): LineKitchen => ({
+    preparingAt: null,
+    readyAt: null,
+    servedAt: null,
+    servedByName: null,
+    ask: null,
+    ...over,
+  });
+  const ask = (status: KitchenAsk['status']): KitchenAsk => ({
+    id: '00000000-0000-7000-8000-0000000000f1',
+    reason: 'Sold out',
+    at: new Date(NOW).toISOString(),
+    byName: 'Pass',
+    status,
+    answeredAt: null,
+    answeredByName: null,
+  });
+  const line = (id: string, k: Partial<LineKitchen> | null = null, over = {}): KitchenLine => ({
+    id,
+    name: id,
+    quantity: 1,
+    course: 1,
+    seat: null,
+    note: null,
+    modifiers: [],
+    status: 'sent',
+    kitchen: k && kitchen(k),
+    ...over,
+  });
+  const board = (tickets: KitchenTicket[], over: Partial<KitchenBoard> = {}): KitchenBoard => ({
+    location: { id: 'l', name: 'Camden', businessName: 'Nonna' },
+    courseNames: [],
+    stations: [{ id: 'grill', name: 'Grill' }],
+    tickets,
+    doneToday: 0,
+    averageTicketSeconds: null,
+    ...over,
+  });
+  const at = new Date(NOW).toISOString();
+
+  it('shows a tap at once, and its undo, and leaves alone what changed meanwhile', () => {
+    const t = ticket({ lines: [line('a'), line('b', { preparingAt: at })] });
+    const now = (b: KitchenBoard, id: string) =>
+      b.tickets[0]!.lines.find((l) => l.id === id)!.kitchen;
+    let b = withStep(board([t]), 'a', { from: 'sent', to: 'preparing' }, at);
+    expect(now(b, 'a')).toMatchObject({ preparingAt: at, readyAt: null });
+    b = withStep(b, 'b', { from: 'preparing', to: 'ready' }, at);
+    expect(now(b, 'b')).toMatchObject({ preparingAt: at, readyAt: at });
+    b = withStep(b, 'b', { from: 'ready', to: 'preparing' }, at);
+    expect(now(b, 'b')!.readyAt).toBeNull();
+    expect(withStep(b, 'b', { from: 'ready', to: 'sent' }, at)).toEqual(b);
+  });
+
+  it('knows what Bump makes ready, and what waits for the waiter', () => {
+    const t = ticket({
+      lines: [
+        line('left'),
+        line('ready', { readyAt: at }),
+        line('asked', { ask: ask('open') }),
+        line('kept', { ask: ask('kept') }),
+        line('refunded', { ask: ask('refunded') }),
+        line('void', null, { status: 'void' }),
+      ],
+    });
+    expect(leftToMake(t).map((l) => l.id)).toEqual(['left', 'kept']);
+    expect(waitsForWaiter(t)).toBe(true);
+    expect(waitsForWaiter({ lines: [line('x', { ask: ask('kept') })] })).toBe(false);
+  });
+
+  it('takes the server’s answer: a ticket that is done leaves the board', () => {
+    const [a, b] = [ticket(), ticket()];
+    expect(withTicket(board([a, b]), { ...a, status: 'done' }).tickets).toEqual([b]);
+    expect(withTicket(board([a, b]), { ...b, tableName: 'New' }).tickets[1]!.tableName).toBe('New');
+  });
+
+  it('has a card per station, one for tickets without, and one for all', () => {
+    const numbers = [
+      { stationId: 'grill', new: 2, preparing: 1, ready: 3, urgent: 1, older: 2 },
+      { stationId: null, new: 1, preparing: 0, ready: 0, urgent: 0, older: 0 },
+    ];
+    expect(stationCards(board([], { numbers }), NOW)).toEqual([
+      { value: 'grill', label: 'Grill', new: 2, preparing: 1, ready: 3, urgent: 1, older: 2 },
+      { value: 'none', label: 'No station', new: 1, preparing: 0, ready: 0, urgent: 0, older: 0 },
+      { value: 'all', label: 'All stations', new: 3, preparing: 1, ready: 3, urgent: 1, older: 2 },
+    ]);
+  });
+
+  it('counts whole tickets itself when an older Relay sends no numbers', () => {
+    const b = board([
+      ticket({ stationId: 'grill', minutesAgo: 16 }),
+      ticket({ stationId: 'grill' }),
+    ]);
+    expect(stationCards(b, NOW).map((c) => [c.label, c.new, c.ready, c.urgent])).toEqual([
+      ['Grill', 2, 0, 1],
+      ['No station', 0, 0, 0],
+      ['All stations', 2, 0, 1],
+    ]);
+  });
+
+  it('finds the ticket of a station that was removed under "No station"', () => {
+    const b = arrived(board([ticket({ stationId: 'gone' }), ticket({ stationId: 'grill' })]));
+    expect(b.tickets.map((t) => t.stationId)).toEqual([null, 'grill']);
+    expect(stationChips(board([]), 'none').map((c) => c.label)).toEqual([
+      'All',
+      'Grill',
+      'No station',
+    ]);
   });
 });

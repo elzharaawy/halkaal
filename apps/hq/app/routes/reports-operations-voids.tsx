@@ -1,4 +1,4 @@
-import type { VoidsRefundsReport } from '@tably/domain';
+import { voidApproval, type VoidsRefundsReport } from '@tably/domain';
 import {
   Card,
   cn,
@@ -36,6 +36,7 @@ const KINDS = [
 export default function VoidsRefundsPage({ loaderData }: Route.ComponentProps) {
   const { report: r, range, locationId, choices, kind } = loaderData;
   const link = useQueryLink();
+  const asked = r.rows.filter((x) => x.askedByName).length;
   const shown =
     kind === 'void' || kind === 'refund' ? r.rows.filter((x) => x.kind === kind) : r.rows;
   const chip = (active: boolean) =>
@@ -85,7 +86,11 @@ export default function VoidsRefundsPage({ loaderData }: Route.ComponentProps) {
         <StatTile
           label="Approved by a manager"
           value={`${r.approved} of ${r.rows.length}`}
-          detail="The rest by staff allowed to do it"
+          detail={
+            asked > 0
+              ? `${asked} asked by the kitchen, the rest by staff allowed to do it`
+              : 'The rest by staff allowed to do it'
+          }
         />
       </div>
       <Card className="overflow-hidden p-0">
@@ -124,7 +129,7 @@ export default function VoidsRefundsPage({ loaderData }: Route.ComponentProps) {
                 </TableCell>
                 <TableCell>{x.reason ?? '–'}</TableCell>
                 <TableCell>{x.byName}</TableCell>
-                <TableCell>{x.approvedByName ?? '–'}</TableCell>
+                <TableCell>{voidApproval(x) ?? '–'}</TableCell>
                 <TableCell>
                   <StatusPill tone={x.kind === 'void' ? 'warning' : 'danger'}>
                     {x.kind === 'void' ? 'Void' : 'Refund'}

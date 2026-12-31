@@ -56,6 +56,7 @@ export function kitchenTicketOf(
       note: l.note,
       modifiers: l.modifiers.map((m) => m.name),
       status: l.status,
+      kitchen: l.kitchen ?? null,
     })),
   };
 }

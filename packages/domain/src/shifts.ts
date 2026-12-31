@@ -227,6 +227,8 @@ export const shiftReportSchema = z.object({
         amountMinor: z.number().int(),
         reason: z.string().nullable(),
         approvedByName: z.string().nullable(),
+        /** The kitchen screen that could not make it. */
+        askedByName: z.string().nullish(),
       }),
     ),
   }),

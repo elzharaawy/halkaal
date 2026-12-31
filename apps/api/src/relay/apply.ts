@@ -9,12 +9,14 @@ import {
   uuidSchema,
   type RelayEventEnvelope,
 } from '@tably/domain';
+import { fillBumped } from '@tably/pos-core';
 import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { setAvailability } from '../availability';
 import { closedByRelay } from '../cash/hq-close';
 import { keptId } from '../customers/accounts';
 import { addTillCustomer, postDrawerCredit } from '../customers/till';
 import type { Tx } from '../db';
+import { kitchenLine, linesOfTickets } from '../kitchen/states';
 import { keepRate } from '../receipts/second-currency';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postDrawerExpense } from '../drawer-expense';
@@ -263,6 +265,8 @@ async function applyOrderState(
       voidedAt: at(l.voidedAt),
       voidedByName: l.voidedByName,
       voidApprovedByName: l.voidApprovedByName,
+      voidAskedByName: l.voidAskedByName,
+      kitchen: l.kitchen,
       // Left out by an older Relay: what the cloud has stays.
       comps: l.comps,
       alcohol: l.alcohol,
@@ -334,7 +338,7 @@ async function applyTicket(
   tx: Tx,
   relay: RelayScope,
   t: TicketStatePayload,
-  /** It went to another bill: whether the kitchen is done with it is for its own events to say. */
+  /** It may be another bill's now. */
   moved = false,
 ) {
   sameLocation(relay, t);
@@ -353,11 +357,32 @@ async function applyTicket(
     })
     .onConflictDoUpdate({
       target: kitchenTickets.id,
-      set: moved ? { orderId: t.orderId, splitFromId: t.splitFromId } : state,
+      set: moved ? { ...state, orderId: t.orderId, splitFromId: t.splitFromId } : state,
       setWhere: eq(kitchenTickets.locationId, relay.locationId),
     })
     .returning({ id: kitchenTickets.id });
   if (!saved) throw new ApplyError('WRONG_LOCATION', 'That ticket id belongs to another location');
+}
+
+/** The kitchen tapped, bumped or recalled, or a waiter served: the ticket, and its items. Never the bill. */
+async function applyTicketItems(
+  tx: Tx,
+  relay: RelayScope,
+  { ticket, lines }: Extract<RelayEventPayload, { ticket: unknown }>,
+) {
+  await applyTicket(tx, relay, ticket);
+  const changes = lines
+    ? new Map(lines.map((l) => [l.id, l.kitchen]))
+    : // An older Relay says only that the whole ticket was bumped, or brought back.
+      fillBumped((await linesOfTickets(tx, [ticket.id])).map(kitchenLine), {
+        status: ticket.status,
+        doneAt: ticket.doneAt,
+      });
+  for (const [id, kitchen] of changes)
+    await tx
+      .update(orderLines)
+      .set({ kitchen })
+      .where(and(eq(orderLines.id, id), eq(orderLines.ticketId, ticket.id)));
 }
 
 /**
@@ -889,7 +914,8 @@ export async function applyEvent(
       return applyDrawer(tx, relay, e);
     case 'ticket.bumped':
     case 'ticket.recalled':
-      return applyTicket(tx, relay, e.ticket);
+    case 'ticket.items_changed':
+      return applyTicketItems(tx, relay, e);
     case 'time.clocked_in':
     case 'time.break_started':
     case 'time.break_ended':

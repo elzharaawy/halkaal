@@ -48,8 +48,14 @@ async function tryApply(
 
 /** What an event is about: its order or shift, and the other bill when items went from one to another. */
 function aggregatesOf(event: { aggregateId: string; payload: unknown }): string[] {
-  const other = (event.payload as { other?: { id?: unknown } } | null)?.other?.id;
-  return typeof other === 'string' ? [event.aggregateId, other] : [event.aggregateId];
+  const p = event.payload as {
+    other?: { id?: unknown };
+    ticket?: { orderId?: unknown };
+  } | null;
+  // A ticket waits behind its bill. Its bill never waits behind it: a kitchen tap holds back no money.
+  return [event.aggregateId, p?.other?.id, p?.ticket?.orderId].filter(
+    (id): id is string => typeof id === 'string',
+  );
 }
 
 /** Whether anything about these orders or shifts is in open quarantine at the location. */

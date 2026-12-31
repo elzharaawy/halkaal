@@ -102,11 +102,15 @@ export const REFUND_REASONS = [
 
 export const reasonSchema = z.string().trim().min(1).max(200);
 
-export const voidLineSchema = z.object({
-  version: z.number().int().optional(),
-  reason: reasonSchema,
-  approval: approvalSchema.optional(),
-});
+export const voidLineSchema = z
+  .object({
+    version: z.number().int().optional(),
+    reason: reasonSchema.optional(),
+    approval: approvalSchema.optional(),
+    /** The kitchen's open request for this item: its reason and its word, instead of a manager's PIN. */
+    askId: uuidSchema.optional(),
+  })
+  .refine((b) => b.reason || b.askId, { path: ['reason'], message: 'Give a reason for the void' });
 
 export const refundSchema = z.object({
   method: z.enum(PAYMENT_METHODS),

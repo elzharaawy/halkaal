@@ -157,6 +157,7 @@ export const orderDetailRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
                   reason: l.voidReason ?? null,
                   byName: l.voidedByName ?? null,
                   approvedByName: l.voidApprovedByName ?? null,
+                  askedByName: l.voidAskedByName ?? null,
                 }
               : null,
           ticketId: l.ticketId ?? null,

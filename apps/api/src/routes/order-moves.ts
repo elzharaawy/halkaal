@@ -33,6 +33,7 @@ import type { AuthService } from '../auth/service';
 import { canAccessLocation, conflict, violatedConstraint } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
+import { settleTickets } from '../kitchen/states';
 import { takeOrderNumber } from '../online/online-orders';
 import {
   doneBefore,
@@ -448,6 +449,11 @@ export const orderMoveRoutes: FastifyPluginAsyncZod<{ db: Db; auth: AuthService 
               await tx.insert(orderLines).values({ ...row, ...set, id: l.id });
             } else await tx.update(orderLines).set(set).where(eq(orderLines.id, l.id));
           }
+          // Each part of a ticket by its own items: one with only ready ones is done, one with items left is not.
+          await settleTickets(
+            tx,
+            plan.tickets.flatMap((t) => [t.id, t.cutId]),
+          );
           for (const l of plan.stay)
             if (l.status !== 'void')
               await tx

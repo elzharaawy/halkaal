@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { discountLabel, givenDiscountSchema, type GivenDiscount } from './discounts';
+import { voidApproval } from './kitchen-states';
 import { formatMinor } from './money';
 import { ORDER_STATUSES } from './order-schemas';
 import type { OrderMove } from './order-moves';
@@ -46,6 +47,7 @@ export const orderDetailLineSchema = z.object({
       reason: z.string().nullable(),
       byName: z.string().nullable(),
       approvedByName: z.string().nullable(),
+      askedByName: z.string().nullish(),
     })
     .nullable(),
 });
@@ -301,7 +303,7 @@ export function orderTimeline(o: OrderStory): TimelineEvent[] {
           `${l.quantity}× ${l.name}`,
           l.void.reason,
           l.void.byName,
-          approved(l.void.approvedByName),
+          l.void.askedByName ? voidApproval(l.void) : approved(l.void.approvedByName),
         ),
       });
     for (const c of l.comps)

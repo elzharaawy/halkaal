@@ -3,6 +3,7 @@ import {
   formatMinor,
   METHOD_LABEL,
   phoneLabel,
+  voidApproval,
   type OrderDetailLine,
   type OrderDetails,
   type Payment,
@@ -337,7 +338,7 @@ function Item({ line: l }: { line: OrderDetailLine }) {
       {l.void ? (
         <p className="text-body-sm text-muted-foreground">
           {l.void.reason ?? 'No reason'} · {l.void.byName ?? 'Unknown'}
-          {approved(l.void.approvedByName)}
+          {l.void.askedByName ? ` · ${voidApproval(l.void)}` : approved(l.void.approvedByName)}
         </p>
       ) : null}
       {l.discount && !gone ? (

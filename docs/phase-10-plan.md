@@ -1,6 +1,6 @@
 # Phase 10 plan
 
-Progress and results: `docs/phase-10-progress.md`. Part 1 (bill before payment, fast entry, floor totals) needed no plan. This file has the details of parts 2 and 3.
+Progress and results: `docs/phase-10-progress.md`. Part 1 (bill before payment, fast entry, floor totals) needed no plan. This file has the details of parts 2, 3 and 4.
 
 ## Part 2: tables and waiters
 
@@ -214,3 +214,114 @@ The Relay sends `payment.checked`, `payment.captured` with `toCheck`, and `shift
 13. **Checking is done on the till only.** The cash and the card machine are there.
 14. **The list goes back 31 days.** Older ones keep "To check" in HQ and leave the till's list. Turning the setting off marks no new payments; those that wait stay.
 15. **A business's own roles** that may hire staff and void items got `payments:confirm`. `shifts:cashier` stays only with those that may run the cash drawer (`shifts:manage`): anybody else would see what a drawer should hold before counting it. Migration 0169 gave it to more roles, 0170 takes it back from them.
+
+## Part 4: kitchen and waiter
+
+Status: written 2026-12-31 and built the same day without waiting for approval, as the owner asked. Every choice made here is listed in §10. Pictures of the built screens: `docs/design/13 phase 10/`.
+
+### 1. What holds for all of it
+
+- **The line's status stays `pending`, `sent` or `void`**: money and stock read it. What the kitchen and the waiter say about an item is kept beside it, in `order_lines.kitchen`: when it was started, ready and served, by whom it was served, and the kitchen's request when it cannot be made.
+- The rules are in `packages/pos-core/src/kitchen.ts`. The cloud and the Relay both call them.
+- **A kitchen tap changes no bill.** It does not raise the order's version, so a waiter with that order open gets no conflict. It posts nothing and takes no stock. The one thing here that changes a bill is a void, which is the void that existed.
+- No new permission. A kitchen screen needs no personal sign-in; its own name is what is kept.
+- At a Relay location only the Relay changes tickets and items. The cloud gets them as events.
+
+### 2. Preparing, ready, served
+
+| State     | Who says it                                              | Undo                                         |
+| --------- | -------------------------------------------------------- | -------------------------------------------- |
+| Sent      | the till, when it sends                                  |                                              |
+| Preparing | the kitchen taps the item                                | back to Sent                                 |
+| Ready     | the kitchen taps it again, or bumps the ticket           | back to what it was, until it is served      |
+| Served    | the waiter, for one item or everything ready on the bill | back to Ready, with the time it became ready |
+
+- `POST /kds/tickets/:id/lines/:lineId/state { from, to }`: `from` is what the screen showed. When another screen was first, nothing changes and the answer is the ticket as it stands, so two taps at once count once.
+- **A ticket is done when nothing on it is left to make**: every item that is not void is ready. Voiding the last open item finishes it too. Its time is when the last item became ready. A ticket whose items were all voided before anything was ready leaves the screen without a time, and counts in no average.
+- **Bump** makes everything left ready at once. **Recall** brings back the ticket finished last: what the last tap or the bump made ready goes back to what it was, earlier items stay ready, served items stay served.
+- `POST /orders/:id/served { lineIds?, served }`, `pos:use`. Only items that are ready. Allowed on a colleague's protected bill and on a bill that is paid: it changes nothing on it.
+- Moving, joining and cutting take the state along, because it is on the line. After a move each part of a ticket is looked at again: a part with only ready items is done, one with items left stays on the screen. Nothing is sent again.
+
+**From before this change.** Items on open bills whose ticket was bumped already count as ready and served at that moment: nobody could say so then, and otherwise every table would turn red on the day of the update. Closed bills are not touched.
+
+### 3. Alerts on the till
+
+`GET /locations/:id/kitchen-alerts`, `pos:use`, read every 5 seconds while somebody is signed in. It lists, per bill of the current trading day, the items that are ready and not served, and the kitchen's open requests.
+
+- **Whose alert.** A bill at a table: its waiter (`server_membership_id`, else `opened_by`). Takeaway and online orders: everybody signed in. The floor plan marks the table for everybody.
+- The bar names the table and the items, up to three bills, and the rest behind "See all"; tapping one opens the order. Amber after 5 minutes, red after 10. The chime sounds once per item, and every 30 seconds while a red one is neither served nor silenced. Silencing is per item, on that tablet, and leaves the bar.
+- The chime knows an item by its name and the moment it became ready, so it sounds once, also when the item is moved or cut in two. Recalled and ready again is a new alert.
+- **Food that was ready before the person signed in gives no alert**, only the mark. The server compares with the time of the sign-in, not the tablet's clock.
+- A paid bill leaves the alerts, unless its food became ready after it was paid (a takeaway paid first). Tapping its alert opens the list, where it can be served, or refunded when the kitchen cannot make something.
+- The open order hears of the kitchen every 5 seconds. Only the kitchen's side of each line is taken over: the bill stays the copy on the screen, with its version.
+
+### 4. "Can't make this"
+
+The kitchen screen asks, with a reason, and may mark the item sold out in the same step (the "86" that exists).
+
+1. The item stays on the bill, marked on both screens. The waiter is told at once. It cannot be tapped ready, and a bump leaves it.
+2. The waiter answers on the order: **Take it off the bill** or **Keep it**. The kitchen can withdraw the request before that ("We can make it").
+3. **Taking it off is the void that exists**, with the same rules (`POST /orders/:id/lines/:lineId/void { askId }`). The request takes the place of the manager's PIN for this one item, and only while it is open. The void keeps the kitchen's reason, the kitchen screen's name (`order_lines.void_asked_by_name`) and the waiter's name.
+4. Reports show it as asked by the kitchen: voids and refunds, the audit inbox, the order panel, the X and Z report.
+
+- One request per item at a time. The screen makes its id, so sent twice it is asked once. Of two answers the second is told who was first (409 `ASK_ANSWERED`); the same answer again gets the first result.
+- A void a manager makes meanwhile closes the request too.
+- **A paid bill** cannot be changed: the till says that a refund is needed. Once the item is refunded, the request is closed and the kitchen no longer has it to make. **A partly paid bill** follows the void rule that exists: refused when the bill would fall below what was paid, and the till says to take the rest first and refund the item then.
+- Another waiter's protected bill: "Keep it" is open to everybody; taking it off needs what every change needs there.
+- Whole lines only. No stock is taken for a voided item, as before.
+
+### 5. The kitchen's start page
+
+`GET /kds/board` also carries, per station and for tickets without one: **new** (nothing started), **preparing** (something started), **ready** (everything ready, something not served) and **urgent** (not done after 15 minutes).
+
+- Only tickets of the current trading day. "Ready" leaves out closed bills. A ticket still to be cooked counts also when its bill is paid, because it is on the board.
+- Tickets of earlier days still open on the board are named apart on the card ("2 from an earlier day"), so that the card and the board can be compared.
+- Tap a card for that station's board; "Stations" leads back. A screen that remembers a station opens on it, as before.
+
+### 6. Failed prints on the till
+
+At a Relay location, Floor > "Failed prints (n)", only while something failed. `GET /locations/:id/failed-prints`, `POST /locations/:id/failed-prints/retry { ids }`, `pos:use`, like "Print again".
+
+- The list has the printer, what it was, the order, the time and the error. Test pages are not listed. As on the venue PC, a print has failed once it was tried for 15 minutes; one that was never tried says that it waited behind another.
+- Only prints of the current trading day, whose printer is still set up and whose ticket still has something to make. Older ones stay on the venue PC's Printing page.
+- A kitchen ticket goes through `reprints.ts`: the paper says PRINTED LATE, and the reprint report has it with the waiter's name (`source: 'till'`). A receipt comes out as it was.
+- A print is taken off the failed list and queued again in one write, so tapped twice, or on two tills at once, it prints once.
+- It needs no internet. In the cloud there are no printers, and no button.
+
+### 7. Offline and the Relay
+
+With the internet down everything works on the Relay. **A tablet cut off from its Relay** shows the states it last knew; served, the answers and failed prints are off, with one line that says why. A kitchen screen cut off does the same.
+
+The Relay sends `ticket.items_changed` (new), and `ticket.bumped` and `ticket.recalled` with the state of the items. Order events carry the lines with their state. Events about a ticket are of that ticket, so one that cannot be applied never holds back money. A replacing Relay gets the states with the open bills in the takeover. An older Relay sends a bump without items: the cloud then marks them ready itself. A cloud older than this does not know the new event, so **the API is published before the Relay**.
+
+### 8. What stays right
+
+- **Kitchen times**: sent to done, once per ticket, as before.
+- **"Your order is ready"** e-mails: when every ticket of the order is done.
+- **Live floor in HQ**: an item reads ready when it is, also while the rest of its ticket is cooking.
+- **Stock and the books**: a tap or "served" touches neither.
+
+### 9. Where it is
+
+- **Rules**: `packages/pos-core/src/kitchen.ts`; shapes in `packages/domain/src/kitchen-states.ts`.
+- **API**: `routes/kitchen.ts` (screen), `routes/kitchen-waiter.ts` (till), `kitchen/states.ts`. **Relay**: `kitchen-routes.ts`, `kitchen-states.ts`, `kitchen-waiter.ts`, `failed-prints.ts`. **Till**: `kitchen-feed.ts`, `kitchen-alerts.tsx`, `failed-prints.tsx`, the order screen and the floor. **Kitchen screen**: `start-page.tsx`, `ticket-card.tsx`, `cant-make.tsx`.
+- **Columns**: `order_lines.kitchen`, `order_lines.void_asked_by_name`. No new table: on the Relay both are part of the order it keeps.
+
+### 10. Choices made
+
+1. **The state is on the item, not in a table of its own.** That is why moves, joins, the Relay's events and a replaced Relay carry it without anything extra.
+2. **Undo is one step back**, and the kitchen cannot undo an item the waiter served.
+3. **A tap says what the screen showed.** Two screens that tap the same item at once move it one step, not two.
+4. **Bump leaves an item with an open request.** The ticket stays until the waiter answers or the kitchen withdraws.
+5. **Only ready items can be served.** A venue that prints its tickets and has no kitchen screen sees "Sent", as today, and gets no alerts.
+6. **A request also alerts a waiter who signs in later**, because it waits for an answer. Ready food does not.
+7. **Marking sold out stays** when the request is withdrawn or the item is kept: the "86" list brings it back.
+8. **A request that was kept can be asked again**, with a new reason. The kitchen sees that the waiter wants it.
+9. **The kitchen's name is its screen's name**, because nobody signs in there.
+10. **Numbers on the start page count tickets**, not items.
+11. **Items bumped before the update count as served.**
+12. **Reports sent as CSV keep their columns**: "Asked by the kitchen" stands in the column for who approved.
+13. **"Take it off the bill" asks nothing more.** The button says what it does, and the item can be ordered again.
+14. **A question of the kitchen chimes once** and its bar stays until it is answered; it does not chime again every 30 seconds.
+15. **Silence is offered once an item is red**, and lasts until the till is loaded again. It is per tablet: a colleague's till goes on.
+16. **Failed prints of earlier days are not on the till.** Yesterday's ticket helps nobody in the kitchen.

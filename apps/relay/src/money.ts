@@ -149,6 +149,8 @@ export function orderOf(
       comps: line.comps ?? [],
       discount: line.discount ?? null,
       carried: line.carried ?? null,
+      voidAskedByName: line.voidAskedByName ?? null,
+      kitchen: line.kitchen ?? null,
     })),
     payments: money.map((m) => paymentDto(m.record, customerName, m.checks)),
     refundedQuantity: refunded,

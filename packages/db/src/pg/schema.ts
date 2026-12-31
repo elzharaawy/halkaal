@@ -23,6 +23,7 @@ import {
   type CarriedDiscounts,
   type GivenDiscount,
   type InvoicePrinted,
+  type LineKitchen,
   type QuotationPrinted,
   type RelayPrinter,
   type RelayPrinterSettings,
@@ -1225,6 +1226,7 @@ export const kitchenTickets = pgTable(
     }),
     check('kitchen_tickets_status_check', sql`${t.status} in ('new', 'done')`),
     index('kitchen_tickets_open_idx').on(t.locationId, t.stationId, t.status),
+    index('kitchen_tickets_order_idx').on(t.orderId),
   ],
 );
 
@@ -1259,6 +1261,10 @@ export const orderLines = pgTable(
     voidedByName: text('voided_by_name'),
     /** The manager whose PIN approved the void, when the person voiding could not. */
     voidApprovedByName: text('void_approved_by_name'),
+    /** The kitchen screen whose request ("Can't make this") took the place of that PIN. */
+    voidAskedByName: text('void_asked_by_name'),
+    /** How far the kitchen is with it, whether it was served, and the kitchen's last request. Never read for money or stock. */
+    kitchen: jsonb('kitchen').$type<LineKitchen>(),
     /** What was given free of it (complimentary): how many, why, who and who approved. Empty = all charged for. */
     comps: jsonb('comps')
       .$type<

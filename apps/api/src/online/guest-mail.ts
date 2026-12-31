@@ -146,8 +146,9 @@ async function claimDue(deps: GuestMailDeps, orgId: string, now: Date): Promise<
             await tx
               .select({
                 orderId: kitchenTickets.orderId,
-                total: sql<number>`count(*)::int`,
                 open: sql<number>`(count(*) filter (where ${kitchenTickets.status} <> 'done'))::int`,
+                // One whose items were all cancelled has no time: nothing was made.
+                made: sql<number>`count(${kitchenTickets.doneAt})::int`,
               })
               .from(kitchenTickets)
               .where(inArray(kitchenTickets.orderId, posIds))
@@ -160,7 +161,7 @@ async function claimDue(deps: GuestMailDeps, orgId: string, now: Date): Promise<
       const posId = r.o.orderId ?? r.o.relayOrderId;
       const order = posId ? pos.get(posId) : undefined;
       const t = posId ? tickets.get(posId) : undefined;
-      const ready = !!order && order.status !== 'void' && !!t && t.total > 0 && t.open === 0;
+      const ready = !!order && order.status !== 'void' && !!t && t.made > 0 && t.open === 0;
       const kinds: GuestMailKind[] = ['accepted', ...(ready ? (['ready'] as const) : [])];
       for (const kind of kinds) {
         if (done.has(`${r.o.id}|${kind}`)) continue;

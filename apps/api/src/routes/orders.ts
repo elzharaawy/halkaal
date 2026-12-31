@@ -59,11 +59,13 @@ import type { AuthService } from '../auth/service';
 import type { LedgerService } from '../ledger/ledger-service';
 import { postRefund } from '../ledger/postings';
 import { settleBill } from '../ledger/settle';
+import { kitchenLine, saveKitchen, settleTickets } from '../kitchen/states';
 import { guardWaiter, memberName } from '../orders/moves';
 import { assertNotRelayOwned } from '../relay/owned';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import {
+  askForVoid,
   buildOrder,
   checkCancel,
   checkChange,
@@ -87,6 +89,8 @@ import {
   refundTenders,
   priceLine,
   receiptOf,
+  refundedAsks,
+  voidedKitchen,
   waitsForCheck,
   withoutCarried,
   type LineRecord,
@@ -179,6 +183,8 @@ export function lineRecord(l: LineRow): LineRecord {
     voidReason: l.voidReason,
     voidedByName: l.voidedByName,
     voidApprovedByName: l.voidApprovedByName,
+    voidAskedByName: l.voidAskedByName,
+    kitchen: l.kitchen,
     comps: l.comps,
     alcohol: l.alcohol,
     discount: l.discount,
@@ -296,12 +302,20 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     orderId: string,
     version: number | undefined,
     change: (tx: Tx, order: OrderRow) => Promise<void>,
-    /** Another waiter may do this on a protected bill too. */
-    { anyWaiter = false } = {},
+    {
+      anyWaiter = false,
+      already,
+    }: {
+      /** Another waiter may do this on a protected bill too. */
+      anyWaiter?: boolean;
+      /** Sent again: true answers with the bill as it stands. */
+      already?: (tx: Tx, order: OrderRow) => Promise<boolean>;
+    } = {},
   ): Promise<Order> {
     return withTenant(db, req.user.org, async (tx) => {
       const order = await lockOrder(tx, req, orderId);
       await assertNotRelayOwned(tx, order.locationId);
+      if (await already?.(tx, order)) return (await loadOrders(tx, [order]))[0]!;
       checkChange(order, version);
       if (!anyWaiter) await guardWaiter(tx, req.user, order);
       await change(tx, order);
@@ -633,6 +647,34 @@ export const orderRoutes: FastifyPluginAsyncZod<{
     return line;
   }
 
+  /** The kitchen has one item less to make: its ticket may be done now. */
+  async function voidLine(
+    tx: Tx,
+    req: FastifyRequest,
+    line: LineRow,
+    {
+      reason,
+      approvedBy = null,
+      askedBy = null,
+    }: { reason: string; approvedBy?: string | null; askedBy?: string | null | undefined },
+  ) {
+    const now = new Date();
+    const who = await whoAmI(tx, req.user.mid);
+    await tx
+      .update(orderLines)
+      .set({
+        status: 'void',
+        voidReason: reason,
+        voidedAt: now,
+        voidedByName: who,
+        voidApprovedByName: approvedBy,
+        voidAskedByName: askedBy,
+        kitchen: voidedKitchen(line, who, now.toISOString()),
+      })
+      .where(eq(orderLines.id, line.id));
+    await settleTickets(tx, [line.ticketId]);
+  }
+
   app.patch(
     '/orders/:id/lines/:lineId',
     {
@@ -682,16 +724,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             'A manager must void items already sent to the kitchen',
             'MISSING_PERMISSION',
           );
-        const reason = requireReason(req.query.reason);
-        await tx
-          .update(orderLines)
-          .set({
-            status: 'void',
-            voidReason: reason,
-            voidedAt: new Date(),
-            voidedByName: await whoAmI(tx, req.user.mid),
-          })
-          .where(eq(orderLines.id, line.id));
+        await voidLine(tx, req, line, { reason: requireReason(req.query.reason) });
       }),
   );
 
@@ -1018,7 +1051,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['orders'],
         summary:
-          'Void a line already sent to the kitchen, with a reason; staff need a manager to approve with their PIN',
+          'Void a line already sent to the kitchen, with a reason; staff need a manager to approve with their PIN, or the open request of the kitchen (`askId`) that cannot make it',
         security: bearer,
         params: lineParam,
         body: voidLineSchema,
@@ -1026,22 +1059,30 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req) => {
+      const { askId, reason, approval, version } = req.body;
       await mayChange(req, req.params.id);
-      const approvedBy = await authorise(req, 'orders:void', req.body.approval);
-      return mutate(req, req.params.id, req.body.version, async (tx, order) => {
-        const line = await lockLine(tx, order, req.params.lineId);
-        checkVoidable(line);
-        await tx
-          .update(orderLines)
-          .set({
-            status: 'void',
-            voidReason: req.body.reason,
-            voidedAt: new Date(),
-            voidedByName: await whoAmI(tx, req.user.mid),
-            voidApprovedByName: approvedBy,
-          })
-          .where(eq(orderLines.id, line.id));
-      });
+      // The kitchen's word is enough for the item it asked about, while it asks.
+      const approvedBy = askId ? null : await authorise(req, 'orders:void', approval);
+      return mutate(
+        req,
+        req.params.id,
+        version,
+        async (tx, order) => {
+          const line = await lockLine(tx, order, req.params.lineId);
+          const ask = askId ? askForVoid(kitchenLine(line), askId) : null;
+          checkVoidable(line);
+          await voidLine(tx, req, line, {
+            reason: ask?.reason ?? requireReason(reason),
+            approvedBy,
+            askedBy: ask?.byName,
+          });
+        },
+        {
+          already: async (tx, order) =>
+            askId !== undefined &&
+            askForVoid(kitchenLine(await lockLine(tx, order, req.params.lineId)), askId) === null,
+        },
+      );
     },
   );
 
@@ -1366,6 +1407,20 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           .set({ version: row.version + 1 })
           .where(eq(orders.id, row.id))
           .returning();
+        const after = (await loadOrders(tx, [updated!]))[0]!;
+        // What the kitchen could not make, and is paid back in full, it has no longer to make.
+        const settled = refundedAsks(
+          after.lines,
+          new Map(after.lines.map((l) => [l.id, l.refundedQuantity])),
+          takenByName,
+          new Date().toISOString(),
+        );
+        if (settled.size === 0) return after;
+        await saveKitchen(tx, settled);
+        await settleTickets(
+          tx,
+          after.lines.flatMap((l) => (settled.has(l.id) ? [l.ticketId] : [])),
+        );
         return (await loadOrders(tx, [updated!]))[0]!;
       });
       const refunds = refundIds.map((id) => order.payments.find((p) => p.id === id)!);

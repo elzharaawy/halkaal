@@ -3,6 +3,7 @@ import {
   ORDER_AUDIT_KIND_LABEL,
   ORDER_AUDIT_KINDS,
   orderAuditSignOffInputSchema,
+  voidApproval,
   type Location,
   type OrderAudit,
   type OrderAuditItem,
@@ -289,9 +290,9 @@ export default function OrderAuditPage({ loaderData }: Route.ComponentProps) {
                 <TableCell className="max-w-40">{r.reason ?? '–'}</TableCell>
                 <TableCell>
                   {r.byName ? (r.kind === 'sync' ? `Fixed by ${r.byName}` : r.byName) : '–'}
-                  {r.approvedByName ? (
+                  {r.askedByName || r.approvedByName ? (
                     <span className="block text-body-sm text-muted-foreground">
-                      Approved by {r.approvedByName}
+                      {r.askedByName ? voidApproval(r) : `Approved by ${r.approvedByName}`}
                     </span>
                   ) : null}
                 </TableCell>

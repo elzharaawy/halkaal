@@ -185,6 +185,7 @@ test('move a table, move items, join, hand over, protect, and COPY', async ({ pa
     await expect(order).toContainText(`#${start.orderNumber} · Ana C.`);
     const kitchen = await page.context().newPage();
     await kitchen.goto(KDS_APP);
+    await kitchen.getByRole('button', { name: /^All stations: / }).click();
     await expect(kitchen.getByRole('article').filter({ hasText: two.name }).first()).toContainText(
       'Ana',
     );

@@ -39,6 +39,7 @@ import { api, ApiError } from './api';
 import { drawer, useQueue } from './offline';
 import { ApprovalDialog } from './approval';
 import { CreditPaymentDialog } from './guest-credit';
+import { approvalText } from './kitchen-feed';
 import { Bar, Loading, timeOf } from './payment';
 import { formatMoney } from './selection';
 import { ShellContext, shortName } from './shell';
@@ -876,7 +877,7 @@ export function ShiftReportScreen({ shiftId, onDone }: { shiftId: string; onDone
                   {line(`${v.quantity} × ${v.name}`, formatMoney(v.amountMinor))}
                   <div className="pl-2 text-body text-muted-foreground">
                     {v.reason}
-                    {v.approvedByName ? ` · approved by ${v.approvedByName}` : ''}
+                    {approvalText(v)}
                   </div>
                 </div>
               ))}

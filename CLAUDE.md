@@ -463,16 +463,24 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   - **Checking payments** (`locations.check_payments`, off, HQ `/locations/:id/bills`): `payments.to_check` is set when a payment is taken by somebody without `payments:confirm` (`waitsForCheck`; **a new way to pay must set it**); answers are
     `payment_checks` (insert-only, one confirmation ends it), never one's own (403 `OWN_PAYMENT`). It changes no payment, bill or entry.
 
+- **Kitchen and waiter** (`docs/phase-10-plan.md` part 4; pos-core `kitchen.ts`, `@tably/domain` `kitchen-states.ts`, API `kitchen/states.ts` + `routes/kitchen-waiter.ts`, Relay `kitchen-states.ts` + `kitchen-waiter.ts` +
+  `failed-prints.ts`, till `kitchen-feed.ts` + `kitchen-alerts.tsx` + `failed-prints.tsx`): how far an item is stands in `order_lines.kitchen`, **beside** `status`, which money and stock go by. **Nothing said there raises `orders.version`, posts or takes
+  stock.** Screens read it with `kitchenStateOf(line)`, never the columns' times.
+  - A ticket is done when nothing on it is left to make. **Whatever voids, moves or cuts a sent line calls `settleTickets`** after it. Every tap carries `from`, what the screen showed: when that is no longer so, nothing changes.
+  - "Can't make this" (`ask`) only asks. `POST /orders/:id/lines/:lineId/void { askId }` is the ordinary void on the kitchen's word instead of a PIN, for that item, while the question is open (`askForVoid`). A paid bill needs a refund, which closes the question.
+  - The till polls `GET /locations/:id/kitchen-alerts` every 5 s: the server lists every bill of the trading day, `alertsFor` decides whose alert it is, `withKitchen` takes over the kitchen's side of an open order and nothing else.
+  - Failed prints: `GET /locations/:id/failed-prints`, `POST .../retry { ids }` (Relay only, today's, `pos:use`); taken off the list and queued again in one `Store.write`, so two tills print once. The cloud answers `failedPrints: null`.
+
 ## Kitchen display (slice 4)
 
 - `apps/kds` is a paired device of kind `kds` (no staff sign-in); dev builds default to the seeded `dev-kds-token`.
   It is always dark and polls `GET /kds/board` every 5 s (the Relay will push in phase 2).
 - API (`apps/api/src/routes/kitchen.ts`, kds devices only, else 403 `NOT_A_KITCHEN_DISPLAY`): `GET /kds/board` (open
-  tickets of non-void orders, oldest first, plus today's bumped count and average ticket time), `POST
-/kds/tickets/:id/bump` (idempotent), `POST /kds/recall` (latest bumped ticket back to new), `GET /kds/items` and
+  tickets of non-void orders, oldest first, plus today's bumped count, average ticket time and `numbers` for the start page), `POST
+/kds/tickets/:id/bump` (idempotent: everything left is ready), `POST /kds/tickets/:id/lines/:lineId/state|cant-make|cant-make/withdraw`, `POST /kds/recall` (latest bumped ticket back to new), `GET /kds/items` and
   `PUT /kds/items/:id/availability` (86 an item: a location override, so the POS menu drops it at once).
 - Timer colours: warning from `KITCHEN_WARN_MINUTES` (10), danger from `KITCHEN_LATE_MINUTES` (15); tickets under 3 min
-  are blue. The screen keeps its station (`localStorage`) and says when tickets without a station wait. Board helpers (filters, column packing, labels) live in `apps/kds/src/board.ts` with unit tests.
+  are blue. The screen keeps its station (`localStorage`; none yet = the start page, `start-page.tsx`) and says when tickets without a station wait. Board helpers (filters, column packing, labels) live in `apps/kds/src/board.ts` with unit tests.
 
 ## Inventory and purchasing (phase 4)
 
@@ -1117,7 +1125,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   **REPRINT** when it had printed and **PRINTED LATE** when it never came out. Job and event (`ticket.reprinted`) are one `Store.write`; nothing on the order, its stock or total changes.
   409 `STILL_WAITING`, `NOTHING_TO_PRINT`, `NO_KITCHEN_PRINTER`. "Print again" on the console does the same for tickets that failed (`source: 'console'`). Cloud: `kitchen_reprints` (insert-only, no FK
   to the order, no notes or guest names), `GET /businesses/:id/kitchen-reprints` (`reports:kitchen_reprints`, by scope), HQ `/reports/operations/reprints`, which names venues whose Relay is older than
-  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency, staff credit and phase 10's till (bill before payment, fast entry, floor totals; tables and waiters, protected bills, COPY; cash control, `CASH_CONTROL_RELAY_VERSION`), not released.
+  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency, staff credit and phase 10's till (bill before payment, fast entry, floor totals; tables and waiters, protected bills, COPY; cash control, `CASH_CONTROL_RELAY_VERSION`; kitchen and waiter, `KITCHEN_STATES_RELAY_VERSION`), not released.
 - **Console pages** Sync, Software, Logs (`GET /relay/sync-log|software|logs`, `POST /relay/software/check`; all behind `auth.console`,
   all from this PC). The log shown is a `LogBook` (`log-book.ts`): an allow-list of fields, then `redact`. **A new log field is not
   shown until it is added to `FIELDS`; never add one that can hold a secret, a PIN or a guest's details.**

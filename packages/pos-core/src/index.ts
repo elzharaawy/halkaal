@@ -8,6 +8,7 @@ export * from './drawer';
 export * from './cash-control';
 export * from './rules';
 export * from './moves';
+export * from './kitchen';
 export * from './events';
 export * from './sales';
 export * from './quote';

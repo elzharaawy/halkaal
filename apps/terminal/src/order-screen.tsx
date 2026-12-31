@@ -5,13 +5,26 @@ import {
   VOID_REASONS,
   courseName,
   formatRate,
+  KITCHEN_STATE_LABEL,
+  kitchenStateOf,
   menuSubtotal,
+  openAskOf,
   type Order,
   type OrderLine,
   type PairedDevice,
   type PosMenu,
 } from '@tably/domain';
-import { Badge, Button, cn, Input, Modal, ModalContent, ModalFooter, StatusPill } from '@tably/ui';
+import {
+  Badge,
+  Button,
+  cn,
+  Input,
+  kitchenStateTone,
+  Modal,
+  ModalContent,
+  ModalFooter,
+  StatusPill,
+} from '@tably/ui';
 import {
   ArrowLeftRight,
   Check,
@@ -25,6 +38,7 @@ import {
   Send,
   Split,
   Trash2,
+  Undo2,
   Utensils,
   Wallet,
   X,
@@ -36,9 +50,11 @@ import { lockedBy, unlocks, useUnlocks } from './bills';
 import { AppliedDiscounts, DiscountDialog } from './discount';
 import { CustomerDialog } from './guest-credit';
 import { clock } from './floor';
+import { AskBox, useCutOff, waitTone } from './kitchen-alerts';
+import { approvalText, useKitchen, waitOf, withKitchen } from './kitchen-feed';
 import { MoveBillDialog, UnlockDialog } from './move-bill';
 import { pos, useQueue } from './offline';
-import { useOnlineOrders } from './online-feed';
+import { ONLINE_POLL_MS, useOnlineOrders } from './online-feed';
 import { photos, usePhoto } from './photos';
 import { PrintAgainDialog } from './print-again';
 import { findItems, QuickAdd, quantityOf } from './quick-add';
@@ -230,6 +246,12 @@ function ModifierDialog({
   );
 }
 
+/** " · served at 18:20 by Marco Rossi". */
+const servedText = ({ kitchen }: OrderLine): string =>
+  kitchen?.servedAt
+    ? ` · served at ${clock(kitchen.servedAt)}${kitchen.servedByName ? ` by ${kitchen.servedByName}` : ''}`
+    : '';
+
 function LineDialog({
   line,
   courseNames,
@@ -273,7 +295,7 @@ function LineDialog({
         title={line.name}
         description={
           sent
-            ? `Sent to the kitchen at ${clock(line.sentAt ?? new Date().toISOString())}`
+            ? `Sent to the kitchen at ${clock(line.sentAt ?? new Date().toISOString())}${servedText(line)}`
             : undefined
         }
       >
@@ -355,70 +377,128 @@ const LINE_PILL = {
 
 function LineRow({
   line,
+  now,
   disabled,
+  quiet,
+  canTakeOff,
   onClick,
+  onServe,
+  onTakeOff,
+  onKeep,
 }: {
   line: OrderLine;
-  /** Another waiter's bill: to look at only. */
+  now: number;
+  /** Another waiter's bill: to look at only. What is said to the kitchen changes nothing on it, so that stays open. */
   disabled: boolean;
+  /** The kitchen's buttons are off. */
+  quiet: boolean;
+  canTakeOff: boolean;
   onClick: () => void;
+  onServe: (served: boolean) => void;
+  onTakeOff: () => void;
+  onKeep: () => void;
 }) {
   const void_ = line.status === 'void';
-  const pill = LINE_PILL[line.status];
+  const kitchen = line.status === 'sent' ? kitchenStateOf(line) : null;
+  const pill = kitchen
+    ? {
+        tone:
+          kitchen.state === 'ready' && kitchen.at
+            ? waitTone[waitOf(kitchen.at, now)]
+            : kitchenStateTone[kitchen.state],
+        label: KITCHEN_STATE_LABEL[kitchen.state],
+      }
+    : LINE_PILL[line.status];
   const free = void_ ? 0 : compedQuantity(line);
   return (
     <li className="border-b">
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={onClick}
-        className={cn(
-          'flex w-full gap-1.5 px-2 py-1.5 text-left text-title-sm transition-colors enabled:hover:bg-muted',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary',
-          line.status === 'pending' && 'bg-primary-soft/60',
-          void_ && 'opacity-60',
-        )}
-      >
-        <span className="w-4 shrink-0 tabular-nums">{line.quantity}×</span>
-        <span className="grid min-w-0 flex-1 justify-items-start gap-0.5">
-          <span className={cn(void_ && 'line-through')}>{line.name}</span>
-          {line.modifiers.length > 0 ? (
-            <span className="text-body-lg text-muted-foreground">
-              {line.modifiers.map((m) => m.name).join(', ')}
-            </span>
-          ) : null}
-          {line.note ? <span className="text-body-lg text-danger">{line.note}</span> : null}
-          {line.status === 'void' && line.voidReason ? (
-            <span className="text-body text-muted-foreground">
-              Void: {line.voidReason}
-              {line.voidApprovedByName ? ` · approved by ${line.voidApprovedByName}` : ''}
-            </span>
-          ) : null}
-          {free > 0
-            ? line.comps?.map((c, i) => (
-                <span key={i} className="text-body text-muted-foreground">
-                  Free: {c.reason}
-                  {c.approvedByName ? ` · approved by ${c.approvedByName}` : ''}
-                </span>
-              ))
-            : null}
-          <span className="flex flex-wrap items-center gap-0.5">
-            <StatusPill tone={pill.tone}>
-              {pill.label}
-              {line.status === 'sent' && line.sentAt ? ` ${clock(line.sentAt)}` : ''}
-            </StatusPill>
-            {free > 0 ? (
-              <StatusPill tone="success">
-                {free === line.quantity ? 'Complimentary' : `${free} complimentary`}
-              </StatusPill>
+      <div className="flex items-center">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onClick}
+          className={cn(
+            'flex min-w-0 flex-1 gap-1.5 px-2 py-1.5 text-left text-title-sm transition-colors enabled:hover:bg-muted',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary',
+            line.status === 'pending' && 'bg-primary-soft/60',
+            void_ && 'opacity-60',
+          )}
+        >
+          <span className="w-4 shrink-0 tabular-nums">{line.quantity}×</span>
+          <span className="grid min-w-0 flex-1 justify-items-start gap-0.5">
+            <span className={cn(void_ && 'line-through')}>{line.name}</span>
+            {line.modifiers.length > 0 ? (
+              <span className="text-body-lg text-muted-foreground">
+                {line.modifiers.map((m) => m.name).join(', ')}
+              </span>
             ) : null}
-            {line.seat ? <Badge>Seat {line.seat}</Badge> : null}
+            {line.note ? <span className="text-body-lg text-danger">{line.note}</span> : null}
+            {line.status === 'void' && line.voidReason ? (
+              <span className="text-body text-muted-foreground">
+                Void: {line.voidReason}
+                {approvalText({
+                  approvedByName: line.voidApprovedByName,
+                  askedByName: line.voidAskedByName,
+                })}
+              </span>
+            ) : null}
+            {free > 0
+              ? line.comps?.map((c, i) => (
+                  <span key={i} className="text-body text-muted-foreground">
+                    Free: {c.reason}
+                    {c.approvedByName ? ` · approved by ${c.approvedByName}` : ''}
+                  </span>
+                ))
+              : null}
+            <span className="flex flex-wrap items-center gap-0.5">
+              <StatusPill tone={pill.tone}>
+                {pill.label}
+                {kitchen?.at ? ` ${clock(kitchen.at)}` : ''}
+              </StatusPill>
+              {free > 0 ? (
+                <StatusPill tone="success">
+                  {free === line.quantity ? 'Complimentary' : `${free} complimentary`}
+                </StatusPill>
+              ) : null}
+              {line.seat ? <Badge>Seat {line.seat}</Badge> : null}
+            </span>
           </span>
-        </span>
-        <span className={cn('shrink-0 tabular-nums', void_ && 'line-through')}>
-          {formatMoney(line.netMinor + (line.discountMinor ?? 0))}
-        </span>
-      </button>
+          <span className={cn('shrink-0 tabular-nums', void_ && 'line-through')}>
+            {formatMoney(line.netMinor + (line.discountMinor ?? 0))}
+          </span>
+        </button>
+        {kitchen?.state === 'ready' ? (
+          <Button
+            className="mr-1.5 h-6 shrink-0 px-1.5 text-body-lg"
+            disabled={quiet}
+            onClick={() => onServe(true)}
+            aria-label={`Served: ${line.name}`}
+          >
+            Served
+          </Button>
+        ) : null}
+        {kitchen?.state === 'served' ? (
+          <Button
+            variant="ghost"
+            className="mr-1 size-6 shrink-0 p-0 text-muted-foreground"
+            disabled={quiet}
+            onClick={() => onServe(false)}
+            aria-label={`Not served after all: ${line.name}`}
+            title="Not served after all"
+          >
+            <Undo2 aria-hidden />
+          </Button>
+        ) : null}
+      </div>
+      {line.status === 'sent' && openAskOf(line) ? (
+        <AskBox
+          line={line}
+          canTakeOff={canTakeOff}
+          disabled={quiet}
+          onTakeOff={onTakeOff}
+          onKeep={onKeep}
+        />
+      ) : null}
     </li>
   );
 }
@@ -555,6 +635,10 @@ export function OrderScreen({
   /** Asking for a manager's PIN to change another waiter's bill. */
   const [unlocking, setUnlocking] = useState(false);
   const opened = useUnlocks();
+  const { feed: kitchen } = useKitchen();
+  const cutOff = useCutOff();
+  /** Raised with every change made here: an answer asked for before it is older than what is on the screen. */
+  const changes = useRef(0);
   const { feed } = useOnlineOrders();
   const { relayDown, online } = useContext(ShellContext);
   const queue = useQueue();
@@ -607,10 +691,27 @@ export function OrderScreen({
     return () => clearInterval(timer);
   }, [refreshMenu]);
 
+  // How far the kitchen is. Only that: the bill stays the copy on the screen, with its version.
+  const listening = order !== null && !busy && !unsynced && cutOff === null;
+  useEffect(() => {
+    if (!listening) return;
+    const timer = setInterval(() => {
+      const before = changes.current;
+      void pos.order(orderId).then(
+        (now) => {
+          if (before === changes.current) setOrder((mine) => mine && withKitchen(mine, now));
+        },
+        () => undefined, // next time
+      );
+    }, ONLINE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [listening, orderId]);
+
   /** Run a change against the current version; recover cleanly when another device got there first. */
   const run = useCallback(
     async (change: (version: number) => Promise<Order>, done?: string) => {
       if (!order) return;
+      changes.current += 1;
       setBusy(true);
       setError(null);
       setInfo(null);
@@ -709,6 +810,44 @@ export function OrderScreen({
   /** Nothing on the bill can be changed now. */
   const off = busy || waiter !== null;
 
+  /** Something said to the kitchen: the bill and its version stay as they are. */
+  const say = async (work: () => Promise<Order>, done: string) => {
+    changes.current += 1;
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const now = await work();
+      setOrder((mine) => mine && withKitchen(mine, now));
+      setInfo(done);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Something went wrong');
+      // Somebody else was first: show what it is now.
+      const now = await pos.order(orderId).catch(() => null);
+      if (now) setOrder((mine) => mine && withKitchen(mine, now));
+    } finally {
+      setBusy(false);
+      void kitchen.reload();
+    }
+  };
+  /** The kitchen cannot make it: the void that exists, on its word. */
+  const takeOff = (line: OrderLine) =>
+    run(async (version) => {
+      try {
+        return await api.voidLine(order.id, line.id, { version, askId: openAskOf(line)!.id });
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'BELOW_PAID')
+          throw new ApiError(
+            e.status,
+            e.code,
+            `Part of this bill is paid already, so ${line.name} can’t be taken off it. A refund is needed: take the rest first, then give the money back under Closed bills.`,
+          );
+        throw e;
+      } finally {
+        void kitchen.reload();
+      }
+    }, `Took ${line.name} off the bill`);
+
   const addItem = (item: PosItem, optionIds: string[], quantity: number, note: string) =>
     run((version) =>
       pos.addLine(order.id, {
@@ -740,6 +879,12 @@ export function OrderScreen({
   const covers = order.covers;
   const title = order.tableName ? `Table ${order.tableName}` : 'Takeaway';
   const hasSent = order.lines.some((l) => l.status === 'sent');
+
+  const readyLines = order.lines.filter(
+    (l) => l.status === 'sent' && kitchenStateOf(l).state === 'ready',
+  );
+  const readyCount = readyLines.reduce((n, l) => n + l.quantity, 0);
+  const quiet = busy || unsynced || cutOff !== null;
 
   const rates = [
     ...new Set(order.lines.filter((l) => l.status !== 'void').map((l) => l.taxRatePpm)),
@@ -851,7 +996,28 @@ export function OrderScreen({
             </span>
           </button>
 
-          <div className="min-h-12 flex-1 overflow-auto" aria-label="Order lines">
+          {readyLines.length > 1 ? (
+            <div className="flex items-center justify-between gap-1 border-b bg-success-soft px-2 py-1 text-body-lg">
+              <strong>{readyCount} ready to serve</strong>
+              <Button
+                className="h-5 text-body-lg"
+                disabled={quiet}
+                onClick={() =>
+                  void say(
+                    () => api.serve(order.id, { served: true }),
+                    'Everything ready is served',
+                  )
+                }
+              >
+                <Check aria-hidden /> All served
+              </Button>
+            </div>
+          ) : null}
+          {cutOff && hasSent ? (
+            <p className="border-b bg-warning-soft px-2 py-1 text-body">{cutOff} </p>
+          ) : null}
+
+          <div className="min-h-20 flex-1 overflow-auto" aria-label="Order lines">
             {order.lines.length === 0 ? (
               <p className="p-2 text-center text-body-lg text-muted-foreground">
                 Tap an item to add it.
@@ -869,8 +1035,24 @@ export function OrderScreen({
                     <LineRow
                       key={l.id}
                       line={l}
+                      now={kitchen.now || Date.now()}
                       disabled={waiter !== null}
+                      quiet={quiet}
+                      canTakeOff={waiter === null}
                       onClick={() => setEditing(l.id)}
+                      onServe={(served) =>
+                        void say(
+                          () => api.serve(order.id, { served, lineIds: [l.id] }),
+                          served ? `Served ${l.name}` : `${l.name} still has to be served`,
+                        )
+                      }
+                      onTakeOff={() => void takeOff(l)}
+                      onKeep={() =>
+                        void say(
+                          () => api.keep(order.id, l.id, openAskOf(l)!.id),
+                          `Told the kitchen to make ${l.name}`,
+                        )
+                      }
                     />
                   ))}
                 </ul>

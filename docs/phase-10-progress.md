@@ -7,6 +7,7 @@ One short report per part. If work stops, continue from the first part that is n
 | 1    | The staff terminal: bill before payment, fast entry, floor totals       | Done  |
 | 2    | Tables and waiters: move, join, move items, hand over, protect, COPY    | Done  |
 | 3    | Cash control: cashier screen, old drawer, close from HQ, check payments | Done  |
+| 4    | Kitchen and waiter: item states, alerts, "Can't make this", start page  | Done  |
 
 ## Part 1: the staff terminal
 
@@ -120,3 +121,38 @@ Details and every choice: `docs/phase-10-plan.md`, part 3. A location keeps one 
 - HQ takes one amount, not the number of each note, and always asks for a reason, also when the drawer is exact.
 - Nobody confirms a payment they took, and a manager's own payments need no check.
 - A payment nobody checked leaves the till's list after 31 days and stays "To check" in HQ.
+
+## Part 4: kitchen and waiter
+
+Details and every choice: `docs/phase-10-plan.md`, part 4.
+
+**What works**
+
+- **Preparing, ready, served.** On the kitchen screen a tap takes an item from sent to preparing to ready, and an arrow beside it takes the last step back. Bump makes everything left ready. A ticket is done when nothing on it is left to make, also when its last open item is voided. On the till every sent item says Sent, Preparing, Ready or Served with its time; a waiter marks one item or all ready ones as served, and can take it back.
+- **Alert.** The till of the table's waiter shows "Ready to serve" with the table and the items, and chimes once per item. Amber after 5 minutes, red after 10; from red it chimes every 30 seconds until the item is served or silenced. Takeaway and online orders alert everybody signed in. The floor plan marks the table for everybody.
+- **"Can't make this".** The kitchen asks, with a reason, and can mark the item sold out in the same step. The waiter answers "Take it off the bill" or "Keep it"; the kitchen can take its question back. Taking it off is the ordinary void: the question stands in for the manager's PIN for that one item. Voids and refunds, the audit inbox, the order panel and the X and Z report say that the kitchen asked. On a paid bill the till says that a refund is needed.
+- **Start page.** The kitchen screen has a card per station, and one for tickets without a station: new, preparing, ready, urgent. A tap opens that board, "Stations" leads back. A screen that remembers a station opens on it.
+- **Failed prints.** At a Relay location the floor shows "Failed prints (n)" while something failed: the printer, what it was, the order, the time and the error. Retry one or all. A kitchen ticket says PRINTED LATE and is in the reprint report with the waiter's name.
+
+**What does not change.** A tap or "served" does not raise the bill's version, post an entry or take stock; a test compares the bill, the journal and the stock before and after. The line keeps its status pending, sent or void. The kitchen times report, "ready" e-mails and HQ's live floor go by the items now and give the same answers for a bumped ticket.
+
+**Without the Relay.** With the internet down all of it works on the Relay. A tablet cut off from its Relay shows the last known states; the buttons are off and one line says why.
+
+**Where.** Kitchen screen: the start page and the board. Terminal: every screen (the bar), the order screen, Floor > "Failed prints". HQ: the voids report, the audit inbox, the order panel, the live floor. Pictures: `docs/design/13 phase 10/` (`kds-start`, `kds-items`, `kds-cant-make`, `till-ready*`, `till-kitchen-list`, `till-cant-make`, `till-taken-off`, `till-failed-prints`, `hq-voids-kitchen`).
+
+**Permissions.** None new. A kitchen screen needs no sign-in; its own name is kept with what it asks.
+
+**Migrations.** Postgres `0171_kitchen_states` (columns `order_lines.kitchen` and `order_lines.void_asked_by_name`, an index on `kitchen_tickets`) and `0172_kitchen_states_before` (items on open bills whose ticket was bumped before count as ready and served then; closed bills are not touched). Relay SQLite `0016_kitchen_states`, the same for its own bills. No new table. They only add.
+
+**Relay.** In 0.1.11, prepared and not released. The API must be published before that Relay: an older API does not know the event `ticket.items_changed`. An older Relay goes on: its bump marks the ticket's items ready in the cloud.
+
+**Tests.** Lint, typecheck and build clean. 815 unit tests in 14 packages. API: 1,036 of 1,036. Browser, all in one run on one fresh database: 112 of 112, two of them on a second try (`storefront.spec.ts` table orders, `terminal.spec.ts`): another test suite used the same database server and its disk stalled for two minutes; both pass at once when repeated without retries. New: `kitchen-states.test.ts` in the API (every state and undo, two screens at once, the same request twice, voids, moves, joins and cuts, paid bills, other locations; the bill, its version, the journal and the stock before and after), `kitchen.test.ts` in `pos-core`, `kitchen-feed.test.ts` on the till, `kitchen-before.test.ts` on the Relay (bills from before the update); ten tests of a real Relay against the API in `relay-sync.test.ts` (offline then sync, a lost answer, a held event, an older Relay, a replaced one, failed prints from two tills); `kitchen-waiter.spec.ts` in the browser, from sending an order to the voids report; and a failed print printed again from the till on a real Relay in `relay-offline.spec.ts`. The staging rehearsal passes. No test was weakened or skipped. Two browser tests changed on purpose: the kitchen screen opens on its start page now, so they choose "All stations" first.
+
+**Decided by recommendation, for the owner to look at.** All 16 are in `docs/phase-10-plan.md`, part 4 §10. The ones that matter most:
+
+- A venue without a kitchen screen sees "Sent", as before, and gets no alerts: only the kitchen can say that food is ready.
+- Food that was ready before somebody signed in gives them no alert, only the mark on the floor. A question of the kitchen does, because it waits for an answer.
+- Bump leaves an item with an open question; the ticket stays until it is answered.
+- "Take it off the bill" asks nothing more. The item can be ordered again.
+- An item stays sold out when the kitchen takes its question back or the waiter keeps it; the "86" list brings it back.
+- Failed prints of earlier days are not on the till, only on the venue PC.

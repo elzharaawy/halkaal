@@ -922,9 +922,24 @@ importers:
       '@fontsource-variable/inter':
         specifier: ^5.3.2
         version: 5.3.2
+      '@fontsource-variable/nunito':
+        specifier: ^6.0.1
+        version: 6.0.1
+      '@fontsource-variable/open-sans':
+        specifier: ^6.0.1
+        version: 6.0.1
+      '@fontsource-variable/roboto':
+        specifier: ^6.0.1
+        version: 6.0.1
       '@fontsource-variable/source-serif-4':
         specifier: ^6.0.2
         version: 6.0.2
+      '@fontsource/lato':
+        specifier: ^6.0.1
+        version: 6.0.1
+      '@fontsource/poppins':
+        specifier: ^6.0.0
+        version: 6.0.0
       '@tably/domain':
         specifier: workspace:*
         version: link:../domain
@@ -2095,8 +2110,23 @@ packages:
   '@fontsource-variable/inter@5.3.2':
     resolution: {integrity: sha512-uCZvVMkXSHx/ZIfx4ahVFFH1iyI+Lm2utPI5X12NXXfoAjWBm50tC6N9clm5vBrAl0Fm0sa5Vrnr1qYGcEs67A==}
 
+  '@fontsource-variable/nunito@6.0.1':
+    resolution: {integrity: sha512-F6mASrzArPyGJWAeMdOsan5cLml6bpAsDKNBCK8MwHkbB9B1f4xfJRLDh4DRL1QDTxSU1tplFIFa3bYIpcvYpg==}
+
+  '@fontsource-variable/open-sans@6.0.1':
+    resolution: {integrity: sha512-/460Wy3IsJn72DwYyDsS1hIJcY/AGMl9cen26JfbKZJ7R81rnK9V6ub6ebLcwGmjy6K+G6+ITfXeuGwlY+cnDQ==}
+
+  '@fontsource-variable/roboto@6.0.1':
+    resolution: {integrity: sha512-WGlSZKgDzoDUWBGtNLfuSSK3o9/cnVaMZpemDB54dbIzfTWCsD2br4nfwMK5SsiQBgwb8JolusfxA/GWCN+iIw==}
+
   '@fontsource-variable/source-serif-4@6.0.2':
     resolution: {integrity: sha512-5sg7AUyv+h+nOM1vFmr1v/lq0Ud/8oAImPRlL1qVR3TclKjmrzzVEszwJE5h8dxaBdupsZ21+2ZoQLvtdOvbnA==}
+
+  '@fontsource/lato@6.0.1':
+    resolution: {integrity: sha512-fGQdJxvqv0mr+p/qPkOH2NymW3qmUyYygzdGlM4MZzvLJlE/bfpthKGgh0dzdZJ6ZOb5wfRbYaZxAE+SvwEImA==}
+
+  '@fontsource/poppins@6.0.0':
+    resolution: {integrity: sha512-H1aENz9cCd0b5L5S/wFGo7/kyFzX0JpJ4jwjw3xpVstzbIKjnpgZ4oRmVx0ALn57+0OvrHq+0zf4e14ZiCO9TA==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -7374,7 +7404,17 @@ snapshots:
 
   '@fontsource-variable/inter@5.3.2': {}
 
+  '@fontsource-variable/nunito@6.0.1': {}
+
+  '@fontsource-variable/open-sans@6.0.1': {}
+
+  '@fontsource-variable/roboto@6.0.1': {}
+
   '@fontsource-variable/source-serif-4@6.0.2': {}
+
+  '@fontsource/lato@6.0.1': {}
+
+  '@fontsource/poppins@6.0.0': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

@@ -1,4 +1,5 @@
 import type { SalesTaxReport } from './bank';
+import { voidApproval } from './kitchen-states';
 import { formatMinor } from './money';
 import type {
   ComplimentaryReport,
@@ -522,7 +523,7 @@ export function voidsTables(r: VoidsRefundsReport, kind: VoidsKind | null = null
             moneyCell(x.amountMinor),
             x.reason ?? '',
             x.byName,
-            x.approvedByName ?? '',
+            voidApproval(x) ?? '',
           ),
         ),
         ...(kind === 'refund' ? [] : [total('Total voids', r.voids)]),

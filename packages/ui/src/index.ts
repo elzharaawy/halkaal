@@ -14,6 +14,7 @@ export * from './components/calendar';
 export * from './components/switch';
 export * from './components/choice';
 export * from './components/table-state';
+export * from './components/kitchen-state';
 export * from './components/sheet';
 export * from './components/sidebar';
 export * from './components/pin-pad';

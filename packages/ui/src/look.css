@@ -2,7 +2,18 @@
  * HQ's looks. Written by src/look.ts (`pnpm --filter @tably/ui look`): change that file, not this one.
  */
 @import '@fontsource-variable/dm-sans';
+@import '@fontsource-variable/nunito';
+@import '@fontsource-variable/open-sans';
+@import '@fontsource-variable/roboto';
 @import '@fontsource-variable/source-serif-4';
+@import '@fontsource/lato/400.css';
+@import '@fontsource/lato/500.css';
+@import '@fontsource/lato/600.css';
+@import '@fontsource/lato/700.css';
+@import '@fontsource/poppins/400.css';
+@import '@fontsource/poppins/500.css';
+@import '@fontsource/poppins/600.css';
+@import '@fontsource/poppins/700.css';
 
 @media screen {
   html[data-color='teal'] {
@@ -508,6 +519,30 @@
     --tably-radius-md: 12px;
     --tably-radius-lg: 16px;
     --tably-radius-xl: 20px;
+  }
+
+  html[data-font='inter'] {
+    --tably-font: 'Inter Variable', Inter, system-ui, sans-serif;
+  }
+
+  html[data-font='poppins'] {
+    --tably-font: 'Poppins', system-ui, sans-serif;
+  }
+
+  html[data-font='roboto'] {
+    --tably-font: 'Roboto Variable', system-ui, sans-serif;
+  }
+
+  html[data-font='nunito'] {
+    --tably-font: 'Nunito Variable', system-ui, sans-serif;
+  }
+
+  html[data-font='open-sans'] {
+    --tably-font: 'Open Sans Variable', system-ui, sans-serif;
+  }
+
+  html[data-font='lato'] {
+    --tably-font: 'Lato', system-ui, sans-serif;
   }
 
   html[data-font='dm-sans'] {

@@ -119,6 +119,7 @@ export interface ReportVoid {
   readonly taxRatePpm: number;
   readonly voidReason: string | null;
   readonly voidApprovedByName: string | null;
+  readonly voidAskedByName?: string | null | undefined;
 }
 
 /**
@@ -145,6 +146,7 @@ export function shiftReport(input: {
     amountMinor: computeTax(l.unitPriceMinor * l.quantity, l.taxRatePpm).grossMinor,
     reason: l.voidReason,
     approvedByName: l.voidApprovedByName,
+    askedByName: l.voidAskedByName ?? null,
   }));
   const comps = input.paid.flatMap((o) => compsOf(o.lines));
   return {

@@ -1,26 +1,48 @@
 import { schema } from '@tably/db/pg';
 import {
+  cantMakeSchema,
   errorResponseSchema,
   minuteLabel,
   kitchenBoardSchema,
   kitchenItemAvailabilitySchema,
   kitchenItemSchema,
+  kitchenStepSchema,
   kitchenTicketSchema,
   tradingDay,
   uuidSchema,
+  withdrawAskSchema,
   type KitchenTicket,
+  type LineKitchen,
 } from '@tably/domain';
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { localTime } from '@tably/pos-core';
+import {
+  askItem,
+  bumpItems,
+  localTime,
+  recallItems,
+  stationNumbers,
+  stepItem,
+  withdrawAsk,
+  type CountedTicket,
+  type KitchenLineRecord,
+} from '@tably/pos-core';
 import { assertNotRelayOwned } from '../relay/owned';
 import { setAvailability } from '../availability';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER, type DeviceContext } from '../plugins/auth';
 import { type GuestMail } from '../online/guest-mail';
+import {
+  changeItems,
+  kitchenLine,
+  linesOfTickets,
+  lockTicket,
+  saveKitchen,
+  type TicketRow,
+} from '../kitchen/states';
 
 const {
   businesses,
@@ -41,12 +63,14 @@ const errors = {
   401: errorResponseSchema,
   403: errorResponseSchema,
   404: errorResponseSchema,
+  409: errorResponseSchema,
 };
 const deviceHeaders = z.object({ [DEVICE_TOKEN_HEADER]: z.string() });
 const idParam = z.object({ id: uuidSchema });
+const itemParam = z.object({ id: uuidSchema, lineId: uuidSchema });
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
-
-type TicketRow = typeof kitchenTickets.$inferSelect;
+/** Recall looks this many finished tickets back for one that was not served yet. */
+const RECALL_REACH = 50;
 
 /** The API shape of tickets, with their order context and lines, in two queries. */
 async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTicket[]> {
@@ -129,6 +153,7 @@ async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTicket[]> 
           note: l.note,
           modifiers: l.modifiers.map((m) => m.name),
           status: l.status as KitchenTicket['lines'][number]['status'],
+          kitchen: l.kitchen,
         })),
     };
   });
@@ -154,14 +179,28 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
       throw forbidden('This needs a kitchen display', 'NOT_A_KITCHEN_DISPLAY');
   };
 
-  async function lockTicket(tx: Tx, d: DeviceContext, id: string): Promise<TicketRow> {
-    const [row] = await tx
-      .select()
-      .from(kitchenTickets)
-      .where(and(eq(kitchenTickets.id, id), eq(kitchenTickets.locationId, d.locationId)))
-      .for('update');
-    if (!row) throw notFound('Ticket not found');
-    return row;
+  /** One item of a ticket here changes: the answer is the ticket as it then is. `change` gives null when nothing does. */
+  async function changeItem(
+    req: FastifyRequest,
+    { id, lineId }: z.infer<typeof itemParam>,
+    change: (line: KitchenLineRecord, now: string) => LineKitchen | null,
+    /** In the same step, when something changed. */
+    also?: (tx: Tx, menuItemId: string | null) => Promise<void>,
+  ): Promise<KitchenTicket> {
+    const d = req.device!;
+    const out = await withTenant(db, d.orgId, async (tx) => {
+      await assertNotRelayOwned(tx, d.locationId);
+      const ticket = await lockTicket(tx, d.locationId, id);
+      const line = (await linesOfTickets(tx, [ticket.id])).find((l) => l.id === lineId);
+      if (!line) throw notFound('This item moved to another ticket');
+      const kitchen = change(kitchenLine(line), new Date().toISOString());
+      if (!kitchen) return (await loadTickets(tx, [ticket]))[0]!;
+      await also?.(tx, line.menuItemId);
+      const updated = await changeItems(tx, ticket, new Map([[line.id, kitchen]]));
+      return (await loadTickets(tx, [updated]))[0]!;
+    });
+    if (out.status === 'done') guestMail?.kick(d.orgId);
+    return out;
   }
 
   app.get(
@@ -202,7 +241,10 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
 
         // Tickets of cancelled orders leave the board; paid orders still need cooking.
         const open = await tx
-          .select({ ticket: kitchenTickets })
+          .select({
+            ticket: kitchenTickets,
+            order: { status: orders.status, tradingDay: orders.tradingDay },
+          })
           .from(kitchenTickets)
           .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
           .where(
@@ -217,7 +259,8 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
         const day = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
         const [pace] = await tx
           .select({
-            done: sql<number>`count(*)::int`,
+            // One whose items were all cancelled has no time: the kitchen made nothing.
+            done: sql<number>`count(${kitchenTickets.doneAt})::int`,
             avg: sql<
               number | null
             >`round(avg(extract(epoch from ${kitchenTickets.doneAt} - ${kitchenTickets.sentAt})))::int`,
@@ -234,16 +277,50 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
             ),
           );
 
+        const tickets = await loadTickets(
+          tx,
+          open.map((r) => r.ticket),
+        );
+        // Finished today on bills still open: what waits to be served.
+        const finished = await tx
+          .select({
+            ticket: kitchenTickets,
+            order: { status: orders.status, tradingDay: orders.tradingDay },
+          })
+          .from(orders)
+          .innerJoin(kitchenTickets, eq(kitchenTickets.orderId, orders.id))
+          .where(
+            and(
+              eq(orders.locationId, d.locationId),
+              eq(orders.tradingDay, day),
+              eq(orders.status, 'open'),
+              eq(kitchenTickets.status, 'done'),
+            ),
+          );
+        const lines = await linesOfTickets(
+          tx,
+          [...open, ...finished].map((r) => r.ticket.id),
+        );
         return {
           location: { id: loc.id, name: loc.name, businessName: loc.businessName },
           courseNames: loc.courseNames,
           stations,
-          tickets: await loadTickets(
-            tx,
-            open.map((r) => r.ticket),
-          ),
+          tickets,
           doneToday: pace?.done ?? 0,
           averageTicketSeconds: pace?.avg ?? null,
+          numbers: stationNumbers(
+            stations,
+            [...open, ...finished].map(({ ticket: t, order }): CountedTicket => ({
+              stationId: t.stationId,
+              status: t.status as CountedTicket['status'],
+              sentAt: t.sentAt.toISOString(),
+              doneAt: iso(t.doneAt),
+              order,
+              lines: lines.filter((l) => l.ticketId === t.id).map(kitchenLine),
+            })),
+            day,
+            new Date(),
+          ),
         };
       });
     },
@@ -255,7 +332,8 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
       preValidation: requireKds,
       schema: {
         tags: ['kitchen'],
-        summary: 'Mark a ticket done (another screen may already have bumped it)',
+        summary:
+          'Make everything left on a ticket ready (another screen may already have bumped it); an item the waiter still has to answer about stays',
         headers: deviceHeaders,
         params: idParam,
         response: { 200: kitchenTicketSchema, ...errors },
@@ -265,16 +343,19 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
       const d = req.device!;
       const out = await withTenant(db, d.orgId, async (tx) => {
         await assertNotRelayOwned(tx, d.locationId);
-        const ticket = await lockTicket(tx, d, req.params.id);
-        const [updated] =
+        const ticket = await lockTicket(tx, d.locationId, req.params.id);
+        const updated =
           ticket.status === 'done'
-            ? [ticket]
-            : await tx
-                .update(kitchenTickets)
-                .set({ status: 'done', doneAt: new Date() })
-                .where(eq(kitchenTickets.id, ticket.id))
-                .returning();
-        return (await loadTickets(tx, [updated!]))[0]!;
+            ? ticket
+            : await changeItems(
+                tx,
+                ticket,
+                bumpItems(
+                  (await linesOfTickets(tx, [ticket.id])).map(kitchenLine),
+                  new Date().toISOString(),
+                ),
+              );
+        return (await loadTickets(tx, [updated]))[0]!;
       });
       // After the commit: the last ticket of an online order done = the guest's "ready" e-mail (in the background).
       guestMail?.kick(d.orgId);
@@ -288,7 +369,8 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
       preValidation: requireKds,
       schema: {
         tags: ['kitchen'],
-        summary: 'Bring back the ticket bumped most recently at this location',
+        summary:
+          'Bring back the ticket finished last at this location: what the last tap or the bump made ready goes back',
         headers: deviceHeaders,
         response: { 200: kitchenTicketSchema, ...errors },
       },
@@ -297,29 +379,112 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
       const d = req.device!;
       return withTenant(db, d.orgId, async (tx) => {
         await assertNotRelayOwned(tx, d.locationId);
-        const [last] = await tx
-          .select({ ticket: kitchenTickets })
+        const last = await tx
+          .select({ id: kitchenTickets.id })
           .from(kitchenTickets)
           .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
           .where(
             and(
               eq(kitchenTickets.locationId, d.locationId),
               eq(kitchenTickets.status, 'done'),
+              isNotNull(kitchenTickets.doneAt),
               ne(orders.status, 'void'),
             ),
           )
           .orderBy(desc(kitchenTickets.doneAt), desc(kitchenTickets.id))
-          .limit(1)
-          .for('update', { of: kitchenTickets });
-        if (!last) throw new AppError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
-        const [updated] = await tx
-          .update(kitchenTickets)
-          .set({ status: 'new', doneAt: null })
-          .where(eq(kitchenTickets.id, last.ticket.id))
-          .returning();
-        return (await loadTickets(tx, [updated!]))[0]!;
+          .limit(RECALL_REACH);
+        for (const { id } of last) {
+          const lines = (await linesOfTickets(tx, [id])).map(kitchenLine);
+          // Served already: the one before it.
+          if (!recallItems({ doneAt: null }, lines)) continue;
+          const ticket = await lockTicket(tx, d.locationId, id);
+          if (ticket.status !== 'done') continue;
+          const back = recallItems(
+            { doneAt: iso(ticket.doneAt) },
+            (await linesOfTickets(tx, [id])).map(kitchenLine),
+          );
+          if (!back) continue;
+          await saveKitchen(tx, back);
+          const [updated] = await tx
+            .update(kitchenTickets)
+            .set({ status: 'new', doneAt: null })
+            .where(eq(kitchenTickets.id, id))
+            .returning();
+          return (await loadTickets(tx, [updated!]))[0]!;
+        }
+        throw new AppError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
       });
     },
+  );
+
+  // ─── one item ───────────────────────────────────────────────────────────────
+
+  app.post(
+    '/kds/tickets/:id/lines/:lineId/state',
+    {
+      preValidation: requireKds,
+      schema: {
+        tags: ['kitchen'],
+        summary:
+          'One tap on an item (sent, preparing, ready) or its undo; when another screen was first, nothing changes',
+        headers: deviceHeaders,
+        params: itemParam,
+        body: kitchenStepSchema,
+        response: { 200: kitchenTicketSchema, ...errors },
+      },
+    },
+    async (req) => changeItem(req, req.params, (line, now) => stepItem(line, req.body, now)),
+  );
+
+  app.post(
+    '/kds/tickets/:id/lines/:lineId/cant-make',
+    {
+      preValidation: requireKds,
+      schema: {
+        tags: ['kitchen'],
+        summary:
+          'Tell the waiter that an item cannot be made, and mark it sold out if asked; it stays on the bill until they answer',
+        headers: deviceHeaders,
+        params: itemParam,
+        body: cantMakeSchema,
+        response: { 200: kitchenTicketSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const d = req.device!;
+      return changeItem(
+        req,
+        req.params,
+        (line, now) => askItem(line, req.body, d.deviceName, now),
+        async (tx, itemId) => {
+          if (!req.body.soldOut || !itemId) return;
+          await setAvailability(
+            tx,
+            { orgId: d.orgId, businessId: d.businessId, locationId: d.locationId, itemId },
+            false,
+          );
+        },
+      );
+    },
+  );
+
+  app.post(
+    '/kds/tickets/:id/lines/:lineId/cant-make/withdraw',
+    {
+      preValidation: requireKds,
+      schema: {
+        tags: ['kitchen'],
+        summary: 'The item can be made after all: take the request to the waiter back',
+        headers: deviceHeaders,
+        params: itemParam,
+        body: withdrawAskSchema,
+        response: { 200: kitchenTicketSchema, ...errors },
+      },
+    },
+    async (req) =>
+      changeItem(req, req.params, (line, now) =>
+        withdrawAsk(line, req.body.id, req.device!.deviceName, now),
+      ),
   );
 
   async function kitchenItems(tx: Tx, d: DeviceContext) {

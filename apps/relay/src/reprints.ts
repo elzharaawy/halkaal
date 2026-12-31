@@ -7,7 +7,7 @@ import {
   type ReprintResult,
 } from '@tably/domain';
 import { checkChange, type EventActor, type OrderState } from '@tably/pos-core';
-import { and, asc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, type SQL } from 'drizzle-orm';
 import { RelayError, type Venue } from './auth';
 import type { RelayDb } from './db';
 import { kitchenTicket } from './print-layouts';
@@ -169,6 +169,12 @@ export async function reprintTicket(
   return { hadNotPrinted: late, printers: targets.map((p) => p.name) };
 }
 
+/** A ticket with something on it still to be made or read; null when it was cancelled since. */
+export async function reprintable(db: RelayDb, venue: Venue, ticketId: string) {
+  const found = await loadTicket(db, venue, ticketId);
+  return found && found.ticket.lines.length > 0 ? found : null;
+}
+
 /** The venue PC's "Print again" for kitchen tickets a printer never got: marked, and one line each. */
 export async function reprintFailed(
   w: Writer,
@@ -188,14 +194,19 @@ export async function reprintFailed(
       ),
     )
     .orderBy(asc(printJobs.createdAt), asc(printJobs.id));
-  if (failed.length === 0) return 0;
-  const who: Who = {
-    by,
-    reason: DID_NOT_PRINT,
-    source: 'console',
-    tabletName: null,
-    at: new Date(),
-  };
+  return reprintJobs(w, venue, printer, failed, { by, source: 'console', tabletName: null }, now);
+}
+
+/** These failed kitchen jobs of one printer again: each takes the place of the one given up on. */
+export async function reprintJobs(
+  w: Writer,
+  venue: Venue,
+  printer: PrinterRow,
+  failed: readonly (typeof printJobs.$inferSelect)[],
+  from: Pick<Who, 'by' | 'source' | 'tabletName'>,
+  now: Date,
+): Promise<number> {
+  const who: Who = { ...from, reason: DID_NOT_PRINT, at: new Date() };
   let n = 0;
   for (const ticketId of new Set(failed.map((j) => j.ref!))) {
     const found = await loadTicket(w.db, venue, ticketId);
@@ -228,17 +239,18 @@ export async function reprintFailed(
 }
 
 /** Receipts and test pages a printer never got go back in the queue as they are. */
-export async function requeueOthers(db: RelayDb, printerId: string, now: Date): Promise<number> {
+export const requeueOthers = (db: RelayDb, printerId: string, now: Date): Promise<number> =>
+  again(db, eq(printJobs.printerId, printerId), now);
+
+/** The same for these ones: failed receipts, chosen on the till. */
+export const requeue = async (db: RelayDb, ids: readonly string[], now: Date): Promise<number> =>
+  ids.length ? again(db, inArray(printJobs.id, [...ids]), now) : 0;
+
+async function again(db: RelayDb, which: SQL, now: Date): Promise<number> {
   const rows = await db
     .update(printJobs)
     .set({ status: 'pending', attempts: 0, nextAttemptAt: now, createdAt: now })
-    .where(
-      and(
-        eq(printJobs.printerId, printerId),
-        eq(printJobs.status, 'failed'),
-        ne(printJobs.kind, 'kitchen'),
-      ),
-    )
+    .where(and(which, eq(printJobs.status, 'failed'), ne(printJobs.kind, 'kitchen')))
     .returning({ id: printJobs.id });
   return rows.length;
 }

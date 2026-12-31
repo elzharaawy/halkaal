@@ -42,6 +42,7 @@ import {
   floorDrawer,
 } from '@tably/domain';
 import {
+  askForVoid,
   checkCancel,
   checkChange,
   checkCredit,
@@ -62,9 +63,11 @@ import {
   refundTenders,
   priceLine,
   receiptOf,
+  refundedAsks,
   removalOf,
   requireReason,
   ticketsToSend,
+  voidedKitchen,
   waitsForCheck,
   withoutCarried,
   type EventActor,
@@ -82,6 +85,7 @@ import { z } from 'zod';
 import { RelayError, STAFF_TOKEN_TTL_SECONDS, type RelayAuth, type StaffClaims } from './auth';
 import { assertNewOrders, countToCheck, openDrawerOf } from './cash-control';
 import type { RelayDb } from './db';
+import { saveItems, settleTickets } from './kitchen-states';
 import { drawerFor } from './drawer-routes';
 import { eventTime, OCCURRED_AT_HEADER } from './event-time';
 import { moneyOf, orderOf, paymentDto, priorRefunds, type StoredPayment } from './money';
@@ -198,14 +202,23 @@ export function registerPosRoutes(
       approvedBy?: EventApprover | null;
       tickets?: KitchenTicketState[];
     } | void>,
-    /** Another waiter may do this on a protected bill too. */
-    { anyWaiter = false } = {},
+    {
+      anyWaiter = false,
+      already,
+    }: {
+      /** Another waiter may do this on a protected bill too. */
+      anyWaiter?: boolean;
+      /** Sent again: true answers with the bill as it stands. */
+      already?: (state: OrderState) => boolean;
+    } = {},
   ): Promise<Order> {
     const { identity } = auth.venue();
     const time = eventTime(req);
     return store.write(identity, async (w) => {
       const state = await loadState(w.db, orderId);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
+      if (already?.(state))
+        return orderFor(state, (await moneyOf(w.db, [state.id])).get(state.id) ?? []);
       checkChange(state, version);
       if (!anyWaiter) await guardWaiter(w.db, auth.venue(), claims, state, time.at);
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
@@ -590,7 +603,7 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id, lineId } = parse(lineParam, req.params);
     const q = parse(removeLineQuerySchema, req.query);
-    return mutate(req, claims, id, q.version, 'order.items_removed', async (state) => {
+    return mutate(req, claims, id, q.version, 'order.items_removed', async (state, w) => {
       const line = findLine(state, lineId);
       if (removalOf(line) === 'delete') {
         state.lines = state.lines.filter((l) => l.id !== line.id);
@@ -603,15 +616,36 @@ export function registerPosRoutes(
           'A manager must void items already sent to the kitchen',
         );
       const reason = requireReason(q.reason);
-      Object.assign(line, {
-        status: 'void',
-        voidReason: reason,
-        voidedAt: new Date().toISOString(),
-        voidedByName: nameOf(claims.mid),
-      });
-      return { type: 'order.line_voided', lineIds: [line.id], reason };
+      const tickets = await voidLine(w.db, state, line, claims, { reason });
+      return { type: 'order.line_voided', lineIds: [line.id], reason, tickets };
     });
   });
+
+  /** The kitchen has one item less to make: its ticket may be done now. */
+  function voidLine(
+    db: RelayDb,
+    state: OrderState,
+    line: RelayLine,
+    claims: StaffClaims,
+    {
+      reason,
+      approvedBy = null,
+      askedBy = null,
+    }: { reason: string; approvedBy?: string | null; askedBy?: string | null | undefined },
+  ): Promise<KitchenTicketState[]> {
+    const now = new Date().toISOString();
+    const who = nameOf(claims.mid);
+    Object.assign(line, {
+      status: 'void',
+      voidReason: reason,
+      voidedAt: now,
+      voidedByName: who,
+      voidApprovedByName: approvedBy,
+      voidAskedByName: askedBy,
+      kitchen: voidedKitchen(line, who, now),
+    });
+    return settleTickets(db, state, [line.ticketId]);
+  }
 
   app.post('/api/v1/orders/:id/send', async (req) => {
     const claims = await auth.pos(req);
@@ -685,25 +719,39 @@ export function registerPosRoutes(
     const { id, lineId } = parse(lineParam, req.params);
     const b = parse(voidLineSchema, req.body);
     await mayChange(req, claims, id);
-    const approver = await auth.authorise(claims, 'orders:void', b.approval);
+    const { askId } = b;
+    // The kitchen's word is enough for the item it asked about, while it asks.
+    const approver = askId ? null : await auth.authorise(claims, 'orders:void', b.approval);
     const approvedBy = approver?.name ?? null;
-    return mutate(req, claims, id, b.version, 'order.line_voided', async (state) => {
-      const line = findLine(state, lineId);
-      checkVoidable(line);
-      Object.assign(line, {
-        status: 'void',
-        voidReason: b.reason,
-        voidedAt: new Date().toISOString(),
-        voidedByName: nameOf(claims.mid),
-        voidApprovedByName: approvedBy,
-      });
-      return {
-        lineIds: [line.id],
-        reason: b.reason,
-        approvedByName: approvedBy,
-        approvedBy: approver,
-      };
-    });
+    return mutate(
+      req,
+      claims,
+      id,
+      b.version,
+      'order.line_voided',
+      async (state, w) => {
+        const line = findLine(state, lineId);
+        const ask = askId ? askForVoid(line, askId) : null;
+        checkVoidable(line);
+        const reason = ask?.reason ?? requireReason(b.reason);
+        const tickets = await voidLine(w.db, state, line, claims, {
+          reason,
+          approvedBy,
+          askedBy: ask?.byName,
+        });
+        return {
+          lineIds: [line.id],
+          reason,
+          approvedByName: approvedBy,
+          approvedBy: approver,
+          tickets,
+        };
+      },
+      {
+        already: (state) =>
+          askId !== undefined && askForVoid(findLine(state, lineId), askId) === null,
+      },
+    );
   });
 
   // ─── complimentary (the cloud posts what a bill closed like this comes to) ──
@@ -1179,8 +1227,22 @@ export function registerPosRoutes(
         given.push({ record: refund, lines });
       }
       const refunds = given.map((g) => paymentDto(g.record, auth.hq.customers.nameOf));
+      // What the kitchen could not make, and is paid back in full, it has no longer to make.
+      const back = orderFor(state, [...money, ...given]).lines;
+      const after = await saveItems(
+        w,
+        state,
+        refundedAsks(
+          back,
+          new Map(back.map((l) => [l.id, l.refundedQuantity])),
+          nameOf(claims.mid),
+          now.toISOString(),
+        ),
+        actor(claims),
+        now,
+      );
       return {
-        order: orderFor(state, [...money, ...given]),
+        order: orderFor(after, [...money, ...given]),
         refund: refunds[0],
         refunds,
       };

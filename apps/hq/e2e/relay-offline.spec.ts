@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { closeOpenDrawer } from './drawer';
 import { E2E_CATEGORY, e2eMenu } from './menu';
 import { purgeTime } from './purge';
@@ -12,7 +13,7 @@ import { purgeTime } from './purge';
 /**
  * The terminal against a real Relay (not the cloud): the Relay is stopped in the middle of an order, the
  * tablet keeps taking orders, and when the Relay is started again everything arrives once, on the Relay and in
- * the cloud. At the end HQ closes the Relay's drawer. The Relay is the real thing (its own SQLite file, paired with the real API through HQ's pairing
+ * the cloud. A kitchen ticket its printer did not bring out is retried on the tablet. At the end HQ closes the Relay's drawer. The Relay is the real thing (its own SQLite file, paired with the real API through HQ's pairing
  * code); the tablet is the terminal build the Relay serves.
  */
 
@@ -82,7 +83,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
   page,
   request,
 }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(360_000);
   page.setDefaultTimeout(60_000); // a control that cannot be reached fails here, not after five minutes
   const data = mkdtempSync(path.join(tmpdir(), 'tably-relay-e2e-'));
   let relay: ChildProcess | null = null;
@@ -687,9 +688,83 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await consoleShot('logs');
     await desk.close();
 
+    // A failed print: the kitchen's printer is off when Marco sends a takeaway. A print is given up after 15 minutes, which
+    // are over for this one while the Relay is stopped.
+    const printerPort = (printer.address() as AddressInfo).port;
+    await new Promise((r) => printer.close(r));
+    await page.getByRole('button', { name: 'Floor' }).click();
+    const failed = page.getByRole('button', { name: /^Failed prints/ });
+    await expect(failed).toHaveCount(0);
+    await page.getByRole('button', { name: 'Takeaway', exact: true }).click();
+    await page.getByRole('button', { name: 'Start order' }).click();
+    await page.getByRole('tab', { name: E2E_CATEGORY, exact: true }).click();
+    await tile('bruschetta').click();
+    await page.getByRole('button', { name: /Send to kitchen \(1\)/ }).click();
+    await expect(order.getByRole('status')).toHaveText('Sent 1 item to the kitchen');
+    const heading = await page.getByText(/^#\d+ · Marco/).textContent();
+    const takeawayNumber = Number(/#(\d+)/.exec(heading ?? '')![1]);
+    await stopRelay();
+    // Cut off from the Relay the kitchen's word stays as it was last heard, and cannot be answered.
+    await expect(order.getByText('this is what the kitchen last said')).toBeVisible({
+      timeout: 30_000,
+    });
+    const file = new DatabaseSync(path.join(data, 'relay.sqlite'));
+    const aged = file
+      .prepare(
+        `UPDATE print_jobs SET created_at = created_at - 16 * 60000 WHERE status = 'pending' AND kind = 'kitchen'`,
+      )
+      .run();
+    file.close();
+    expect(Number(aged.changes)).toBe(1);
+    await startRelay();
+    await page.getByRole('button', { name: 'Floor' }).click();
+    await expect(failed).toHaveText('Failed prints (1)', { timeout: 60_000 });
+    await failed.click();
+    const failedList = page.getByRole('list', { name: 'Failed prints' });
+    await expect(failedList).toContainText(`Kitchen ticket #${takeawayNumber} Kitchen`);
+    await expect(failedList).toContainText('Pass');
+    await expect(failedList).toContainText('The printer did not answer');
+    if (process.env.SIDEBAR_SHOTS)
+      await page.screenshot({
+        path: path.join(process.env.SIDEBAR_SHOTS, 'till-failed-prints.png'),
+      });
+    // The printer is on again. Two tills retry it at the same moment: it comes out once.
+    await new Promise<void>((r) => printer.listen(printerPort, '127.0.0.1', r));
+    paper.length = 0;
+    const retry = `${RELAY}/api/v1/locations/${locationId}/failed-prints`;
+    const { prints } = await (await request.get(retry, { headers: tablet(marco) })).json();
+    const [, other] = await Promise.all([
+      failedList.getByRole('button', { name: /^Retry/ }).click(),
+      request.post(`${retry}/retry`, {
+        headers: tablet(marco),
+        data: { ids: prints.map((p: { id: string }) => p.id) },
+      }),
+    ]);
+    expect(other.ok(), await other.text()).toBe(true);
+    await expect(page.getByText('Everything came out.')).toBeVisible();
+    await expect.poll(printed, { timeout: 30_000 }).toContain('PRINTED LATE');
+    await new Promise((r) => setTimeout(r, 3_000)); // a second one would come out behind it
+    expect(printed().split('PRINTED LATE')).toHaveLength(2);
+    expect(printed()).toContain(items.bruschetta.name);
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(failed).toHaveCount(0);
+    const reprints = await page.context().newPage();
+    await reprints.setViewportSize({ width: 1280, height: 900 });
+    const late = reprints
+      .getByRole('region', { name: 'Every ticket' })
+      .getByRole('row')
+      .filter({ hasText: `#${takeawayNumber}` });
+    await expect
+      .poll(async () => (await reprints.goto('/reports/operations/reprints'), await late.count()), {
+        timeout: 60_000,
+      })
+      .toBe(1);
+    await expect(late).toContainText('Printed late');
+    await expect(late).toContainText('Marco Rossi');
+    await reprints.close();
+
     // Cash control on the Relay: Ana's cashier screen shows no total until Show, then HQ closes this Relay's drawer. The
     // Relay does the closing, so the tablet, the Relay and the cloud all have the same count.
-    await page.getByRole('button', { name: 'Floor' }).click();
     await page.getByRole('button', { name: /^Lock the terminal/ }).click();
     await page.getByRole('button', { name: /Ana Costa/ }).click();
     await page.getByRole('group', { name: 'Enter your PIN' }).focus();

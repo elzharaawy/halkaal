@@ -1,0 +1,338 @@
+import { nextStep, undoStep, voidApproval, type LineKitchen } from '@tably/domain';
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import { type PosError } from './errors';
+import {
+  askForVoid,
+  askItem,
+  bumpItems,
+  fillBumped,
+  keepItem,
+  kitchenAlertsOf,
+  kitchenOf,
+  recallItems,
+  refundedAsks,
+  serveItems,
+  settleTicket,
+  stationNumbers,
+  stepItem,
+  voidedKitchen,
+  withdrawAsk,
+  withKitchen,
+  type AlertOrder,
+  type CountedTicket,
+  type KitchenLineRecord,
+} from './kitchen';
+
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 31, 18, minute)).toISOString();
+const line = (id: string, kitchen: Partial<LineKitchen> | null = null): KitchenLineRecord => ({
+  id,
+  status: 'sent',
+  ticketId: 't1',
+  sentAt: at(0),
+  kitchen: kitchen && {
+    preparingAt: null,
+    readyAt: null,
+    servedAt: null,
+    servedByName: null,
+    ask: null,
+    ...kitchen,
+  },
+});
+const voided = (l: KitchenLineRecord): KitchenLineRecord => ({ ...l, status: 'void' });
+const code = (act: () => unknown) => {
+  try {
+    act();
+  } catch (e) {
+    return (e as PosError).code;
+  }
+  return null;
+};
+const asked = (id: string, askId = 'ask-1') =>
+  line(id, askItem(line(id), { id: askId, reason: 'Sold out' }, 'Pass', at(1)));
+
+describe('one item in the kitchen', () => {
+  it('goes from sent to preparing to ready, and back the way it came', () => {
+    let l = line('a');
+    const tap = (minute: number) =>
+      (l = { ...l, kitchen: stepItem(l, nextStep(kitchenState(l))!, at(minute)) });
+    const kitchenState = (x: KitchenLineRecord) =>
+      x.kitchen?.readyAt ? 'ready' : x.kitchen?.preparingAt ? 'preparing' : 'sent';
+    tap(1);
+    expect(kitchenOf(l)).toMatchObject({ preparingAt: at(1), readyAt: null });
+    tap(5);
+    expect(kitchenOf(l)).toMatchObject({ preparingAt: at(1), readyAt: at(5) });
+    expect(nextStep('ready')).toBeNull();
+    l = { ...l, kitchen: stepItem(l, undoStep(l)!, at(6)) };
+    expect(kitchenOf(l)).toMatchObject({ preparingAt: at(1), readyAt: null });
+    l = { ...l, kitchen: stepItem(l, undoStep(l)!, at(6)) };
+    expect(kitchenOf(l)).toMatchObject({ preparingAt: null, readyAt: null });
+    expect(undoStep(l)).toBeNull();
+  });
+
+  it('changes once when two screens tap it, and never when it is cancelled or asked about', () => {
+    const l = line('a', { preparingAt: at(1) });
+    expect(stepItem(l, { from: 'sent', to: 'preparing' }, at(2))).toBeNull();
+    // Served: the kitchen has it no longer.
+    const served = line('a', { readyAt: at(2), servedAt: at(3), servedByName: 'Sam' });
+    expect(stepItem(served, { from: 'ready', to: 'sent' }, at(4))).toBeNull();
+    expect(code(() => stepItem(voided(line('a')), { from: 'sent', to: 'preparing' }, at(2)))).toBe(
+      'LINE_VOID',
+    );
+    expect(code(() => stepItem(asked('a'), { from: 'sent', to: 'preparing' }, at(2)))).toBe(
+      'ASK_OPEN',
+    );
+  });
+});
+
+describe('a ticket', () => {
+  it('is done when nothing on it is left to make, at the time of its last item', () => {
+    const a = line('a', { readyAt: at(9) });
+    const b = line('b', { readyAt: at(4) });
+    expect(settleTicket([a, b])).toEqual({ status: 'done', doneAt: at(9) });
+    expect(settleTicket([a, line('b')])).toEqual({ status: 'new', doneAt: null });
+    // The last item left is voided.
+    expect(settleTicket([a, voided(line('b'))])).toEqual({ status: 'done', doneAt: at(9) });
+    // Everything was voided: the kitchen made nothing.
+    expect(settleTicket([voided(line('a'))])).toEqual({ status: 'done', doneAt: null });
+    expect(settleTicket([a, asked('b')]).status).toBe('new');
+  });
+
+  it('bumps what is left, but not what the waiter has to answer about', () => {
+    const lines = [line('a', { readyAt: at(1) }), line('b'), voided(line('c')), asked('d')];
+    const changes = bumpItems(lines, at(5));
+    expect([...changes.keys()]).toEqual(['b']);
+    expect(settleTicket(withKitchen(lines, changes)).status).toBe('new');
+  });
+
+  it('comes back with what the last tap or the bump made ready', () => {
+    const lines = [
+      line('a', { preparingAt: at(1), readyAt: at(2) }),
+      line('b', { readyAt: at(5) }),
+      line('c', { readyAt: at(5), servedAt: at(6), servedByName: 'Sam' }),
+    ];
+    const back = recallItems({ doneAt: at(5) }, lines)!;
+    expect([...back.keys()]).toEqual(['b']);
+    // The item of the last tap was served: the others come back.
+    const others = recallItems({ doneAt: at(5) }, [lines[0]!, lines[2]!])!;
+    expect([...others.keys()]).toEqual(['a']);
+    expect(others.get('a')!.preparingAt).toBe(at(1));
+    expect(recallItems({ doneAt: at(5) }, [lines[2]!])).toBeNull();
+    // Bumped before items had a state: served by nobody, and it can still come back.
+    const old = line('d', { readyAt: at(5), servedAt: at(5) });
+    expect(recallItems({ doneAt: at(5) }, [old])!.get('d')).toMatchObject({
+      readyAt: null,
+      servedAt: null,
+    });
+  });
+
+  it('follows a Relay that knows only whole tickets', () => {
+    const lines = [line('a', { preparingAt: at(1) }), line('b')];
+    const done = withKitchen(lines, fillBumped(lines, { status: 'done', doneAt: at(7) }));
+    expect(done.map((l) => l.kitchen!.readyAt)).toEqual([at(7), at(7)]);
+    expect(
+      withKitchen(done, fillBumped(done, { status: 'new', doneAt: null })).map(
+        (l) => l.kitchen!.readyAt,
+      ),
+    ).toEqual([null, null]);
+  });
+
+  it('is done exactly when every item that counts is ready, whatever was tapped', () => {
+    const state = fc.record({
+      off: fc.boolean(),
+      ready: fc.option(fc.integer({ min: 1, max: 50 }), { nil: null }),
+    });
+    fc.assert(
+      fc.property(fc.array(state, { minLength: 1, maxLength: 8 }), (items) => {
+        const lines = items.map((i, n) => {
+          const l = line(`l${n}`, i.ready ? { readyAt: at(i.ready) } : null);
+          return i.off ? voided(l) : l;
+        });
+        const { status, doneAt } = settleTicket(lines);
+        const left = items.filter((i) => !i.off && !i.ready);
+        expect(status).toBe(left.length ? 'new' : 'done');
+        const bumped = withKitchen(lines, bumpItems(lines, at(59)));
+        expect(settleTicket(bumped).status).toBe('done');
+        // A recall after a bump leaves exactly what the bump did to do again.
+        if (left.length && doneAt === null) {
+          const settled = settleTicket(bumped);
+          const back = recallItems(settled, bumped)!;
+          expect(back.size).toBe(left.length);
+        }
+      }),
+    );
+  });
+});
+
+describe('"Can\'t make this"', () => {
+  it('asks once, and is answered once', () => {
+    const l = asked('a');
+    expect(l.kitchen!.ask).toMatchObject({ status: 'open', byName: 'Pass', reason: 'Sold out' });
+    // Sent twice: the same request.
+    expect(askItem(l, { id: 'ask-1', reason: 'Sold out' }, 'Pass', at(2))).toBeNull();
+    expect(code(() => askItem(l, { id: 'ask-2', reason: 'x' }, 'Pass', at(2)))).toBe('ASK_OPEN');
+    const kept = line('a', keepItem(l, 'ask-1', 'Sam', at(3)));
+    expect(kept.kitchen!.ask).toMatchObject({ status: 'kept', answeredByName: 'Sam' });
+    expect(keepItem(kept, 'ask-1', 'Nora', at(4))).toBeNull();
+    expect(code(() => withdrawAsk(kept, 'ask-1', 'Pass', at(4)))).toBe('ASK_ANSWERED');
+    expect(code(() => askForVoid(kept, 'ask-1'))).toBe('ASK_ANSWERED');
+    // It may be asked again, and the new request is the one that counts.
+    const again = line('a', askItem(kept, { id: 'ask-2', reason: 'Burnt' }, 'Pass', at(5)));
+    expect(code(() => askForVoid(again, 'ask-1'))).toBe('ASK_ANSWERED');
+    expect(askForVoid(again, 'ask-2')).toMatchObject({ reason: 'Burnt' });
+    const back = line('a', withdrawAsk(again, 'ask-2', 'Pass', at(6)));
+    expect(code(() => keepItem(back, 'ask-2', 'Sam', at(7)))).toBe('ASK_ANSWERED');
+  });
+
+  it('is not for an item that is ready or cancelled', () => {
+    expect(
+      code(() => askItem(line('a', { readyAt: at(1) }), { id: 'x', reason: 'x' }, 'Pass', at(2))),
+    ).toBe('ITEM_READY');
+    expect(code(() => askItem(voided(line('a')), { id: 'x', reason: 'x' }, 'P', at(2)))).toBe(
+      'LINE_VOID',
+    );
+  });
+
+  it('stands for the PIN of its own item only while it is open; a void answers it', () => {
+    const l = asked('a');
+    expect(askForVoid(l, 'ask-1')).toMatchObject({ byName: 'Pass' });
+    expect(code(() => askForVoid(line('b'), 'ask-1'))).toBe('ASK_ANSWERED');
+    const off = { ...voided(l), kitchen: voidedKitchen(l, 'Sam', at(2)) };
+    expect(off.kitchen!.ask).toMatchObject({ status: 'voided', answeredByName: 'Sam' });
+    expect(askForVoid(off, 'ask-1')).toBeNull();
+    // Without a request nothing is added.
+    expect(voidedKitchen(line('b'), 'Sam', at(2))).toBeNull();
+    expect(voidApproval({ approvedByName: null, askedByName: 'Pass' })).toBe(
+      'Asked by the kitchen (Pass)',
+    );
+  });
+
+  it('ends when a paid item’s money was given back in full', () => {
+    const l = { ...asked('a'), quantity: 2 };
+    expect(refundedAsks([l], new Map([['a', 1]]), 'Mia', at(9)).size).toBe(0);
+    const [[, k]] = [...refundedAsks([l], new Map([['a', 2]]), 'Mia', at(9))] as [
+      [string, LineKitchen],
+    ];
+    expect(k.ask).toMatchObject({ status: 'refunded', answeredByName: 'Mia' });
+    expect(settleTicket([{ ...l, kitchen: k }]).status).toBe('done');
+  });
+});
+
+describe('served', () => {
+  const lines = [
+    line('a', { readyAt: at(3) }),
+    line('b', { readyAt: at(4), servedAt: at(5), servedByName: 'Sam' }),
+    line('c', { preparingAt: at(1) }),
+  ];
+  it('is for ready items: one, or all of them, and can be taken back', () => {
+    expect([...serveItems(lines, { served: true }, 'Nora', at(6)).entries()]).toEqual([
+      ['a', { ...kitchenOf(lines[0]!), servedAt: at(6), servedByName: 'Nora' }],
+    ]);
+    // Served by somebody already: it keeps their name.
+    expect(serveItems(lines, { served: true, lineIds: ['b'] }, 'Nora', at(6)).size).toBe(0);
+    expect(code(() => serveItems(lines, { served: true, lineIds: ['c'] }, 'N', at(6)))).toBe(
+      'NOT_READY',
+    );
+    const back = serveItems(lines, { served: false, lineIds: ['a', 'b', 'c'] }, 'Nora', at(6));
+    expect([...back.keys()]).toEqual(['b']);
+    expect(back.get('b')).toMatchObject({ readyAt: at(4), servedAt: null, servedByName: null });
+  });
+});
+
+describe('what the till is told', () => {
+  const order = (over: Partial<AlertOrder>): AlertOrder => ({
+    id: 'o1',
+    orderNumber: 1,
+    status: 'open',
+    tableId: 'tab',
+    tableName: '4',
+    closedAt: null,
+    serverMembershipId: 'sam',
+    online: false,
+    lines: [],
+    ...over,
+  });
+  const food = (l: KitchenLineRecord, name: string) => ({ ...l, name, quantity: 1 });
+
+  it('lists ready food and open questions, oldest bill first', () => {
+    const bills = kitchenAlertsOf([
+      order({ id: 'late', lines: [food(line('x', { readyAt: at(9) }), 'Soup')] }),
+      order({
+        lines: [
+          food(line('b', { readyAt: at(5) }), 'Fries'),
+          food(line('a', { readyAt: at(2) }), 'Burger'),
+          food(line('c', { readyAt: at(2), servedAt: at(3), servedByName: 'S' }), 'Served'),
+          food(asked('d'), 'Fish'),
+          food(line('e'), 'Still cooking'),
+        ],
+      }),
+      order({ id: 'none', lines: [food(line('y'), 'Tea')] }),
+      order({ id: 'gone', status: 'void', lines: [food(line('z', { readyAt: at(1) }), 'Pie')] }),
+    ]);
+    expect(bills.map((b) => b.orderId)).toEqual(['o1', 'late']);
+    expect(bills[0]!.ready.map((r) => r.name)).toEqual(['Burger', 'Fries']);
+    expect(bills[0]!.asks.map((a) => a.name)).toEqual(['Fish']);
+  });
+
+  it('leaves out a paid bill, but for what became ready after it was paid', () => {
+    const paid = order({
+      status: 'paid',
+      closedAt: at(5),
+      lines: [
+        food(line('a', { readyAt: at(4) }), 'Eaten'),
+        food(line('b', { readyAt: at(6) }), 'Dessert'),
+      ],
+    });
+    expect(kitchenAlertsOf([paid])[0]!.ready.map((r) => r.name)).toEqual(['Dessert']);
+  });
+
+  it('counts each station’s tickets of today, and names older ones apart', () => {
+    const t = (over: Partial<CountedTicket>): CountedTicket => ({
+      stationId: 'grill',
+      status: 'new',
+      sentAt: at(20),
+      doneAt: null,
+      order: { status: 'open', tradingDay: 'today' },
+      lines: [line('a')],
+      ...over,
+    });
+    const ready = [line('a', { readyAt: at(21) })];
+    const numbers = stationNumbers(
+      [{ id: 'grill' }, { id: 'bar' }],
+      [
+        t({}),
+        t({ sentAt: at(5) }),
+        t({ lines: [line('a', { preparingAt: at(21) }), line('b')] }),
+        t({ status: 'done', doneAt: at(21), lines: ready }),
+        // Served, paid, or of yesterday: not waiting.
+        t({
+          status: 'done',
+          doneAt: at(21),
+          lines: [line('a', { readyAt: at(21), servedAt: at(22), servedByName: 'S' })],
+        }),
+        t({
+          status: 'done',
+          doneAt: at(21),
+          lines: ready,
+          order: { status: 'paid', tradingDay: 'today' },
+        }),
+        t({
+          status: 'done',
+          doneAt: at(21),
+          lines: ready,
+          order: { status: 'open', tradingDay: 'old' },
+        }),
+        t({ order: { status: 'open', tradingDay: 'old' } }),
+        // A station that was removed.
+        t({ stationId: 'gone' }),
+      ],
+      'today',
+      new Date(at(21)),
+    );
+    expect(numbers).toEqual([
+      { stationId: 'grill', new: 2, preparing: 1, ready: 1, urgent: 1, older: 1 },
+      { stationId: 'bar', new: 0, preparing: 0, ready: 0, urgent: 0, older: 0 },
+      { stationId: null, new: 1, preparing: 0, ready: 0, urgent: 0, older: 0 },
+    ]);
+  });
+});
