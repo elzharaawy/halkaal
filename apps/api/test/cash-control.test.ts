@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { migrationsFolder } from '@tably/db/migrations';
 import { schema } from '@tably/db/pg';
 import {
   newId,
@@ -285,6 +288,50 @@ describe('the cashier screen', () => {
     await fails(api('GET', `/locations/${loc}/payments-to-check`, sam), 403, 'MISSING_PERMISSION');
     await ok(api('PUT', `/roles/${made.id}`, owner, { name: 'Cashier', permissions }));
     await fails(screen(sam, true), 403, 'MISSING_PERMISSION');
+  });
+});
+
+describe('the correction of the roles migration 0169 changed', () => {
+  it('takes the cashier screen from own roles that may not run the drawer, and from nobody else', async () => {
+    const hires = ['pos:use', 'staff:manage', 'orders:void'];
+    const role = async (name: string, permissions: string[]) =>
+      (
+        await ok<{ id: string }>(
+          api('POST', '/roles', owner, { name, copyOf: 'manager', permissions }),
+          201,
+        )
+      ).id;
+    const without = await role('Floor lead', hires);
+    const runs = await role('Shift lead', [...hires, 'shifts:manage']);
+    const other = await role('Waiter', ['pos:use']);
+    const statements = (name: string) =>
+      readFileSync(path.join(migrationsFolder('pg'), `${name}.sql`), 'utf8')
+        .split('--> statement-breakpoint')
+        .filter((s) => /UPDATE roles SET permissions/.test(s));
+    const roles = async () =>
+      new Map(
+        (
+          await owners.db.select().from(schema.roles).where(eq(schema.roles.orgId, ORG_A.ids.org))
+        ).map((r) => [r.isSystem ? r.key : r.id, [...r.permissions].sort()]),
+      );
+    const system = await roles();
+    for (const s of statements('0169_cash_control_rules')) await owners.db.execute(sql.raw(s));
+    // What went wrong: this role was given the screen.
+    expect((await roles()).get(without)).toContain('shifts:cashier');
+    // Twice: the second time there is nothing left to take.
+    const fix = statements('0170_cashier_screen_roles');
+    expect(fix).toHaveLength(1);
+    for (const s of [...fix, ...fix]) await owners.db.execute(sql.raw(s));
+
+    const now = await roles();
+    expect(now.get(without)).toEqual([...hires, 'payments:confirm'].sort());
+    expect(now.get(runs)).toEqual(
+      [...hires, 'shifts:manage', 'shifts:cashier', 'payments:confirm'].sort(),
+    );
+    expect(now.get(other)).toEqual(['pos:use']);
+    for (const key of ['owner', 'manager', 'staff', 'bookkeeper', 'payroll_admin'])
+      expect(now.get(key), key).toEqual(system.get(key));
+    expect(now.get('manager')).toContain('shifts:cashier');
   });
 });
 

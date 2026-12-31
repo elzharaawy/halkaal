@@ -35,7 +35,7 @@ function open() {
 }
 
 describe('a drawer from an earlier trading day, without the Relay', () => {
-  it('stops a new order from the moment the day ended, also when it ended while the tablet was cut off', () => {
+  it('stops no new order: nobody can close it until the Relay is back', () => {
     const f = fixtures();
     // The Relay's last word: today's drawer, whose day ends at noon.
     const drawer = { day: '2026-02-28', until: now.toISOString(), old: false };
@@ -53,7 +53,9 @@ describe('a drawer from an earlier trading day, without the Relay', () => {
       });
     const before = at(-1);
     expect(before.status).toBe('open');
-    expect(() => at(0)).toThrow(/is still open\. Count and close it before new orders are taken/);
+    // The day ended while the tablet was cut off, or the Relay had said so before it went.
+    expect(at(0).status).toBe('open');
+    expect(at(60_000, { ...f.floor, drawer: { ...drawer, old: true } }).status).toBe('open');
     // Nothing is open, or an older Relay says nothing about it: orders as before.
     expect(at(0, { ...f.floor, drawer: null as never }).status).toBe('open');
     expect(at(0, f.floor as never).status).toBe('open');

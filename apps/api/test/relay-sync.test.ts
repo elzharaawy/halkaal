@@ -6376,6 +6376,70 @@ describe('cash control at a Relay location (phase 10 part 3)', () => {
     expect(await takings()).toHaveLength(1);
   });
 
+  it('takes what a tablet cut off from the Relay sold while the old drawer was open, once it is back', async () => {
+    const table = await ok<{ id: string }>(
+      cloud('POST', `/locations/${loc}/tables`, { name: 'T9', seats: 4 }),
+      201,
+    );
+    const r = await pairedRelay(newNet());
+    const sam = await staffOn(r);
+    await openDrawer(sam);
+    await drawerFromYesterday(r);
+    // The tablet knows about the drawer before the Relay goes; it shows the notice and takes the order (local-order.ts).
+    expect((await ok<Floor>(sam('GET', `/locations/${loc}/floor`))).drawer).toMatchObject({
+      old: true,
+    });
+    const token = (
+      await r.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      })
+    ).json().accessToken as string;
+    const [order, line] = [newId(), newId()];
+    const steps: { url: string; payload: object; commandId: string; ago: number }[] = [
+      {
+        url: '/orders',
+        payload: { id: order, locationId: loc, type: 'dine_in', tableId: table.id, covers: 2 },
+        commandId: newId(),
+        ago: 90_000,
+      },
+      {
+        url: `/orders/${order}/lines`,
+        payload: { lineId: line, menuItemId: burger, quantity: 2, modifierOptionIds: [] },
+        commandId: newId(),
+        ago: 80_000,
+      },
+      { url: `/orders/${order}/send`, payload: {}, commandId: newId(), ago: 70_000 },
+    ];
+    // The whole queue twice: its answers got lost the first time.
+    for (const step of [...steps, ...steps]) {
+      const res = await r.app.inject({
+        method: 'POST',
+        url: `/api/v1${step.url}`,
+        headers: {
+          ...bearer(token),
+          'x-device-token': ORG_A.deviceToken,
+          'x-command-id': step.commandId,
+          'x-occurred-at': new Date(Date.now() - step.ago).toISOString(),
+          'x-tablet-time': new Date().toISOString(),
+        },
+        payload: step.payload,
+      });
+      expect(res.statusCode, res.body).toBeLessThan(300);
+    }
+    await allSent(r);
+    const { orders, lines, tickets } = await cloudState();
+    expect(orders.map((o) => [o.id, o.status, o.tableId])).toEqual([[order, 'open', table.id]]);
+    expect(lines.map((l) => [l.id, l.status, l.quantity])).toEqual([[line, 'sent', 2]]);
+    expect(tickets).toHaveLength(1);
+    // The tablet reaches its Relay again: the next order waits for the drawer, as before.
+    expect(
+      await refusal(sam('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 })),
+    ).toEqual([409, 'OLD_SHIFT_OPEN']);
+  });
+
   it('a Relay that takes over knows the payments still to be checked, and what was said', async () => {
     await checks();
     const terminal = (await cloudTerminal()) as Pos;

@@ -256,6 +256,8 @@ export function FloorScreen({
   // The server says so; cut off from it, the day may have ended since its last answer.
   const drawer = floor?.drawer;
   const oldDrawer = drawer && (drawer.old || (relayDown && isOldDrawer(drawer, new Date(now))));
+  // Without the Relay nobody can close that drawer: the notice stays, orders go on.
+  const noNewOrders = !!oldDrawer && !relayDown;
   const toCheck = me.canCheckPayments ? (floor?.paymentsToCheck ?? 0) : 0;
 
   const mine: OpenEntry[] = [
@@ -334,7 +336,9 @@ export function FloorScreen({
           The internet is down. Orders can’t be saved until the connection returns.
         </div>
       ) : null}
-      {oldDrawer ? <OldDrawerNotice day={drawer.day} onDrawer={onDrawer} /> : null}
+      {oldDrawer ? (
+        <OldDrawerNotice day={drawer.day} offline={relayDown} onDrawer={onDrawer} />
+      ) : null}
       <main className="grid min-h-0 flex-1 gap-2.5 p-2 lg:grid-cols-[minmax(0,1fr)_336px]">
         <div className="flex min-h-0 flex-col gap-1.5">
           <Legend />
@@ -375,7 +379,7 @@ export function FloorScreen({
             <Button
               variant="outline"
               size="lg"
-              disabled={!!oldDrawer}
+              disabled={noNewOrders}
               onClick={() => setPicking('takeaway')}
             >
               <Plus aria-hidden /> Takeaway
@@ -426,7 +430,7 @@ export function FloorScreen({
           ) : null}
           <Button
             size="lg"
-            disabled={!selected || !!oldDrawer}
+            disabled={!selected || noNewOrders}
             onClick={() => selected && setPicking(selected)}
           >
             {selected ? `Open table ${selected.name}` : 'Choose a free table'}

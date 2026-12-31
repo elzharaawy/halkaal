@@ -140,7 +140,7 @@ Status: written and built 2026-12-31. The owner asked for no drawer per cashier:
 - Still allowed: everything on a bill already open (items, sending, moving, splitting, paying), and requests from a table that has one.
 - No open drawer at all: orders are taken as before, only cash payments need one.
 - The till shows why, with a button to the cash drawer, and its buttons for new orders are off. The floor carries `drawer: { day, until, old }`; `old` is the server's clock.
-- A tablet cut off from its Relay goes by `until`. It takes no new orders then either; the drawer can be closed once the Relay is back. An order a tablet took offline **before** it knew is not lost: the Relay takes it when it arrives.
+- **A tablet cut off from its Relay only warns.** The notice stays (it goes by `until`), but new orders are taken: nobody can close that drawer until the Relay is back or replaced, and a venue must be able to serve. The Relay takes those orders when they arrive, drawer or not. Once the tablet reaches its Relay again, the next new order waits for the drawer.
 
 ### 4. Closing a drawer from HQ
 
@@ -213,4 +213,4 @@ The Relay sends `payment.checked`, `payment.captured` with `toCheck`, and `shift
 12. **All ways of paying are checked**: cash, card and on account.
 13. **Checking is done on the till only.** The cash and the card machine are there.
 14. **The list goes back 31 days.** Older ones keep "To check" in HQ and leave the till's list. Turning the setting off marks no new payments; those that wait stay.
-15. **A business's own roles** that may hire staff and void items get both permissions too; else they could no longer hire a manager.
+15. **A business's own roles** that may hire staff and void items got `payments:confirm`. `shifts:cashier` stays only with those that may run the cash drawer (`shifts:manage`): anybody else would see what a drawer should hold before counting it. Migration 0169 gave it to more roles, 0170 takes it back from them.

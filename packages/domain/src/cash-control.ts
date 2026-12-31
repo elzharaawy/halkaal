@@ -38,6 +38,10 @@ export const floorDrawer = (drawer: DrawerDay | null, now: Date): FloorDrawer | 
 export const oldDrawerMessage = (day: string): string =>
   `The cash drawer from ${dayLabel(day)} is still open. Count and close it before new orders are taken. Open bills can still be changed and paid.`;
 
+/** The same on a tablet cut off from its Relay: nobody can close the drawer now, so orders are taken. */
+export const oldDrawerOfflineMessage = (day: string): string =>
+  `The cash drawer from ${dayLabel(day)} is still open. New orders are taken while the Relay cannot be reached. Count and close the drawer when it is back.`;
+
 // ─── checking payments ──────────────────────────────────────────────────────
 
 /** A note on what is wrong is needed; the till makes the id, so one tap sent twice counts once. */

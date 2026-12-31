@@ -1191,6 +1191,13 @@
       "when": 1798712409217,
       "tag": "0169_cash_control_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 170,
+      "version": "7",
+      "when": 1798720969556,
+      "tag": "0170_cashier_screen_roles",
+      "breakpoints": true
     }
   ]
 }

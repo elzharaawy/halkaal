@@ -456,8 +456,8 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Cash control** (`docs/phase-10-plan.md` part 3; pos-core `cash-control.ts`, `@tably/domain` `cash-control.ts` / `payment-checks.ts` / `hq-close.ts`, API `routes/cash-control.ts` + `cash/`, Relay `cash-control.ts` + `hq-closes.ts`, till
   `cashier.tsx`): **one open drawer per location, never one per cashier** (the owner's decision).
   - **Cashier screen** (`GET /locations/:id/cashier`, `shifts:cashier`): totals are `null` in the answer until `totals=1` (Show). Its figures are `shiftReport`'s.
-  - **Old drawer**: opened on an earlier trading day (`drawerDay`, `isOldDrawer`) = 409 `OLD_SHIFT_OPEN` for new orders. **A new way to open a bill must call `assertNewOrders`** (API `cash/control.ts`, Relay `cash-control.ts`); bills already open go on, and
-    a queued order made offline is still taken.
+  - **Old drawer**: opened on an earlier trading day (`drawerDay`, `isOldDrawer`) = 409 `OLD_SHIFT_OPEN` for new orders. **A new way to open a bill must call `assertNewOrders`** (API `cash/control.ts`, Relay `cash-control.ts`); bills already open go on. A tablet
+    cut off from its Relay only warns and takes orders (`openLocal`): nobody could close the drawer; the Relay takes what it queued.
   - **Closing from HQ** (`POST /shifts/:id/close-from-hq`, `shifts:manage`, a reason): carries `seen`, what the person saw; anything else is 409 `DRAWER_CHANGED`. In the cloud `postDrawerClose` as on the till. **At a Relay location the cloud only asks**
     (`hq_shift_closes`, 202, handed over in the batch answer, 5 minutes); the Relay closes its own drawer once by id, and its `shift.closed` (`hqCloseId`) closes it in the cloud and posts. Never close a Relay's drawer in the cloud.
   - **Checking payments** (`locations.check_payments`, off, HQ `/locations/:id/bills`): `payments.to_check` is set when a payment is taken by somebody without `payments:confirm` (`waitsForCheck`; **a new way to pay must set it**); answers are

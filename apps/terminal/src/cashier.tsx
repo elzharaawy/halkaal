@@ -3,6 +3,7 @@ import {
   METHOD_LABEL,
   newId,
   oldDrawerMessage,
+  oldDrawerOfflineMessage,
   PAYMENT_CHECK_LABEL,
   PAYMENT_PROBLEMS,
   type CashierScreen as Cashier,
@@ -39,8 +40,19 @@ export function billCheck(
   return of('problem') ?? of('to_check');
 }
 
-/** On the floor while the drawer of an earlier trading day is open: why no new order starts, and the way to end it. */
-export function OldDrawerNotice({ day, onDrawer }: { day: string; onDrawer: () => void }) {
+/**
+ * On the floor while the drawer of an earlier trading day is open: why no new order starts, and the way to end it.
+ * Without the Relay nobody can close it, so it only warns.
+ */
+export function OldDrawerNotice({
+  day,
+  offline,
+  onDrawer,
+}: {
+  day: string;
+  offline: boolean;
+  onDrawer: () => void;
+}) {
   return (
     <div
       role="alert"
@@ -48,10 +60,14 @@ export function OldDrawerNotice({ day, onDrawer }: { day: string; onDrawer: () =
       className="flex items-center gap-1.5 bg-warning-soft px-2 py-1.5 text-body-lg text-foreground"
     >
       <AlertTriangle className="size-3 shrink-0 text-warning" aria-hidden />
-      <span className="min-w-0 flex-1">{oldDrawerMessage(day)}</span>
-      <Button size="lg" variant="outline" className="bg-surface" onClick={onDrawer}>
-        <Wallet aria-hidden /> Cash drawer
-      </Button>
+      <span className="min-w-0 flex-1">
+        {offline ? oldDrawerOfflineMessage(day) : oldDrawerMessage(day)}
+      </span>
+      {offline ? null : (
+        <Button size="lg" variant="outline" className="bg-surface" onClick={onDrawer}>
+          <Wallet aria-hidden /> Cash drawer
+        </Button>
+      )}
     </div>
   );
 }
