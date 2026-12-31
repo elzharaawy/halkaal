@@ -1171,6 +1171,9 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - **Two buttons in turn at one place in a form need a `key`**: React turns the `type="button"` just clicked into the `type="submit"` that takes its place, and the same click submits the form (storefront `quotation.tsx`).
 - `fast-check` v5 has no default export: `import * as fc from 'fast-check'`.
 - Drizzle wraps Postgres errors as `Failed query: ...`; the real message is in `error.cause`.
+- **Finished background jobs are history only** (`queues.ts`): each queue keeps the last 100 completed and 1,000 failed (`KEEP_COMPLETED`, `KEEP_FAILED`), and
+  the older ones are cleared when the API starts. Never ask Redis whether something was done; that is Postgres' (a unique source, a claimed row). A new queue takes
+  `forQueue` / `forWorker` and joins the list `queues`.
 - A transaction is one connection: **never `Promise.all` queries on `tx`**. Outside production `createDb` guards every
   client (`guardSerialQueries`), so an overlapping query rejects with `ParallelQueryError` and tests fail.
 

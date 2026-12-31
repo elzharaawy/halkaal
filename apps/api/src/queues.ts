@@ -25,6 +25,24 @@ export const QUEUE_NAMES = {
   deviceNotices: 'device-notices',
 } as const;
 
+/**
+ * How many finished jobs each queue keeps, to look into: BullMQ keeps every one unless told, and Redis grows for ever.
+ * A finished job is history only. Nothing asks Redis whether work was done: the journal has one entry per source, mails and
+ * scheduled reports are claimed in Postgres first, and every other job looks for what is still to do there. A scheduler
+ * knows its next run by itself.
+ */
+export const KEEP_COMPLETED = 100;
+export const KEEP_FAILED = 1_000;
+
+/** For jobs added from now on (the queue's default) and for those added before (the worker's). */
+const KEEP_FINISHED = {
+  removeOnComplete: { count: KEEP_COMPLETED },
+  removeOnFail: { count: KEEP_FAILED },
+};
+
+/** Removed in one go: small, so a long history never holds Redis up. */
+const CLEAR_BATCH = 1_000;
+
 /** How often every business's stock is checked against its movements and the books (phase 4 slice 8). */
 export const STOCK_RECONCILE_EVERY_MS = 60 * 60 * 1000;
 
@@ -79,6 +97,25 @@ export interface Queues {
 }
 
 /**
+ * Completed jobs from before there was a limit, all but the newest `KEEP_COMPLETED`: once, when the API starts, a batch at a
+ * time (the worker's own limit would take them all in one step, with Redis waiting). Only the completed ones are ever
+ * looked at, never a job that waits, runs or is planned. The newest one to go is found first, so two APIs that start
+ * together take the same ones. Answers how many went.
+ */
+export async function clearOldCompleted(queue: Queue): Promise<number> {
+  const [newestToGo] = await queue.getJobs(['completed'], KEEP_COMPLETED, KEEP_COMPLETED, false);
+  if (!newestToGo?.finishedOn) return 0;
+  let cleared = 0;
+  for (;;) {
+    // A second older than that one: those of the last second stay, and go with the worker's limit.
+    const olderThan = Date.now() - newestToGo.finishedOn + 1_000;
+    const gone = await queue.clean(olderThan, CLEAR_BATCH, 'completed');
+    cleared += gone.length;
+    if (gone.length < CLEAR_BATCH) return cleared;
+  }
+}
+
+/**
  * BullMQ queues and workers. Phase 0: the ledger worker posts entries through LedgerService;
  * the sync worker is a stub that acknowledges batches pushed by venue relays.
  */
@@ -102,52 +139,56 @@ export function startQueues(
     host: url.hostname,
     port: Number(url.port || 6379),
     password: url.password || undefined,
+    db: Number(url.pathname.slice(1)) || 0,
     maxRetriesPerRequest: null,
   };
+  const forQueue = { connection, defaultJobOptions: KEEP_FINISHED };
+  // Each worker starts once its queue's old jobs are cleared (below).
+  const forWorker = { connection, ...KEEP_FINISHED, autorun: false };
 
-  const ledgerPosting = new Queue<LedgerPostingJob>(QUEUE_NAMES.ledgerPosting, { connection });
-  const sync = new Queue<SyncJob>(QUEUE_NAMES.sync, { connection });
-  const stockReconcile = new Queue(QUEUE_NAMES.stockReconcile, { connection });
+  const ledgerPosting = new Queue<LedgerPostingJob>(QUEUE_NAMES.ledgerPosting, forQueue);
+  const sync = new Queue<SyncJob>(QUEUE_NAMES.sync, forQueue);
+  const stockReconcile = new Queue(QUEUE_NAMES.stockReconcile, forQueue);
   // One scheduler, however many API processes start: upserting the same id keeps a single repeat.
   void stockReconcile
     .upsertJobScheduler('hourly', { every: STOCK_RECONCILE_EVERY_MS }, { name: 'reconcile' })
     .catch(() => undefined); // Redis down: reported by /health and the error handler below
 
-  const salesRollup = new Queue(QUEUE_NAMES.salesRollup, { connection });
+  const salesRollup = new Queue(QUEUE_NAMES.salesRollup, forQueue);
   void salesRollup
     .upsertJobScheduler('every-5-min', { every: SALES_ROLLUP_EVERY_MS }, { name: 'roll' })
     .catch(() => undefined);
 
-  const reportSchedule = new Queue(QUEUE_NAMES.reportSchedule, { connection });
+  const reportSchedule = new Queue(QUEUE_NAMES.reportSchedule, forQueue);
   void reportSchedule
     .upsertJobScheduler('every-min', { every: REPORT_SCHEDULE_EVERY_MS }, { name: 'send' })
     .catch(() => undefined);
 
-  const onlineExpiry = new Queue(QUEUE_NAMES.onlineExpiry, { connection });
+  const onlineExpiry = new Queue(QUEUE_NAMES.onlineExpiry, forQueue);
   void onlineExpiry
     .upsertJobScheduler('every-min', { every: ONLINE_EXPIRY_EVERY_MS }, { name: 'expire' })
     .catch(() => undefined);
-  const guestRetention = new Queue(QUEUE_NAMES.guestRetention, { connection });
+  const guestRetention = new Queue(QUEUE_NAMES.guestRetention, forQueue);
   void guestRetention
     .upsertJobScheduler('hourly', { every: GUEST_RETENTION_EVERY_MS }, { name: 'anonymise' })
     .catch(() => undefined);
 
-  const guestMail = new Queue(QUEUE_NAMES.guestMail, { connection });
+  const guestMail = new Queue(QUEUE_NAMES.guestMail, forQueue);
   void guestMail
     .upsertJobScheduler('every-30-s', { every: GUEST_MAIL_EVERY_MS }, { name: 'mail' })
     .catch(() => undefined);
 
-  const methodChange = new Queue(QUEUE_NAMES.methodChange, { connection });
+  const methodChange = new Queue(QUEUE_NAMES.methodChange, forQueue);
   void methodChange
     .upsertJobScheduler('every-5-min', { every: METHOD_CHANGE_EVERY_MS }, { name: 'apply' })
     .catch(() => undefined);
 
-  const assetMonths = new Queue(QUEUE_NAMES.assetMonths, { connection });
+  const assetMonths = new Queue(QUEUE_NAMES.assetMonths, forQueue);
   void assetMonths
     .upsertJobScheduler('hourly', { every: ASSET_MONTHS_EVERY_MS }, { name: 'post' })
     .catch(() => undefined);
 
-  const deviceNotices = new Queue(QUEUE_NAMES.deviceNotices, { connection });
+  const deviceNotices = new Queue(QUEUE_NAMES.deviceNotices, forQueue);
   void deviceNotices
     .upsertJobScheduler('every-min', { every: DEVICE_NOTICES_EVERY_MS }, { name: 'note' })
     .catch(() => undefined);
@@ -159,7 +200,7 @@ export function startQueues(
         const entry = await ledger.postEntry(job.data.orgId, job.data.draft);
         return { entryId: entry.id };
       },
-      { connection, concurrency: 4 },
+      { ...forWorker, concurrency: 4 },
     ),
     new Worker<SyncJob>(
       QUEUE_NAMES.sync,
@@ -170,7 +211,7 @@ export function startQueues(
         );
         return { accepted: 0 };
       },
-      { connection },
+      forWorker,
     ),
     new Worker(
       QUEUE_NAMES.stockReconcile,
@@ -179,9 +220,9 @@ export function startQueues(
         if (result.failed > 0) log.warn(result, 'stock reconciliation found differences');
         return result;
       },
-      { connection },
+      forWorker,
     ),
-    new Worker(QUEUE_NAMES.salesRollup, async () => rollStaleDays(db), { connection }),
+    new Worker(QUEUE_NAMES.salesRollup, async () => rollStaleDays(db), forWorker),
     new Worker(
       QUEUE_NAMES.reportSchedule,
       async () => {
@@ -189,11 +230,11 @@ export function startQueues(
         if (result.problems > 0) log.warn(result, 'some scheduled reports did not reach everyone');
         return result;
       },
-      { connection },
+      forWorker,
     ),
-    new Worker(QUEUE_NAMES.onlineExpiry, async () => expireEveryOrg(db), { connection }),
-    new Worker(QUEUE_NAMES.guestRetention, async () => anonymiseEveryOrg(db), { connection }),
-    new Worker(QUEUE_NAMES.guestMail, async () => mailGuests(), { connection }),
+    new Worker(QUEUE_NAMES.onlineExpiry, async () => expireEveryOrg(db), forWorker),
+    new Worker(QUEUE_NAMES.guestRetention, async () => anonymiseEveryOrg(db), forWorker),
+    new Worker(QUEUE_NAMES.guestMail, async () => mailGuests(), forWorker),
     new Worker(
       QUEUE_NAMES.methodChange,
       async () => {
@@ -201,7 +242,7 @@ export function startQueues(
         if (result.failed > 0) log.warn(result, 'a change of the inventory method failed');
         return result;
       },
-      { connection },
+      forWorker,
     ),
     new Worker(
       QUEUE_NAMES.assetMonths,
@@ -210,9 +251,9 @@ export function startQueues(
         if (result.failed > 0) log.warn(result, 'depreciation of some fixed assets was not posted');
         return result;
       },
-      { connection },
+      forWorker,
     ),
-    new Worker(QUEUE_NAMES.deviceNotices, async () => noteEveryDevice(db), { connection }),
+    new Worker(QUEUE_NAMES.deviceNotices, async () => noteEveryDevice(db), forWorker),
   ];
 
   // Redis being down is reported by /health; log each distinct error once instead of flooding.
@@ -221,22 +262,36 @@ export function startQueues(
     if (err.message !== lastError) log.warn({ err: err.message }, 'queue connection error');
     lastError = err.message;
   };
-  ledgerPosting.on('error', onError);
-  sync.on('error', onError);
-  stockReconcile.on('error', onError);
-  salesRollup.on('error', onError);
-  reportSchedule.on('error', onError);
-  onlineExpiry.on('error', onError);
-  guestRetention.on('error', onError);
-  guestMail.on('error', onError);
-  methodChange.on('error', onError);
-  assetMonths.on('error', onError);
-  deviceNotices.on('error', onError);
+  const queues: Queue[] = [
+    ledgerPosting,
+    sync,
+    stockReconcile,
+    salesRollup,
+    reportSchedule,
+    onlineExpiry,
+    guestRetention,
+    guestMail,
+    methodChange,
+    assetMonths,
+    deviceNotices,
+  ];
+  for (const queue of queues) queue.on('error', onError);
   for (const w of workers) w.on('error', onError);
   for (const w of workers) {
     w.on('failed', (job, err) =>
       log.error({ queue: w.name, jobId: job?.id, err: err.message }, 'job failed'),
     );
+  }
+
+  for (const w of workers) {
+    const queue = queues.find((q) => q.name === w.name)!;
+    void clearOldCompleted(queue)
+      .then((cleared) => {
+        if (cleared > 0) log.info({ queue: queue.name, cleared }, 'old finished jobs cleared');
+      })
+      .catch(onError) // the jobs themselves matter more: the worker starts anyway
+      .then(() => w.run())
+      .catch(onError);
   }
 
   return {
@@ -252,20 +307,7 @@ export function startQueues(
     assetMonths,
     deviceNotices,
     async close() {
-      await Promise.allSettled([
-        ...workers.map((w) => w.close()),
-        ledgerPosting.close(),
-        sync.close(),
-        stockReconcile.close(),
-        salesRollup.close(),
-        reportSchedule.close(),
-        onlineExpiry.close(),
-        guestRetention.close(),
-        guestMail.close(),
-        methodChange.close(),
-        assetMonths.close(),
-        deviceNotices.close(),
-      ]);
+      await Promise.allSettled([...workers.map((w) => w.close()), ...queues.map((q) => q.close())]);
     },
   };
 }
