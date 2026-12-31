@@ -1,26 +1,49 @@
 import { schema } from '@tably/db/sqlite';
 import {
+  cantMakeSchema,
   kitchenItemAvailabilitySchema,
+  kitchenStepSchema,
   tradingDay,
+  withdrawAskSchema,
   type KitchenBoard,
   type KitchenItem,
   type KitchenTicket,
+  type LineKitchen,
 } from '@tably/domain';
-import type { OrderState } from '@tably/pos-core';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import {
+  askItem,
+  bumpItems,
+  recallItems,
+  stationNumbers,
+  stepItem,
+  withdrawAsk,
+  type EventActor,
+  type OrderState,
+  type RelayLine,
+} from '@tably/pos-core';
+import { desc, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, type DeviceContext, type RelayAuth } from './auth';
 import type { RelayDb } from './db';
+import { saveItems } from './kitchen-states';
 import { localAvailability } from './pos-routes';
 import { onlineOf } from './online-routes';
+import { parse } from './parse';
 import { kitchenTicketOf, ticketState } from './tickets';
-import type { Store } from './store';
+import type { Store, Writer } from './store';
 
 const { liveOrders, liveTickets, itemAvailability } = schema;
 type TicketRow = typeof liveTickets.$inferSelect;
 
 const idParam = z.object({ id: z.uuid() });
+const itemParam = z.object({ id: z.uuid(), lineId: z.uuid() });
+const notFound = (message: string) => new RelayError(404, 'NOT_FOUND', message);
+const actorOf = (d: DeviceContext): EventActor => ({
+  membershipId: null,
+  name: d.name,
+  deviceId: d.deviceId,
+});
 
 const stateOf = ticketState;
 
@@ -92,7 +115,12 @@ export function registerKitchenRoutes(
       const live = (t: TicketRow) => orders.get(t.orderId)?.status !== 'void';
       // Part of a ticket that moved to another bill was sent, and is counted, once.
       const today = done.filter(
-        (t) => live(t) && t.splitFromId === null && orders.get(t.orderId)?.tradingDay === day,
+        // One whose items were all cancelled has no time: the kitchen made nothing.
+        (t) =>
+          live(t) &&
+          t.doneAt !== null &&
+          t.splitFromId === null &&
+          orders.get(t.orderId)?.tradingDay === day,
       );
       const seconds = today.map((t) => (t.doneAt!.getTime() - t.sentAt.getTime()) / 1000);
       return {
@@ -110,6 +138,17 @@ export function registerKitchenRoutes(
         averageTicketSeconds: seconds.length
           ? Math.round(seconds.reduce((s, x) => s + x, 0) / seconds.length)
           : null,
+        numbers: stationNumbers(
+          snapshot.menu.stations,
+          [...open, ...done].flatMap((t) => {
+            const order = orders.get(t.orderId);
+            return order
+              ? [{ ...stateOf(t), order, lines: order.lines.filter((l) => l.ticketId === t.id) }]
+              : [];
+          }),
+          day,
+          new Date(),
+        ),
       };
     });
   });
@@ -117,32 +156,96 @@ export function registerKitchenRoutes(
   app.post('/api/v1/kds/tickets/:id/bump', async (req) => {
     const d = await kds(req);
     const parsed = idParam.safeParse(req.params);
-    if (!parsed.success) throw new RelayError(404, 'NOT_FOUND', 'Ticket not found');
+    if (!parsed.success) throw notFound('Ticket not found');
     const { identity } = auth.venue();
     return store.write(identity, async (w) => {
-      const [ticket] = await w.db
-        .select()
-        .from(liveTickets)
-        .where(eq(liveTickets.id, parsed.data.id));
-      if (!ticket) throw new RelayError(404, 'NOT_FOUND', 'Ticket not found');
-      let row: TicketRow | undefined = ticket;
+      const { ticket, order } = await ticketAndOrder(w.db, parsed.data.id);
       // Another screen may already have bumped it: answer with it as it is.
-      if (ticket.status === 'new') {
-        [row] = await w.db
-          .update(liveTickets)
-          .set({ status: 'done', doneAt: new Date() })
-          .where(eq(liveTickets.id, ticket.id))
-          .returning();
-        w.emit({
-          type: 'ticket.bumped',
-          occurredAt: new Date().toISOString(),
-          by: { membershipId: null, name: d.name, deviceId: d.deviceId },
-          ticket: stateOf(row!),
-        });
-      }
-      return ticketDto(row!, (await ordersOf(w.db, [row!.orderId])).get(row!.orderId));
+      if (ticket.status === 'done') return ticketDto(ticket, order);
+      const now = new Date();
+      const lines = order.lines.filter((l) => l.ticketId === ticket.id);
+      const next = await saveItems(
+        w,
+        order,
+        bumpItems(lines, now.toISOString()),
+        actorOf(d),
+        now,
+        'ticket.bumped',
+      );
+      return show(w, ticket.id, next);
     });
   });
+
+  async function ticketAndOrder(db: RelayDb, id: string) {
+    const [ticket] = await db.select().from(liveTickets).where(eq(liveTickets.id, id));
+    const order = ticket && (await ordersOf(db, [ticket.orderId])).get(ticket.orderId);
+    if (!ticket || !order) throw notFound('Ticket not found');
+    return { ticket, order };
+  }
+
+  async function show(w: Writer, ticketId: string, order: OrderState): Promise<KitchenTicket> {
+    const [row] = await w.db.select().from(liveTickets).where(eq(liveTickets.id, ticketId));
+    return ticketDto(row!, order, (await onlineOf(w.db, [order.id])).get(order.id));
+  }
+
+  /** One item of a ticket changes: the answer is the ticket as it then is. `change` gives null when nothing does. */
+  async function changeItem(
+    req: FastifyRequest,
+    change: (line: RelayLine, now: string, d: DeviceContext) => LineKitchen | null,
+    /** In the same write, when something changed. */
+    also?: (w: Writer, line: RelayLine, d: DeviceContext) => Promise<void>,
+  ): Promise<KitchenTicket> {
+    const d = await kds(req);
+    const { id, lineId } = parse(itemParam, req.params);
+    return store.write(auth.venue().identity, async (w) => {
+      const { ticket, order } = await ticketAndOrder(w.db, id);
+      const line = order.lines.find((l) => l.id === lineId && l.ticketId === ticket.id);
+      if (!line) throw notFound('This item moved to another ticket');
+      const now = new Date();
+      const kitchen = change(line, now.toISOString(), d);
+      if (!kitchen) return show(w, ticket.id, order);
+      await also?.(w, line, d);
+      const next = await saveItems(w, order, new Map([[line.id, kitchen]]), actorOf(d), now);
+      return show(w, ticket.id, next);
+    });
+  }
+
+  app.post('/api/v1/kds/tickets/:id/lines/:lineId/state', async (req) => {
+    const step = parse(kitchenStepSchema, req.body);
+    return changeItem(req, (line, now) => stepItem(line, step, now));
+  });
+
+  app.post('/api/v1/kds/tickets/:id/lines/:lineId/cant-make', async (req) => {
+    const b = parse(cantMakeSchema, req.body);
+    return changeItem(
+      req,
+      (line, now, d) => askItem(line, b, d.name, now),
+      async (w, { menuItemId }, d) => {
+        if (b.soldOut && menuItemId) await setAvailable(w, menuItemId, false, d);
+      },
+    );
+  });
+
+  app.post('/api/v1/kds/tickets/:id/lines/:lineId/cant-make/withdraw', async (req) => {
+    const { id: askId } = parse(withdrawAskSchema, req.body);
+    return changeItem(req, (line, now, d) => withdrawAsk(line, askId, d.name, now));
+  });
+
+  /** "86" an item here, or bring it back, and tell the cloud. */
+  async function setAvailable(w: Writer, itemId: string, isAvailable: boolean, d: DeviceContext) {
+    const updatedAt = new Date();
+    await w.db
+      .insert(itemAvailability)
+      .values({ itemId, isAvailable, updatedAt })
+      .onConflictDoUpdate({ target: itemAvailability.itemId, set: { isAvailable, updatedAt } });
+    w.emit({
+      type: 'item.availability_set',
+      occurredAt: updatedAt.toISOString(),
+      by: actorOf(d),
+      itemId,
+      isAvailable,
+    });
+  }
 
   app.post('/api/v1/kds/recall', async (req) => {
     const d = await kds(req);
@@ -157,20 +260,19 @@ export function registerKitchenRoutes(
         w.db,
         done.map((t) => t.orderId),
       );
-      const last = done.find((t) => orders.get(t.orderId)?.status !== 'void');
-      if (!last) throw new RelayError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
-      const [row] = await w.db
-        .update(liveTickets)
-        .set({ status: 'new', doneAt: null })
-        .where(and(eq(liveTickets.id, last.id)))
-        .returning();
-      w.emit({
-        type: 'ticket.recalled',
-        occurredAt: new Date().toISOString(),
-        by: { membershipId: null, name: d.name, deviceId: d.deviceId },
-        ticket: stateOf(row!),
-      });
-      return ticketDto(row!, orders.get(row!.orderId));
+      for (const t of done) {
+        const order = orders.get(t.orderId);
+        if (!t.doneAt || !order || order.status === 'void') continue;
+        const back = recallItems(
+          { doneAt: t.doneAt.toISOString() },
+          order.lines.filter((l) => l.ticketId === t.id),
+        );
+        // Served already: the one before it.
+        if (!back) continue;
+        const next = await saveItems(w, order, back, actorOf(d), new Date(), 'ticket.recalled');
+        return show(w, t.id, next);
+      }
+      throw new RelayError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
     });
   });
 
@@ -190,22 +292,9 @@ export function registerKitchenRoutes(
       const item = parsed.success
         ? (await items(w.db)).find((i) => i.id === parsed.data.id)
         : undefined;
-      if (!item) throw new RelayError(404, 'NOT_FOUND', 'Item not found');
+      if (!item) throw notFound('Item not found');
       const { isAvailable } = body.data;
-      await w.db
-        .insert(itemAvailability)
-        .values({ itemId: item.id, isAvailable, updatedAt: new Date() })
-        .onConflictDoUpdate({
-          target: itemAvailability.itemId,
-          set: { isAvailable, updatedAt: new Date() },
-        });
-      w.emit({
-        type: 'item.availability_set',
-        occurredAt: new Date().toISOString(),
-        by: { membershipId: null, name: d.name, deviceId: d.deviceId },
-        itemId: item.id,
-        isAvailable,
-      });
+      await setAvailable(w, item.id, isAvailable, d);
       return { ...item, isAvailable };
     });
   });

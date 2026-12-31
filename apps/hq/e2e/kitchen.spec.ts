@@ -80,6 +80,8 @@ test('kitchen display: a sent order shows up, is bumped, recalled, and an item i
 
   await page.goto(KDS);
   await expect(page.getByRole('heading', { name: 'Kitchen', exact: true })).toBeVisible();
+  // The start page: this screen has not chosen a station yet.
+  await page.getByRole('button', { name: /^All stations: \d+ new/ }).click();
   const ticket = page.getByRole('article', { name: `Ticket ${title}` });
   await expect(ticket).toBeVisible();
   await expect(ticket).toContainText('2×');

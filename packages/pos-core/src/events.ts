@@ -2,6 +2,7 @@ import type {
   ApprovalAlert,
   KeptRate,
   KitchenReprint,
+  LineKitchen,
   OrderMove,
   RelayPrinter,
 } from '@tably/domain';
@@ -103,7 +104,7 @@ export interface OrderEvent extends Base<OrderEventType> {
   reason?: string;
   approvedByName?: string | null;
   order: OrderState;
-  /** Tickets made by `order.sent`. */
+  /** Tickets made by `order.sent`, or finished because their last open item was voided. */
   tickets?: KitchenTicketState[];
   /** `order.cancelled` of an accepted online order nobody collected: the cloud closes it and logs the food as waste. */
   notCollected?: { onlineOrderId: string; reason: string };
@@ -123,7 +124,7 @@ export interface OrderMoveEvent extends Base<OrderMoveEventType> {
   version: number;
   order: OrderState;
   other?: OrderState;
-  /** Kitchen tickets that are the other bill's now, those cut off one included. */
+  /** Kitchen tickets that are the other bill's now, those cut off one included, and those they were cut off. */
   tickets?: KitchenTicketState[];
   move: OrderMove;
 }
@@ -134,8 +135,13 @@ export interface ReceiptPrintedEvent extends Base<'receipt.printed'> {
   printId: string;
 }
 
-export interface TicketEvent extends Base<'ticket.bumped' | 'ticket.recalled'> {
+export interface TicketEvent extends Base<
+  /** `items_changed`: a tap on an item, a request or its answer, or items served. */
+  'ticket.bumped' | 'ticket.recalled' | 'ticket.items_changed'
+> {
   ticket: KitchenTicketState;
+  /** The items it changed, as they now are. Missing from a Relay older than 0.1.11. */
+  lines?: { id: string; kitchen: LineKitchen }[];
 }
 
 export interface AvailabilityEvent extends Base<'item.availability_set'> {
@@ -378,6 +384,7 @@ export function aggregateOf(event: RelayEvent): string {
   switch (event.type) {
     case 'ticket.bumped':
     case 'ticket.recalled':
+    case 'ticket.items_changed':
       return event.ticket.id;
     case 'item.availability_set':
       return event.itemId;

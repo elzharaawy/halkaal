@@ -6,6 +6,8 @@ import {
   newId,
   PUBLIC_ONLINE_ORDER_KEYS,
   PUBLIC_PHOTO_CACHE,
+  type KitchenBoard,
+  type Order,
 } from '@tably/domain';
 import { and, eq, sql } from 'drizzle-orm';
 import sharp from 'sharp';
@@ -60,7 +62,7 @@ let ip = 0;
 /** Each call from its own address, so the per-guest rate limits only bite where a test means them to. */
 const nextIp = () => `198.51.100.${(ip++ % 250) + 1}`;
 
-type Method = 'GET' | 'POST' | 'PUT' | 'PATCH';
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 const api = (method: Method, url: string, token: string | null, payload?: unknown, from?: string) =>
   ctx.app.inject({
     method,
@@ -1315,8 +1317,13 @@ describe('guest e-mail (slice 9)', () => {
     const token = (
       await ctx.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } })
     ).json().deviceToken as string;
-    return (method: 'GET' | 'POST', url: string) =>
-      ctx.app.inject({ method, url: `/api/v1${url}`, headers: { 'x-device-token': token } });
+    return (method: 'GET' | 'POST', url: string, body?: unknown) =>
+      ctx.app.inject({
+        method,
+        url: `/api/v1${url}`,
+        headers: { 'x-device-token': token },
+        payload: body as never,
+      });
   }
 
   it('sends "accepted" and then "ready" once each, only to a guest who gave an address', async () => {
@@ -1382,6 +1389,51 @@ describe('guest e-mail (slice 9)', () => {
     ]);
     // The development mailer logs only a masked address.
     expect(maskAddress('lucia@example.test')).toBe('l***@example.test');
+  });
+
+  it('sends "ready" once the last item was tapped ready, once, and not for food that was only voided', async () => {
+    const pickupAt = await firstSlot();
+    const place = async (phone: string, email: string) => {
+      const res = await checkout(checkoutBody({ pickupAt, phone, email }));
+      expect(res.statusCode, res.body).toBe(201);
+      const row = (await onlineRows()).find((r) => r.guestEmail === email)!;
+      expect((await api('POST', `/online-orders/${row.id}/accept`, staff)).statusCode).toBe(200);
+      await ctx.services.guestMail.idle();
+      return (await onlineRows()).find((r) => r.id === row.id)!.orderId!;
+    };
+    const cooked = await place('(212) 555-0181', 'cooked@example.test');
+    const voided = await place('(212) 555-0182', 'voided@example.test');
+    const kds = await kitchen();
+    const readyMails = (to: string) =>
+      mails().filter((m) => m.to === to && m.subject.includes('is ready')).length;
+    const { tickets } = (await kds('GET', '/kds/board')).json() as KitchenBoard;
+    const items = tickets
+      .filter((t) => t.orderId === cooked)
+      .flatMap((t) => t.lines.map((l) => `/kds/tickets/${t.id}/lines/${l.id}/state`));
+    expect(items.length).toBeGreaterThan(0);
+    const tap = async (url: string, from: string, to: string) => {
+      const res = await kds('POST', url, { from, to });
+      expect(res.statusCode, res.body).toBe(200);
+      await ctx.services.guestMail.idle();
+    };
+    for (const [i, url] of items.entries()) {
+      await tap(url, 'sent', 'preparing');
+      expect(readyMails('cooked@example.test')).toBe(0);
+      await tap(url, 'preparing', 'ready');
+      expect(readyMails('cooked@example.test')).toBe(i === items.length - 1 ? 1 : 0);
+    }
+    // A wrong tap taken back and done again: the guest is not told twice.
+    await tap(items[0]!, 'ready', 'preparing');
+    await tap(items[0]!, 'preparing', 'ready');
+    expect(readyMails('cooked@example.test')).toBe(1);
+
+    const order = (await api('GET', `/orders/${voided}`, owner)).json() as Order;
+    for (const l of order.lines)
+      expect(
+        (await api('DELETE', `/orders/${voided}/lines/${l.id}?reason=Gone`, owner)).statusCode,
+      ).toBe(200);
+    await ctx.services.guestMail.everyOrg();
+    expect(readyMails('voided@example.test')).toBe(0);
   });
 
   it('a mail failure never affects the order, and is not sent twice', async () => {

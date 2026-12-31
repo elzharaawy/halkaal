@@ -4,6 +4,7 @@ import { type RelayTakeover } from '@tably/pos-core';
 import { and, eq } from 'drizzle-orm';
 import { saveCheck } from './cash-control';
 import type { RelayDb } from './db';
+import { withBumped } from './kitchen-states';
 import { saveReceiptRate } from './receipt-rates';
 import { saveMove } from './waiter';
 
@@ -69,7 +70,8 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
       result.shiftId = s.id;
     }
   }
-  for (const { order, tickets, payments } of t.orders) {
+  for (const { order: taken, tickets, payments } of t.orders) {
+    const order = withBumped(taken, tickets);
     const [held] = await db
       .select({ id: liveOrders.id })
       .from(liveOrders)

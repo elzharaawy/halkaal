@@ -85,6 +85,7 @@ interface AuditRow extends Record<string, unknown> {
   by_name: string | null;
   by_membership: string | null;
   approved_by: string | null;
+  asked_by: string | null;
   open_problem: boolean;
   signed_by: string | null;
   signed_at: string | null;
@@ -336,7 +337,8 @@ export const orderListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
         const page = await tx.execute<AuditRow>(sql`
           select x.kind, x.id, ${iso(sql`x.at`)} as at, x.location_id, x.order_id, x.order_number, x.text,
             x.quantity, x.unit_minor, x.rate_ppm, x.amount, x.reason, x.by_name, x.by_membership,
-            x.approved_by, x.open_problem, s.signed_by_name as signed_by,
+            x.approved_by, x.open_problem,
+            case when x.kind = 'void' then (select l.void_asked_by_name from order_lines l where l.id = x.id) end as asked_by, s.signed_by_name as signed_by,
             ${iso(sql`s.signed_at`)} as signed_at, s.note as signed_note, s.own as signed_own
           from ${items} where ${where}
           order by ${view === 'open' ? sql`x.open_problem desc, x.at desc` : sql`s.signed_at desc`}, x.id
@@ -420,6 +422,7 @@ export const orderListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
               reason: r.reason,
               byName: r.by_name,
               approvedByName: r.approved_by,
+              askedByName: r.asked_by,
               blocked: r.signed_by === null ? blockOf(r, who) : null,
               signOff:
                 r.signed_by === null || r.signed_at === null

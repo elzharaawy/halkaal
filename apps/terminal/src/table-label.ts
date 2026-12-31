@@ -1,9 +1,10 @@
 import { formatMinor, minutesSince, tableState, type FloorTable } from '@tably/domain';
+import type { FloorMark } from './kitchen-feed';
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** What a table on the floor plan is called: a busy one with its bill, guests and minutes, as it shows them. */
-export function tableLabel(table: FloorTable, now: number): string {
+export function tableLabel(table: FloorTable, now: number, mark?: FloorMark): string {
   const o = table.order;
   if (!o) return `Table ${table.name}, free`;
   return [
@@ -13,6 +14,8 @@ export function tableLabel(table: FloorTable, now: number): string {
     many(o.covers, 'guest'),
     many(minutesSince(o.openedAt, now), 'minute'),
     ...(tableState(o, now) === 'bill' ? ['bill requested'] : []),
+    ...(mark?.ready ? [`${mark.ready} ready to serve`] : []),
+    ...(mark?.asks ? ['the kitchen has a question'] : []),
   ].join(', ');
 }
 

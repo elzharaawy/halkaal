@@ -27,6 +27,15 @@ describe('what a table on the floor says', () => {
     ).toBe('Table 7, open order not numbered yet, $50.09, 1 guest, 30 minutes, bill requested');
   });
 
+  it('one with ready food, or a question of the kitchen, says so', () => {
+    const marked = (mark: object) =>
+      tableLabel(table(order), now, { ready: 0, asks: 0, wait: 'fresh', ...mark });
+    expect(marked({ ready: 2 })).toMatch(/, 30 minutes, 2 ready to serve$/);
+    expect(marked({ ready: 1, asks: 1 })).toMatch(
+      /, 1 ready to serve, the kitchen has a question$/,
+    );
+  });
+
   it('a free one stays as it was', () => {
     expect(tableLabel(table(null), now)).toBe('Table 7, free');
   });

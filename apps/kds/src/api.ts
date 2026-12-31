@@ -1,6 +1,8 @@
 import {
+  type CantMake,
   type KitchenBoard,
   type KitchenItem,
+  type KitchenStep,
   type KitchenTicket,
   newId,
   type PairedDevice,
@@ -43,7 +45,8 @@ export const deviceToken = {
 const STATION_KEY = 'tably.kdsStation';
 /** The kitchen this screen shows, kept on the screen: it is still chosen after a reload or a restart. */
 export const chosenStation = {
-  get: (): StationFilter => localStorage.getItem(STATION_KEY) ?? 'all',
+  /** None on a new screen: it begins on the start page. */
+  get: (): StationFilter | null => localStorage.getItem(STATION_KEY),
   set: (station: StationFilter) => localStorage.setItem(STATION_KEY, station),
 };
 
@@ -96,6 +99,21 @@ export const api = {
   bump: (ticketId: string) =>
     request<KitchenTicket>(`/kds/tickets/${ticketId}/bump`, { method: 'POST' }),
   recall: () => request<KitchenTicket>('/kds/recall', { method: 'POST' }),
+  step: (ticketId: string, lineId: string, step: KitchenStep) =>
+    request<KitchenTicket>(`/kds/tickets/${ticketId}/lines/${lineId}/state`, {
+      method: 'POST',
+      body: step,
+    }),
+  cantMake: (ticketId: string, lineId: string, ask: CantMake) =>
+    request<KitchenTicket>(`/kds/tickets/${ticketId}/lines/${lineId}/cant-make`, {
+      method: 'POST',
+      body: ask,
+    }),
+  canMake: (ticketId: string, lineId: string, askId: string) =>
+    request<KitchenTicket>(`/kds/tickets/${ticketId}/lines/${lineId}/cant-make/withdraw`, {
+      method: 'POST',
+      body: { id: askId },
+    }),
   items: () => request<{ items: KitchenItem[] }>('/kds/items'),
   setAvailable: (itemId: string, isAvailable: boolean) =>
     request<KitchenItem>(`/kds/items/${itemId}/availability`, {

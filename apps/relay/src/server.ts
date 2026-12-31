@@ -20,7 +20,9 @@ import { registerClockRoutes } from './clock-routes';
 import { registerCashControlRoutes } from './cash-control';
 import { registerDrawerRoutes } from './drawer-routes';
 import { HqCloses } from './hq-closes';
+import { registerFailedPrintRoutes } from './failed-prints';
 import { registerKitchenRoutes } from './kitchen-routes';
+import { registerKitchenWaiterRoutes } from './kitchen-waiter';
 import { LogBook, redact } from './log-book';
 import { registerLeaveRoutes } from './leave-routes';
 import { registerOnlineRoutes, type OnlineLink } from './online-routes';
@@ -341,6 +343,8 @@ export async function buildRelay(
   forgetTimer.unref();
   app.addHook('onClose', async () => clearInterval(forgetTimer));
   registerKitchenRoutes(app, { auth, store });
+  registerKitchenWaiterRoutes(app, { auth, store, printing });
+  registerFailedPrintRoutes(app, { auth, store, printing });
   registerDrawerRoutes(app, { auth, store });
   registerApprovalAlerts(app, { auth, store });
   registerClockRoutes(app, { auth, store });

@@ -150,12 +150,18 @@ const DARK_SHELL: Record<ThemeName, Pick<Colors, 'background' | 'surface' | 'mut
 };
 
 export const FONTS = {
-  system: { label: 'System Default', family: tokens.font.sans },
+  inter: { label: 'Inter', family: tokens.font.sans },
+  poppins: { label: 'Poppins', family: '"Poppins", system-ui, sans-serif' },
+  roboto: { label: 'Roboto', family: '"Roboto Variable", system-ui, sans-serif' },
+  nunito: { label: 'Nunito', family: '"Nunito Variable", system-ui, sans-serif' },
+  'open-sans': { label: 'Open Sans', family: '"Open Sans Variable", system-ui, sans-serif' },
+  lato: { label: 'Lato', family: '"Lato", system-ui, sans-serif' },
   'dm-sans': { label: 'DM Sans', family: '"DM Sans Variable", system-ui, sans-serif' },
   'source-serif': {
     label: 'Source Serif 4',
     family: '"Source Serif 4 Variable", Georgia, serif',
   },
+  system: { label: 'System Default', family: tokens.font.sans },
 } as const;
 export type FontChoice = keyof typeof FONTS;
 
@@ -316,7 +322,18 @@ export function lookCss(): string {
  * HQ's looks. Written by src/look.ts (\`pnpm --filter @tably/ui look\`): change that file, not this one.
  */
 @import '@fontsource-variable/dm-sans';
+@import '@fontsource-variable/nunito';
+@import '@fontsource-variable/open-sans';
+@import '@fontsource-variable/roboto';
 @import '@fontsource-variable/source-serif-4';
+@import '@fontsource/lato/400.css';
+@import '@fontsource/lato/500.css';
+@import '@fontsource/lato/600.css';
+@import '@fontsource/lato/700.css';
+@import '@fontsource/poppins/400.css';
+@import '@fontsource/poppins/500.css';
+@import '@fontsource/poppins/600.css';
+@import '@fontsource/poppins/700.css';
 
 @media screen {
 ${css.join('\n')}}

@@ -128,14 +128,17 @@ export const liveFloorRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
             billRequestedAt: o.billRequestedAt,
             fired: last ? { course: last.course, at: last.sentAt! } : null,
             lines: live.map((l) => {
+              // An item can be ready while others of its ticket are not.
               const done = l.ticketId !== null && doneAt.has(l.ticketId);
+              const readyAt =
+                l.kitchen?.readyAt ?? (done ? (doneAt.get(l.ticketId!) ?? l.sentAt) : null);
               return {
                 id: l.id,
                 name: l.name,
                 quantity: l.quantity,
                 course: l.course,
-                stage: l.status === 'pending' ? 'held' : done ? 'ready' : 'cooking',
-                since: l.status === 'pending' ? null : done ? doneAt.get(l.ticketId!)! : l.sentAt,
+                stage: l.status === 'pending' ? 'held' : readyAt ? 'ready' : 'cooking',
+                since: l.status === 'pending' ? null : (readyAt ?? l.sentAt),
               };
             }),
           };

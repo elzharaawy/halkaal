@@ -354,6 +354,7 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
             reason: line.voidReason,
             byName: line.voidedByName ?? 'Unknown',
             approvedByName: line.voidApprovedByName,
+            askedByName: line.voidAskedByName,
           })),
           ...given.map(({ payment, orderNumber }) => {
             const of = parts.filter((p) => p.paymentId === payment.id);

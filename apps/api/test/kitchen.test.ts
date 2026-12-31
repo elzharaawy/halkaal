@@ -107,8 +107,8 @@ beforeEach(async () => {
   kds = await pair('kds', 'Kitchen screen');
 });
 
-/** Open an order at T5 with a steak (note + seat) and a beer, and send it: two tickets. */
-async function sendOrder() {
+/** Open an order at T5 with a steak (note + seat) and a beer, and send it: two tickets. `rare`: one more steak. */
+async function sendOrder({ rare = false } = {}) {
   const order = await ok<{ id: string }>(
     api('POST', '/orders', staff, {
       locationId: loc,
@@ -128,6 +128,11 @@ async function sendOrder() {
     }),
     201,
   );
+  if (rare)
+    await ok(
+      api('POST', `/orders/${order.id}/lines`, staff, { menuItemId: m.steak.id, note: 'Rare' }),
+      201,
+    );
   await ok(api('POST', `/orders/${order.id}/lines`, staff, { menuItemId: m.beer.id }), 201);
   const sent = await ok<{ ticketIds: string[] }>(
     api('POST', `/orders/${order.id}/send`, staff, {}),
@@ -212,16 +217,21 @@ describe('kitchen display', () => {
     expect((await device('POST', '/kds/recall', kds)).statusCode).toBe(404);
   });
 
-  it('shows lines voided after sending, and drops tickets of cancelled orders', async () => {
-    const { orderId } = await sendOrder();
+  it('shows lines voided after sending, drops a ticket with nothing left on it, and those of cancelled orders', async () => {
+    const { orderId } = await sendOrder({ rare: true });
     const order = await ok<{ lines: { id: string; name: string }[] }>(
       api('GET', `/orders/${orderId}`, owner),
     );
-    const steak = order.lines.find((l) => l.name === 'Steak')!;
-    await ok(api('DELETE', `/orders/${orderId}/lines/${steak.id}?reason=Sent+by+mistake`, owner));
+    const [steak, second] = order.lines.filter((l) => l.name === 'Steak');
+    await ok(api('DELETE', `/orders/${orderId}/lines/${steak!.id}?reason=Sent+by+mistake`, owner));
     let board = await ok<Board>(device('GET', '/kds/board', kds));
     const grill = board.tickets.find((t) => t.stationId === m.kitchen.id)!;
-    expect(grill.lines[0]!.status).toBe('void');
+    expect(grill.lines.map((l) => l.status).sort()).toEqual(['sent', 'void']);
+
+    // The last item left on it is voided too: there is nothing to make.
+    await ok(api('DELETE', `/orders/${orderId}/lines/${second!.id}?reason=Gone`, owner));
+    board = await ok<Board>(device('GET', '/kds/board', kds));
+    expect(board.tickets.map((t) => t.stationId)).toEqual([m.bar.id]);
 
     await ok(api('POST', `/orders/${orderId}/cancel`, owner, {}));
     board = await ok<Board>(device('GET', '/kds/board', kds));

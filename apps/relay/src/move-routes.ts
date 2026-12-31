@@ -39,6 +39,7 @@ import { moneyOf, orderOf } from './money';
 import { parse } from './parse';
 import { loadState, saveState } from './pos-routes';
 import type { Store, Writer } from './store';
+import { settleTickets } from './kitchen-states';
 import { ticketState } from './tickets';
 import { guardWaiter, saveMove } from './waiter';
 
@@ -370,6 +371,20 @@ export function registerMoveRoutes(
       }
 
       target.lines = [...plan.onto, ...plan.goes];
+      // Each part of a ticket by its own items: one with only ready ones is done, one with items left is not.
+      const settled = [
+        ...(await settleTickets(
+          w.db,
+          target,
+          plan.tickets.map((t) => t.cutId ?? t.id),
+        )),
+        ...(await settleTickets(
+          w.db,
+          { lines: plan.stay },
+          plan.tickets.map((t) => (t.cutId ? t.id : null)),
+        )),
+      ];
+      const kept = tickets.filter((t) => !settled.some((s) => s.id === t.id));
       if (onto) {
         target.billRequestedAt = null;
         target.version += 1;
@@ -400,7 +415,7 @@ export function registerMoveRoutes(
           toTableName: tableName(target.tableId),
           items: movedItems(plan.goes),
         },
-        { other: target, tickets },
+        { other: target, tickets: [...kept, ...settled] },
       );
       return { from: await show(w.db, from), to: await show(w.db, target) };
     });

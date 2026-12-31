@@ -10,8 +10,12 @@ import {
   type AuditEntry,
   type CashierScreen,
   type Floor,
+  type FailedPrint,
   type HqPrinters,
+  type KitchenAlerts,
+  type KitchenBoard,
   type KitchenReprintsReport,
+  type KitchenTicket,
   type LiveShifts,
   type PaymentCheckState,
   type PaymentsToCheck,
@@ -22,6 +26,8 @@ import {
   type RelayStatus,
   type SecondCurrency,
   type Order,
+  type PosMenu,
+  type VoidsRefundsReport,
 } from '@tably/domain';
 import { type OrderState, type RelayEvent, type ShiftState } from '@tably/pos-core';
 import relayPkg from '@tably/relay/package.json' with { type: 'json' };
@@ -245,8 +251,8 @@ async function unpairedRelay(
   return { r, code: state.status === 'unpaired' ? state.code : '' };
 }
 
-/** More Relay options (automatic updates). */
-type RelayExtra = Pick<NonNullable<Parameters<typeof buildRelay>[1]>, 'updates'>;
+/** More Relay options (automatic updates, the print worker's clock). */
+type RelayExtra = Pick<NonNullable<Parameters<typeof buildRelay>[1]>, 'updates' | 'printing'>;
 
 /** Start the Relay whose SQLite file is in `dir` (a new one, or the same box after a restart). */
 async function startRelay(
@@ -6468,5 +6474,873 @@ describe('cash control at a Relay location (phase 10 part 3)', () => {
     await allSent(r);
     expect(await ok(cloud('GET', toCheck))).toEqual({ payments: [], on: true });
     expect(await owners.db.select().from(schema.paymentChecks)).toHaveLength(4);
+  });
+});
+
+describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
+  const NORA_PIN = '8642';
+  const MIA = { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN };
+  const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  let tables: string[];
+  let nora: string;
+  let steak: string;
+  let soup: string;
+  let beer: string;
+  let pass: string;
+
+  const pairKds = async (locationId: string, name: string) => {
+    const { code } = await ok<{ code: string }>(
+      cloud('POST', '/devices/pairing-codes', { locationId, kind: 'kds', name }),
+      201,
+    );
+    return (
+      await ok<{ deviceToken: string }>(
+        ctx.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } }),
+      )
+    ).deviceToken;
+  };
+  beforeEach(async () => {
+    const made = async (url: string, body: object) =>
+      (await ok<{ id: string }>(cloud('POST', url, body), 201)).id;
+    const { taxCategories } = await ok<{ taxCategories: { id: string }[] }>(
+      cloud('GET', `/businesses/${biz}/menu`),
+    );
+    const grill = await made(`/businesses/${biz}/stations`, { name: 'Grill' });
+    const bar = await made(`/businesses/${biz}/stations`, { name: 'Bar' });
+    const categoryId = await made(`/businesses/${biz}/menu-categories`, { name: 'Kitchen' });
+    const item = (name: string, basePriceMinor: number, stationId: string) =>
+      made(`/businesses/${biz}/menu-items`, {
+        categoryId,
+        taxCategoryId: taxCategories[0]!.id,
+        name,
+        basePriceMinor,
+        stationId,
+      });
+    steak = await item('Steak', 2_450, grill);
+    soup = await item('Soup', 799, grill);
+    beer = await item('Beer', 533, bar);
+    tables = [];
+    for (const name of ['1', '2', '3'])
+      tables.push(await made(`/locations/${loc}/tables`, { name, area: 'Main' }));
+    await ok(
+      cloud('POST', '/staff', {
+        displayName: 'Nora',
+        roleKey: 'staff',
+        locationId: loc,
+        pin: NORA_PIN,
+      }),
+      201,
+    );
+    const [n] = await owners.db
+      .select({ id: schema.memberships.id })
+      .from(schema.memberships)
+      .innerJoin(schema.users, eq(schema.users.id, schema.memberships.userId))
+      .where(eq(schema.users.displayName, 'Nora'));
+    nora = n!.id;
+    pass = await pairKds(loc, 'Pass');
+  });
+
+  type Pos = Awaited<ReturnType<typeof staffOn>>;
+  const lineOf = (o: { lines: Order['lines'] }, name: string) =>
+    o.lines.find((l) => l.name === name)!;
+  const at = (o: Order, name: string) => {
+    const l = lineOf(o, name);
+    return `/kds/tickets/${l.ticketId}/lines/${l.id}`;
+  };
+  const refusal = async (
+    res: Promise<{ statusCode: number; json: () => { error?: { code: string } } }>,
+  ) => {
+    const r = await res;
+    return [r.statusCode, r.json().error?.code];
+  };
+  /** The till's two waiters and the kitchen screen on one Relay. */
+  async function on(r: Relay) {
+    const sam = await staffOn(r);
+    const kds = (method: 'GET' | 'POST', url: string, body?: unknown, token = pass) =>
+      r.app.inject({
+        method,
+        url: `/api/v1${url}`,
+        headers: { 'x-device-token': token },
+        payload: body as never,
+      });
+    const read = (o: { id: string }) => ok<Order>(sam('GET', `/orders/${o.id}`));
+    return {
+      r,
+      sam,
+      nora: await staffOn(r, { membershipId: nora, pin: NORA_PIN }),
+      mia: await staffOn(r, MIA),
+      kds,
+      read,
+      board: () => ok<KitchenBoard>(kds('GET', '/kds/board')),
+      alerts: (who: Pos = sam) => ok<KitchenAlerts>(who('GET', `/locations/${loc}/kitchen-alerts`)),
+      step: (o: Order, name: string, from: string, to: string) =>
+        kds('POST', `${at(o, name)}/state`, { from, to }),
+      bump: (o: Order, name: string) =>
+        ok<KitchenTicket>(kds('POST', `/kds/tickets/${lineOf(o, name).ticketId}/bump`)),
+      ask: (o: Order, name: string, id = newId(), extra: object = {}) =>
+        kds('POST', `${at(o, name)}/cant-make`, { id, reason: 'Sold out', ...extra }),
+      withdraw: (o: Order, name: string, id: string) =>
+        kds('POST', `${at(o, name)}/cant-make/withdraw`, { id }),
+      serve: (o: { id: string }, who: Pos = sam, body: object = { served: true }) =>
+        who('POST', `/orders/${o.id}/served`, body),
+      keep: (o: Order, name: string, askId: string, who: Pos = sam) =>
+        who('POST', `/orders/${o.id}/lines/${lineOf(o, name).id}/keep`, { askId }),
+      takeOff: (o: Order, name: string, askId: string, who: Pos = sam) =>
+        who('POST', `/orders/${o.id}/lines/${lineOf(o, name).id}/void`, {
+          version: o.version,
+          askId,
+        }),
+      async bill(table: number, items: [string, number][], who: Pos = sam) {
+        const o = await ok<Order>(
+          who('POST', '/orders', {
+            locationId: loc,
+            type: 'dine_in',
+            tableId: tables[table - 1],
+            covers: 2,
+          }),
+          201,
+        );
+        for (const [menuItemId, quantity] of items)
+          await ok(who('POST', `/orders/${o.id}/lines`, { menuItemId, quantity }), 201);
+        return (await ok<{ order: Order }>(who('POST', `/orders/${o.id}/send`, {}))).order;
+      },
+    };
+  }
+  const restart = async (r: Relay, line: Net) => {
+    const dir = relayDirs.get(r)!;
+    await r.app.close();
+    relays.splice(relays.indexOf(r), 1);
+    const back = await startRelay(dir, line);
+    await vi.waitFor(() => expect(back.sync.upload).not.toBeNull());
+    return back;
+  };
+  const inCloud = (o: { id: string }) => ok<Order>(cloud('GET', `/orders/${o.id}`));
+  const cloudBoard = () =>
+    ok<KitchenBoard>(
+      ctx.app.inject({
+        method: 'GET',
+        url: '/api/v1/kds/board',
+        headers: { 'x-device-token': pass },
+      }),
+    );
+  const quarantine = () => owners.db.select().from(schema.syncQuarantine);
+  /** What a kitchen tap may never change. */
+  const books = async () =>
+    (
+      await owners.db.execute(sql`select (select count(*) from journal_entries) as entries,
+        (select count(*) from journal_lines) as entry_lines, (select count(*) from stock_movements) as moves,
+        (select count(*) from stock_deduction_issues) as issues, (select count(*) from payments) as payments,
+        (select sum(quantity * unit_price_minor) from order_lines) as total,
+        (select sum(version) from orders) as versions`)
+    ).rows[0];
+  const billOnly = (o: Order) => ({
+    ...o,
+    lines: o.lines.map(({ kitchen: _kitchen, ...l }) => l),
+  });
+  /** Every ticket as both sides have it. */
+  async function sameTickets(r: Relay) {
+    const here = (await r.db.select().from(sqlite.liveTickets)).map((t) => ({
+      id: t.id,
+      orderId: t.orderId,
+      status: t.status,
+      doneAt: t.doneAt?.toISOString() ?? null,
+      from: t.splitFromId,
+    }));
+    const there = (await owners.db.select().from(schema.kitchenTickets)).map((t) => ({
+      id: t.id,
+      orderId: t.orderId,
+      status: t.status,
+      doneAt: t.doneAt?.toISOString() ?? null,
+      from: t.splitFromId,
+    }));
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+    expect(there.sort(byId)).toEqual(here.sort(byId));
+    return here;
+  }
+  async function synced(r: Relay) {
+    for (let i = 0; i < 6; i++) if ((await r.sync.tick()).pending === 0) break;
+    expect(await pendingSeqs(r)).toEqual([]);
+    expect(await quarantine()).toEqual([]);
+  }
+
+  it('takes every tap, undo, bump, recall and "served" offline, once each; the cloud has the same after a lost answer', async () => {
+    const line = net();
+    const s = await on(await pairedRelay(line, 3));
+    const a = await s.bill(1, [
+      [steak, 1],
+      [soup, 2],
+      [beer, 1],
+    ]);
+    await synced(s.r);
+    const asSent = billOnly(await s.read(a));
+    const before = await books();
+    line.down = true;
+    // Two screens tap at once: the item is preparing once, and told once.
+    const seqs = (await pendingSeqs(s.r)).length;
+    await Promise.all([1, 2].map(() => ok(s.step(a, 'Steak', 'sent', 'preparing'))));
+    expect(await pendingSeqs(s.r)).toHaveLength(seqs + 1);
+    await ok(s.step(a, 'Steak', 'preparing', 'sent'));
+    await ok(s.step(a, 'Steak', 'sent', 'preparing'));
+    await ok(s.step(a, 'Steak', 'preparing', 'ready'));
+    expect((await s.bump(a, 'Soup')).status).toBe('done');
+    const back = await ok<KitchenTicket>(s.kds('POST', '/kds/recall'));
+    expect(back.status).toBe('new');
+    expect(back.lines.map((l) => [l.name, l.kitchen?.readyAt != null])).toEqual([
+      ['Steak', true],
+      ['Soup', false],
+    ]);
+    // The last item left tapped ready makes the ticket done, at that moment.
+    await ok(s.step(a, 'Soup', 'sent', 'preparing'));
+    const done = await ok<KitchenTicket>(s.step(a, 'Soup', 'preparing', 'ready'));
+    expect(done.doneAt).toBe(done.lines.find((l) => l.name === 'Soup')!.kitchen!.readyAt);
+    expect(
+      await refusal(s.serve(a, s.sam, { served: true, lineIds: [lineOf(a, 'Beer').id] })),
+    ).toEqual([409, 'NOT_READY']);
+    expect((await s.alerts()).bills).toMatchObject([
+      { tableName: '1', ready: [{ name: 'Steak' }, { name: 'Soup', quantity: 2 }] },
+    ]);
+    await Promise.all([ok(s.serve(a, s.nora)), ok(s.serve(a)), ok(s.serve(a))]);
+    await ok(s.serve(a, s.sam, { served: false, lineIds: [lineOf(a, 'Soup').id] }));
+    const now = await s.read(a);
+    expect(lineOf(now, 'Steak').kitchen).toMatchObject({ servedByName: 'Nora' });
+    expect(lineOf(now, 'Soup').kitchen).toMatchObject({ servedAt: null, servedByName: null });
+    expect(billOnly(now)).toEqual(asSent);
+    // A till that had the bill open meanwhile goes on without a conflict.
+    await ok(s.sam('PATCH', `/orders/${a.id}`, { version: a.version, covers: 2 }));
+
+    // The venue PC restarts before anything was sent; then the first answer is lost.
+    const beforeRestart = await s.read(a);
+    const again = await on(await restart(s.r, line));
+    expect(await again.read(a)).toEqual(beforeRestart);
+    line.down = false;
+    line.loseAnswerOf = line.batches + 1;
+    await synced(again.r);
+    const here = await again.read(a);
+    expect(await inCloud(a)).toEqual(here);
+    await sameTickets(again.r);
+    expect(await books()).toEqual({
+      ...before,
+      versions: String(Number(before!.versions) + here.version - a.version),
+    });
+    // Both kitchen screens say the same, start page included.
+    const { tickets, numbers, doneToday, averageTicketSeconds } = await again.board();
+    expect(await cloudBoard()).toMatchObject({
+      tickets,
+      numbers,
+      doneToday,
+      averageTicketSeconds,
+    });
+    expect(numbers!.map((n) => [n.new, n.preparing, n.ready])).toEqual([
+      [1, 0, 0], // Bar: the beer
+      [0, 0, 1], // Grill: the soup is not served
+      [0, 0, 0],
+    ]);
+    // The cloud changes nothing of it itself.
+    for (const res of [
+      ctx.app.inject({
+        method: 'POST',
+        url: `/api/v1${at(a, 'Beer')}/state`,
+        headers: { 'x-device-token': pass },
+        payload: { from: 'sent', to: 'preparing' },
+      }),
+      cloud('POST', `/orders/${a.id}/served`, { served: true }),
+      cloud('POST', `/orders/${a.id}/lines/${lineOf(a, 'Beer').id}/keep`, { askId: newId() }),
+    ])
+      expect(await refusal(res)).toEqual([409, 'RELAY_OWNED']);
+  });
+
+  it('"Can\'t make this" offline: sold out, taken off once by two tills, kept, taken back; HQ hears who asked', async () => {
+    const line = net();
+    const s = await on(await pairedRelay(line));
+    await ok(cloud('PATCH', `/locations/${loc}`, { protectWaiterBills: true }));
+    await synced(s.r);
+    line.down = true;
+    const a = await s.bill(1, [
+      [steak, 1],
+      [soup, 1],
+      [beer, 1],
+    ]);
+    const id = newId();
+    // The request sent twice, then another one: one is open.
+    await Promise.all([1, 2].map(() => ok(s.ask(a, 'Soup', id, { soldOut: true }))));
+    expect(await refusal(s.ask(a, 'Soup'))).toEqual([409, 'ASK_OPEN']);
+    expect(await refusal(s.step(a, 'Soup', 'sent', 'preparing'))).toEqual([409, 'ASK_OPEN']);
+    const menu = await ok<PosMenu>(s.sam('GET', `/locations/${loc}/menu`));
+    expect(menu.categories.flatMap((c) => c.items.map((i) => i.name))).not.toContain('Soup');
+    expect((await s.bump(a, 'Steak')).status).toBe('new');
+    expect((await s.alerts()).bills).toMatchObject([
+      { ready: [{ name: 'Steak' }], asks: [{ name: 'Soup', ask: { id, byName: 'Pass' } }] },
+    ]);
+    // On a colleague's protected bill it is theirs to take off; anybody may say "keep it" or bring the food.
+    const asked = await s.read(a);
+    expect(await refusal(s.takeOff(asked, 'Soup', id, s.nora))).toEqual([403, 'NOT_YOUR_BILL']);
+    await ok(s.serve(a, s.nora));
+    const answers = await Promise.all([
+      s.takeOff(asked, 'Soup', id),
+      s.takeOff(asked, 'Soup', id),
+      s.takeOff(asked, 'Soup', id),
+    ]);
+    expect(answers.map((r) => r.statusCode)).toEqual([200, 200, 200]);
+    let now = await s.read(a);
+    expect(now.version).toBe(asked.version + 1);
+    expect(lineOf(now, 'Soup')).toMatchObject({
+      status: 'void',
+      voidReason: 'Sold out',
+      voidAskedByName: 'Pass',
+      voidApprovedByName: null,
+    });
+    expect(now.totalMinor).toBeLessThan(asked.totalMinor);
+    // The last item left was the soup: the ticket is done.
+    expect((await s.board()).tickets.map((t) => t.lines.map((l) => l.name))).toEqual([['Beer']]);
+    // Another item: two answers at once, one counts.
+    const second = newId();
+    await ok(s.ask(now, 'Beer', second));
+    const both = await Promise.all([
+      s.keep(now, 'Beer', second, s.nora),
+      s.withdraw(now, 'Beer', second),
+    ]);
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(await refusal(s.takeOff(now, 'Beer', second))).toEqual([409, 'ASK_ANSWERED']);
+    now = await s.read(a);
+
+    line.down = false;
+    line.loseAnswerOf = line.batches + 1;
+    await synced(s.r);
+    expect(await inCloud(a)).toEqual(now);
+    await sameTickets(s.r);
+    const available = await ok<{ items: { id: string; isAvailable: boolean }[] }>(
+      cloud('GET', `/locations/${loc}/item-availability`),
+    );
+    expect(available.items.find((i) => i.id === soup)!.isAvailable).toBe(false);
+    const report = await ok<VoidsRefundsReport>(
+      cloud('GET', `/businesses/${biz}/voids-refunds?from=${a.tradingDay}&to=${a.tradingDay}`),
+    );
+    expect(report.rows).toMatchObject([
+      { reason: 'Sold out', askedByName: 'Pass', approvedByName: null, byName: ORG_A.staffName },
+    ]);
+  });
+
+  it('a paid bill needs a refund: the request ends with it, and the books have the sale and the refund only', async () => {
+    const line = net();
+    const s = await on(await pairedRelay(line));
+    line.down = true;
+    const a = await s.bill(1, [
+      [steak, 1],
+      [soup, 1],
+    ]);
+    const id = newId();
+    await ok(s.ask(a, 'Soup', id));
+    const pay = (amountMinor: number) =>
+      ok(s.sam('POST', `/orders/${a.id}/payments`, { method: 'card', amountMinor }), 201);
+    await pay(a.totalMinor - 100);
+    expect(await refusal(s.takeOff(await s.read(a), 'Soup', id))).toEqual([409, 'BELOW_PAID']);
+    await pay(100);
+    expect(await refusal(s.takeOff(await s.read(a), 'Soup', id))).toEqual([409, 'ORDER_CLOSED']);
+    expect((await s.alerts()).bills).toMatchObject([
+      { status: 'paid', asks: [{ name: 'Soup', ask: { id } }] },
+    ]);
+    const refunded = await ok<{ order: Order }>(
+      s.mia('POST', `/orders/${a.id}/refunds`, {
+        method: 'card',
+        reason: 'Sold out',
+        lines: [{ lineId: lineOf(a, 'Soup').id, quantity: 1 }],
+      }),
+      201,
+    );
+    expect(lineOf(refunded.order, 'Soup').kitchen!.ask).toMatchObject({ status: 'refunded' });
+    expect((await s.alerts()).bills).toEqual([]);
+    expect((await s.bump(a, 'Steak')).status).toBe('done');
+    line.down = false;
+    await synced(s.r);
+    expect(await inCloud(a)).toEqual(await s.read(a));
+    await sameTickets(s.r);
+    const entries = await owners.db.select().from(schema.journalEntries);
+    expect(entries.map((e) => e.sourceType).sort()).toEqual(['order', 'refund']);
+    await withTenant(owners.db, ORG_A.ids.org, async (tx) =>
+      expect(await reconcileSales(tx, biz)).toEqual([]),
+    );
+  });
+
+  it('moves, joins and cuts items with their state, offline; nothing goes back to the kitchen', async () => {
+    const line = net();
+    const s = await on(await pairedRelay(line, 2));
+    line.down = true;
+    const a = await s.bill(1, [
+      [steak, 3],
+      [soup, 1],
+    ]);
+    const b = await s.bill(2, [[beer, 1]]);
+    await ok(s.step(a, 'Steak', 'sent', 'preparing'));
+    await ok(s.step(a, 'Steak', 'preparing', 'ready'));
+    const { from, to } = await ok<{ from: Order; to: Order }>(
+      s.sam('POST', `/orders/${a.id}/move-items`, {
+        id: newId(),
+        version: a.version,
+        toOrderId: b.id,
+        toVersion: b.version,
+        lines: [{ lineId: lineOf(a, 'Steak').id, quantity: 2 }],
+      }),
+    );
+    expect(lineOf(to, 'Steak').kitchen).toEqual(lineOf(from, 'Steak').kitchen);
+    // The screen's old ticket has the soup and the steak that stayed; the part that went is done.
+    expect((await s.board()).tickets.map((t) => t.lines.map((l) => [l.name, l.quantity]))).toEqual([
+      [
+        ['Steak', 1],
+        ['Soup', 1],
+      ],
+      [['Beer', 1]],
+    ]);
+    // Only the soup goes to a free table: what stays of the first ticket is done.
+    const id = newId();
+    await ok(s.ask(from, 'Soup', id));
+    const third = await ok<{ from: Order; to: Order }>(
+      s.sam('POST', `/orders/${a.id}/move-items`, {
+        id: newId(),
+        version: from.version,
+        tableId: tables[2],
+        lines: [{ lineId: lineOf(from, 'Soup').id, quantity: 1 }],
+      }),
+    );
+    expect((await s.board()).tickets.map((t) => t.lines.map((l) => l.name)).sort()).toEqual([
+      ['Beer'],
+      ['Soup'],
+    ]);
+    expect(lineOf(third.to, 'Soup').kitchen!.ask).toMatchObject({ id, status: 'open' });
+    // Joined, and answered on the bill it is on now.
+    const joined = await ok<Order>(
+      s.sam('POST', `/orders/${third.to.id}/merge`, {
+        id: newId(),
+        toOrderId: b.id,
+        version: third.to.version,
+        toVersion: to.version,
+      }),
+    );
+    await ok(s.takeOff(joined, 'Soup', id));
+    // A manager voids the last open item of a ticket on another bill.
+    const c = await s.bill(3, [
+      [steak, 1],
+      [soup, 1],
+    ]);
+    await ok(s.step(c, 'Steak', 'sent', 'preparing'));
+    await ok(s.step(c, 'Steak', 'preparing', 'ready'));
+    await ok(
+      s.mia('POST', `/orders/${c.id}/lines/${lineOf(c, 'Soup').id}/void`, {
+        version: c.version,
+        reason: 'Guest left',
+      }),
+    );
+    expect((await s.board()).tickets.map((t) => t.lines.map((l) => l.name))).toEqual([['Beer']]);
+
+    line.down = false;
+    line.loseAnswerOf = line.batches + 2;
+    await synced(s.r);
+    for (const o of [a, b, third.to, c]) expect(await inCloud(o)).toEqual(await s.read(o));
+    const tickets = await sameTickets(s.r);
+    expect(tickets.filter((t) => t.status === 'new')).toHaveLength(1);
+    const { tickets: shown, numbers } = await s.board();
+    expect(await cloudBoard()).toMatchObject({ tickets: shown, numbers });
+  });
+
+  it('refuses the same things as the cloud: another location, a till, a served item, an unknown request', async () => {
+    const there = await ok<{ id: string }>(
+      cloud('POST', '/locations', { businessId: biz, name: 'Second' }),
+      201,
+    );
+    const other = await pairKds(there.id, 'Other pass');
+    const s = await on(await pairedRelay(net()));
+    const a = await s.bill(1, [[steak, 1]]);
+    const path = `${at(a, 'Steak')}/state`;
+    const tap = { from: 'sent', to: 'preparing' };
+    expect(await refusal(s.kds('POST', path, tap, other))).toEqual([401, 'DEVICE_UNAUTHORIZED']);
+    expect(await refusal(s.kds('POST', path, tap, ORG_A.deviceToken))).toEqual([
+      403,
+      'NOT_A_KITCHEN_DISPLAY',
+    ]);
+    for (const path of ['kitchen-alerts', 'failed-prints'])
+      expect(await refusal(s.sam('GET', `/locations/${there.id}/${path}`))).toEqual([
+        403,
+        'OUT_OF_SCOPE',
+      ]);
+    expect(
+      await refusal(
+        s.sam('POST', `/locations/${there.id}/failed-prints/retry`, { ids: [newId()] }),
+      ),
+    ).toEqual([403, 'OUT_OF_SCOPE']);
+    expect(await refusal(s.kds('POST', path, { from: 'sent', to: 'ready' }))).toEqual([
+      400,
+      'VALIDATION_ERROR',
+    ]);
+    expect(await refusal(s.keep(a, 'Steak', newId()))).toEqual([409, 'ASK_ANSWERED']);
+    expect(await refusal(s.takeOff(a, 'Steak', newId()))).toEqual([409, 'ASK_ANSWERED']);
+    await s.bump(a, 'Steak');
+    expect(await refusal(s.ask(a, 'Steak'))).toEqual([409, 'ITEM_READY']);
+    await ok(s.serve(a));
+    // Served: the kitchen's undo changes nothing, and recall finds nothing to bring back.
+    expect((await ok<KitchenTicket>(s.step(a, 'Steak', 'ready', 'sent'))).status).toBe('done');
+    expect(await refusal(s.kds('POST', '/kds/recall'))).toEqual([404, 'NOTHING_TO_RECALL']);
+    expect(await refusal(s.serve({ id: newId() }))).toEqual([404, 'NOT_FOUND']);
+    expect(JSON.stringify(await s.board())).not.toMatch(/minor|price|total/i);
+  });
+
+  it('an older Relay says only that a ticket was bumped or brought back: its items follow', async () => {
+    const line = net();
+    const s = await on(await pairedRelay(line));
+    line.down = true;
+    const a = await s.bill(1, [
+      [steak, 1],
+      [soup, 1],
+    ]);
+    const b = await s.bill(2, [[steak, 1]]);
+    await s.bump(a, 'Steak');
+    await s.bump(b, 'Steak');
+    await ok(s.kds('POST', '/kds/recall'));
+    // What 0.1.10 would have written.
+    for (const row of await outbox(s.r)) {
+      const p = structuredClone(row.payload) as {
+        lines?: unknown;
+        order?: { lines: { kitchen?: unknown; voidAskedByName?: unknown }[] };
+      };
+      delete p.lines;
+      for (const l of p.order?.lines ?? []) {
+        delete l.kitchen;
+        delete l.voidAskedByName;
+      }
+      await s.r.db
+        .update(sqlite.outbox)
+        .set({ payload: p as Record<string, unknown> })
+        .where(eq(sqlite.outbox.id, row.id));
+    }
+    line.down = false;
+    await synced(s.r);
+    const [ticket] = (await sameTickets(s.r)).filter((t) => t.orderId === a.id);
+    expect((await inCloud(a)).lines.map((l) => l.kitchen!.readyAt)).toEqual([
+      ticket!.doneAt,
+      ticket!.doneAt,
+    ]);
+    expect((await inCloud(b)).lines.map((l) => l.kitchen!.readyAt)).toEqual([null]);
+  });
+
+  it('a tap waits behind its bill when that was set aside, and never holds the bill back; replay takes all in order', async () => {
+    const s = await on(await pairedRelay(net()));
+    const a = await s.bill(1, [[steak, 1]]);
+    await s.bump(a, 'Steak');
+    await ok(s.serve(a));
+    const rows = await outbox(s.r);
+    const first = rows.find((e) => e.aggregateId === a.id)!;
+    await s.r.db
+      .update(sqlite.outbox)
+      .set({ payload: { type: 'order.opened' } })
+      .where(eq(sqlite.outbox.id, first.id));
+    for (let i = 0; i < 4; i++) await s.r.sync.tick();
+    const held = await quarantine();
+    expect(held.map((h) => h.type)).toEqual(
+      expect.arrayContaining(['order.opened', 'ticket.bumped', 'ticket.items_changed']),
+    );
+    const broken = held.find((h) => h.type === 'order.opened')!;
+    await owners.db
+      .update(schema.syncQuarantine)
+      .set({ payload: first.payload as Record<string, unknown> })
+      .where(eq(schema.syncQuarantine.id, broken.id));
+    await ok(cloud('POST', `/sync-quarantine/${broken.id}/replay`));
+    for (const h of await quarantine())
+      if (h.status !== 'replayed') await ok(cloud('POST', `/sync-quarantine/${h.id}/replay`));
+    expect((await quarantine()).every((h) => h.status === 'replayed')).toBe(true);
+    expect(await inCloud(a)).toEqual(await s.read(a));
+
+    // A tap that cannot be read: the bill it is about goes on and is paid.
+    const b = await s.bill(2, [[steak, 1]]);
+    await ok(s.step(b, 'Steak', 'sent', 'preparing'));
+    const tap = (await outbox(s.r)).filter((e) => e.kind === 'ticket.items_changed').at(-1)!;
+    await s.r.db
+      .update(sqlite.outbox)
+      .set({ payload: { type: 'ticket.items_changed' } })
+      .where(eq(sqlite.outbox.id, tap.id));
+    await ok(
+      s.sam('POST', `/orders/${b.id}/payments`, { method: 'card', amountMinor: b.totalMinor }),
+      201,
+    );
+    for (let i = 0; i < 4; i++) await s.r.sync.tick();
+    expect((await quarantine()).filter((h) => h.status !== 'replayed')).toHaveLength(1);
+    expect((await inCloud(b)).status).toBe('paid');
+    expect(await owners.db.$count(schema.journalEntries)).toBe(1);
+  });
+
+  it('a Relay that takes over knows how far each item is, and an open request is answered there', async () => {
+    const s = await on(await pairedRelay(net()));
+    const a = await s.bill(1, [
+      [steak, 1],
+      [soup, 1],
+      [beer, 1],
+    ]);
+    const id = newId();
+    await ok(s.step(a, 'Steak', 'sent', 'preparing'));
+    await ok(s.ask(a, 'Soup', id));
+    await s.bump(a, 'Beer');
+    await synced(s.r);
+    // A ticket the replaced Relay bumped as a whole, before items had a state.
+    const old = await s.bill(2, [[steak, 1]]);
+    await s.bump(old, 'Steak');
+    await synced(s.r);
+    await owners.db
+      .update(schema.orderLines)
+      .set({ kitchen: null })
+      .where(eq(schema.orderLines.orderId, old.id));
+    const { r, code } = await unpairedRelay(net());
+    await ok(
+      cloud('POST', `/locations/${loc}/relays`, { code, name: 'New PC', replace: true }),
+      201,
+    );
+    expect((await r.pairing.tick()).status).toBe('paired');
+    await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
+    expect((await r.sync.tick()).cloud).toBe('ok');
+    const next = await on(r);
+    expect(await next.read(a)).toEqual(await inCloud(a));
+    const [bumped] = (await next.read(old)).lines;
+    expect(bumped!.kitchen!.readyAt).not.toBeNull();
+    // The whole-ticket bump is not told as new food of every table: it is ready, and can be served.
+    await ok(next.serve(old));
+    expect((await next.board()).tickets).toHaveLength(1);
+    const off = await ok<Order>(next.takeOff(await next.read(a), 'Soup', id));
+    expect(lineOf(off, 'Soup').voidAskedByName).toBe('Pass');
+    await ok(next.step(a, 'Steak', 'preparing', 'ready'));
+    expect((await next.board()).tickets).toEqual([]);
+    await synced(next.r);
+    expect(await inCloud(a)).toEqual(await next.read(a));
+  });
+
+  // ─── failed prints ────────────────────────────────────────────────────────
+
+  describe('failed prints on the till', () => {
+    const servers: ReturnType<typeof createServer>[] = [];
+    afterEach(async () => {
+      for (const s of servers.splice(0)) await new Promise((done) => s.close(done));
+    });
+    /** A printer that is off at first, on a port of its own. */
+    async function printer() {
+      const printed: string[] = [];
+      const listen = (port: number) => {
+        const server = createServer((socket) => {
+          const parts: Buffer[] = [];
+          socket.on('data', (d: Buffer) => {
+            if (d.length === 3 && d[0] === 0x10) socket.write(Buffer.from([0x12]));
+            else parts.push(d);
+          });
+          socket.on('end', () => {
+            if (parts.length) printed.push(Buffer.concat(parts).toString('latin1'));
+            socket.end();
+          });
+          socket.on('error', () => undefined);
+        });
+        return new Promise<typeof server>((done) =>
+          server.listen(port, '127.0.0.1', () => done(server)),
+        );
+      };
+      const first = await listen(0);
+      const { port } = first.address() as AddressInfo;
+      await new Promise((done) => first.close(done));
+      return { port, printed, on: async () => void servers.push(await listen(port)) };
+    }
+
+    it('lists what did not come out and brings it out once, from two tills, with the internet down', async () => {
+      const line = net();
+      let ahead = 0;
+      const r = await pairedRelay(
+        line,
+        5,
+        undefined,
+        {},
+        {
+          printing: { now: () => Date.now() + ahead },
+        },
+      );
+      const kitchen = await printer();
+      const front = await printer();
+      const add = (name: string, port: number, receipts: boolean, stationIds: string[]) =>
+        ok<{ printerId: string }>(
+          cloud('POST', `/locations/${loc}/printers`, {
+            name,
+            host: '127.0.0.1',
+            port,
+            columns: 48,
+            receipts,
+            stationIds,
+          }),
+          202,
+        );
+      const { stations } = await ok<PosMenu>(cloud('GET', `/locations/${loc}/menu`));
+      await add(
+        'Kitchen printer',
+        kitchen.port,
+        false,
+        stations.map((x) => x.id),
+      );
+      const { printerId } = await add('Front printer', front.port, true, []);
+      await r.sync.tick();
+      const s = await on(r);
+      line.down = true;
+      const a = await s.bill(1, [
+        [steak, 1],
+        [beer, 1],
+      ]);
+      const gone = await s.bill(2, [[soup, 1]]);
+      await ok(
+        s.sam('POST', `/orders/${a.id}/payments`, { method: 'card', amountMinor: a.totalMinor }),
+        201,
+      );
+      await ok(s.sam('POST', `/orders/${a.id}/receipt/print`));
+      const list = async (who: Pos = s.sam) =>
+        (await ok<{ prints: FailedPrint[] }>(who('GET', `/locations/${loc}/failed-prints`))).prints;
+      const retry = (ids: string[], who: Pos = s.sam) =>
+        ok<{ prints: FailedPrint[]; retried: number }>(
+          who('POST', `/locations/${loc}/failed-prints/retry`, { ids }),
+        );
+      const settle = async () => {
+        r.printing.kick();
+        await r.printing.idle();
+      };
+      await settle();
+      // Still trying by itself: nothing failed yet.
+      expect(await list()).toEqual([]);
+      // A test page fails too, and is not for the till.
+      await r.store.write(r.auth.venue().identity, async (w) => {
+        await w.db.insert(sqlite.printJobs).values({
+          id: newId(),
+          printerId,
+          kind: 'test',
+          status: 'pending',
+          title: 'Test print',
+          data: '',
+          nextAttemptAt: new Date(),
+          createdAt: new Date(),
+        });
+      });
+      // The ticket of a bill that was cancelled since: nobody should make it.
+      await ok(s.mia('POST', `/orders/${gone.id}/cancel`, {}));
+      ahead = 16 * 60_000;
+      await settle();
+      const failed = await list();
+      expect(failed.map((f) => [f.kind, f.title, f.printerName, f.tableName, f.error])).toEqual(
+        expect.arrayContaining([
+          [
+            'kitchen',
+            `#${a.orderNumber} Grill`,
+            'Kitchen printer',
+            '1',
+            'The printer did not answer',
+          ],
+          [
+            'kitchen',
+            `#${a.orderNumber} Bar`,
+            'Kitchen printer',
+            '1',
+            'It waited behind another print',
+          ],
+          [
+            'receipt',
+            expect.stringContaining(`#${a.orderNumber}`),
+            'Front printer',
+            '1',
+            'The printer did not answer',
+          ],
+        ]),
+      );
+      expect(failed).toHaveLength(3);
+      expect((await s.alerts(s.nora)).failedPrints).toBe(3);
+
+      // Two tills press "Retry all" at once, and one of them twice.
+      await kitchen.on();
+      await front.on();
+      const ids = failed.map((f) => f.id);
+      const results = await Promise.all([retry(ids), retry(ids, s.nora), retry(ids)]);
+      expect(results.map((x) => x.retried).sort()).toEqual([0, 0, 3]);
+      await settle();
+      await settle();
+      expect(kitchen.printed).toHaveLength(2);
+      for (const paper of kitchen.printed) {
+        expect(paper).toContain('PRINTED LATE');
+        expect(paper).not.toContain('REPRINT');
+      }
+      // The receipt comes out as it was: its first print, without a mark.
+      expect(front.printed).toHaveLength(1);
+      expect(front.printed[0]).not.toMatch(/COPY|PRINTED LATE|REPRINT/);
+      expect(await list()).toEqual([]);
+      expect((await s.alerts()).failedPrints).toBe(0);
+      expect((await retry(ids)).retried).toBe(0);
+
+      // HQ's report has both, with the waiter's name, once the internet is back.
+      line.down = false;
+      await synced(r);
+      const report = await ok<KitchenReprintsReport>(
+        cloud('GET', `/businesses/${biz}/kitchen-reprints?from=${a.tradingDay}&to=${a.tradingDay}`),
+      );
+      const winner = results.findIndex((x) => x.retried === 3) === 1 ? 'Nora' : ORG_A.staffName;
+      expect(report.rows).toHaveLength(2);
+      for (const row of report.rows)
+        expect(row).toMatchObject({
+          reason: 'Did not print',
+          hadNotPrinted: true,
+          source: 'till',
+          byName: winner,
+        });
+      expect(report.rows[0]!.tabletName).toBeTruthy();
+    });
+
+    it('retries one and leaves the others, and what fails again is listed again', async () => {
+      let ahead = 0;
+      const r = await pairedRelay(
+        net(),
+        5,
+        undefined,
+        {},
+        {
+          printing: { now: () => Date.now() + ahead },
+        },
+      );
+      const kitchen = await printer();
+      const { stations } = await ok<PosMenu>(cloud('GET', `/locations/${loc}/menu`));
+      await ok(
+        cloud('POST', `/locations/${loc}/printers`, {
+          name: 'Kitchen printer',
+          host: '127.0.0.1',
+          port: kitchen.port,
+          columns: 48,
+          receipts: false,
+          stationIds: stations.map((x) => x.id),
+        }),
+        202,
+      );
+      await r.sync.tick();
+      const s = await on(r);
+      await s.bill(1, [
+        [steak, 1],
+        [beer, 1],
+      ]);
+      const settle = async () => {
+        r.printing.kick();
+        await r.printing.idle();
+      };
+      await settle();
+      ahead = 16 * 60_000;
+      await settle();
+      const list = async () =>
+        (await ok<{ prints: FailedPrint[] }>(s.sam('GET', `/locations/${loc}/failed-prints`)))
+          .prints;
+      const [first, second] = await list();
+      const after = await ok<{ prints: FailedPrint[]; retried: number }>(
+        s.sam('POST', `/locations/${loc}/failed-prints/retry`, { ids: [first!.id] }),
+      );
+      expect([after.retried, after.prints.map((p) => p.id)]).toEqual([1, [second!.id]]);
+      // The printer is still off: it fails once more, as a new line of the list.
+      await settle();
+      ahead = 32 * 60_000;
+      await settle();
+      const again = await list();
+      expect(again.map((p) => p.title).sort()).toEqual([first!.title, second!.title].sort());
+      expect(again.map((p) => p.id)).toContain(second!.id);
+      // Not before a real person chose something, and only things that exist.
+      expect(
+        await refusal(s.sam('POST', `/locations/${loc}/failed-prints/retry`, { ids: [] })),
+      ).toEqual([400, 'VALIDATION_ERROR']);
+    });
   });
 });

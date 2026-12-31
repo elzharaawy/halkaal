@@ -113,6 +113,13 @@
       "when": 1798712414352,
       "tag": "0015_cash_control",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798721811807,
+      "tag": "0016_kitchen_states",
+      "breakpoints": true
     }
   ]
 }

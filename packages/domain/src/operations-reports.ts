@@ -239,6 +239,8 @@ export const voidsRefundsReportSchema = z.object({
       reason: z.string().nullable(),
       byName: z.string(),
       approvedByName: z.string().nullable(),
+      /** A void the kitchen asked for: the screen that could not make the item. */
+      askedByName: z.string().nullish(),
     }),
   ),
 });

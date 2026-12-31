@@ -51,6 +51,8 @@ export const orderAuditItemSchema = z.object({
   reason: z.string().nullable(),
   byName: z.string().nullable(),
   approvedByName: z.string().nullable(),
+  /** A void the kitchen asked for: the screen that could not make the item. */
+  askedByName: z.string().nullish(),
   blocked: z.enum(ORDER_AUDIT_BLOCKS).nullable(),
   signOff: z
     .object({
@@ -102,6 +104,7 @@ const RELAY_EVENTS: Record<string, string> = {
   'customer.added': 'Customer added',
   'ticket.bumped': 'Ticket bumped',
   'ticket.recalled': 'Ticket recalled',
+  'ticket.items_changed': 'Kitchen item updated',
   'item.availability_set': 'Item 86',
   'device.paired': 'Tablet paired',
   'pin.locked': 'PIN locked',

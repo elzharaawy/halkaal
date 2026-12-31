@@ -4,6 +4,7 @@ import {
   givenDiscountSchema,
   keptRateSchema,
   kitchenReprintSchema,
+  lineKitchenSchema,
   LINE_STATUSES,
   ORDER_STATUSES,
   ORDER_TYPES,
@@ -67,6 +68,9 @@ export const relayLineSchema = z.object({
   voidReason: z.string().nullable(),
   voidedByName: z.string().nullable(),
   voidApprovedByName: z.string().nullable(),
+  /** Missing from a Relay older than 0.1.11: what the cloud has stays. */
+  voidAskedByName: z.string().nullish(),
+  kitchen: lineKitchenSchema.nullish(),
   /** Relays from before complimentary items leave it out. */
   comps: z
     .array(
@@ -203,8 +207,10 @@ export const receiptPrintedEventSchema = z.object({
 
 export const ticketEventSchema = z.object({
   ...base,
-  type: z.enum(['ticket.bumped', 'ticket.recalled']),
+  type: z.enum(['ticket.bumped', 'ticket.recalled', 'ticket.items_changed']),
   ticket: ticketStateSchema,
+  /** Its items as they now are. Missing from a Relay older than 0.1.11, which knows whole tickets only. */
+  lines: z.array(z.object({ id: uuidSchema, kitchen: lineKitchenSchema })).optional(),
 });
 
 export const availabilityEventSchema = z.object({

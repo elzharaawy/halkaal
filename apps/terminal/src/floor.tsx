@@ -17,6 +17,7 @@ import {
   Globe,
   ListChecks,
   Plus,
+  PrinterX,
   QrCode,
   ReceiptText,
   Wallet,
@@ -26,6 +27,8 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
 import { isMine } from './bills';
 import { OldDrawerNotice } from './cashier';
+import { FloorBadge } from './kitchen-alerts';
+import { useKitchen, type FloorMark } from './kitchen-feed';
 import { pos, useQueue } from './offline';
 import { useOnlineOrders, useTableOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
@@ -44,11 +47,14 @@ export const clock = (iso: string) =>
 function TableButton({
   table,
   now,
+  mark,
   selected,
   onClick,
 }: {
   table: FloorTable;
   now: number;
+  /** Food that is ready here, or a question of the kitchen. */
+  mark: FloorMark | undefined;
   selected: boolean;
   onClick: () => void;
 }) {
@@ -63,7 +69,7 @@ function TableButton({
       type="button"
       onClick={onClick}
       aria-pressed={selected}
-      aria-label={tableLabel(table, now)}
+      aria-label={tableLabel(table, now, mark)}
       style={{ left: `${table.posX}%`, top: `${table.posY}%` }}
       className={cn(
         'absolute flex -translate-x-1/2 flex-col items-center justify-center border-2 transition-colors',
@@ -92,6 +98,7 @@ function TableButton({
           <span className="text-body-sm leading-tight tabular-nums text-muted-foreground">
             {o.covers} · {minutesSince(o.openedAt, now)}m
           </span>
+          {mark ? <FloorBadge mark={mark} /> : null}
         </>
       ) : (
         <>
@@ -115,6 +122,10 @@ function Legend() {
           {TABLE_STATE_LABELS[s]}
         </li>
       ))}
+      <li className="flex items-center gap-1">
+        <span aria-hidden className="size-2 rounded-full bg-success" />
+        Food ready
+      </li>
     </ul>
   );
 }
@@ -126,6 +137,7 @@ interface OpenEntry {
   title: string;
   detail: string;
   totalMinor: number;
+  mark: FloorMark | undefined;
 }
 
 function MyTables({ entries, onOpen }: { entries: OpenEntry[]; onOpen: (id: string) => void }) {
@@ -161,6 +173,9 @@ function MyTables({ entries, onOpen }: { entries: OpenEntry[]; onOpen: (id: stri
             <span className="min-w-0 flex-1 leading-tight">
               <span className="block truncate text-body-lg font-semibold">{e.title}</span>
               <span className="block text-body text-muted-foreground">{e.detail}</span>
+              {e.mark ? (
+                <span className="block text-body font-medium">{markText(e.mark)}</span>
+              ) : null}
             </span>
             <span className="text-body-lg font-semibold tabular-nums">
               {formatMoney(e.totalMinor)}
@@ -172,13 +187,23 @@ function MyTables({ entries, onOpen }: { entries: OpenEntry[]; onOpen: (id: stri
   );
 }
 
-const takeawayEntry = (o: Order, now: number): OpenEntry => ({
+/** "2 ready to serve · the kitchen has a question". */
+const markText = (m: FloorMark) =>
+  [
+    m.ready > 0 ? `${m.ready} ready to serve` : null,
+    m.asks > 0 ? 'The kitchen has a question' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+const takeawayEntry = (o: Order, now: number, mark: FloorMark | undefined): OpenEntry => ({
   id: o.id,
   badge: 'TA',
   state: o.billRequestedAt ? 'bill' : o.pendingCount > 0 ? 'seated' : 'ordered',
   title: `Takeaway ${orderRef(o.orderNumber)}`,
   detail: `${o.pendingCount > 0 ? `${o.pendingCount} unsent · ` : ''}${minutesSince(o.openedAt, now)} min`,
   totalMinor: o.totalMinor,
+  mark,
 });
 
 export function FloorScreen({
@@ -192,6 +217,7 @@ export function FloorScreen({
   onClock,
   onOnline,
   onTableOrders,
+  onFailedPrints,
 }: {
   device: PairedDevice['device'];
   me: Staff;
@@ -203,10 +229,12 @@ export function FloorScreen({
   onClock: () => void;
   onOnline: () => void;
   onTableOrders: () => void;
+  onFailedPrints: () => void;
 }) {
   const { online, relayDown } = useContext(ShellContext);
   const { feed } = useOnlineOrders();
   const { feed: tables } = useTableOrders();
+  const { feed: kitchen } = useKitchen();
   const tablesWaiting = waiting(tables.list?.requests ?? []).length;
   const onlineWaiting = waiting(feed.list?.orders ?? []).length;
   const [floor, setFloor] = useState<Floor | null>(null);
@@ -273,10 +301,11 @@ export function FloorScreen({
           title: TABLE_STATE_LABELS[state],
           detail: `${o.covers} cover${o.covers === 1 ? '' : 's'} · ${minutesSince(o.openedAt, now)} min`,
           totalMinor: o.totalMinor,
+          mark: kitchen.marks.get(o.id),
         };
       }),
     // Takeaways have no place on the plan, so every open one is listed here.
-    ...(floor?.takeaways ?? []).map((o) => takeawayEntry(o, now)),
+    ...(floor?.takeaways ?? []).map((o) => takeawayEntry(o, now, kitchen.marks.get(o.id))),
   ];
 
   const start = async (covers: number) => {
@@ -365,6 +394,7 @@ export function FloorScreen({
                   key={t.id}
                   table={t}
                   now={now}
+                  mark={t.order ? kitchen.marks.get(t.order.id) : undefined}
                   selected={t.id === selected?.id}
                   onClick={() => onTable(t)}
                 />
@@ -401,6 +431,17 @@ export function FloorScreen({
           {toCheck > 0 ? (
             <Button variant="outline" size="lg" disabled={relayDown} onClick={onChecks}>
               <ListChecks aria-hidden /> Check payments ({toCheck})
+            </Button>
+          ) : null}
+          {kitchen.failedPrints ? (
+            <Button
+              variant="outline"
+              size="lg"
+              className="border-danger text-danger"
+              disabled={relayDown}
+              onClick={onFailedPrints}
+            >
+              <PrinterX aria-hidden /> Failed prints ({kitchen.failedPrints})
             </Button>
           ) : null}
           <Button variant="outline" size="lg" onClick={onClock}>

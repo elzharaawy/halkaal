@@ -2,9 +2,11 @@ import type {
   ApprovalAlert,
   CashierScreen,
   CheckPayment,
+  FailedPrint,
   Floor,
   GiveDiscount,
   HandOver,
+  KitchenAlerts,
   MergeOrder,
   MoveItems,
   MoveOrder,
@@ -24,6 +26,8 @@ import type {
   CompRequest,
   DrawerExpenseCategory,
   RefundRequest,
+  RetriedPrints,
+  ServeItems,
   StaffToken,
   TableRequest,
   TableRequestsList,
@@ -299,10 +303,28 @@ export const api = {
       body: { reason },
       commandId,
     }),
+  // Kitchen and waiter. None of these change the bill but the void.
+  kitchenAlerts: (locationId: string) =>
+    request<KitchenAlerts>(`/locations/${locationId}/kitchen-alerts`),
+  /** Brought to the table, or not after all. Without `lineIds`: everything that is ready. */
+  serve: (id: string, body: ServeItems) =>
+    request<Order>(`/orders/${id}/served`, { method: 'POST', body }),
+  /** The kitchen says it cannot make it; the guest waits for it all the same. */
+  keep: (id: string, lineId: string, askId: string) =>
+    request<Order>(`/orders/${id}/lines/${lineId}/keep`, { method: 'POST', body: { askId } }),
+  /** On a Relay: today's kitchen tickets and receipts that no printer brought out. */
+  failedPrints: (locationId: string) =>
+    request<{ prints: FailedPrint[] }>(`/locations/${locationId}/failed-prints`),
+  retryPrints: (locationId: string, ids: string[]) =>
+    request<RetriedPrints>(`/locations/${locationId}/failed-prints/retry`, {
+      method: 'POST',
+      body: { ids },
+    }),
+  /** `askId`: the kitchen's open request, which gives the reason and stands in for a manager's PIN. */
   voidLine: (
     id: string,
     lineId: string,
-    body: { version: number; reason: string; approval?: Approval },
+    body: { version: number; reason?: string; approval?: Approval; askId?: string },
   ) => request<Order>(`/orders/${id}/lines/${lineId}/void`, { method: 'POST', body }),
   /** Give items (or, with no `lines`, the whole bill) free. */
   comp: (id: string, body: CompRequest, commandId?: string) =>

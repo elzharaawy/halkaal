@@ -301,6 +301,9 @@ export const pos = {
     }
     try {
       const order = await api.order(id);
+      // Changed on this tablet while the answer was on its way: that copy stays.
+      const mine = state.orderIds.includes(id) ? await cachedOrder(id) : null;
+      if (mine) return mine;
       await cacheOrder(order);
       return order;
     } catch (e) {

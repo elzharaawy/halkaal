@@ -242,7 +242,8 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 - Later: Hold. Split and Bill came with slice 5.
 - Added in phase 10, not in the image: "Find an item" with the quantity pad in one row under the categories, and "Print bill"
   beside Discount and Split bill (`13 phase 10/order-search.png`, `order-print-bill.png`); "Move or hand over", and the notice on
-  another waiter's protected bill (`13 phase 10/till-move-menu.png`, `till-protected.png`).
+  another waiter's protected bill (`13 phase 10/till-move-menu.png`, `till-protected.png`); how far the kitchen is with each item, Served,
+  and the kitchen's question under an item it cannot make (`13 phase 10/till-ready.png`, `till-cant-make.png`).
 
 **Terminal modifier picker** (`terminal-04-modifier-picker.png`)
 
@@ -259,6 +260,8 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 - Course headings use the business's course names (Menu › Categories & tax; default Starters, Mains, Desserts).
 - Differs: only allergy notes are red, other notes are muted; "Online" means the API answered (no Relay yet). Notes with
   words like "allergy" are detected by text.
+- Since phase 10 (`13 phase 10/kds-start.png`, `kds-items.png`), not in the image: a start page with a card per station and "Stations" to
+  come back to it; an item is a button (Sent, Preparing, Ready) with its undo and "Can't make this" beside it.
 - Later: "HOLD" courses and fire times, order-ahead collection times ("Web #A231"), bar tabs (phase 2+ and
   storefront ordering), the Relay pushing tickets instead of polling (phase 2).
 
@@ -731,6 +734,20 @@ Part 3, cash control, has no mockups: it is built from the components of the dra
 | `hq-close-drawer`, `hq-shift-closed`          | hq       | `/shifts`: "Close drawer…", and the shift among the past ones       |
 | `hq-relay-shift-closed`                       | hq       | The same where the Relay closed it                                  |
 | `hq-payments-check`                           | hq       | `/reports/payments`: to check, checked or problem, with who said so |
+
+Part 4, kitchen and waiter, has no mockups either: it keeps the design of the kitchen display, the order screen and the floor plan. Pictures of what was built, taken by `e2e/kitchen-waiter.spec.ts` and `e2e/relay-offline.spec.ts`:
+
+| Image                                | App      | Route / screen                                                                      |
+| ------------------------------------ | -------- | ----------------------------------------------------------------------------------- |
+| `kds-start`                          | kds      | Start page: a card per station, one for tickets without one, and all of them        |
+| `kds-items`                          | kds      | Board: items sent, preparing and ready, the way back, "Can't make this"             |
+| `kds-cant-make`                      | kds      | The same (dialog): the reason, and sold out in one step                             |
+| `till-ready`, `till-ready-floor`     | terminal | The bar "Ready to serve" on the order view and the floor, where the table is marked |
+| `till-ready-amber`, `till-ready-red` | terminal | The same after 5 and after 10 minutes, with Silence                                 |
+| `till-kitchen-list`                  | terminal | "See all": everything the kitchen has for this waiter                               |
+| `till-cant-make`, `till-taken-off`   | terminal | Order view: the kitchen's question under the item, and the item off the bill        |
+| `till-failed-prints`                 | terminal | Floor > Failed prints, at a Relay location                                          |
+| `hq-voids-kitchen`                   | hq       | `/reports/operations/voids`: asked by the kitchen                                   |
 
 ## HQ top bar, template customizer and notifications (`docs/design/14 update design/`)
 

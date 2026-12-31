@@ -1,4 +1,11 @@
-import { courseName, type KitchenBoard, type KitchenItem, type KitchenTicket } from '@tably/domain';
+import {
+  type CantMake,
+  type KitchenBoard,
+  type KitchenItem,
+  type KitchenLine,
+  type KitchenStep,
+  type KitchenTicket,
+} from '@tably/domain';
 import {
   BrandMark,
   Button,
@@ -10,57 +17,30 @@ import {
   PinPad,
   useRelayLink,
 } from '@tably/ui';
-import { RotateCcw, ServerOff, X } from 'lucide-react';
+import { LayoutGrid, RotateCcw, ServerOff, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, chosenStation, deviceToken, relayLink } from './api';
 import {
-  byCourse,
-  elapsedSeconds,
+  arrived,
   filterTickets,
-  formatElapsed,
-  isAlertNote,
   packColumns,
   stationChips,
   summary,
-  ticketSubtitle,
   ticketTitle,
-  ticketTone,
   unseenWithoutStation,
+  waitsForWaiter,
+  withStep,
+  withTicket,
   type StationFilter,
-  type TicketTone,
 } from './board';
+import { CantMakeDialog } from './cant-make';
+import { StartPage } from './start-page';
+import { TicketCard } from './ticket-card';
 import { useOnline } from './use-online';
 
 const POLL_MS = 5_000;
 /** Target ticket column width in px (design: five 362px columns on a 1920px screen). */
 const COLUMN_PX = 360;
-
-const TONE: Record<TicketTone, { card: string; header: string; timer: string; bump: string }> = {
-  late: {
-    card: 'border-danger',
-    header: 'bg-danger-soft',
-    timer: 'text-danger',
-    bump: 'bg-danger hover:bg-danger/90',
-  },
-  warn: {
-    card: 'border-warning',
-    header: 'bg-warning-soft',
-    timer: 'text-warning',
-    bump: 'bg-primary hover:bg-primary/90',
-  },
-  fresh: {
-    card: 'border-info',
-    header: 'bg-info-soft',
-    timer: 'text-info',
-    bump: 'bg-primary hover:bg-primary/90',
-  },
-  normal: {
-    card: 'border-border',
-    header: 'bg-muted',
-    timer: 'text-foreground',
-    bump: 'bg-primary hover:bg-primary/90',
-  },
-};
 
 const clock = (now: number) =>
   new Date(now).toLocaleTimeString('en-US', {
@@ -80,10 +60,10 @@ function useNow(everyMs = 1_000) {
 
 /** How many columns of tickets fit the board's width. */
 function useColumns() {
-  const ref = useRef<HTMLDivElement>(null);
+  // The board is on the page only once it has loaded.
+  const [el, ref] = useState<HTMLElement | null>(null);
   const [columns, setColumns] = useState(5);
   useEffect(() => {
-    const el = ref.current;
     if (!el) return;
     const observer = new ResizeObserver(([entry]) => {
       const width = entry?.contentRect.width ?? 0;
@@ -91,7 +71,7 @@ function useColumns() {
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [el]);
   return [ref, columns] as const;
 }
 
@@ -133,116 +113,6 @@ function PairScreen({ onPaired, onRelay }: { onPaired: () => void; onRelay: bool
         />
       </Card>
     </main>
-  );
-}
-
-function TicketCard({
-  ticket,
-  courseNames,
-  now,
-  busy,
-  onBump,
-}: {
-  ticket: KitchenTicket;
-  courseNames: readonly string[];
-  now: number;
-  busy: boolean;
-  onBump: () => void;
-}) {
-  const seconds = elapsedSeconds(ticket, now);
-  const tone = TONE[ticketTone(seconds)];
-  const title = ticketTitle(ticket);
-  return (
-    <article
-      aria-label={`Ticket ${title}`}
-      className={cn('flex flex-col overflow-hidden rounded-lg border-2 bg-surface', tone.card)}
-    >
-      <header className={cn('flex items-start justify-between gap-2 px-2 py-1.5', tone.header)}>
-        <div className="min-w-0">
-          <h2 className="truncate text-title font-bold">{title}</h2>
-          <p
-            className={cn(
-              'truncate text-body',
-              ticket.online ? 'font-semibold text-info' : 'text-muted-foreground',
-            )}
-          >
-            {ticket.online ? (
-              <span aria-hidden className="mr-0.5 inline-block size-1 rounded-full bg-info" />
-            ) : null}
-            {ticketSubtitle(ticket)}
-          </p>
-        </div>
-        <time
-          aria-label={`Waiting ${formatElapsed(seconds)}`}
-          className={cn('text-display font-bold tabular-nums', tone.timer)}
-        >
-          {formatElapsed(seconds)}
-        </time>
-      </header>
-      <div className="flex flex-col gap-1 px-2 py-1.5">
-        {byCourse(ticket.lines).map(([course, lines]) => (
-          <section key={course} className="flex flex-col gap-0.5">
-            <h3 className="text-caption font-semibold uppercase text-muted-foreground">
-              {courseName(courseNames, course)}
-            </h3>
-            <ul className="flex flex-col gap-0.5">
-              {lines.map((l) => {
-                const isVoid = l.status === 'void';
-                return (
-                  <li
-                    key={l.id}
-                    className={cn(
-                      'grid grid-cols-[40px_1fr] text-title-sm',
-                      isVoid && 'text-muted-foreground line-through',
-                    )}
-                  >
-                    <span className="font-semibold tabular-nums">{l.quantity}×</span>
-                    <span className="font-semibold">
-                      {l.name}
-                      {isVoid ? <span className="sr-only"> (void)</span> : null}
-                    </span>
-                    {l.seat !== null ? (
-                      <span className="col-start-2 text-body text-muted-foreground">
-                        Seat {l.seat}
-                      </span>
-                    ) : null}
-                    {l.modifiers.map((m) => (
-                      <span key={m} className="col-start-2 text-body text-muted-foreground">
-                        + {m}
-                      </span>
-                    ))}
-                    {l.note ? (
-                      isAlertNote(l.note) ? (
-                        <span className="col-start-2 text-body font-bold uppercase text-danger">
-                          ! {l.note}
-                        </span>
-                      ) : (
-                        <span className="col-start-2 text-body text-muted-foreground">
-                          {l.note}
-                        </span>
-                      )
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        ))}
-      </div>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onBump}
-        aria-label={`Bump ${title}`}
-        className={cn(
-          'mt-auto h-8 text-title-sm font-semibold text-on-primary transition-colors disabled:opacity-60',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground',
-          tone.bump,
-        )}
-      >
-        Bump
-      </button>
-    </article>
   );
 }
 
@@ -346,7 +216,10 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   const now = useNow();
   const [board, setBoard] = useState<KitchenBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<StationFilter>(chosenStation.get);
+  /** The last read found no server at all. */
+  const [lost, setLost] = useState(false);
+  /** Null: the start page. A screen that chose a station before opens on it. */
+  const [filter, setFilter] = useState<StationFilter | null>(chosenStation.get);
   const choose = (station: StationFilter) => {
     chosenStation.set(station);
     setFilter(station);
@@ -354,20 +227,28 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   const [bumping, setBumping] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [eightySix, setEightySix] = useState(false);
+  const [cantMake, setCantMake] = useState<{ ticket: KitchenTicket; line: KitchenLine } | null>(
+    null,
+  );
   const [boardRef, columns] = useColumns();
-  /** Bumps still on their way to the server: Recall waits for them, or it recalls an older ticket. */
-  const pendingBumps = useRef(new Set<Promise<unknown>>());
+  /** Changes go one after another, as they were tapped. `count` goes up with each one sent and answered. */
+  const changes = useRef({ last: Promise.resolve() as Promise<unknown>, waiting: 0, count: 0 });
 
   const load = useCallback(async () => {
+    const { count } = changes.current;
     try {
-      setBoard(await api.board());
+      const fresh = arrived(await api.board());
+      setLost(false);
       setError(null);
+      // A change was tapped meanwhile: this is the board from before it, and the change reads it again.
+      if (changes.current.waiting === 0 && changes.current.count === count) setBoard(fresh);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         deviceToken.clear(); // revoked in HQ
         onUnpaired();
         return;
       }
+      setLost(e instanceof ApiError && e.status === 0);
       setError(e instanceof ApiError ? e.message : 'Something went wrong');
     }
   }, [onUnpaired]);
@@ -381,40 +262,68 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
     };
   }, [load]);
 
-  const bump = async (ticket: KitchenTicket) => {
-    setBumping((s) => new Set(s).add(ticket.id));
-    // Take it off the board straight away; the next poll corrects any failure.
-    setBoard((b) => b && { ...b, tickets: b.tickets.filter((t) => t.id !== ticket.id) });
-    const request = api.bump(ticket.id);
-    pendingBumps.current.add(request);
+  /** The board shows a change at once (`soon`), then what the server made of it. */
+  const change = async (
+    request: () => Promise<KitchenTicket>,
+    failed: string,
+    soon?: (b: KitchenBoard) => KitchenBoard,
+  ): Promise<KitchenTicket | null> => {
+    const c = changes.current;
+    c.waiting += 1;
+    c.count += 1;
+    if (soon) setBoard((b) => b && soon(b));
+    const sent = c.last.then(request);
+    c.last = sent.catch(() => undefined);
     try {
-      await request;
+      const ticket = await sent;
+      // More taps are on their way: the board already shows them, this answer does not know them.
+      if (c.waiting === 1) setBoard((b) => b && withTicket(b, ticket));
       setNotice(null);
+      return ticket;
     } catch (e) {
-      setNotice(e instanceof ApiError ? e.message : 'Could not bump the ticket');
+      setNotice(e instanceof ApiError ? e.message : failed);
+      return null;
     } finally {
-      pendingBumps.current.delete(request);
-      setBumping((s) => {
-        const next = new Set(s);
-        next.delete(ticket.id);
-        return next;
-      });
-      void load();
+      c.waiting -= 1;
+      c.count += 1;
+      if (c.waiting === 0) void load();
     }
   };
 
+  const bump = async (ticket: KitchenTicket) => {
+    setBumping((s) => new Set(s).add(ticket.id));
+    await change(
+      () => api.bump(ticket.id),
+      'Could not bump the ticket',
+      // With a question to the waiter on it, it stays on the board.
+      waitsForWaiter(ticket)
+        ? undefined
+        : (b) => ({ ...b, tickets: b.tickets.filter((t) => t.id !== ticket.id) }),
+    );
+    setBumping((s) => {
+      const next = new Set(s);
+      next.delete(ticket.id);
+      return next;
+    });
+  };
+  const step = (ticket: KitchenTicket, line: KitchenLine, to: KitchenStep) =>
+    void change(
+      () => api.step(ticket.id, line.id, to),
+      'Could not save that',
+      (b) => withStep(b, line.id, to, new Date().toISOString()),
+    );
+  const ask = (ticket: KitchenTicket, line: KitchenLine, body: CantMake) =>
+    void change(() => api.cantMake(ticket.id, line.id, body), 'Could not tell the waiter');
+  const canMake = (ticket: KitchenTicket, line: KitchenLine, askId: string) =>
+    void change(() => api.canMake(ticket.id, line.id, askId), 'Could not save that');
+
   const recall = async () => {
-    await Promise.allSettled([...pendingBumps.current]);
-    try {
-      const t = await api.recall();
-      setNotice(`Recalled ${ticketTitle(t)}`);
-    } catch (e) {
-      setNotice(e instanceof ApiError ? e.message : 'Could not recall');
-    }
-    void load();
+    const ticket = await change(api.recall, 'Could not recall');
+    if (ticket) setNotice(`Recalled ${ticketTitle(ticket)}`);
   };
 
   if (!board) {
+    if (relayDown) return <RelayOffline />;
     return (
       <main className="flex min-h-dvh items-center justify-center bg-background p-3 text-foreground">
         {error ? (
@@ -445,8 +354,13 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
     );
   }
 
-  const chips = stationChips(board);
-  const active = chips.some((c) => c.value === filter) ? filter : 'all';
+  const cutOff = relayDown
+    ? 'This screen can’t reach the Relay on the venue PC. This is the board as it last was; you can tap again when the Relay is back.'
+    : !online || lost
+      ? 'No connection. This is the board as it last was; you can tap again when the connection is back.'
+      : null;
+  const chips = stationChips(board, filter ?? undefined);
+  const active = filter !== null && chips.some((c) => c.value === filter) ? filter : 'all';
   const visible = filterTickets(board.tickets, active);
   const packed = packColumns(visible, columns);
   const unseen = unseenWithoutStation(board.tickets, active);
@@ -461,27 +375,42 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
             <p className="truncate text-body text-muted-foreground">{board.location.name}</p>
           </div>
         </div>
-        <nav aria-label="Stations" className="flex min-w-0 flex-1 gap-1 overflow-x-auto pl-2">
-          {chips.map((c) => (
-            <button
-              key={c.value}
-              type="button"
-              aria-pressed={active === c.value}
-              onClick={() => choose(c.value)}
-              className={cn(
-                'flex h-7 shrink-0 items-center gap-0.75 rounded-lg px-2 text-title-sm font-semibold transition-colors',
-                active === c.value
-                  ? 'bg-primary text-on-primary'
-                  : 'bg-muted text-foreground hover:bg-muted/80',
-              )}
+        {filter === null ? (
+          <div className="flex-1" />
+        ) : (
+          <>
+            <Button
+              variant="outline"
+              size="lg"
+              aria-label="Back to the start page"
+              className="ml-2 px-2"
+              onClick={() => setFilter(null)}
             >
-              {c.label}
-              <span className={active === c.value ? 'opacity-80' : 'text-muted-foreground'}>
-                {c.count}
-              </span>
-            </button>
-          ))}
-        </nav>
+              <LayoutGrid aria-hidden /> Stations
+            </Button>
+            <nav aria-label="Stations" className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
+              {chips.map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  aria-pressed={active === c.value}
+                  onClick={() => choose(c.value)}
+                  className={cn(
+                    'flex h-7 shrink-0 items-center gap-0.75 rounded-lg px-2 text-title-sm font-semibold transition-colors',
+                    active === c.value
+                      ? 'bg-primary text-on-primary'
+                      : 'bg-muted text-foreground hover:bg-muted/80',
+                  )}
+                >
+                  {c.label}
+                  <span className={active === c.value ? 'opacity-80' : 'text-muted-foreground'}>
+                    {c.count}
+                  </span>
+                </button>
+              ))}
+            </nav>
+          </>
+        )}
         <div className="flex shrink-0 items-center gap-2">
           <ul
             aria-label="Timer colours"
@@ -502,7 +431,15 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
         </div>
       </header>
 
-      {unseen > 0 ? (
+      {cutOff ? (
+        <p
+          role="alert"
+          className="shrink-0 bg-danger-soft px-2 py-1 text-title-sm font-semibold text-danger"
+        >
+          {cutOff}
+        </p>
+      ) : null}
+      {filter !== null && unseen > 0 ? (
         <button
           type="button"
           onClick={() => choose('none')}
@@ -517,7 +454,8 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
         </button>
       ) : null}
 
-      <main ref={boardRef} className="min-h-0 flex-1 overflow-auto p-2">
+      {filter === null ? <StartPage board={board} now={now} onOpen={choose} /> : null}
+      <main ref={boardRef} hidden={filter === null} className="min-h-0 flex-1 overflow-auto p-2">
         {visible.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
             <p className="text-title font-semibold">All caught up</p>
@@ -539,7 +477,11 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
                     courseNames={board.courseNames}
                     now={now}
                     busy={bumping.has(t.id)}
+                    cutOff={cutOff !== null}
                     onBump={() => void bump(t)}
+                    onStep={(line, to) => step(t, line, to)}
+                    onCantMake={(line) => setCantMake({ ticket: t, line })}
+                    onCanMake={(line, askId) => canMake(t, line, askId)}
                   />
                 ))}
               </div>
@@ -552,11 +494,17 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
         <p className="min-w-0 flex-1 truncate text-body-lg text-muted-foreground" role="status">
           {notice ?? error ?? summary(board, now)}
         </p>
-        <Button variant="secondary" size="lg" onClick={() => void recall()}>
+        <Button
+          variant="secondary"
+          size="lg"
+          disabled={cutOff !== null}
+          onClick={() => void recall()}
+        >
           <RotateCcw className="size-2.5" aria-hidden /> Recall last bumped
         </Button>
         <Button
           size="lg"
+          disabled={cutOff !== null}
           className="bg-danger-soft text-danger hover:bg-danger-soft/80"
           onClick={() => setEightySix(true)}
         >
@@ -564,11 +512,17 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
         </Button>
       </footer>
       <EightySixDialog open={eightySix} onOpenChange={setEightySix} />
+      <CantMakeDialog
+        item={cantMake}
+        cutOff={cutOff !== null}
+        onClose={() => setCantMake(null)}
+        onAsk={ask}
+      />
     </div>
   );
 }
 
-/** The screen cannot reach its Relay: bumps and 86s stop until it answers again. */
+/** The screen was started, or is to be paired, while its Relay cannot be reached: there is no board to show yet. */
 function RelayOffline() {
   return (
     <div
@@ -626,9 +580,11 @@ export function App() {
       {paired ? (
         <BoardScreen onUnpaired={unpair} />
       ) : (
-        <PairScreen onRelay={link.onRelay} onPaired={() => setPaired(true)} />
+        <>
+          <PairScreen onRelay={link.onRelay} onPaired={() => setPaired(true)} />
+          {link.onRelay && !link.reachable ? <RelayOffline /> : null}
+        </>
       )}
-      {link.onRelay && !link.reachable ? <RelayOffline /> : null}
     </>
   );
 }

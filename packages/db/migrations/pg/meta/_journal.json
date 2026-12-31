@@ -1198,6 +1198,20 @@
       "when": 1798720969556,
       "tag": "0170_cashier_screen_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 171,
+      "version": "7",
+      "when": 1798721799453,
+      "tag": "0171_kitchen_states",
+      "breakpoints": true
+    },
+    {
+      "idx": 172,
+      "version": "7",
+      "when": 1798721806121,
+      "tag": "0172_kitchen_states_before",
+      "breakpoints": true
     }
   ]
 }

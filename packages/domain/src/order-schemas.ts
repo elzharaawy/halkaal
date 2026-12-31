@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { floorDrawerSchema } from './cash-control';
 import { carriedDiscountsSchema, givenDiscountSchema } from './discounts';
+import { lineKitchenSchema, stationNumbersSchema } from './kitchen-states';
 import { approvalSchema, paymentSchema, reasonSchema } from './payments';
 import { uuidSchema } from './schemas';
 
@@ -191,6 +192,10 @@ export const orderLineSchema = z.object({
   voidReason: z.string().nullable(),
   voidedByName: z.string().nullable(),
   voidApprovedByName: z.string().nullable(),
+  /** The kitchen screen that could not make it: its request took the place of a manager's PIN. */
+  voidAskedByName: z.string().nullish(),
+  /** How far the kitchen is with it, and whether it was served (missing from an older Relay). */
+  kitchen: lineKitchenSchema.nullish(),
   /** What was given free of this line (missing on orders kept from before it existed). */
   comps: z.array(lineCompSchema).optional(),
   /** From a category marked as alcohol: discounts leave it out unless they say otherwise. */
@@ -358,6 +363,8 @@ export const kitchenLineSchema = z.object({
   modifiers: z.array(z.string()),
   /** `void` lines were cancelled after the ticket went out: show them struck through. */
   status: z.enum(LINE_STATUSES),
+  /** Missing from an older Relay: then only whole tickets are bumped. */
+  kitchen: lineKitchenSchema.nullish(),
 });
 export type KitchenLine = z.infer<typeof kitchenLineSchema>;
 
@@ -392,6 +399,8 @@ export const kitchenBoardSchema = z.object({
   /** Tickets bumped this trading day, and their average time from send to bump in seconds. */
   doneToday: z.number().int(),
   averageTicketSeconds: z.number().int().nullable(),
+  /** The start page (missing from an older Relay). */
+  numbers: z.array(stationNumbersSchema).optional(),
 });
 export type KitchenBoard = z.infer<typeof kitchenBoardSchema>;
 
