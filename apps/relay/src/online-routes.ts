@@ -28,6 +28,7 @@ import { eq, inArray, lt, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, type RelayAuth, type StaffClaims } from './auth';
+import { assertNewOrders } from './cash-control';
 import { CloudError } from './cloud';
 import type { RelayDb } from './db';
 import { moneyOf, orderOf } from './money';
@@ -343,6 +344,8 @@ export function registerOnlineRoutes(
           .where(eq(liveOnlineOrders.id, id));
         if (found) return found;
         const now = new Date();
+        // Before the cloud is asked: once it has said yes to the guest, the order is made.
+        await assertNewOrders(w.db, auth.venue().snapshot.location, now);
         const [made] = await w.db
           .insert(liveOnlineOrders)
           .values({

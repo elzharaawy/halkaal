@@ -51,6 +51,8 @@ export const locationSchema = z.object({
   kind: z.enum(LOCATION_KINDS),
   /** Only its waiter, or somebody with `orders:change_others`, changes a bill. */
   protectWaiterBills: z.boolean(),
+  /** A payment somebody without `payments:confirm` took waits until somebody with it has looked. */
+  checkPayments: z.boolean(),
 });
 export type Location = z.infer<typeof locationSchema>;
 
@@ -69,7 +71,7 @@ export type CreateLocation = z.infer<typeof createLocationSchema>;
 
 export const updateLocationSchema = createLocationSchema
   .omit({ businessId: true, kind: true })
-  .extend({ protectWaiterBills: z.boolean() })
+  .extend({ protectWaiterBills: z.boolean(), checkPayments: z.boolean() })
   .partial();
 export type UpdateLocation = z.infer<typeof updateLocationSchema>;
 

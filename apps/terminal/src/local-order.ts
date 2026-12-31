@@ -15,6 +15,7 @@ import {
   checkChange,
   checkCloseFree,
   checkEditable,
+  checkNewOrderDrawer,
   checkCancel,
   checkRemoveDiscount,
   checkUncomp,
@@ -78,6 +79,7 @@ export function openLocal(input: {
     throw badRequest('TABLE_REQUIRED', 'Choose a table for a dine-in order');
   if (input.type === 'takeaway' && input.tableId)
     throw badRequest('TABLE_NOT_ALLOWED', 'A takeaway order has no table');
+  checkNewOrderDrawer(input.floor?.drawer, input.now);
   let tableName: string | null = null;
   if (input.tableId) {
     const table = input.floor?.tables.find((t) => t.id === input.tableId);

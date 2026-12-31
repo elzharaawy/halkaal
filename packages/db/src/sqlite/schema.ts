@@ -439,3 +439,33 @@ export const liveReceiptRates = sqliteTable('live_receipt_rates', {
   data: text('data', { mode: 'json' }).notNull(),
   printedAt: integer('printed_at', { mode: 'timestamp_ms' }).notNull(),
 });
+
+/** What was said about a payment a waiter took (`payment-checks.ts`). `data` = pos-core `PaymentCheckRecord`. */
+export const livePaymentChecks = sqliteTable(
+  'live_payment_checks',
+  {
+    id: text('id').primaryKey(),
+    paymentId: text('payment_id').notNull(),
+    orderId: text('order_id').notNull(),
+    outcome: text('outcome', { enum: ['confirmed', 'problem'] }).notNull(),
+    data: text('data', { mode: 'json' }).notNull(),
+    checkedAt: integer('checked_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    index('live_payment_checks_order_idx').on(t.orderId),
+    uniqueIndex('live_payment_checks_once').on(t.paymentId, t.outcome),
+  ],
+);
+
+/**
+ * Closing the drawer, asked for in HQ (`hq-closes.ts`): each is done, or refused, once by its id, together with the closing
+ * itself. `reported_at`: the cloud has heard how it ended.
+ */
+export const hqCloses = sqliteTable('hq_closes', {
+  id: text('id').primaryKey(),
+  shiftId: text('shift_id').notNull(),
+  status: text('status', { enum: ['done', 'refused'] }).notNull(),
+  detail: text('detail'),
+  reportedAt: integer('reported_at', { mode: 'timestamp_ms' }),
+  createdAt: createdAt(),
+});

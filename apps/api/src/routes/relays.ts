@@ -100,6 +100,7 @@ import { addDays, publishedShifts, workweekStartOf } from './rota';
 import { loadPosMenu } from './menu';
 import { notePrinters } from '../notifications/events';
 import { finishCommands, waitingCommands } from './printers';
+import { finishCloses, waitingCloses } from '../cash/hq-close';
 
 const {
   devices,
@@ -1240,7 +1241,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     },
     async (req) => {
       const relay = req.relay!;
-      const { events, sentAt, queue, software, printers, printerResults } = req.body;
+      const { events, sentAt, queue, software, printers, printerResults, closeResults } = req.body;
       const receivedAt = new Date();
       for (const [i, e] of events.entries())
         if (e.seq !== events[0]!.seq + i)
@@ -1318,6 +1319,10 @@ export const relayRoutes: FastifyPluginAsyncZod<{
         const manages = printers !== undefined && !relay.revokedAt;
         if (manages && printerResults) await finishCommands(tx, relay.locationId, printerResults);
         const wanted = manages ? await waitingCommands(tx, relay.locationId) : undefined;
+        // Drawers HQ asked to close, the same way. What this Relay closed came with its events above.
+        const closes = closeResults !== undefined && !relay.revokedAt;
+        if (closes) await finishCloses(tx, relay.locationId, closeResults);
+        const toClose = closes ? await waitingCloses(tx, relay.locationId) : undefined;
         return {
           lastSeq: last,
           applied,
@@ -1326,6 +1331,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           held: await heldCount(tx, relay.deviceId),
           receivedAt: receivedAt.toISOString(),
           ...(wanted ? { printerCommands: wanted } : {}),
+          ...(toClose ? { closeCommands: toClose } : {}),
         };
       });
     },

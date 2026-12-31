@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { sha256 } from '../auth/crypto';
 import { conflict } from '../authz';
+import { assertNewOrders } from '../cash/control';
 import type { Tx } from '../db';
 import { AppError, notFound } from '../errors';
 import { loadOrders } from '../routes/orders';
@@ -517,6 +518,7 @@ export async function putOnBill(
     .for('update');
   let orderId = open?.id;
   if (!orderId) {
+    await assertNewOrders(tx, row.locationId, now);
     const [loc] = await tx
       .select({
         timezone: locations.timezone,

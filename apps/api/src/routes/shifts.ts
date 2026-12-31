@@ -24,6 +24,7 @@ import {
   drawerTotals,
   shiftReport,
   shiftView,
+  type ShiftFacts,
 } from '@tably/pos-core';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -95,28 +96,31 @@ export async function drawerCash(tx: Tx, row: ShiftRow) {
   return { moves, ...totals };
 }
 
+/** The stored shift as pos-core reads it. */
+export const shiftFacts = (row: ShiftRow): ShiftFacts => ({
+  id: row.id,
+  locationId: row.locationId,
+  drawerName: row.drawerName,
+  status: row.status as Shift['status'],
+  openingFloatMinor: row.openingFloatMinor,
+  openedByName: row.openedByName,
+  openedAt: row.openedAt.toISOString(),
+  countedAt: iso(row.countedAt),
+  countedByName: row.countedByName,
+  expectedMinor: row.expectedMinor,
+  countedMinor: row.countedMinor,
+  differenceMinor: row.differenceMinor,
+  countDetail: row.countDetail,
+  closedByName: row.closedByName,
+  closeApprovedByName: row.closeApprovedByName,
+  closedAt: iso(row.closedAt),
+});
+
 /** The shift as the API shows it (blind count rules in pos-core `shiftView`). */
 export async function shiftDto(tx: Tx, row: ShiftRow, reveal = false): Promise<Shift> {
   const { moves, ...cash } = await drawerCash(tx, row);
   return shiftView(
-    {
-      id: row.id,
-      locationId: row.locationId,
-      drawerName: row.drawerName,
-      status: row.status as Shift['status'],
-      openingFloatMinor: row.openingFloatMinor,
-      openedByName: row.openedByName,
-      openedAt: row.openedAt.toISOString(),
-      countedAt: iso(row.countedAt),
-      countedByName: row.countedByName,
-      expectedMinor: row.expectedMinor,
-      countedMinor: row.countedMinor,
-      differenceMinor: row.differenceMinor,
-      countDetail: row.countDetail,
-      closedByName: row.closedByName,
-      closeApprovedByName: row.closeApprovedByName,
-      closedAt: iso(row.closedAt),
-    },
+    shiftFacts(row),
     cash,
     moves.map((m) => ({
       id: m.id,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PAYMENT_CHECK_OUTCOMES, paymentCheckStateSchema } from './payment-checks';
 import { PAYMENT_KINDS, PAYMENT_METHODS } from './payments';
 import {
   dayCell,
@@ -30,6 +31,8 @@ export const paymentListQuerySchema = z.object({
   method: z.enum(PAYMENT_METHODS).optional(),
   /** Who took the payment or gave the refund. */
   membershipId: uuidSchema.optional(),
+  /** Payments a waiter took that wait for a check, have a problem, or were confirmed. */
+  check: z.enum(['to_check', ...PAYMENT_CHECK_OUTCOMES]).optional(),
   offset: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(PAYMENTS_MAX_LIMIT).default(PAYMENTS_PAGE_SIZE),
 });
@@ -55,6 +58,8 @@ export const paymentRowSchema = z.object({
   approvedByName: z.string().nullable(),
   /** Its bill is not paid in full yet: not in any total. */
   billOpen: z.boolean(),
+  /** Whether somebody checked it; null when nobody has to. */
+  check: paymentCheckStateSchema.nullable(),
   /** The day it belongs to, when that month was locked and it posted later. */
   lateOf: day.nullable(),
 });
@@ -83,7 +88,7 @@ export const paymentListSchema = z.object({
   /** Of every row the filters leave, bills still open aside. */
   totals: z.array(paymentTotalSchema),
   open: z.object({ count: z.number().int(), amountMinor: cents }),
-  /** Compared with the sales report for the same days and locations; null while kind, method or staff is filtered. */
+  /** Compared with the sales report for the same days and locations; null while kind, method, staff or check is filtered. */
   matchesSales: z.boolean().nullable(),
   staff: z.array(z.object({ id: uuidSchema, name: z.string() })),
 });

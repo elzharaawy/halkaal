@@ -8,6 +8,7 @@ import {
   ORDER_STATUSES,
   ORDER_TYPES,
   orderMoveSchema,
+  PAYMENT_CHECK_OUTCOMES,
   uuidSchema,
 } from '@tably/domain';
 import { z } from 'zod';
@@ -249,6 +250,8 @@ export const paymentRecordSchema = z.object({
   shiftId: uuidSchema.nullable(),
   takenByMembershipId: uuidSchema,
   takenByName: z.string().min(1),
+  /** Missing from a Relay older than 0.1.11. */
+  toCheck: z.boolean().optional(),
   reason: z.string().nullable(),
   approvedByName: z.string().nullable(),
   createdAt: iso,
@@ -262,6 +265,23 @@ export const paymentCapturedEventSchema = z.object({
   version: z.number().int().positive(),
   order: orderStateSchema,
   payment: paymentRecordSchema.extend({ kind: z.literal('payment') }),
+});
+
+/** Somebody confirmed a payment a waiter took, or reported a problem with it. */
+export const paymentCheckedEventSchema = z.object({
+  ...base,
+  type: z.literal('payment.checked'),
+  orderId: uuidSchema,
+  check: z.object({
+    id: uuidSchema,
+    paymentId: uuidSchema,
+    orderId: uuidSchema,
+    outcome: z.enum(PAYMENT_CHECK_OUTCOMES),
+    note: z.string().max(200).nullable(),
+    byMembershipId: uuidSchema,
+    byName: z.string().min(1),
+    at: iso,
+  }),
 });
 
 export const refundIssuedEventSchema = z.object({
@@ -315,6 +335,7 @@ export const shiftEventSchema = z.object({
   ...base,
   type: z.enum(['shift.opened', 'shift.counted', 'shift.closed']),
   shift: shiftStateSchema,
+  hqCloseId: uuidSchema.optional(),
 });
 
 export const cashMovedEventSchema = z.object({
@@ -397,6 +418,7 @@ export const relayEventSchema = z.discriminatedUnion('type', [
   devicePairedEventSchema,
   pinLockedEventSchema,
   paymentCapturedEventSchema,
+  paymentCheckedEventSchema,
   refundIssuedEventSchema,
   shiftEventSchema,
   cashMovedEventSchema,

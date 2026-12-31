@@ -17,6 +17,7 @@ import { findMenuItem, priceLine, ticketsToSend, type PickupRules } from '@tably
 import { createHmac } from 'node:crypto';
 import { and, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { sha256 } from '../auth/crypto';
+import { assertNewOrders } from '../cash/control';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError } from '../errors';
 import { localTime } from '@tably/pos-core';
@@ -401,6 +402,7 @@ export async function makePosOrder(
   who: { membershipId: string; name: string },
   now = new Date(),
 ): Promise<string> {
+  await assertNewOrders(tx, online.locationId, now);
   const [loc] = await tx
     .select({
       id: locations.id,

@@ -1,5 +1,7 @@
 import {
   ACCOUNT_TYPES,
+  HQ_CLOSE_STATUSES,
+  PAYMENT_CHECK_OUTCOMES,
   PO_STATUSES,
   PRINTER_COMMAND_KINDS,
   PRINTER_COMMAND_STATUSES,
@@ -182,6 +184,8 @@ export const locations = pgTable(
     kind: text('kind').$type<'venue' | 'head_office'>().notNull().default('venue'),
     /** Only its waiter, or somebody with `orders:change_others`, changes a bill here. */
     protectWaiterBills: boolean('protect_waiter_bills').notNull().default(false),
+    /** A payment somebody without `payments:confirm` took waits until somebody with it has looked. */
+    checkPayments: boolean('check_payments').notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -1433,10 +1437,15 @@ export const payments = pgTable(
     /** Guest credit (`account`): whose account it went on (or a refund went back to), and when it is due. */
     customerId: uuid('customer_id'),
     dueOn: date('due_on', { mode: 'string' }),
+    /** A waiter took it where payments are checked: `payment_checks` has what was said about it. */
+    toCheck: boolean('to_check').notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
     unique('payments_id_org_unique').on(t.id, t.orgId),
+    index('payments_to_check_idx')
+      .on(t.locationId, t.createdAt)
+      .where(sql`${t.toCheck}`),
     customerFk('payments_customer_fk', t),
     check(
       'payments_account_check',
@@ -1485,6 +1494,121 @@ export const payments = pgTable(
     index('payments_refund_idx')
       .on(t.locationId, t.createdAt)
       .where(sql`${t.kind} = 'refund'`),
+  ],
+);
+
+/**
+ * What somebody with `payments:confirm` said about a payment a waiter took (docs/phase-10-plan.md part 3): confirmed, or a
+ * problem, each once. Insert-only, and it changes nothing: not the payment, the bill or the books. The id is the tablet's.
+ */
+export const paymentChecks = pgTable(
+  'payment_checks',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    paymentId: uuid('payment_id').notNull(),
+    outcome: text('outcome', { enum: PAYMENT_CHECK_OUTCOMES }).notNull(),
+    note: text('note'),
+    byMembershipId: uuid('by_membership_id').notNull(),
+    byName: text('by_name').notNull(),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    businessFk('payment_checks_business_fk', t),
+    foreignKey({
+      name: 'payment_checks_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'payment_checks_order_fk',
+      columns: [t.orderId, t.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }),
+    foreignKey({
+      name: 'payment_checks_payment_fk',
+      columns: [t.paymentId, t.orgId],
+      foreignColumns: [payments.id, payments.orgId],
+    }),
+    foreignKey({
+      name: 'payment_checks_by_fk',
+      columns: [t.byMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    uniqueIndex('payment_checks_once').on(t.paymentId, t.outcome),
+    check('payment_checks_outcome_check', sql`${t.outcome} in ('confirmed', 'problem')`),
+    check(
+      'payment_checks_problem_note',
+      sql`${t.outcome} = 'confirmed' or length(coalesce(${t.note}, '')) > 0`,
+    ),
+  ],
+);
+
+/**
+ * Closing a drawer from HQ (docs/phase-10-plan.md part 3): who asked, the cash they counted, what they saw and why. At a
+ * location without a Relay it is `done` with the drawer, in one transaction. With one, the cloud only asks: the Relay closes
+ * the drawer and its event makes this `done`. What was asked never changes; the outcome moves forward only (trigger).
+ */
+export const hqShiftCloses = pgTable(
+  'hq_shift_closes',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    shiftId: uuid('shift_id').notNull(),
+    countedMinor: minor('counted_minor').notNull(),
+    seenExpectedMinor: minor('seen_expected_minor').notNull(),
+    seenCountedMinor: minor('seen_counted_minor'),
+    reason: text('reason').notNull(),
+    status: text('status', { enum: HQ_CLOSE_STATUSES }).notNull().default('waiting'),
+    /** Why the Relay did not do it. */
+    detail: text('detail'),
+    requestedByMembershipId: uuid('requested_by_membership_id').notNull(),
+    requestedByName: text('requested_by_name').notNull(),
+    createdAt: createdAt(),
+    /** When the Relay was given it. */
+    handedAt: timestamp('handed_at', { withTimezone: true }),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => [
+    businessFk('hq_shift_closes_business_fk', t),
+    foreignKey({
+      name: 'hq_shift_closes_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'hq_shift_closes_shift_fk',
+      columns: [t.shiftId, t.orgId],
+      foreignColumns: [shifts.id, shifts.orgId],
+    }),
+    foreignKey({
+      name: 'hq_shift_closes_by_fk',
+      columns: [t.requestedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'hq_shift_closes_status_check',
+      sql`${t.status} in ('waiting', 'done', 'refused', 'expired')`,
+    ),
+    check('hq_shift_closes_counted_check', sql`${t.countedMinor} >= 0`),
+    check('hq_shift_closes_reason_check', sql`length(${t.reason}) >= 3`),
+    index('hq_shift_closes_shift_idx').on(t.shiftId, t.createdAt),
+    // One asked at a time, and a drawer is closed once.
+    uniqueIndex('hq_shift_closes_waiting_unique')
+      .on(t.shiftId)
+      .where(sql`${t.status} = 'waiting'`),
+    uniqueIndex('hq_shift_closes_done_unique')
+      .on(t.shiftId)
+      .where(sql`${t.status} = 'done'`),
+    index('hq_shift_closes_location_waiting_idx')
+      .on(t.locationId)
+      .where(sql`${t.status} = 'waiting'`),
   ],
 );
 
@@ -6074,6 +6198,8 @@ export const notificationReads = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'payment_checks',
+  'hq_shift_closes',
   'notification_events',
   'notification_reads',
   'order_moves',

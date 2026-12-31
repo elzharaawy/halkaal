@@ -11,6 +11,7 @@ import {
   type TimeEntryState,
 } from '@tably/pos-core';
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
+import { unsettled } from '../cash/control';
 import { keptCustomers } from '../customers/accounts';
 import type { Tx } from '../db';
 import { keptRates } from '../receipts/second-currency';
@@ -24,6 +25,7 @@ const {
   orderMoves,
   kitchenTickets,
   payments,
+  paymentChecks,
   refundLines,
   timeEntries,
   timeBreaks,
@@ -62,7 +64,31 @@ export async function takeoverOf(
     ),
     printers: await printersBefore(tx, locationId, deviceId),
     receiptRates: await keptRates(tx, ids),
+    paymentChecks: await checkRecords(tx, ids),
   };
+}
+
+/** What was said about the payments of these orders. */
+async function checkRecords(
+  tx: Tx,
+  orderIds: readonly string[],
+): Promise<NonNullable<RelayTakeover['paymentChecks']>> {
+  if (orderIds.length === 0) return [];
+  const rows = await tx
+    .select()
+    .from(paymentChecks)
+    .where(inArray(paymentChecks.orderId, [...orderIds]))
+    .orderBy(asc(paymentChecks.checkedAt), asc(paymentChecks.id));
+  return rows.map((c) => ({
+    id: c.id,
+    paymentId: c.paymentId,
+    orderId: c.orderId,
+    outcome: c.outcome,
+    note: c.note,
+    byMembershipId: c.byMembershipId,
+    byName: c.byName,
+    at: c.checkedAt.toISOString(),
+  }));
 }
 
 /** The printers of the location's last other Relay, so replacing a broken venue PC does not mean typing them in again. */
@@ -87,8 +113,17 @@ async function liveData(tx: Tx, locationId: string): Promise<RelayTakeover> {
     .select()
     .from(shifts)
     .where(and(eq(shifts.locationId, locationId), eq(shifts.status, 'open')));
-  // Orders still open here are finished and paid on the Relay.
-  const stillOpen = and(eq(orders.locationId, locationId), eq(orders.status, 'open'));
+  // Orders still open here are finished and paid on the Relay, and payments still to check are checked there.
+  const stillOpen = and(
+    eq(orders.locationId, locationId),
+    or(
+      eq(orders.status, 'open'),
+      inArray(
+        orders.id,
+        tx.select({ id: payments.orderId }).from(payments).where(unsettled(tx, locationId)),
+      ),
+    ),
+  );
   if (!open) {
     const rows = await tx.select().from(orders).where(stillOpen).orderBy(asc(orders.openedAt));
     return {
@@ -271,6 +306,7 @@ export async function statesOf(
             takenByName: p.takenByName,
             reason: p.reason,
             approvedByName: p.approvedByName,
+            toCheck: p.toCheck,
             createdAt: p.createdAt.toISOString(),
           },
           lines: given

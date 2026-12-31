@@ -39,6 +39,7 @@ import {
   type TillCustomer,
   type VenueInfo,
   approvalsOf,
+  floorDrawer,
 } from '@tably/domain';
 import {
   checkCancel,
@@ -64,6 +65,7 @@ import {
   removalOf,
   requireReason,
   ticketsToSend,
+  waitsForCheck,
   withoutCarried,
   type EventActor,
   type EventApprover,
@@ -78,6 +80,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, STAFF_TOKEN_TTL_SECONDS, type RelayAuth, type StaffClaims } from './auth';
+import { assertNewOrders, countToCheck, openDrawerOf } from './cash-control';
 import type { RelayDb } from './db';
 import { drawerFor } from './drawer-routes';
 import { eventTime, OCCURRED_AT_HEADER } from './event-time';
@@ -328,7 +331,7 @@ export function registerPosRoutes(
   });
 
   app.get('/api/v1/locations/:locationId/floor', async (req): Promise<Floor> => {
-    await auth.pos(req);
+    const claims = await auth.pos(req);
     here(parse(locationParam, req.params).locationId);
     const { snapshot } = auth.venue();
     const rows = await store.read((db) =>
@@ -373,6 +376,10 @@ export function registerPosRoutes(
           };
         }),
       takeaways: open.filter((o) => !o.tableId),
+      ...(await store.read(async (db) => ({
+        drawer: floorDrawer(await openDrawerOf(db, snapshot.location), new Date()),
+        paymentsToCheck: claims.perms.includes('payments:confirm') ? await countToCheck(db) : null,
+      }))),
     };
   });
 
@@ -385,12 +392,13 @@ export function registerPosRoutes(
     here(b.locationId);
     const { identity, snapshot } = auth.venue();
     const table = b.tableId ? snapshot.tables.find((t) => t.id === b.tableId) : undefined;
+    // An order taken while the tablet was offline is kept, even if HQ removed its table since, or the day changed.
+    const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
     if (b.tableId) {
-      // An order taken while the tablet was offline is kept, even if HQ removed its table since.
-      const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
       if (!table || !(table.isActive || queued)) throw notFound('Table not found');
     }
     const order = await store.write(identity, async (w) => {
+      if (!queued) await assertNewOrders(w.db, snapshot.location, new Date());
       if (b.tableId) {
         const [existing] = await w.db
           .select({ id: liveOrders.id })
@@ -1055,6 +1063,7 @@ export function registerPosRoutes(
         // On a staff account somebody always approved it: whoever took it, when it needed no PIN.
         approvedByName: approver?.name ?? (onStaffAccount ? nameOf(claims.mid) : null),
         customerId,
+        toCheck: waitsForCheck(snapshot.menu.checkPayments, claims.perms),
         createdAt: now.toISOString(),
       };
       await w.db.insert(livePayments).values({

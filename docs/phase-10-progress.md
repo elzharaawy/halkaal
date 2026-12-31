@@ -2,10 +2,11 @@
 
 One short report per part. If work stops, continue from the first part that is not marked done.
 
-| Part | What                                                                 | State |
-| ---- | -------------------------------------------------------------------- | ----- |
-| 1    | The staff terminal: bill before payment, fast entry, floor totals    | Done  |
-| 2    | Tables and waiters: move, join, move items, hand over, protect, COPY | Done  |
+| Part | What                                                                    | State |
+| ---- | ----------------------------------------------------------------------- | ----- |
+| 1    | The staff terminal: bill before payment, fast entry, floor totals       | Done  |
+| 2    | Tables and waiters: move, join, move items, hand over, protect, COPY    | Done  |
+| 3    | Cash control: cashier screen, old drawer, close from HQ, check payments | Done  |
 
 ## Part 1: the staff terminal
 
@@ -86,3 +87,35 @@ GitHub's random test found a bill of $0.02 that became two bills of $0.02 and $0
 - **Refused** (409 `NOTHING_LEFT_TO_PAY`): only moving items, and only when no way to share the discounts leaves each bill a cent. Joining is never refused for this.
 - **Also.** The cloud and the Relay planned a move from another order of the lines than the bill shows, so an odd cent could change lines. Both use the bill's order now. Splitting a bill to pay it in parts did not have the fault.
 - **Tests.** The case from GitHub, whole items, joining, the same bills in the cloud and on a real Relay, and random moves and joins one after another. The random tests print their seed and the command to run a failure again. One older test expected the cent too much (two bills of a cent from one cent); it now expects the refusal. Lint, typecheck and build clean; 731 unit tests in 14 packages; API 943 of 943; browser, on fresh databases: 85 of 85 in three parts, none on a second try. The random tests also ran 380,000 cases.
+
+## Part 3: cash control
+
+Details and every choice: `docs/phase-10-plan.md`, part 3. A location keeps one open drawer; there is none per cashier.
+
+**What works**
+
+- **Cashier screen.** On the till, a manager sees the open shift, its payments by method, cash in and out, and the bills not paid yet. Totals are dots until Show is pressed; until then the server does not send them. Leaving the screen hides them again.
+- **Old shift.** When the drawer of an earlier trading day is still open, the till says so and takes no new order, takeaway or online order until it is closed. Bills already open can still be changed and paid.
+- **Close from HQ.** Live shifts has "Close drawer…": the counted cash, the difference, a reason. It posts the same journal entries as closing on the till, with the name of whoever closed it, once.
+- **Check payments.** A setting per location, off. On, a payment a waiter takes shows "To check" until a manager confirms it or reports a problem, on the till. The payment, the bill and the journal never change.
+
+**Closing from HQ at a Relay location.** The Relay holds the drawer, so HQ only asks it. The Relay closes its own drawer, if it still holds exactly what HQ showed, and its ordinary events close it in the cloud and post the entries. If the drawer took money meanwhile, or the till was first, it is refused and HQ says why. An offline Relay cannot be asked: the drawer is closed on the till. The table of what can go wrong is in the plan, §4.
+
+**Where.** Terminal: floor, "Cashier", "Check payments". HQ: Operations > Live shifts, Settings > Waiters' bills, the payments report, the order panel. Pictures: `docs/design/13 phase 10/` (`till-cashier-*`, `till-old-drawer`, `till-check-payments`, `hq-close-drawer`, `hq-check-setting`, `hq-payments-check`).
+
+**Permissions.** New, for Owner and Manager: `shifts:cashier` ("See the cashier screen and its totals") and `payments:confirm` ("Confirm a payment a waiter took"). A business's own roles that may hire staff and void items get both, so they can still hire a manager. Closing from HQ uses "Run the cash drawer".
+
+**Migrations.** Postgres `0168_cash_control` (tables `payment_checks`, `hq_shift_closes`; columns `payments.to_check`, `locations.check_payments`, both off) and `0169_cash_control_rules` (row-level security, insert-only, the new permissions). Relay SQLite `0015_cash_control`. They only add.
+
+**Relay.** In 0.1.11, prepared and not released. The API must be published before that Relay. HQ refuses to close the drawer of an older one and says so beside the setting.
+
+**Tests.** Lint, typecheck and build clean. 784 unit tests in 14 packages. API: 1,004 of 1,004. Browser, all in one run on one fresh database: 111 of 111, none on a second try. New: `cash-control.test.ts` in the API (permissions, two people at once, other venues and businesses, the same entries as the till) and in `pos-core`; seven tests of a real Relay against the API in `relay-sync.test.ts` (closing from HQ, a lost answer, a drawer that changed, offline, checks, takeover); an earlier day's drawer with online and table orders, in the cloud and on the Relay, and on a tablet without its Relay; `cash-control.spec.ts` (all four, on the till and in HQ); and the cashier screen and a drawer closed from HQ on a real Relay in `relay-offline.spec.ts`. The staging rehearsal passes. No test was weakened or skipped. One check changed on purpose: the page Waiters' bills has two settings now, so its test names the one it turns on.
+
+**Decided by recommendation, for the owner to look at.** All 15 are in `docs/phase-10-plan.md`, part 3 §8. The ones that matter most:
+
+- A drawer is old from the hour the trading day changes (4 am unless the location says otherwise). A bar open past that hour sets it later under Locations.
+- Without any open drawer orders go on as before; only a drawer left open stops them.
+- Show also tells what should be in the drawer, like the X report. Whoever counts should not press it first.
+- HQ takes one amount, not the number of each note, and always asks for a reason, also when the drawer is exact.
+- Nobody confirms a payment they took, and a manager's own payments need no check.
+- A payment nobody checked leaves the till's list after 31 days and stays "To check" in HQ.

@@ -2,6 +2,7 @@ import {
   errorResponseSchema,
   methodsShown,
   netTaken,
+  paymentCheckState,
   paymentListQuerySchema,
   paymentListSchema,
   uuidSchema,
@@ -12,6 +13,7 @@ import {
 import { sql, type SQL } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { checksOf } from '../cash/control';
 import { withTenant, type Db } from '../db';
 import { loadSalesSummary } from '../reports/sales';
 import { scopeOf } from './reports';
@@ -47,7 +49,7 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
     async (req): Promise<PaymentList> =>
       withTenant(db, req.user.org, async (tx) => {
         const { businessId } = req.params;
-        const { from, to, kind, method, membershipId, offset, limit } = req.query;
+        const { from, to, kind, method, membershipId, check, offset, limit } = req.query;
         const places = await scopeOf(tx, req.user, businessId, req.query);
         const at = list(places.map((l) => sql`${l.id}::uuid`));
         const posted = (source: 'order' | 'refund', join: SQL) => sql`
@@ -76,6 +78,13 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           kind ? sql`x.kind = ${kind}` : null,
           method ? sql`x.method = ${method}` : null,
           membershipId ? sql`x.taken_by_membership_id = ${membershipId}::uuid` : null,
+          check
+            ? sql`x.to_check and ${check} = case
+                when exists (select 1 from payment_checks c
+                  where c.payment_id = x.id and c.outcome = 'confirmed') then 'confirmed'
+                when exists (select 1 from payment_checks c where c.payment_id = x.id) then 'problem'
+                else 'to_check' end`
+            : null,
         ].filter((f): f is SQL => f !== null);
         const where = filters.length ? sql`where ${sql.join(filters, sql` and `)}` : sql``;
 
@@ -109,16 +118,21 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
           approved_by_name: string | null;
           bill_open: boolean;
           late_of: string | null;
+          to_check: boolean;
         }>(sql`
           select x.id, x.day::text as day, to_char(x.created_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at, l.timezone, x.order_id, o.order_number,
             l.name as location_name, x.kind, x.method, x.taken_by_name, x.amount_minor, x.tip_minor,
-            x.reference, x.label, x.reason, x.approved_by_name, x.bill_open, x.late_of::text as late_of
+            x.reference, x.label, x.reason, x.approved_by_name, x.bill_open, x.late_of::text as late_of, x.to_check
           from ${all}
           join orders o on o.id = x.order_id
           join locations l on l.id = x.location_id
           ${where}
           order by x.day desc, x.created_at desc, x.id desc
           limit ${limit} offset ${offset}`);
+        const checks = await checksOf(
+          tx,
+          page.rows.filter((r) => r.to_check).map((r) => r.id),
+        );
         const staff = await tx.execute<{ id: string; name: string }>(sql`
           select x.taken_by_membership_id as id, max(x.taken_by_name) as name
           from ${all} group by 1 order by 2`);
@@ -183,6 +197,7 @@ export const paymentListRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, 
             approvedByName: r.approved_by_name,
             billOpen: r.bill_open,
             lateOf: r.late_of,
+            check: paymentCheckState(r.to_check, checks.get(r.id) ?? []),
           })),
           total: sums.rows.reduce((n, r) => n + Number(r.n), 0),
           offset,

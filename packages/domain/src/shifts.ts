@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hqCloseViewSchema } from './hq-close';
 import { approvalSchema, PAYMENT_METHODS } from './payments';
 import { uuidSchema } from './schemas';
 
@@ -288,6 +289,8 @@ export const pastShiftSchema = z.object({
   countedMinor: z.number().int(),
   /** Counted - expected: negative is short, positive is over. */
   differenceMinor: z.number().int(),
+  /** Closed in HQ, not on the till: why. */
+  hqReason: z.string().nullable(),
 });
 export type PastShift = z.infer<typeof pastShiftSchema>;
 
@@ -301,6 +304,11 @@ export const liveShiftsSchema = z.object({
       /** At a Relay location the drawer arrives through the Relay, so it is as old as its last contact. */
       link: z.enum(['cloud', 'relay', 'relay_offline']),
       shift: shiftSchema.nullable(),
+      /** The trading day the open drawer belongs to; `old`: an earlier one, so the tills take no new orders. */
+      day: z.string().nullable(),
+      old: z.boolean(),
+      /** The latest closing asked for here, while the drawer is still open: the location's Relay has the last word. */
+      closing: hqCloseViewSchema.nullable(),
     }),
   ),
   /** Closed on the trading days asked for, newest first. */

@@ -35,7 +35,17 @@ export const PERMISSION_GROUPS: readonly {
       {
         key: 'shifts:manage',
         label: 'Run the cash drawer',
-        hint: 'Cash out, recounts, differences, X reports',
+        hint: 'Cash out, recounts, differences, X reports, closing it from HQ',
+      },
+      {
+        key: 'shifts:cashier',
+        label: 'See the cashier screen and its totals',
+        hint: 'Also what the drawer should hold before it is counted',
+      },
+      {
+        key: 'payments:confirm',
+        label: 'Confirm a payment a waiter took',
+        hint: 'Matters where a location checks payments; never their own',
       },
     ],
   },
@@ -189,6 +199,8 @@ export const PERMISSION_NEEDS: Partial<Record<Permission, Permission>> = {
   'payments:take': 'pos:use',
   'tables:answer': 'pos:use',
   'orders:change_others': 'pos:use',
+  'shifts:cashier': 'pos:use',
+  'payments:confirm': 'pos:use',
   'reports:table_orders': 'reports:read',
   'customers:write_off': 'customers:manage',
   'invoices:manage': 'invoices:view',

@@ -12,7 +12,7 @@ import { purgeTime } from './purge';
 /**
  * The terminal against a real Relay (not the cloud): the Relay is stopped in the middle of an order, the
  * tablet keeps taking orders, and when the Relay is started again everything arrives once, on the Relay and in
- * the cloud. The Relay is the real thing (its own SQLite file, paired with the real API through HQ's pairing
+ * the cloud. At the end HQ closes the Relay's drawer. The Relay is the real thing (its own SQLite file, paired with the real API through HQ's pairing
  * code); the tablet is the terminal build the Relay serves.
  */
 
@@ -686,6 +686,60 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await expect(desk.getByRole('main')).not.toContainText(zoe.pin);
     await consoleShot('logs');
     await desk.close();
+
+    // Cash control on the Relay: Ana's cashier screen shows no total until Show, then HQ closes this Relay's drawer. The
+    // Relay does the closing, so the tablet, the Relay and the cloud all have the same count.
+    await page.getByRole('button', { name: 'Floor' }).click();
+    await page.getByRole('button', { name: /^Lock the terminal/ }).click();
+    await page.getByRole('button', { name: /Ana Costa/ }).click();
+    await page.getByRole('group', { name: 'Enter your PIN' }).focus();
+    await page.keyboard.type('4321');
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Cashier', exact: true }).click();
+    const till = page.getByRole('region', { name: 'Open shift' });
+    await expect(till).toContainText('Opening float$150.00');
+    await expect(till).not.toContainText('$138.00');
+    await page.getByRole('button', { name: 'Show totals' }).click();
+    await expect(till).toContainText('Should be in the drawer$138.00');
+    await expect(page.getByRole('region', { name: 'Bills not paid' })).toContainText('$25.05');
+    const live = await page.context().newPage();
+    await live.setViewportSize({ width: 1440, height: 900 });
+    await live.goto(`/shifts?location=${locationId}`);
+    await live.getByRole('button', { name: 'Close drawer…' }).click();
+    const closing = live.getByRole('dialog', { name: /^Close the drawer at / });
+    await expect(closing).toContainText('Should be in the drawer$138.00');
+    await expect(closing).toContainText('The Relay at the venue closes it');
+    await closing.getByLabel('Cash counted').fill('137.00');
+    await expect(closing).toContainText('$1.00 short');
+    await closing.getByLabel('Reason').fill('Nobody at the till');
+    await closing.getByRole('button', { name: 'Close drawer' }).click();
+    await expect(closing).toBeHidden();
+    const lastShift = live.getByRole('table', { name: 'Past shifts' }).getByRole('row').nth(1);
+    await expect(lastShift).toContainText('Closed in HQ: Nobody at the till', { timeout: 60_000 });
+    await expect(lastShift).toContainText('$137.00');
+    if (process.env.SIDEBAR_SHOTS)
+      await live.screenshot({
+        path: path.join(process.env.SIDEBAR_SHOTS, 'hq-relay-shift-closed.png'),
+      });
+    await live.close();
+    // The Relay closed its own drawer, and the tablet knows.
+    const drawerAt = async (base: string, headers: Record<string, string>) =>
+      (await (await request.get(`${base}/locations/${locationId}/shift`, { headers })).json())
+        .shift;
+    expect(await drawerAt(`${RELAY}/api/v1`, tablet(marco))).toBeNull();
+    expect(await drawerAt(API, owner)).toBeNull();
+    await expect(till).toContainText('No drawer open', { timeout: 30_000 });
+    const z = await (
+      await request.get(`${RELAY}/api/v1/shifts/${shift.id}/report`, {
+        headers: tablet(await signInOnRelay('Ana Costa', '4321')),
+      })
+    ).json();
+    expect(z.shift).toMatchObject({
+      status: 'closed',
+      countedMinor: 13_700,
+      differenceMinor: -100,
+      closedByName: 'Olivia Harbour',
+    });
 
     // Tidy up through the Relay (a manager voids what was sent), then let the cloud see it.
     const ana = await signInOnRelay('Ana Costa', '4321');

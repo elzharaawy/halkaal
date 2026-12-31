@@ -174,6 +174,8 @@ export interface PaymentRecord {
   shiftId: string | null;
   takenByMembershipId: string;
   takenByName: string;
+  /** Somebody who may confirm payments has to look at it (missing from a Relay older than 0.1.11). */
+  toCheck?: boolean;
   /** Refunds: why, and the manager who approved it. */
   reason: string | null;
   approvedByName: string | null;
@@ -186,6 +188,24 @@ export interface PaymentCapturedEvent extends Base<'payment.captured'> {
   version: number;
   order: OrderState;
   payment: PaymentRecord;
+}
+
+/** What somebody said about a payment a waiter took. Nothing of the payment, the bill or the books changes. */
+export interface PaymentCheckRecord {
+  /** Made by the tablet. */
+  id: string;
+  paymentId: string;
+  orderId: string;
+  outcome: 'confirmed' | 'problem';
+  note: string | null;
+  byMembershipId: string;
+  byName: string;
+  at: string;
+}
+
+export interface PaymentCheckedEvent extends Base<'payment.checked'> {
+  orderId: string;
+  check: PaymentCheckRecord;
 }
 
 /** What a refund gave back for one line. */
@@ -230,6 +250,8 @@ export interface ShiftState {
 
 export interface ShiftEvent extends Base<'shift.opened' | 'shift.counted' | 'shift.closed'> {
   shift: ShiftState;
+  /** `shift.closed` that HQ asked for: which closing of its this is. */
+  hqCloseId?: string;
 }
 
 export interface CashMovementRecord {
@@ -312,6 +334,7 @@ export type RelayEvent =
   | DevicePairedEvent
   | PinLockedEvent
   | PaymentCapturedEvent
+  | PaymentCheckedEvent
   | RefundIssuedEvent
   | ShiftEvent
   | CashMovedEvent
@@ -346,6 +369,8 @@ export interface RelayTakeover {
   receiptRates?: KeptRate[];
   /** What was moved and handed over on the bills above, and the PINs that opened them. */
   moves?: OrderMove[];
+  /** What was said about their payments. */
+  paymentChecks?: PaymentCheckRecord[];
 }
 
 /** The aggregate an event belongs to (its order, ticket, item, device or membership). */

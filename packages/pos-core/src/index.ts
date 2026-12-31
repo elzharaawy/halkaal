@@ -5,6 +5,7 @@ export * from './comps';
 export * from './discounts';
 export * from './payments';
 export * from './drawer';
+export * from './cash-control';
 export * from './rules';
 export * from './moves';
 export * from './events';

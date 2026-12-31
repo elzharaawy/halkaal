@@ -200,7 +200,9 @@ test('move a table, move items, join, hand over, protect, and COPY', async ({ pa
     await hq.getByRole('button', { name: 'Sign in' }).click();
     await expect(hq.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
     await hq.goto(`/locations/${locationId}/bills`);
-    const setting = hq.getByRole('region', { name: 'Waiters’ bills' });
+    const setting = hq
+      .getByRole('region', { name: 'Waiters’ bills' })
+      .getByRole('group', { name: 'Protect other waiters’ bills' });
     await expect(setting.getByText('Off', { exact: true })).toBeVisible();
     await setting.getByRole('button', { name: 'Turn on' }).click();
     await expect(setting.getByText('On', { exact: true })).toBeVisible();

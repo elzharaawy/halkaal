@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Link, useFetcher, useLocation, useSearchParams } from 'react-router';
+import { checkNotes, CheckPill } from './check-pill';
 import type { OrderDetailsResult } from '../routes/order-details';
 import { usePermissions } from './bits';
 
@@ -417,7 +418,8 @@ function Taken({ payment: p, order }: { payment: Payment; order: OrderDetails })
           {[METHOD_LABEL[p.method], p.customerName, p.label].filter(Boolean).join(' · ')}
           {p.reference ? (
             <span className="font-normal text-muted-foreground"> · code {p.reference}</span>
-          ) : null}
+          ) : null}{' '}
+          <CheckPill check={p.check} />
         </span>
         <span className={cn('tabular-nums', refund && 'text-danger')}>
           {refund ? '−' : ''}
@@ -443,6 +445,11 @@ function Taken({ payment: p, order }: { payment: Payment; order: OrderDetails })
           {approved(p.approvedByName)}
         </p>
       ) : null}
+      {checkNotes(p.check).map((n, i) => (
+        <p key={i} className="text-body-sm text-muted-foreground">
+          {n}
+        </p>
+      ))}
     </li>
   );
 }

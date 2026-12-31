@@ -246,6 +246,34 @@ describe('a request from the table', () => {
 });
 
 describe('accepting', () => {
+  it('while the drawer of an earlier day is open, only on a bill that is open already', async () => {
+    const { id } = await placed();
+    const shift = await ok<{ id: string }>(
+      api('POST', `/locations/${loc}/shifts`, staff, { openingFloatMinor: 0 }),
+      201,
+    );
+    // The bill was opened on that drawer's day.
+    const bill = await ok<{ id: string }>(
+      api('POST', '/orders', staff, {
+        locationId: loc,
+        type: 'dine_in',
+        tableId: three.id,
+        covers: 2,
+      }),
+      201,
+    );
+    await owners.db.execute(
+      sql`update shifts set opened_at = opened_at - interval '24 hours' where id = ${shift.id}`,
+    );
+    const before = await touched();
+    await refused(accept(id), 409, 'OLD_SHIFT_OPEN');
+    expect(await touched()).toEqual(before);
+    expect((await rows())[0]).toMatchObject({ status: 'pending' });
+    const more = await placed({ code: three.code });
+    const { order } = await ok<{ order: { id: string } }>(accept(more.id));
+    expect(order.id).toBe(bill.id);
+  });
+
   it('opens a bill for an empty table and sends it to the kitchen; the till takes payment and the sale is the bill, to the cent', async () => {
     const { token, id } = await placed();
     const list = await waiting();

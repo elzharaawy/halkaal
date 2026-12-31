@@ -40,7 +40,11 @@ export const PERMISSIONS = [
   'quotations:manage',
   'payments:take',
   'payments:refund',
+  /** Confirm a payment a waiter took, or report a problem with it (docs/phase-10-plan.md part 3). Never one's own. */
+  'payments:confirm',
   'shifts:manage',
+  /** The cashier screen on the till: the open drawer's payments by method, cash in and out, and the unpaid bills. */
+  'shifts:cashier',
   'reports:read',
   'reports:table_orders',
   /** What customers owed between two days, and their statements (docs/phase-9-plan.md §4). */

@@ -8,6 +8,7 @@ import { Avatar, Button, Card, cn, PinPad, StatusPill, useRelayLink } from '@tab
 import { ServerOff } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './api';
+import { CashierScreen, PaymentChecksScreen } from './cashier';
 import { ClockScreen } from './clock';
 import { LeaveScreen } from './leave';
 import { FloorScreen } from './floor';
@@ -131,6 +132,8 @@ function SignIn({
         canRefund: claims.perms.includes('payments:refund'),
         canManageShifts: claims.perms.includes('shifts:manage'),
         canChangeOthers: claims.perms.includes('orders:change_others'),
+        canSeeCashier: claims.perms.includes('shifts:cashier'),
+        canCheckPayments: claims.perms.includes('payments:confirm'),
         locationId: claims.lid ?? '',
       });
     } catch (e) {
@@ -215,6 +218,8 @@ type View =
   | { name: 'receipt'; orderId: string; from?: 'closed' | 'order' }
   | { name: 'closed' }
   | { name: 'drawer' }
+  | { name: 'cashier' }
+  | { name: 'checks' }
   | { name: 'clock' }
   | { name: 'leave' }
   | { name: 'online' }
@@ -407,6 +412,8 @@ export function App() {
                   onOpen={(orderId) => setView({ name: 'order', orderId })}
                   onClosedBills={() => setView({ name: 'closed' })}
                   onDrawer={() => setView({ name: 'drawer' })}
+                  onCashier={() => setView({ name: 'cashier' })}
+                  onChecks={() => setView({ name: 'checks' })}
                   onClock={() => setView({ name: 'clock' })}
                   onOnline={() => setView({ name: 'online' })}
                   onTableOrders={() => setView({ name: 'tables' })}
@@ -469,6 +476,18 @@ export function App() {
                   }
                   onReceipt={() => setView({ name: 'receipt', orderId: view.orderId })}
                   onDone={() => setView({ name: 'floor' })}
+                />
+              ) : view.name === 'cashier' ? (
+                <CashierScreen
+                  locationId={device.locationId}
+                  onBack={() => setView({ name: 'floor' })}
+                  onDrawer={() => setView({ name: 'drawer' })}
+                  onOpen={(orderId) => setView({ name: 'order', orderId })}
+                />
+              ) : view.name === 'checks' ? (
+                <PaymentChecksScreen
+                  locationId={device.locationId}
+                  onBack={() => setView({ name: 'floor' })}
                 />
               ) : view.name === 'drawer' ? (
                 <DrawerScreen

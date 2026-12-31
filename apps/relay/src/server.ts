@@ -17,7 +17,9 @@ import { HqData } from './hq-data';
 import { pruneCommands, registerCommands } from './commands';
 import { registerConsoleRoutes } from './console-routes';
 import { registerClockRoutes } from './clock-routes';
+import { registerCashControlRoutes } from './cash-control';
 import { registerDrawerRoutes } from './drawer-routes';
+import { HqCloses } from './hq-closes';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { LogBook, redact } from './log-book';
 import { registerLeaveRoutes } from './leave-routes';
@@ -315,7 +317,12 @@ export async function buildRelay(
   sync.printers = new PrinterCommands(store, printing, app.log, () =>
     pairing.state.status === 'paired' && hq.snapshot ? auth.venue() : null,
   );
+  // The drawer closed from HQ.
+  sync.closes = new HqCloses(store, app.log, () =>
+    pairing.state.status === 'paired' ? pairing.state.identity : null,
+  );
   registerPosRoutes(app, { auth, store, printing, approvalKey: approvalKey.publicKey });
+  registerCashControlRoutes(app, { auth, store });
   registerMoveRoutes(app, { auth, store });
   online = registerOnlineRoutes(app, { auth, store, printing, link: () => onlineLink });
   tables = registerTableRoutes(app, { auth, store, printing, link: () => onlineLink });

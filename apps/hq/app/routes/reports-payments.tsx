@@ -1,4 +1,4 @@
-import { METHOD_LABEL, netTaken, PAYMENT_METHODS } from '@tably/domain';
+import { METHOD_LABEL, netTaken, PAYMENT_CHECK_LABEL, PAYMENT_METHODS } from '@tably/domain';
 import {
   Card,
   StatTile,
@@ -11,6 +11,7 @@ import {
   TableRow,
 } from '@tably/ui';
 import { AlertTriangle, Check } from 'lucide-react';
+import { checkNotes, CheckPill } from '../components/check-pill';
 import { OrderLink } from '../components/order-panel';
 import { Pager } from '../components/pager';
 import { QuerySelect, SalesReportBar } from '../components/sales-report-bar';
@@ -32,7 +33,7 @@ const count = (n: number, one: string, many = `${one}s`) =>
   `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
 export default function PaymentsPage({ loaderData }: Route.ComponentProps) {
-  const { report: r, range, locationId, choices, kind, method, staff } = loaderData;
+  const { report: r, range, locationId, choices, kind, method, staff, check } = loaderData;
   const all = r.totals.reduce((n, t) => n + netTaken(t), 0);
   const tips = r.totals.reduce((n, t) => n + t.tipMinor, 0);
   const refunds = r.totals.reduce((n, t) => n + t.refunds, 0);
@@ -106,6 +107,20 @@ export default function PaymentsPage({ loaderData }: Route.ComponentProps) {
                 : []),
             ]}
           />
+          <QuerySelect
+            key={`check-${check}`}
+            id="payments-check"
+            name="check"
+            label="Check"
+            value={check ?? ''}
+            options={[
+              { value: '', label: 'Checked or not' },
+              ...(['to_check', 'problem', 'confirmed'] as const).map((c) => ({
+                value: c,
+                label: PAYMENT_CHECK_LABEL[c],
+              })),
+            ]}
+          />
         </div>
         {r.matchesSales === null ? null : r.matchesSales ? (
           <p className="flex items-center gap-0.5 text-body-sm text-success">
@@ -144,7 +159,8 @@ export default function PaymentsPage({ loaderData }: Route.ComponentProps) {
             {r.rows.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={10} className="py-4 text-center text-muted-foreground">
-                  No payments {kind || method || staff ? 'match these filters' : 'on these days'}.
+                  No payments{' '}
+                  {kind || method || staff || check ? 'match these filters' : 'on these days'}.
                 </TableCell>
               </TableRow>
             ) : null}
@@ -163,6 +179,7 @@ export default function PaymentsPage({ loaderData }: Route.ComponentProps) {
                       {METHOD_LABEL[p.method]}
                       {p.kind === 'refund' ? <StatusPill tone="danger">Refund</StatusPill> : null}
                       {p.billOpen ? <StatusPill tone="info">Bill open</StatusPill> : null}
+                      <CheckPill check={p.check} />
                     </span>
                   </TableCell>
                   <TableCell>{p.staffName}</TableCell>
@@ -172,6 +189,7 @@ export default function PaymentsPage({ loaderData }: Route.ComponentProps) {
                       p.reference ? `Code ${p.reference}` : null,
                       p.approvedByName ? `Approved by ${p.approvedByName}` : null,
                       p.lateOf ? `Late, for ${day(p.lateOf)}` : null,
+                      ...checkNotes(p.check),
                     ]
                       .filter(Boolean)
                       .join(' · ') || '–'}

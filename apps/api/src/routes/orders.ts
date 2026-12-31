@@ -5,11 +5,13 @@ import {
   compOrderSchema,
   createOrderSchema,
   errorResponseSchema,
+  floorDrawer,
   floorSchema,
   giveDiscountSchema,
   newId,
   orderSchema,
   pairedDeviceSchema,
+  paymentCheckState,
   paymentSchema,
   receiptPrintingSchema,
   receiptSchema,
@@ -30,6 +32,7 @@ import {
   type OrderLine,
   OTHER_DISCOUNT,
   type Payment,
+  type PaymentCheck,
   type Receipt,
 } from '@tably/domain';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -37,6 +40,7 @@ import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
+import { assertNewOrders, checksOf, countToCheck, openDrawerOf } from '../cash/control';
 import { withTenant, type Db, type Tx } from '../db';
 import { nameOf } from '../finance/bank';
 import { keepRate, receiptRate } from '../receipts/second-currency';
@@ -83,6 +87,7 @@ import {
   refundTenders,
   priceLine,
   receiptOf,
+  waitsForCheck,
   withoutCarried,
   type LineRecord,
   type RefundedSoFar,
@@ -131,7 +136,7 @@ type PaymentRow = typeof payments.$inferSelect;
 
 type Whose = Awaited<ReturnType<typeof keptCustomers>>;
 
-function paymentDto(p: PaymentRow, whose: Whose): Payment {
+function paymentDto(p: PaymentRow, whose: Whose, checks: readonly PaymentCheck[]): Payment {
   // A copy merged since reads as the customer that was kept.
   const customer = p.customerId ? whose.get(p.customerId) : undefined;
   return {
@@ -149,6 +154,7 @@ function paymentDto(p: PaymentRow, whose: Whose): Payment {
     approvedByName: p.approvedByName,
     customerId: customer?.id ?? p.customerId,
     customerName: customer?.name ?? null,
+    check: paymentCheckState(p.toCheck, checks),
     createdAt: p.createdAt.toISOString(),
   };
 }
@@ -213,6 +219,10 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
   const whose = await keptCustomers(tx, [
     ...new Set([...rows, ...paymentRows].flatMap((x) => (x.customerId ? [x.customerId] : []))),
   ]);
+  const checks = await checksOf(
+    tx,
+    paymentRows.filter((p) => p.toCheck).map((p) => p.id),
+  );
   const refundedQty = new Map<string, number>();
   for (const r of refunds) refundedQty.set(r.lineId, (refundedQty.get(r.lineId) ?? 0) + r.quantity);
 
@@ -243,7 +253,9 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
         customerId: o.customerId ? (whose.get(o.customerId)?.id ?? null) : null,
       },
       lines: lineRows.filter((l) => l.orderId === o.id).map(lineRecord),
-      payments: paymentRows.filter((p) => p.orderId === o.id).map((p) => paymentDto(p, whose)),
+      payments: paymentRows
+        .filter((p) => p.orderId === o.id)
+        .map((p) => paymentDto(p, whose, checks.get(p.id) ?? [])),
       refundedQuantity: refundedQty,
       tableName: o.tableId ? tableName.get(o.tableId) : null,
       customerName: o.customerId ? whose.get(o.customerId)?.name : null,
@@ -403,6 +415,10 @@ export const orderRoutes: FastifyPluginAsyncZod<{
               };
             }),
           takeaways: open.filter((o) => !o.tableId),
+          drawer: floorDrawer(await openDrawerOf(tx, req.params.locationId), new Date()),
+          paymentsToCheck: req.user.perms.includes('payments:confirm')
+            ? await countToCheck(tx, req.params.locationId)
+            : null,
         };
       }),
   );
@@ -429,6 +445,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           const loc = await requireLocation(tx, req, b.locationId);
           await assertNotRelayOwned(tx, loc.id);
           await assertVenue(tx, loc.id);
+          await assertNewOrders(tx, loc.id, new Date());
           let tableArea: string | null = null;
           if (b.tableId) {
             const [table] = await tx
@@ -867,6 +884,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
             approvedByName: approver?.name ?? (account?.staff ? takenByName : null),
             takenByMembershipId: req.user.mid,
             takenByName,
+            toCheck: waitsForCheck(loc.checkPayments, req.user.perms),
           })
           .returning({ id: payments.id });
         // Whose bill it is, unless staff already said so. A colleague is no customer.

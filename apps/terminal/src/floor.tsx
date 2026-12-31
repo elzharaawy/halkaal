@@ -1,4 +1,5 @@
 import {
+  isOldDrawer,
   minutesSince,
   TABLE_STATE_LABELS,
   TABLE_STATES,
@@ -10,10 +11,21 @@ import {
   type TableState,
 } from '@tably/domain';
 import { Button, cn, Modal, ModalContent, SegmentedControl, tableStateLook } from '@tably/ui';
-import { Clock, Globe, Plus, QrCode, ReceiptText, Wallet, WifiOff } from 'lucide-react';
+import {
+  Banknote,
+  Clock,
+  Globe,
+  ListChecks,
+  Plus,
+  QrCode,
+  ReceiptText,
+  Wallet,
+  WifiOff,
+} from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
 import { isMine } from './bills';
+import { OldDrawerNotice } from './cashier';
 import { pos, useQueue } from './offline';
 import { useOnlineOrders, useTableOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
@@ -175,6 +187,8 @@ export function FloorScreen({
   onOpen,
   onClosedBills,
   onDrawer,
+  onCashier,
+  onChecks,
   onClock,
   onOnline,
   onTableOrders,
@@ -184,6 +198,8 @@ export function FloorScreen({
   onOpen: (orderId: string) => void;
   onClosedBills: () => void;
   onDrawer: () => void;
+  onCashier: () => void;
+  onChecks: () => void;
   onClock: () => void;
   onOnline: () => void;
   onTableOrders: () => void;
@@ -237,6 +253,10 @@ export function FloorScreen({
   const currentArea = area && areas.includes(area) ? area : (areas[0] ?? null);
   const shown = floor?.tables.filter((t) => t.area === currentArea) ?? [];
   const selected = shown.find((t) => t.id === selectedId && !t.order) ?? null;
+  // The server says so; cut off from it, the day may have ended since its last answer.
+  const drawer = floor?.drawer;
+  const oldDrawer = drawer && (drawer.old || (relayDown && isOldDrawer(drawer, new Date(now))));
+  const toCheck = me.canCheckPayments ? (floor?.paymentsToCheck ?? 0) : 0;
 
   const mine: OpenEntry[] = [
     ...(floor?.tables ?? [])
@@ -314,6 +334,7 @@ export function FloorScreen({
           The internet is down. Orders can’t be saved until the connection returns.
         </div>
       ) : null}
+      {oldDrawer ? <OldDrawerNotice day={drawer.day} onDrawer={onDrawer} /> : null}
       <main className="grid min-h-0 flex-1 gap-2.5 p-2 lg:grid-cols-[minmax(0,1fr)_336px]">
         <div className="flex min-h-0 flex-col gap-1.5">
           <Legend />
@@ -351,16 +372,33 @@ export function FloorScreen({
         <aside aria-label="My tables" className="flex min-h-0 flex-col gap-1.5">
           <MyTables entries={mine} onOpen={onOpen} />
           <div className="grid grid-cols-2 gap-1">
-            <Button variant="outline" size="lg" onClick={() => setPicking('takeaway')}>
+            <Button
+              variant="outline"
+              size="lg"
+              disabled={!!oldDrawer}
+              onClick={() => setPicking('takeaway')}
+            >
               <Plus aria-hidden /> Takeaway
             </Button>
             <Button variant="outline" size="lg" disabled={relayDown} onClick={onClosedBills}>
               <ReceiptText aria-hidden /> Closed bills
             </Button>
           </div>
-          <Button variant="outline" size="lg" onClick={onDrawer}>
-            <Wallet aria-hidden /> Cash drawer
-          </Button>
+          <div className={cn('grid gap-1', me.canSeeCashier && 'grid-cols-2')}>
+            <Button variant="outline" size="lg" onClick={onDrawer}>
+              <Wallet aria-hidden /> Cash drawer
+            </Button>
+            {me.canSeeCashier ? (
+              <Button variant="outline" size="lg" disabled={relayDown} onClick={onCashier}>
+                <Banknote aria-hidden /> Cashier
+              </Button>
+            ) : null}
+          </div>
+          {toCheck > 0 ? (
+            <Button variant="outline" size="lg" disabled={relayDown} onClick={onChecks}>
+              <ListChecks aria-hidden /> Check payments ({toCheck})
+            </Button>
+          ) : null}
           <Button variant="outline" size="lg" onClick={onClock}>
             <Clock aria-hidden /> Clock in / out
           </Button>
@@ -386,7 +424,11 @@ export function FloorScreen({
               {feed.list?.pausedUntil ? ' · paused' : ''}
             </Button>
           ) : null}
-          <Button size="lg" disabled={!selected} onClick={() => selected && setPicking(selected)}>
+          <Button
+            size="lg"
+            disabled={!selected || !!oldDrawer}
+            onClick={() => selected && setPicking(selected)}
+          >
             {selected ? `Open table ${selected.name}` : 'Choose a free table'}
           </Button>
         </aside>

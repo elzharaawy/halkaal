@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { allocate, money, multiply } from './money';
 import type { OrderLine } from './order-schemas';
+import { paymentCheckStateSchema } from './payment-checks';
 import { uuidSchema } from './schemas';
 import { receiptSecondSchema } from './second-currency';
 
@@ -37,6 +38,8 @@ export const paymentSchema = z.object({
   /** Guest credit: whose account. */
   customerId: uuidSchema.nullish(),
   customerName: z.string().nullish(),
+  /** Set on a payment a waiter took where the location checks them. */
+  check: paymentCheckStateSchema.nullish(),
   createdAt: z.string(),
 });
 export type Payment = z.infer<typeof paymentSchema>;

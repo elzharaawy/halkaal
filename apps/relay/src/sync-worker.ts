@@ -2,6 +2,8 @@ import { schema } from '@tably/db/sqlite';
 import {
   RELAY_BATCH_MAX_BYTES,
   RELAY_BATCH_MAX_EVENTS,
+  type HqCloseCommand,
+  type HqCloseResult,
   type RelayEventAck,
   type PrinterCommand,
   type PrinterCommandResult,
@@ -114,6 +116,15 @@ export class SyncWorker {
     readonly hurry: boolean;
   } | null = null;
 
+  /** Drawers HQ asks to close (`hq-closes.ts`): how they ended goes up, new ones come back. */
+  closes: {
+    /** Called with the connection held. */
+    report(db: RelayDb): Promise<{ closeResults: HqCloseResult[] }>;
+    /** True when it did something: its events go up at once. */
+    answered(sent: readonly HqCloseResult[], wanted: readonly HqCloseCommand[]): Promise<boolean>;
+    readonly hurry: boolean;
+  } | null = null;
+
   constructor(private readonly opts: SyncWorkerOptions) {
     this.status.nextAttemptInMs = opts.intervalMs;
   }
@@ -143,8 +154,8 @@ export class SyncWorker {
   /** Delay before the next run: the interval, doubled per consecutive failure, capped. */
   nextDelayMs(): number {
     const max = this.opts.maxBackoffMs ?? 5 * 60_000;
-    // Someone in HQ is watching a printer change or a test page.
-    if (this.printers?.hurry && this.status.consecutiveFailures === 0)
+    // Someone in HQ is watching a printer change, a test page or a drawer being closed.
+    if ((this.printers?.hurry || this.closes?.hurry) && this.status.consecutiveFailures === 0)
       return Math.min(this.opts.intervalMs, HURRY_MS);
     return Math.min(this.opts.intervalMs * 2 ** this.status.consecutiveFailures, max);
   }
@@ -242,6 +253,13 @@ export class SyncWorker {
         ?.answered(batch.printerResults ?? [], ack.printerCommands ?? [])
         // Never in the way of the sales: asked again with the next batch.
         .catch((err: unknown) => this.opts.log.warn({ err }, 'printer changes from HQ failed'));
+      const closed = await (
+        this.closes?.answered(batch.closeResults ?? [], ack.closeCommands ?? []) ??
+        Promise.resolve(false)
+      ).catch((err: unknown) => {
+        this.opts.log.warn({ err }, 'closing the drawer from HQ failed');
+        return false;
+      });
       const confirmed = ack.lastSeq;
       if (confirmed > 0)
         await this.alone(() =>
@@ -257,6 +275,7 @@ export class SyncWorker {
       if (batch.events.length) this.status.lastUploadAt = new Date().toISOString();
       const last = batch.events.at(-1)?.seq ?? 0;
       // The cloud stopped short of the batch: try again next tick rather than loop.
+      if (closed && confirmed >= last) continue;
       if (batch.events.length === 0 || confirmed < last || batch.queue.pending === 0) break;
     }
     await this.alone(() =>
@@ -317,6 +336,7 @@ export class SyncWorker {
       },
       ...(this.opts.software ? { software: this.opts.software() } : {}),
       ...(await this.printers?.report(this.opts.db)),
+      ...(await this.closes?.report(this.opts.db)),
     };
   }
 

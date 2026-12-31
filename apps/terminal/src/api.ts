@@ -1,5 +1,7 @@
 import type {
   ApprovalAlert,
+  CashierScreen,
+  CheckPayment,
   Floor,
   GiveDiscount,
   HandOver,
@@ -10,6 +12,8 @@ import type {
   Order,
   PairedDevice,
   Payment,
+  PaymentCheckState,
+  PaymentsToCheck,
   PosCustomers,
   PosMenu,
   Receipt,
@@ -351,6 +355,13 @@ export const api = {
       body: { approval },
     }),
   shiftReport: (shiftId: string) => request<ShiftReport>(`/shifts/${shiftId}/report`),
+  /** The cashier screen; its totals are only in the answer when asked for. */
+  cashier: (locationId: string, totals: boolean) =>
+    request<CashierScreen>(`/locations/${locationId}/cashier${totals ? '?totals=1' : ''}`),
+  paymentsToCheck: (locationId: string) =>
+    request<PaymentsToCheck>(`/locations/${locationId}/payments-to-check`),
+  checkPayment: (id: string, body: CheckPayment) =>
+    request<{ check: PaymentCheckState }>(`/payments/${id}/check`, { method: 'POST', body }),
   /** Online orders (pay at pickup): waiting ones and the last day's. */
   /** Refused offline PINs no manager has seen yet (a Relay only). */
   approvalAlerts: (locationId: string) =>

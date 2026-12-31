@@ -87,6 +87,7 @@ import { hqShellRoutes } from './routes/hq-shell';
 import { kitchenRoutes } from './routes/kitchen';
 import { expenseRoutes } from './routes/expenses';
 import { liveFloorRoutes } from './routes/live-floor';
+import { cashControlRoutes } from './routes/cash-control';
 import { liveShiftRoutes } from './routes/live-shifts';
 import { orderListRoutes } from './routes/order-lists';
 import { paymentListRoutes } from './routes/payment-list';
@@ -393,6 +394,7 @@ export async function buildApp(config: Config, options: BuildOptions = {}) {
       await api.register(fixedAssetRoutes, { db, ledger });
       await api.register(kitchenRoutes, { db, guestMail });
       await api.register(shiftRoutes, { db, auth, ledger });
+      await api.register(cashControlRoutes, { db, ledger });
       await api.register(relayRoutes, {
         db,
         ledger,

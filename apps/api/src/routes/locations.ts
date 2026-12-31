@@ -45,6 +45,7 @@ const locationColumns = {
   dayRolloverHour: locations.dayRolloverHour,
   kind: locations.kind,
   protectWaiterBills: locations.protectWaiterBills,
+  checkPayments: locations.checkPayments,
 };
 
 function validTimezone(tz: string): boolean {

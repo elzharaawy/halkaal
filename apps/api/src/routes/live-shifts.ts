@@ -1,14 +1,17 @@
 import { schema } from '@tably/db/pg';
 import {
   errorResponseSchema,
+  isOldDrawer,
   liveShiftsQuerySchema,
   liveShiftsSchema,
   uuidSchema,
   type LiveShifts,
 } from '@tably/domain';
+import { drawerDay } from '@tably/pos-core';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { closedInHq, hqCloseView, latestCloses } from '../cash/hq-close';
 import { withTenant, type Db } from '../db';
 import { venueLink } from '../relay/link';
 import { scopeOf } from './reports';
@@ -17,9 +20,9 @@ import { shiftDto } from './shifts';
 const { locations, payments, shifts } = schema;
 
 /**
- * Live shifts (HQ > Operations): the open drawer of every venue and the shifts closed on the days asked for. Only looks:
- * drawers are opened, counted and closed on a tablet. It shows an uncounted drawer's expected cash, so it needs
- * `shifts:manage`, the right that already opens the X report; whoever counts blind stays blind.
+ * Live shifts (HQ > Operations): the open drawer of every venue and the shifts closed on the days asked for. Drawers are
+ * opened and counted on a tablet; `cash-control.ts` closes one from here. It shows an uncounted drawer's expected cash, so
+ * it needs `shifts:manage`, the right that already opens the X report; whoever counts blind stays blind.
  */
 export const liveShiftRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
   app.get(
@@ -56,14 +59,24 @@ export const liveShiftRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
           .from(shifts)
           .where(and(inArray(shifts.locationId, ids), eq(shifts.status, 'open')));
         const live: LiveShifts['venues'] = [];
+        const now = new Date();
+        const closings = await latestCloses(
+          tx,
+          open.map((s) => s.id),
+        );
         for (const v of venues) {
           const row = open.find((s) => s.locationId === v.id);
+          const drawer = row ? drawerDay(row.openedAt.toISOString(), v) : null;
+          const closing = row ? closings.get(row.id) : undefined;
           live.push({
             id: v.id,
             name: v.name,
             timezone: v.timezone,
             link: await venueLink(tx, v.id),
             shift: row ? await shiftDto(tx, row, true) : null,
+            day: drawer?.day ?? null,
+            old: isOldDrawer(drawer, now),
+            closing: closing ? hqCloseView(closing) : null,
           });
         }
 
@@ -111,6 +124,10 @@ export const liveShiftRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
               .groupBy(payments.shiftId)
           : [];
         const salesOf = new Map(cash.map((c) => [c.shiftId, Number(c.sales)]));
+        const reasons = await closedInHq(
+          tx,
+          past.map((p) => p.shift.id),
+        );
         return {
           venues: live,
           past: past.map(({ shift: s, name, timezone }) => ({
@@ -129,6 +146,7 @@ export const liveShiftRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { 
             expectedMinor: s.expectedMinor!,
             countedMinor: s.countedMinor!,
             differenceMinor: s.countedMinor! - s.expectedMinor!,
+            hqReason: reasons.get(s.id) ?? null,
           })),
           total: Number(sum?.n ?? 0),
           offset,

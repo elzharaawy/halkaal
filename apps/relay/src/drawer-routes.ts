@@ -60,7 +60,7 @@ export async function openShiftOf(db: RelayDb): Promise<ShiftState | null> {
   return row ? (row.data as ShiftState) : null;
 }
 
-async function saveShift(db: RelayDb, shift: ShiftState): Promise<void> {
+export async function saveShift(db: RelayDb, shift: ShiftState): Promise<void> {
   await db
     .update(liveShifts)
     .set({ status: shift.status, data: shift, updatedAt: new Date() })
@@ -87,7 +87,7 @@ export async function drawerFor(
 }
 
 /** The drawer's cash so far: expected = float + cash taken - cash refunded + in - out. */
-async function drawerCash(db: RelayDb, shift: ShiftState) {
+export async function drawerCash(db: RelayDb, shift: ShiftState) {
   const cash = await db
     .select({
       kind: livePayments.kind,

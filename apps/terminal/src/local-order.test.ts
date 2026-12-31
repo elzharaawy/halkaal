@@ -34,6 +34,42 @@ function open() {
   return { f, order };
 }
 
+describe('a drawer from an earlier trading day, without the Relay', () => {
+  it('stops a new order from the moment the day ended, also when it ended while the tablet was cut off', () => {
+    const f = fixtures();
+    // The Relay's last word: today's drawer, whose day ends at noon.
+    const drawer = { day: '2026-02-28', until: now.toISOString(), old: false };
+    const at = (ms: number, floor = { ...f.floor, drawer }) =>
+      openLocal({
+        id: newId(),
+        locationId: f.locationId,
+        type: 'takeaway',
+        covers: 1,
+        menu: f.menu,
+        floor,
+        known: [],
+        staffName: 'Marco Rossi',
+        now: new Date(now.getTime() + ms),
+      });
+    const before = at(-1);
+    expect(before.status).toBe('open');
+    expect(() => at(0)).toThrow(/is still open\. Count and close it before new orders are taken/);
+    // Nothing is open, or an older Relay says nothing about it: orders as before.
+    expect(at(0, { ...f.floor, drawer: null as never }).status).toBe('open');
+    expect(at(0, f.floor as never).status).toBe('open');
+    // The bill from before is still changed.
+    const more = addLineLocal(before, f.menu, {
+      lineId: newId(),
+      menuItemId: f.water.id,
+      quantity: 1,
+      modifierOptionIds: [],
+      seat: null,
+      course: 1,
+    });
+    expect(sendLocal(more, now).lines[0]!.status).toBe('sent');
+  });
+});
+
 describe('whose bill it is, and discounts items brought along, without the Relay', () => {
   it('a bill opened here is its waiter’s, on the floor too', () => {
     const f = fixtures();

@@ -98,9 +98,11 @@ export async function loadPayments(request: Request, context: Ctx, every = false
   const kind = query.get('kind') || null;
   const method = query.get('method') || null;
   const staff = query.get('staff') || null;
+  const check = query.get('check') || null;
   if (kind) api.set('kind', kind);
   if (method) api.set('method', method);
   if (staff) api.set('membershipId', staff);
+  if (check) api.set('check', check);
   const page = (offset: string) => {
     api.set('offset', offset);
     return apiOrThrow<PaymentList>(context, `/businesses/${businessId}/payments?${api.toString()}`);
@@ -113,7 +115,7 @@ export async function loadPayments(request: Request, context: Ctx, every = false
     if (next.rows.length === 0) break;
     report.rows.push(...next.rows);
   }
-  return { report, kind, method, staff, ...rest };
+  return { report, kind, method, staff, check, ...rest };
 }
 
 /** Every order (`/orders`), one page of them. */

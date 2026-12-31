@@ -11,6 +11,7 @@ import {
 } from '@tably/domain';
 import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { setAvailability } from '../availability';
+import { closedByRelay } from '../cash/hq-close';
 import { keptId } from '../customers/accounts';
 import { addTillCustomer, postDrawerCredit } from '../customers/till';
 import type { Tx } from '../db';
@@ -46,6 +47,7 @@ const {
   devices,
   memberships,
   payments,
+  paymentChecks,
   refundLines,
   shifts,
   cashMovements,
@@ -468,6 +470,7 @@ async function insertPayment(tx: Tx, ctx: ApplyContext, orderId: string, p: Paym
     takenByName: p.takenByName,
     reason: p.reason,
     approvedByName: p.approvedByName,
+    toCheck: p.kind === 'payment' && (p.toCheck ?? false),
     customerId,
     dueOn,
     createdAt: new Date(p.createdAt),
@@ -656,6 +659,8 @@ async function applyDrawer(
       differenceMinor: e.shift.differenceMinor ?? 0,
       entryDate: day,
     });
+    // Asked for in HQ: only now is that done.
+    if (e.hqCloseId) await closedByRelay(tx, shift.id, e.hqCloseId);
   }
 }
 
@@ -944,6 +949,29 @@ export async function applyEvent(
         consentOn: dayOf(relay, e.occurredAt),
         addedByName: e.by.name ?? 'Staff',
       });
+      return;
+    }
+    case 'payment.checked': {
+      const { check } = e;
+      if (e.orderId !== check.orderId)
+        throw new ApplyError('INVALID_EVENT', 'The check names another order than it carries');
+      // The database checks that the payment is of this order and location, and waits to be checked.
+      await tx
+        .insert(paymentChecks)
+        .values({
+          id: check.id,
+          orgId: relay.orgId,
+          businessId: relay.businessId,
+          locationId: relay.locationId,
+          orderId: check.orderId,
+          paymentId: check.paymentId,
+          outcome: check.outcome,
+          note: check.note,
+          byMembershipId: check.byMembershipId,
+          byName: check.byName,
+          checkedAt: new Date(check.at),
+        })
+        .onConflictDoNothing({ target: paymentChecks.id });
       return;
     }
     case 'approval.refused':

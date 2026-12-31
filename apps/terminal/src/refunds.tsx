@@ -21,6 +21,7 @@ import {
 import { useContext, useEffect, useState } from 'react';
 import { api, ApiError } from './api';
 import { ApprovalDialog } from './approval';
+import { billCheck, CheckPill } from './cashier';
 import { Bar, Loading, MethodTile, methodLabel, orderTitle, timeOf, useOrder } from './payment';
 import { formatMoney } from './selection';
 import { ShellContext, shortName } from './shell';
@@ -76,6 +77,7 @@ export function ClosedBillsScreen({
                         {o.openedByName ? ` · ${shortName(o.openedByName)}` : ''}
                       </div>
                     </div>
+                    <CheckPill check={billCheck(o.payments)} />
                     {o.refundedMinor > 0 ? (
                       <StatusPill tone="warning">
                         {fully ? 'Refunded' : `Refunded ${formatMoney(o.refundedMinor)}`}

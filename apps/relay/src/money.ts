@@ -1,9 +1,10 @@
 import { schema } from '@tably/db/sqlite';
-import { type Order, type Payment } from '@tably/domain';
+import { paymentCheckState, type Order, type Payment, type PaymentCheck } from '@tably/domain';
 import {
   buildOrder,
   inBillOrder,
   type OrderState,
+  type PaymentCheckRecord,
   type RefundedSoFar,
   type PaymentRecord,
   type RefundLineRecord,
@@ -11,12 +12,33 @@ import {
 import { asc, inArray } from 'drizzle-orm';
 import type { RelayDb } from './db';
 
-const { livePayments } = schema;
+const { livePaymentChecks, livePayments } = schema;
 
 /** A payment or refund as the Relay keeps it: the record, and a refund's lines. */
 export interface StoredPayment {
   record: PaymentRecord;
   lines: RefundLineRecord[];
+  /** What was said about it, where it waits to be checked. */
+  checks?: PaymentCheck[];
+}
+
+/** What was said about the payments of these orders, by payment, oldest first. */
+export async function checksOf(
+  db: RelayDb,
+  orderIds: readonly string[],
+): Promise<Map<string, PaymentCheck[]>> {
+  const by = new Map<string, PaymentCheck[]>();
+  if (orderIds.length === 0) return by;
+  const rows = await db
+    .select()
+    .from(livePaymentChecks)
+    .where(inArray(livePaymentChecks.orderId, [...new Set(orderIds)]))
+    .orderBy(asc(livePaymentChecks.checkedAt), asc(livePaymentChecks.id));
+  for (const r of rows) {
+    const { outcome, note, byName, at } = r.data as PaymentCheckRecord;
+    by.set(r.paymentId, [...(by.get(r.paymentId) ?? []), { outcome, note, byName, at }]);
+  }
+  return by;
 }
 
 /** Payments and refunds of these orders, oldest first, by order id. */
@@ -31,11 +53,16 @@ export async function moneyOf(
     .from(livePayments)
     .where(inArray(livePayments.orderId, [...new Set(orderIds)]))
     .orderBy(asc(livePayments.createdAt), asc(livePayments.id));
+  const checks = await checksOf(
+    db,
+    rows.filter((r) => (r.data as PaymentRecord).toCheck).map((r) => r.orderId),
+  );
   for (const r of rows) {
     const list = byOrder.get(r.orderId) ?? [];
     list.push({
       record: r.data as PaymentRecord,
       lines: (r.lines as RefundLineRecord[] | null) ?? [],
+      checks: checks.get(r.id),
     });
     byOrder.set(r.orderId, list);
   }
@@ -46,7 +73,11 @@ export async function moneyOf(
 export type CustomerName = (id: string) => string | null;
 
 /** The payment as the POS sees it (the cloud's `Payment`). */
-export function paymentDto(p: PaymentRecord, customerName?: CustomerName): Payment {
+export function paymentDto(
+  p: PaymentRecord,
+  customerName?: CustomerName,
+  checks: readonly PaymentCheck[] = [],
+): Payment {
   return {
     id: p.id,
     kind: p.kind,
@@ -62,6 +93,7 @@ export function paymentDto(p: PaymentRecord, customerName?: CustomerName): Payme
     approvedByName: p.approvedByName,
     customerId: p.customerId ?? null,
     customerName: p.customerId ? (customerName?.(p.customerId) ?? null) : null,
+    check: paymentCheckState(p.toCheck ?? false, checks),
     createdAt: p.createdAt,
   };
 }
@@ -118,7 +150,7 @@ export function orderOf(
       discount: line.discount ?? null,
       carried: line.carried ?? null,
     })),
-    payments: money.map((m) => paymentDto(m.record, customerName)),
+    payments: money.map((m) => paymentDto(m.record, customerName, m.checks)),
     refundedQuantity: refunded,
     tableName: state.tableId ? tableName(state.tableId) : null,
     customerName: state.customerId ? (customerName?.(state.customerId) ?? null) : null,

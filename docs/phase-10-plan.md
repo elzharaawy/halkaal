@@ -1,6 +1,6 @@
 # Phase 10 plan
 
-Progress and results: `docs/phase-10-progress.md`. Part 1 (bill before payment, fast entry, floor totals) needed no plan. This file has the details of part 2.
+Progress and results: `docs/phase-10-progress.md`. Part 1 (bill before payment, fast entry, floor totals) needed no plan. This file has the details of parts 2 and 3.
 
 ## Part 2: tables and waiters
 
@@ -112,3 +112,105 @@ Chosen lines, each with a quantity, go to another open bill, or to a free table 
 15. The list of bills to join does not say beforehand which ones are part paid or split: the floor does not carry that. Choosing one says so at once, and the button stays off.
 16. After joining, the till opens the bill that was kept. A tablet that still had the other one open says where it went, with a button to open it.
 17. "Bill asked for" stays allowed on a protected bill, like printing: a colleague may pass the wish on.
+
+## Part 3: cash control
+
+Status: written and built 2026-12-31. The owner asked for no drawer per cashier: **a location keeps one open drawer**. Choices made here are in §8. Pictures of the built screens: `docs/design/13 phase 10/`.
+
+### 1. What holds for all of it
+
+- No new kind of money. Nothing here posts an entry of its own; a drawer closed from HQ posts what closing on the till posts.
+- The rules are in `packages/pos-core/src/cash-control.ts`. The cloud and the Relay both call them.
+- Whoever changes the drawer is the one that holds it: the cloud, or the location's Relay. Never both.
+
+### 2. The cashier screen
+
+`GET /locations/:id/cashier?totals=1`, new permission **`shifts:cashier`** ("See the cashier screen and its totals": Owner, Manager). On the till: Floor > Cashier.
+
+- It shows the open shift, its payments by method, tips and refunds, cash in and out, and the bills not paid yet.
+- **Totals are not sent until somebody presses Show.** Without it the answer has `totals: null` and no sum per method. Leaving the screen hides them again.
+- The figures are the X report's (`shiftReport`), so the two cannot differ. Show also tells what the drawer should hold.
+- One cash movement and one unpaid bill show their own amount without Show: the drawer screen and the floor already do.
+
+### 3. A drawer from an earlier trading day
+
+`drawerDay` gives the trading day a drawer was opened on and the moment that day ends (`until`), on the location's clock and its day change. After that the drawer is **old**.
+
+- Refused with 409 `OLD_SHIFT_OPEN`: a new order (table or takeaway), accepting an online order, and accepting a request from the table when it would open a bill.
+- Still allowed: everything on a bill already open (items, sending, moving, splitting, paying), and requests from a table that has one.
+- No open drawer at all: orders are taken as before, only cash payments need one.
+- The till shows why, with a button to the cash drawer, and its buttons for new orders are off. The floor carries `drawer: { day, until, old }`; `old` is the server's clock.
+- A tablet cut off from its Relay goes by `until`. It takes no new orders then either; the drawer can be closed once the Relay is back. An order a tablet took offline **before** it knew is not lost: the Relay takes it when it arrives.
+
+### 4. Closing a drawer from HQ
+
+HQ > Live shifts > "Close drawer…", permission `shifts:manage` ("Run the cash drawer"), for the locations somebody has. They type the cash that was counted, see the difference, and give a reason. `POST /shifts/:id/close-from-hq { id, countedMinor, reason, seen }`.
+
+`seen` is what the form showed: what should be in the drawer, and the till's count if there was one. When the drawer has changed since, nothing is closed (409 `DRAWER_CHANGED`) and the form shows the new figures.
+
+**A location in the cloud.** One transaction: the drawer is locked, counted and closed, and `postDrawerClose` posts the over or short and the takings, the same function the till uses.
+
+**A location with a Relay.** The Relay holds the drawer, so the cloud never closes it by itself. It asks:
+
+1. HQ writes the request (`hq_shift_closes`, status `waiting`) and answers 202. The drawer stays open everywhere.
+2. The Relay gets it in the answer to its next batch, usually within seconds, at most half a minute.
+3. The Relay looks at **its own** drawer. It closes it only when it is open and holds exactly what HQ saw, once per request id, in one transaction with its events.
+4. Its ordinary `shift.counted` and `shift.closed` events go up. They close the drawer in the cloud and post the entries, as after closing on the till. Only then is the request `done`.
+5. When the drawer took money meanwhile, was closed on the till, or does not match, the Relay refuses and HQ shows why. Nobody's figures are overwritten.
+
+So the two never disagree about the cash: there is one count, made on one drawer, and the cloud's copy comes from it.
+
+| What can go wrong                            | What happens                                                                                                                            |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| The Relay is offline (unseen for 2 minutes)  | 409 `RELAY_OFFLINE`: close it on the till. HQ has no button then                                                                        |
+| It goes offline after the request            | The request ends after 5 minutes. HQ says it was not closed, or, when the Relay had already collected it, that it has not said yet      |
+| The internet drops after the Relay closed it | Its events wait in the queue. HQ shows the drawer open until they arrive; then it is closed, with the time and the figures of the Relay |
+| The till sells for cash at the same moment   | The Relay's figures no longer match what HQ saw: refused                                                                                |
+| The till closes it at the same moment        | One of the two is first. The other is told that it is closed                                                                            |
+| Two people in HQ                             | One request at a time per drawer: 409 `CLOSE_WAITING` on a Relay, 409 `SHIFT_CLOSED` in the cloud                                       |
+| The same form sent twice, or a lost answer   | Closed once: the form makes the id                                                                                                      |
+| Events of this drawer are held in quarantine | 409 `SYNC_PROBLEMS`: HQ's figures would be wrong. Settle them under Devices > Sync problems first                                       |
+| A Relay older than 0.1.11                    | 409 `RELAY_TOO_OLD`                                                                                                                     |
+
+Who closed it is on the shift (`closed_by_name`) and with the reason on the request. Live shifts lists it as "Closed in HQ: …". A closed shift never changes (trigger), and only one request per drawer can be `done` (unique index).
+
+### 5. Checking payments
+
+`locations.check_payments`, off by default, set in HQ > Settings > Waiters' bills by `location:manage`. New permission **`payments:confirm`** ("Confirm a payment a waiter took": Owner, Manager).
+
+- On: a payment taken by somebody without that permission is marked `payments.to_check` when it is made. The mark never changes afterwards.
+- On the till, Floor > "Check payments (n)": **Confirm**, or **Problem** with a note. `POST /payments/:id/check { id, outcome, note }`.
+- Each answer is a row of `payment_checks` (insert-only): a payment waits, has a problem, or is checked. A problem can still be settled with Confirm; a confirmed payment is final.
+- **It is a check only.** The payment, the bill, the drawer and the journal stay exactly as they are. Money that is really missing is put right with a refund, or shows when the drawer is counted.
+- Nobody checks a payment they took (403 `OWN_PAYMENT`). When two people answer at once the second is told who was first (409 `ALREADY_CHECKED`).
+- The bill's payments, closed bills on the till, HQ's payments report (with a filter) and the order panel show it. HQ only looks.
+
+### 6. Offline and the Relay
+
+The cashier screen, an old drawer and checking payments work on the Relay with the internet down. A tablet cut off from its Relay shows neither the cashier screen nor the list to check: its figures could be out of date.
+
+The Relay sends `payment.checked`, `payment.captured` with `toCheck`, and `shift.closed` with `hqCloseId`. A replacing Relay gets the checks in the takeover. A cloud older than this does not know them, so **the API is published before the Relay**.
+
+### 7. Where it is
+
+- **Rules**: `packages/pos-core/src/cash-control.ts`; shapes and messages in `packages/domain/src/cash-control.ts`, `payment-checks.ts`, `hq-close.ts`.
+- **API**: `routes/cash-control.ts`, `cash/control.ts`, `cash/hq-close.ts`. **Relay**: `cash-control.ts`, `hq-closes.ts`. **Till**: `cashier.tsx`. **HQ**: `/shifts`, `/locations/:id/bills`, `/reports/payments`, the order panel.
+- **Tables**: `payment_checks`, `hq_shift_closes`; columns `payments.to_check`, `locations.check_payments`. On the Relay: `live_payment_checks`, `hq_closes`.
+
+### 8. Choices made
+
+1. **Show also tells what should be in the drawer.** The manager could already see it in the X report. Whoever counts the drawer should not press Show first; the blind count itself is as it was.
+2. **A drawer is old at the moment the trading day changes** (4 am unless the location says otherwise), not after a grace period. A bar that is open past that hour sets its day change later in HQ.
+3. **No drawer open does not stop orders.** Only a drawer left open does.
+4. **Accepting an online order counts as a new order.** Rejecting it, and the guest's page, are as they were: the storefront is not closed for it.
+5. **Moving items to a free table stays allowed** with an old drawer: the bill is not new to the kitchen or the guests.
+6. **HQ types one amount**, not the number of each note. The count detail stays empty for such a drawer.
+7. **HQ always gives a reason**, also when the drawer is exact. A second person is not asked for: the permission is the approval.
+8. **Somebody counted on the till and did not close**: HQ starts from that count. Entering the same amount keeps who counted; another amount is a new count by whoever types it.
+9. **At a Relay location HQ asks, and the Relay closes.** The other way, closing it in the cloud and telling the Relay later, could close a drawer that is taking money.
+10. **HQ cannot close a drawer whose Relay is offline.** Its figures are old, and the till there can close it.
+11. **A manager's own payments need no check.** Neither do refunds, which need a manager already, or a debt paid at the till, which is cash in.
+12. **All ways of paying are checked**: cash, card and on account.
+13. **Checking is done on the till only.** The cash and the card machine are there.
+14. **The list goes back 31 days.** Older ones keep "To check" in HQ and leave the till's list. Turning the setting off marks no new payments; those that wait stay.
+15. **A business's own roles** that may hire staff and void items get both permissions too; else they could no longer hire a manager.

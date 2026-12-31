@@ -233,6 +233,28 @@ describe('checkout (pay at pickup)', () => {
     expect(accepted.json().order.lines[0].unitPriceMinor).toBe(plain.priceMinor);
   });
 
+  it('is not accepted while the drawer of an earlier day is open; the guest still waits, and it is once that is closed', async () => {
+    const pickupAt = await firstSlot();
+    const placed = await checkout(checkoutBody({ pickupAt }));
+    expect(placed.statusCode, placed.body).toBe(201);
+    const [row] = await onlineRows();
+    const shift = (
+      await api('POST', `/locations/${row!.locationId}/shifts`, owner, { openingFloatMinor: 0 })
+    ).json().id as string;
+    await owners.db.execute(
+      sql`update shifts set opened_at = opened_at - interval '24 hours' where id = ${shift}`,
+    );
+    const accept = () => api('POST', `/online-orders/${row!.id}/accept`, owner);
+    const no = await accept();
+    expect([no.statusCode, no.json().error.code]).toEqual([409, 'OLD_SHIFT_OPEN']);
+    expect((await onlineRows())[0]).toMatchObject({ status: 'pending', orderId: null });
+    expect(await owners.db.select().from(schema.orders)).toEqual([]);
+
+    await api('POST', `/shifts/${shift}/count`, owner, { count: {} });
+    expect((await api('POST', `/shifts/${shift}/close`, owner, {})).statusCode).toBe(200);
+    expect((await accept()).statusCode).toBe(200);
+  });
+
   it('refuses items that changed and a slot that is full', async () => {
     const pickupAt = await firstSlot();
     const unknown = await checkout(

@@ -1177,6 +1177,20 @@
       "when": 1798650192202,
       "tag": "0167_notifications_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 168,
+      "version": "7",
+      "when": 1798712402790,
+      "tag": "0168_cash_control",
+      "breakpoints": true
+    },
+    {
+      "idx": 169,
+      "version": "7",
+      "when": 1798712409217,
+      "tag": "0169_cash_control_rules",
+      "breakpoints": true
     }
   ]
 }

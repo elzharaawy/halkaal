@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/sqlite';
 import {
   acceptTableRequestSchema,
+  isOldDrawer,
   newId,
   rejectTableRequestSchema,
   tablePauseSchema,
@@ -21,6 +22,7 @@ import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, type RelayAuth, type StaffClaims } from './auth';
+import { assertNewOrders, openDrawerOf } from './cash-control';
 import { CloudError } from './cloud';
 import type { RelayDb } from './db';
 import { moneyOf, orderOf } from './money';
@@ -294,6 +296,33 @@ export function registerTableRoutes(
     return state;
   }
 
+  /**
+   * While the drawer of an earlier day is open no new bill starts, but items still go on one that is open. Which table a
+   * request is of only the cloud knows, so it is asked, and only then. One claimed before goes on.
+   */
+  async function assertBillFor(id: string): Promise<void> {
+    const { location } = auth.venue().snapshot;
+    const stop = await store.read(async (db) => {
+      const [claimed] = await db
+        .select({ id: liveTableRequests.id })
+        .from(liveTableRequests)
+        .where(eq(liveTableRequests.id, id));
+      return !claimed && isOldDrawer(await openDrawerOf(db, location), new Date());
+    });
+    if (!stop) return;
+    let list: TableRequestsList;
+    try {
+      list = await cloud().call<TableRequestsList>('GET', '/relay/table-requests');
+    } catch (err) {
+      throw fromCloud(err, NEEDS);
+    }
+    const asked = list.requests.find((r) => r.id === id);
+    await store.read(async (db) => {
+      if (!asked || (await openAt(db, asked.tableId)).length === 0)
+        await assertNewOrders(db, location, new Date());
+    });
+  }
+
   async function finish(c: ClaimRow, answer: RelayTableAccepted): Promise<Order> {
     const state = await store.write(auth.venue().identity, (w) => make(w, c, answer));
     printing?.kick();
@@ -321,6 +350,7 @@ export function registerTableRoutes(
     const claims = await answers(req);
     const { id } = parse(idParam, req.params);
     const { covers } = parse(acceptTableRequestSchema, req.body ?? {});
+    await assertBillFor(id);
     // 1. This Relay's claim: found (a retry, a second tablet) or made now. 2. The cloud decides. 3. The items go on the bill.
     const row = await store.write(
       auth.venue().identity,

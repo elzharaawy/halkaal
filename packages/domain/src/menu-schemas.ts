@@ -229,6 +229,8 @@ export const posMenuSchema = z.object({
   discounts: posDiscountsSchema.optional(),
   /** The location protects each waiter's bills (missing in a copy from before that). */
   protectWaiterBills: z.boolean().optional(),
+  /** The location checks the payments waiters take (missing in a copy from before that). */
+  checkPayments: z.boolean().optional(),
   categories: z.array(
     z.object({
       id: uuidSchema,

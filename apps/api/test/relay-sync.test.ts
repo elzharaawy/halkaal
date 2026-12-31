@@ -8,8 +8,14 @@ import {
   secondLine,
   secondOf,
   type AuditEntry,
+  type CashierScreen,
+  type Floor,
   type HqPrinters,
   type KitchenReprintsReport,
+  type LiveShifts,
+  type PaymentCheckState,
+  type PaymentsToCheck,
+  type ShiftReport,
   type Receipt,
   type RelayLeftBehind,
   type RelayRollout,
@@ -344,6 +350,20 @@ async function cloudTerminal() {
       headers: bearer(pin.accessToken),
       payload: payload as never,
     });
+}
+
+/** The Relay's open drawer as one from the day before. */
+async function drawerFromYesterday(r: Relay) {
+  const [row] = await r.db
+    .select()
+    .from(sqlite.liveShifts)
+    .where(eq(sqlite.liveShifts.status, 'open'));
+  const state = row!.data as ShiftState;
+  const openedAt = new Date(Date.parse(state.openedAt) - 24 * 3_600_000);
+  await r.db
+    .update(sqlite.liveShifts)
+    .set({ openedAt, data: { ...state, openedAt: openedAt.toISOString() } })
+    .where(eq(sqlite.liveShifts.id, row!.id));
 }
 
 /** The seqs still waiting in a Relay's outbox. */
@@ -3830,6 +3850,25 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     expect((await guest('GET', `/public/online-orders/${token}`)).json().paid).toBe(true);
   });
 
+  it('is not accepted while the drawer of an earlier day is open: the cloud is not even asked', async () => {
+    const r = await pairedRelay(newNet());
+    await storefront();
+    const { id } = await placeOrder('0149');
+    const pos = await staffOn(r);
+    const shift = await ok<{ id: string }>(
+      pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 0 }),
+      201,
+    );
+    await drawerFromYesterday(r);
+    const no = await pos('POST', `/online-orders/${id}/accept`, {});
+    expect([no.statusCode, no.json().error.code]).toEqual([409, 'OLD_SHIFT_OPEN']);
+    expect(await onlineRow(id)).toMatchObject({ status: 'pending', relayOrderId: null });
+    expect(await r.db.select().from(sqlite.liveOnlineOrders)).toEqual([]);
+    await ok(pos('POST', `/shifts/${shift.id}/count`, { count: {} }));
+    await ok(pos('POST', `/shifts/${shift.id}/close`, {}));
+    expect((await pos('POST', `/online-orders/${id}/accept`, {})).statusCode).toBe(200);
+  });
+
   it('arrives exactly once after a Relay restart in the middle of accepting', async () => {
     const net = newNet();
     const r = await pairedRelay(net);
@@ -5271,6 +5310,29 @@ describe('orders from the table at a Relay location (phase 8 slice 7)', () => {
     ]);
   });
 
+  it('while the drawer of an earlier day is open, goes only on a bill that is open already', async () => {
+    const { r, pos, table, code } = await setUp();
+    await ok(pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 0 }), 201);
+    const first = await ask(code);
+    const drawer = await r.db.select().from(sqlite.liveShifts);
+    await drawerFromYesterday(r);
+    const no = await pos('POST', `/table-requests/${first.id}/accept`, {});
+    expect([no.statusCode, no.json().error.code]).toEqual([409, 'OLD_SHIFT_OPEN']);
+    expect(await requestRow(first.id)).toMatchObject({ status: 'pending' });
+    expect(await live(r)).toEqual([]);
+
+    // With the bill of that day still open on the table, the same request goes on it.
+    await r.db.update(sqlite.liveShifts).set({ data: drawer[0]!.data });
+    const open = await ok<{ id: string }>(
+      pos('POST', '/orders', { locationId: loc, type: 'dine_in', tableId: table, covers: 2 }),
+      201,
+    );
+    await drawerFromYesterday(r);
+    const yes = await pos('POST', `/table-requests/${first.id}/accept`, {});
+    expect(yes.statusCode, yes.body).toBe(200);
+    expect(yes.json().order.id).toBe(open.id);
+  });
+
   it('opens a bill once after a Relay restart in the middle of accepting, with the guests typed then', async () => {
     const { net, r, pos, table, code } = await setUp();
     const { id, totalMinor } = await ask(code);
@@ -5902,5 +5964,445 @@ describe('tables and waiters at a Relay location (phase 10 part 2)', () => {
     const [row] = await owners.db.select().from(schema.orders).where(eq(schema.orders.id, a.id));
     expect(row!.receiptPrintId).toBe(first);
     expect(await quarantine()).toEqual([]);
+  });
+});
+
+describe('cash control at a Relay location (phase 10 part 3)', () => {
+  const FLOAT = 10_000;
+  const mia = { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN };
+  const newNet = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  type Pos = Awaited<ReturnType<typeof staffOn>>;
+  const refusal = async (res: ReturnType<Pos>) => {
+    const r = await res;
+    return [r.statusCode, r.json().error?.code];
+  };
+  async function bill(pos: Pos, quantity = 1) {
+    const o = await ok<Order>(
+      pos('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    await ok(pos('POST', `/orders/${o.id}/lines`, { menuItemId: burger, quantity }), 201);
+    return (
+      await ok<{ order: Order }>(pos('POST', `/orders/${o.id}/send`, { version: o.version + 1 }))
+    ).order;
+  }
+  const take = async (pos: Pos, o: Order, method: 'cash' | 'card', tipMinor = 0) =>
+    (
+      await ok<{ payment: { id: string; check?: PaymentCheckState | null } }>(
+        pos('POST', `/orders/${o.id}/payments`, {
+          method,
+          amountMinor: o.totalMinor,
+          tipMinor,
+          ...(method === 'cash' ? { tenderedMinor: o.totalMinor + tipMinor } : {}),
+        }),
+        201,
+      )
+    ).payment;
+  const openDrawer = (pos: Pos) =>
+    ok<{ id: string }>(pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: FLOAT }), 201);
+  const drawer = async (pos: Pos) =>
+    (await ok<{ shift: { id: string } | null }>(pos('GET', `/locations/${loc}/shift`))).shift;
+  const checks = () => ok(cloud('PATCH', `/locations/${loc}`, { checkPayments: true }));
+  const cashier = `/locations/${loc}/cashier?totals=1`;
+  const toCheck = `/locations/${loc}/payments-to-check`;
+  const live = async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    return ok<LiveShifts>(cloud('GET', `/businesses/${biz}/live-shifts?from=${day}&to=${day}`));
+  };
+  const here = async () => (await live()).venues.find((v) => v.id === loc)!;
+  const ask = (countedMinor: number, expectedMinor: number, over: object = {}) => ({
+    id: newId(),
+    countedMinor,
+    seen: { expectedMinor, countedMinor: null },
+    reason: 'Left open, keys handed in',
+    ...over,
+  });
+  const close = (shiftId: string, body: object) =>
+    cloud('POST', `/shifts/${shiftId}/close-from-hq`, body);
+  const code = async (res: ReturnType<typeof cloud>) => {
+    const r = await res;
+    return [r.statusCode, r.json().error?.code ?? r.json().status];
+  };
+  const takings = async () =>
+    (await journal()).entries.filter((e) => e.sourceType === 'shift_takings');
+  const held = async () => (await owners.db.select().from(schema.syncQuarantine)).length;
+  const closes = () =>
+    owners.db.select().from(schema.hqShiftCloses).orderBy(asc(schema.hqShiftCloses.createdAt));
+  const allSent = async (r: Relay) =>
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+
+  it('shows the same cashier screen and list as the cloud, and checks payments offline, each once', async () => {
+    await checks();
+    const net = newNet();
+    const r = await pairedRelay(net);
+    net.down = true;
+    const [sam, manager] = [await staffOn(r), await staffOn(r, mia)];
+    const shift = await openDrawer(sam);
+    const first = await take(sam, await bill(sam, 2), 'cash', 150);
+    const second = await take(sam, await bill(sam), 'card');
+    expect(first.check).toEqual({ status: 'to_check', checks: [] });
+    expect((await take(manager, await bill(sam), 'card')).check).toBeNull();
+    await bill(sam, 3);
+    await ok(
+      manager('POST', `/shifts/${shift.id}/cash`, {
+        kind: 'out',
+        amountMinor: 700,
+        reason: 'Milk',
+      }),
+    );
+
+    for (const url of [cashier, toCheck, `/locations/${loc}/cashier`])
+      expect(await refusal(sam('GET', url))).toEqual([403, 'MISSING_PERMISSION']);
+    expect(await refusal(manager('GET', `/locations/${newId()}/cashier`))).toEqual([
+      403,
+      'OUT_OF_SCOPE',
+    ]);
+    const hidden = await ok<CashierScreen>(manager('GET', `/locations/${loc}/cashier`));
+    expect([hidden.totals, hidden.payments.map((p) => p.amountMinor)]).toEqual([
+      null,
+      [null, null],
+    ]);
+    const shown = await ok<CashierScreen>(manager('GET', cashier));
+    const x = await ok<ShiftReport>(manager('GET', `/shifts/${shift.id}/report`));
+    expect(shown.totals!.expectedMinor).toBe(x.shift.expectedMinor);
+    expect(shown.payments).toMatchObject(
+      x.payments.map(({ method, count, amountMinor }) => ({ method, count, amountMinor })),
+    );
+    expect(shown.unpaid).toHaveLength(1);
+
+    // Two at once for one, a problem and then its confirmation for the other: all without internet.
+    const say = (id: string, outcome: string, over: object = {}) =>
+      manager('POST', `/payments/${id}/check`, { id: newId(), outcome, ...over });
+    expect(
+      await refusal(
+        sam('POST', `/payments/${first.id}/check`, { id: newId(), outcome: 'confirmed' }),
+      ),
+    ).toEqual([403, 'MISSING_PERMISSION']);
+    const race = await Promise.all([say(first.id, 'confirmed'), say(first.id, 'confirmed')]);
+    expect(race.map((a) => a.statusCode).sort()).toEqual([200, 409]);
+    expect((await say(second.id, 'problem')).statusCode).toBe(400);
+    await ok(say(second.id, 'problem', { note: 'Wrong amount' }));
+    const onRelay = await ok<PaymentsToCheck>(manager('GET', toCheck));
+    expect(onRelay.payments.map((p) => [p.id, p.check.status])).toEqual([[second.id, 'problem']]);
+    expect((await ok<Floor>(manager('GET', `/locations/${loc}/floor`))).paymentsToCheck).toBe(1);
+    expect((await ok<Floor>(sam('GET', `/locations/${loc}/floor`))).paymentsToCheck).toBeNull();
+
+    // An answer of the cloud is lost on the way: everything is there once, and both sides say the same.
+    net.down = false;
+    net.loseAnswerOf = net.batches + 2;
+    await r.sync.tick();
+    await allSent(r);
+    const books = await journal();
+    expect(await ok(cloud('GET', cashier))).toEqual(await ok(manager('GET', cashier)));
+    expect(await ok(cloud('GET', toCheck))).toEqual(await ok(manager('GET', toCheck)));
+    expect(await owners.db.select().from(schema.paymentChecks)).toHaveLength(2);
+
+    await ok(say(second.id, 'confirmed'));
+    await allSent(r);
+    expect(await ok(cloud('GET', toCheck))).toEqual({ payments: [], on: true });
+    const after = await journal();
+    expect([after.entries.length, after.debits]).toEqual([books.entries.length, books.debits]);
+    // Checked on the till only: the cloud does not write what the Relay owns.
+    expect(
+      await code(
+        cloud('POST', `/payments/${second.id}/check`, { id: newId(), outcome: 'confirmed' }),
+      ),
+    ).toEqual([409, 'RELAY_OWNED']);
+  });
+
+  it('closes the drawer HQ asks for on the Relay, once, through a lost answer; the books are the till’s', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    const [sam, manager] = [await staffOn(r), await staffOn(r, mia)];
+    const trade = async () => {
+      const shift = await openDrawer(sam);
+      await take(sam, await bill(sam, 2), 'cash', 150);
+      await ok(
+        manager('POST', `/shifts/${shift.id}/cash`, {
+          kind: 'in',
+          amountMinor: 2_000,
+          reason: 'Change',
+        }),
+      );
+      return shift.id;
+    };
+    const closed = (sourceId: string) =>
+      owners.db
+        .select({
+          source: schema.journalEntries.sourceType,
+          day: schema.journalEntries.entryDate,
+          code: schema.accounts.code,
+          debit: schema.journalLines.debitMinor,
+          credit: schema.journalLines.creditMinor,
+        })
+        .from(schema.journalLines)
+        .innerJoin(schema.journalEntries, eq(schema.journalEntries.id, schema.journalLines.entryId))
+        .innerJoin(schema.accounts, eq(schema.accounts.id, schema.journalLines.accountId))
+        .where(eq(schema.journalEntries.sourceId, sourceId))
+        .orderBy(asc(schema.journalEntries.sourceType), asc(schema.accounts.code));
+
+    // One shift closed on the till, $4 short.
+    const till = await trade();
+    const held1 = (await ok<CashierScreen>(manager('GET', cashier))).totals!.expectedMinor;
+    await ok(manager('POST', `/shifts/${till}/count`, { count: { '1': held1 - 400 } }));
+    await ok(manager('POST', `/shifts/${till}/close`, {}));
+
+    // The same again, closed from HQ.
+    const id = await trade();
+    await allSent(r);
+    const seen = (await here()).shift!.expectedMinor!;
+    expect(seen).toBe(held1);
+    const body = ask(seen - 400, seen);
+    expect(await code(close(id, body))).toEqual([202, 'waiting']);
+    expect(await code(close(id, body))).toEqual([202, 'waiting']); // sent twice
+    expect(await code(close(id, ask(seen, seen)))).toEqual([409, 'CLOSE_WAITING']);
+    // Asked, not done: the drawer is open on both sides until the Relay has done it.
+    expect(await here()).toMatchObject({ closing: { status: 'waiting', handedOver: false } });
+    expect((await here()).shift).not.toBeNull();
+    expect(await takings()).toHaveLength(1);
+
+    // The Relay hears it with its next batch and closes; the answer to the batch that says so gets lost.
+    net.loseAnswerOf = net.batches + 2;
+    await r.sync.tick();
+    expect(await drawer(sam)).toBeNull();
+    await allSent(r);
+    await allSent(r);
+    expect(await takings()).toHaveLength(2);
+    expect(await closed(id)).toEqual(await closed(till));
+    expect((await closed(id)).map((l) => l.source)).toContain('shift_close');
+    const [past] = (await live()).past;
+    expect(past).toMatchObject({
+      id,
+      closedByName: ORG_A.ownerName,
+      hqReason: 'Left open, keys handed in',
+      countedMinor: seen - 400,
+      differenceMinor: -400,
+    });
+    expect((await closes()).map((c) => c.status)).toEqual(['done']);
+    expect(await ok(cloud('GET', `/shifts/${id}/report`))).toEqual(
+      await ok(manager('GET', `/shifts/${id}/report`)),
+    );
+    expect(await code(close(id, ask(seen, seen)))).toEqual([409, 'SHIFT_CLOSED']);
+    expect(await refusal(sam('POST', `/shifts/${id}/count`, { count: { '1': 1 } }))).toEqual([
+      409,
+      'SHIFT_CLOSED',
+    ]);
+    expect(await held()).toBe(0);
+  });
+
+  it('closes nothing on old figures: cash taken, or the drawer closed, on the Relay while HQ asked', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    const [sam, manager] = [await staffOn(r), await staffOn(r, mia)];
+    const shift = await openDrawer(sam);
+    await allSent(r);
+    // The internet drops; a guest pays cash. HQ still sees the float only.
+    net.down = true;
+    const sale = await bill(sam);
+    await take(sam, sale, 'cash');
+    expect((await here()).shift!.expectedMinor).toBe(FLOAT);
+    expect(await code(close(shift.id, ask(FLOAT, FLOAT)))).toEqual([202, 'waiting']);
+    net.down = false;
+    await allSent(r);
+    const no = await here();
+    expect(no.closing).toMatchObject({ status: 'refused', handedOver: true });
+    expect(no.closing!.detail).toContain('Cash moved meanwhile');
+    expect(no.shift!.expectedMinor).toBe(FLOAT + sale.totalMinor);
+    expect(await drawer(sam)).not.toBeNull();
+    expect(await takings()).toEqual([]);
+
+    // Asked again with what is there now, while the till counts and closes it without internet.
+    net.down = true;
+    const now = FLOAT + sale.totalMinor;
+    expect(await code(close(shift.id, ask(now - 900, now)))).toEqual([202, 'waiting']);
+    await ok(manager('POST', `/shifts/${shift.id}/count`, { count: { '1': now } }));
+    await ok(manager('POST', `/shifts/${shift.id}/close`, {}));
+    net.down = false;
+    await allSent(r);
+    await allSent(r);
+    // The till was first: its count is what both sides have, and it is closed once.
+    expect((await closes()).map((c) => c.status)).toEqual(['refused', 'refused']);
+    expect((await live()).past).toMatchObject([
+      {
+        id: shift.id,
+        countedMinor: now,
+        differenceMinor: 0,
+        closedByName: 'Mia Manager',
+        hqReason: null,
+      },
+    ]);
+    expect(await takings()).toHaveLength(1);
+    expect(await held()).toBe(0);
+  });
+
+  it('keeps a closing through a restart before it was sent, and does not ask twice', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    const sam = await staffOn(r);
+    const shift = await openDrawer(sam);
+    await allSent(r);
+    await ok(close(shift.id, ask(FLOAT + 500, FLOAT)), 202);
+    // The Relay closes the drawer, and dies before the cloud hears it.
+    const send = r.sync.upload!;
+    let n = 0;
+    r.sync.upload = async (batch) => {
+      if (++n > 1) throw new Error('power cut');
+      return send(batch);
+    };
+    await r.sync.tick();
+    expect(await drawer(sam)).toBeNull();
+    expect((await here()).shift).not.toBeNull();
+    await r.app.close();
+
+    const again = await startRelay(relayDirs.get(r)!, net);
+    await vi.waitFor(() => expect(again.sync.upload).not.toBeNull());
+    await allSent(again);
+    await allSent(again);
+    expect((await closes()).map((c) => c.status)).toEqual(['done']);
+    expect((await live()).past).toMatchObject([
+      { differenceMinor: 500, closedByName: ORG_A.ownerName },
+    ]);
+    // $5 over is all there is to move: the float stays.
+    const { entries } = await journal();
+    expect(entries.filter((e) => e.sourceType === 'shift_close')).toHaveLength(1);
+    expect(await held()).toBe(0);
+  });
+
+  it('asks only a Relay that can answer: reachable, new enough, nothing set aside; and gives up after 5 minutes', async () => {
+    const net = newNet();
+    const r = await pairedRelay(net);
+    const sam = await staffOn(r);
+    const shift = await openDrawer(sam);
+    await allSent(r);
+    const [device] = await owners.db
+      .select()
+      .from(schema.devices)
+      .where(and(eq(schema.devices.kind, 'relay'), eq(schema.devices.locationId, loc)));
+    const relay = eq(schema.devices.id, device!.id);
+    const silent = new Date(Date.now() - 3 * 60_000);
+    await owners.db.update(schema.devices).set({ lastSeenAt: silent }).where(relay);
+    expect(await code(close(shift.id, ask(FLOAT, FLOAT)))).toEqual([409, 'RELAY_OFFLINE']);
+    await owners.db.update(schema.devices).set({ lastSeenAt: new Date() }).where(relay);
+    await owners.db.update(schema.relayStreams).set({ softwareVersion: '0.1.10' });
+    expect(await code(close(shift.id, ask(FLOAT, FLOAT)))).toEqual([409, 'RELAY_TOO_OLD']);
+    await owners.db.update(schema.relayStreams).set({ softwareVersion: RELAY_VERSION });
+
+    // Asked six minutes ago and never collected: the Relay is not given it any more.
+    const [row] = await owners.db
+      .select()
+      .from(schema.shifts)
+      .where(eq(schema.shifts.id, shift.id));
+    await owners.db.insert(schema.hqShiftCloses).values({
+      id: newId(),
+      orgId: row!.orgId,
+      businessId: biz,
+      locationId: loc,
+      shiftId: shift.id,
+      countedMinor: FLOAT,
+      seenExpectedMinor: FLOAT,
+      seenCountedMinor: null,
+      reason: 'Left open',
+      requestedByMembershipId: ORG_A.ids.ownerMembership,
+      requestedByName: ORG_A.ownerName,
+      createdAt: new Date(Date.now() - 6 * 60_000),
+    });
+    expect((await here()).closing).toMatchObject({ status: 'expired', handedOver: false });
+    await allSent(r);
+    expect(await drawer(sam)).not.toBeNull();
+    // It does not stand in the way of a new one.
+    await ok(close(shift.id, ask(FLOAT, FLOAT)), 202);
+    await allSent(r);
+    expect(await drawer(sam)).toBeNull();
+    expect((await closes()).map((c) => c.status)).toEqual(['expired', 'done']);
+  });
+
+  it('a drawer from an earlier day stops new orders on the Relay too, offline, but not one a tablet queued before', async () => {
+    const terminal = await cloudTerminal();
+    const shift = await ok<{ id: string }>(
+      terminal('POST', `/locations/${loc}/shifts`, { openingFloatMinor: FLOAT }),
+      201,
+    );
+    const early = await bill(terminal as Pos);
+    await owners.db.execute(
+      sql`update shifts set opened_at = opened_at - interval '24 hours' where id = ${shift.id}`,
+    );
+    const fresh = { locationId: loc, type: 'takeaway', covers: 1 };
+    const inCloud = await terminal('POST', '/orders', fresh);
+
+    const net = newNet();
+    const r = await pairedRelay(net);
+    net.down = true;
+    const sam = await staffOn(r);
+    const onRelay = await sam('POST', '/orders', fresh);
+    // The same words, the same day.
+    expect([onRelay.statusCode, onRelay.json()]).toEqual([409, inCloud.json()]);
+    expect(onRelay.json().error.code).toBe('OLD_SHIFT_OPEN');
+    const { drawer: open } = await ok<Floor>(sam('GET', `/locations/${loc}/floor`));
+    expect(open).toMatchObject({ old: true, day: onRelay.json().error.details.day });
+
+    // One the tablet took when it could not reach the Relay: the guests have been served, so it stands.
+    const token = (
+      await r.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': ORG_A.deviceToken },
+        payload: { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
+      })
+    ).json().accessToken as string;
+    const queued = await r.app.inject({
+      method: 'POST',
+      url: '/api/v1/orders',
+      headers: {
+        ...bearer(token),
+        'x-device-token': ORG_A.deviceToken,
+        'x-command-id': newId(),
+        'x-occurred-at': new Date(Date.now() - 60_000).toISOString(),
+        'x-tablet-time': new Date().toISOString(),
+      },
+      payload: { ...fresh, id: newId() },
+    });
+    expect(queued.statusCode, queued.body).toBe(201);
+
+    // The open bill is changed and paid; counted and closed, orders are taken again.
+    await ok(sam('POST', `/orders/${early.id}/lines`, { menuItemId: burger, quantity: 1 }), 201);
+    const paid = (await ok<{ order: Order }>(sam('POST', `/orders/${early.id}/send`, {}))).order;
+    await take(sam, paid, 'cash');
+    await ok(sam('POST', `/shifts/${shift.id}/count`, { count: { '1': FLOAT + paid.totalMinor } }));
+    expect(await refusal(sam('POST', '/orders', fresh))).toEqual([409, 'OLD_SHIFT_OPEN']);
+    await ok(sam('POST', `/shifts/${shift.id}/close`, {}));
+    await ok(sam('POST', '/orders', fresh), 201);
+    net.down = false;
+    await allSent(r);
+    expect(await takings()).toHaveLength(1);
+  });
+
+  it('a Relay that takes over knows the payments still to be checked, and what was said', async () => {
+    await checks();
+    const terminal = (await cloudTerminal()) as Pos;
+    await openDrawer(terminal);
+    const [one, two, three] = [
+      await take(terminal, await bill(terminal), 'card'),
+      await take(terminal, await bill(terminal), 'cash'),
+      await take(terminal, await bill(terminal), 'card'),
+    ];
+    const sayInCloud = (id: string, body: object) =>
+      ok(cloud('POST', `/payments/${id}/check`, { id: newId(), ...body }));
+    await sayInCloud(one.id, { outcome: 'confirmed' });
+    await sayInCloud(two.id, { outcome: 'problem', note: 'The money is not in the drawer' });
+
+    const r = await pairedRelay(newNet());
+    const manager = await staffOn(r, mia);
+    const list = await ok<PaymentsToCheck>(manager('GET', toCheck));
+    expect(list).toEqual(await ok(cloud('GET', toCheck)));
+    expect(list.payments.map((p) => [p.id, p.check.status])).toEqual([
+      [two.id, 'problem'],
+      [three.id, 'to_check'],
+    ]);
+    expect(await ok(manager('GET', cashier))).toEqual(await ok(cloud('GET', cashier)));
+    for (const id of [two.id, three.id])
+      await ok(manager('POST', `/payments/${id}/check`, { id: newId(), outcome: 'confirmed' }));
+    await allSent(r);
+    expect(await ok(cloud('GET', toCheck))).toEqual({ payments: [], on: true });
+    expect(await owners.db.select().from(schema.paymentChecks)).toHaveLength(4);
   });
 });

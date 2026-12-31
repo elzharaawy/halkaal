@@ -451,9 +451,17 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   events and `relay.*` audit rows of the last `ORDER_AUDIT_DAYS` (90; an open sync problem stays), read from their own tables. Only the
   **sign-off** is stored (`order_audit_signoffs`, insert-only, one per kind and record); it changes nothing on the bill. Nobody signs off
   what they did (403 `OWN_ACTION`; owners may, recorded `own`); a sync problem must be fixed first (409 `SYNC_NOT_FIXED`).
-- **HQ Live shifts** (`/shifts`, `routes/live-shifts.ts`, `GET /businesses/:id/live-shifts`): view only, `shifts:manage` (it shows an
-  uncounted drawer's expected cash, like the X report), by scope. Open drawers now; past shifts by the trading day they closed.
-- Not yet: several drawers per location.
+- **HQ Live shifts** (`/shifts`, `routes/live-shifts.ts`, `GET /businesses/:id/live-shifts`): `shifts:manage` (it shows an
+  uncounted drawer's expected cash, like the X report), by scope. Open drawers now, which can be closed from here (below); past shifts by the trading day they closed.
+- **Cash control** (`docs/phase-10-plan.md` part 3; pos-core `cash-control.ts`, `@tably/domain` `cash-control.ts` / `payment-checks.ts` / `hq-close.ts`, API `routes/cash-control.ts` + `cash/`, Relay `cash-control.ts` + `hq-closes.ts`, till
+  `cashier.tsx`): **one open drawer per location, never one per cashier** (the owner's decision).
+  - **Cashier screen** (`GET /locations/:id/cashier`, `shifts:cashier`): totals are `null` in the answer until `totals=1` (Show). Its figures are `shiftReport`'s.
+  - **Old drawer**: opened on an earlier trading day (`drawerDay`, `isOldDrawer`) = 409 `OLD_SHIFT_OPEN` for new orders. **A new way to open a bill must call `assertNewOrders`** (API `cash/control.ts`, Relay `cash-control.ts`); bills already open go on, and
+    a queued order made offline is still taken.
+  - **Closing from HQ** (`POST /shifts/:id/close-from-hq`, `shifts:manage`, a reason): carries `seen`, what the person saw; anything else is 409 `DRAWER_CHANGED`. In the cloud `postDrawerClose` as on the till. **At a Relay location the cloud only asks**
+    (`hq_shift_closes`, 202, handed over in the batch answer, 5 minutes); the Relay closes its own drawer once by id, and its `shift.closed` (`hqCloseId`) closes it in the cloud and posts. Never close a Relay's drawer in the cloud.
+  - **Checking payments** (`locations.check_payments`, off, HQ `/locations/:id/bills`): `payments.to_check` is set when a payment is taken by somebody without `payments:confirm` (`waitsForCheck`; **a new way to pay must set it**); answers are
+    `payment_checks` (insert-only, one confirmation ends it), never one's own (403 `OWN_PAYMENT`). It changes no payment, bill or entry.
 
 ## Kitchen display (slice 4)
 
@@ -1109,7 +1117,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   **REPRINT** when it had printed and **PRINTED LATE** when it never came out. Job and event (`ticket.reprinted`) are one `Store.write`; nothing on the order, its stock or total changes.
   409 `STILL_WAITING`, `NOTHING_TO_PRINT`, `NO_KITCHEN_PRINTER`. "Print again" on the console does the same for tickets that failed (`source: 'console'`). Cloud: `kitchen_reprints` (insert-only, no FK
   to the order, no notes or guest names), `GET /businesses/:id/kitchen-reprints` (`reports:kitchen_reprints`, by scope), HQ `/reports/operations/reprints`, which names venues whose Relay is older than
-  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency, staff credit and phase 10's till (bill before payment, fast entry, floor totals; tables and waiters, protected bills, COPY), not released.
+  0.1.10 (`REPRINTS_RELAY_VERSION`). Relay **0.1.11** is prepared with table orders, reprints, the second currency, staff credit and phase 10's till (bill before payment, fast entry, floor totals; tables and waiters, protected bills, COPY; cash control, `CASH_CONTROL_RELAY_VERSION`), not released.
 - **Console pages** Sync, Software, Logs (`GET /relay/sync-log|software|logs`, `POST /relay/software/check`; all behind `auth.console`,
   all from this PC). The log shown is a `LogBook` (`log-book.ts`): an allow-list of fields, then `redact`. **A new log field is not
   shown until it is added to `FIELDS`; never add one that can hold a secret, a PIN or a guest's details.**

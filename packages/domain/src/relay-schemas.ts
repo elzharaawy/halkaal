@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { relayCustomersSchema } from './customers';
+import { hqCloseCommandSchema, hqCloseResultSchema } from './hq-close';
 import { posMenuSchema } from './menu-schemas';
 import { myShiftSchema } from './labour';
 import { orderMoveSchema } from './order-moves';
@@ -462,6 +463,8 @@ export const relayTakeoverSchema = z.object({
   /** The second currency's rate of the bills taken over that were printed before (`KeptRate`). */
   receiptRates: z.array(keptRateSchema).optional(),
   moves: z.array(orderMoveSchema).optional(),
+  /** What was said about the payments of the bills taken over (pos-core `PaymentCheckRecord`). */
+  paymentChecks: z.array(record).optional(),
   orders: z.array(
     z.object({
       order: record,
@@ -586,6 +589,8 @@ export const relayEventBatchSchema = z.object({
   printers: z.array(relayPrinterSchema).max(100).optional(),
   /** What became of the printer changes and test prints HQ asked for. */
   printerResults: z.array(printerCommandResultSchema).max(200).optional(),
+  /** Drawers HQ asked it to close, and how that ended. */
+  closeResults: z.array(hqCloseResultSchema).max(50).optional(),
 });
 export type RelayEventBatch = z.infer<typeof relayEventBatchSchema>;
 
@@ -602,6 +607,8 @@ export const relayEventAckSchema = z.object({
   receivedAt: z.string(),
   /** Printer changes and test prints HQ asked for and has no result of yet, oldest first (each is done once, by id). */
   printerCommands: z.array(printerCommandSchema).optional(),
+  /** Drawers to close, asked for in HQ in the last minutes (each is done once, by id). */
+  closeCommands: z.array(hqCloseCommandSchema).optional(),
 });
 export type RelayEventAck = z.infer<typeof relayEventAckSchema>;
 

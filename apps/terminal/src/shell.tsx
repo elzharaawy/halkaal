@@ -21,6 +21,9 @@ export interface Staff {
   canManageShifts: boolean;
   /** Another waiter's bill, where the venue protects them, without a manager's PIN. */
   canChangeOthers: boolean;
+  canSeeCashier: boolean;
+  /** May say whether a payment a waiter took is right. */
+  canCheckPayments: boolean;
   locationId: string;
 }
 

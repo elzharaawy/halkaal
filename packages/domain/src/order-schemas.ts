@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { floorDrawerSchema } from './cash-control';
 import { carriedDiscountsSchema, givenDiscountSchema } from './discounts';
 import { approvalSchema, paymentSchema, reasonSchema } from './payments';
 import { uuidSchema } from './schemas';
@@ -337,6 +338,10 @@ export const floorSchema = z.object({
   tables: z.array(floorTableSchema),
   /** Open orders that are not at a table (takeaway). */
   takeaways: z.array(orderSchema),
+  /** The open cash drawer: one from an earlier trading day stops new orders. Missing from an older Relay. */
+  drawer: floorDrawerSchema.nullish(),
+  /** Payments waiting to be checked, for somebody who may (`payments:confirm`). */
+  paymentsToCheck: z.number().int().nullish(),
 });
 export type Floor = z.infer<typeof floorSchema>;
 

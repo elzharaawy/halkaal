@@ -720,6 +720,18 @@ Part 2, tables and waiters, has mockups in `screens/` (source in `source/`, gene
 
 Different from the mockups: a bill that is part paid says so once it is chosen, not in the list; the HQ history is in the order panel, not a page.
 
+Part 3, cash control, has no mockups: it is built from the components of the drawer screen, the payments report and Live shifts. Pictures of what was built, taken by `e2e/cash-control.spec.ts` and `e2e/relay-offline.spec.ts`:
+
+| Image                                         | App      | Route / screen                                                      |
+| --------------------------------------------- | -------- | ------------------------------------------------------------------- |
+| `till-cashier-hidden`, `till-cashier-shown`   | terminal | Floor > Cashier: before and after "Show totals"                     |
+| `till-old-drawer`                             | terminal | Floor plan with a drawer of an earlier day open: no new orders      |
+| `till-check-payments`, `till-payment-problem` | terminal | Floor > Check payments: confirm, or report a problem                |
+| `hq-check-setting`                            | hq       | `/locations/:locationId/bills`: the second setting                  |
+| `hq-close-drawer`, `hq-shift-closed`          | hq       | `/shifts`: "Close drawer…", and the shift among the past ones       |
+| `hq-relay-shift-closed`                       | hq       | The same where the Relay closed it                                  |
+| `hq-payments-check`                           | hq       | `/reports/payments`: to check, checked or problem, with who said so |
+
 ## HQ top bar, template customizer and notifications (`docs/design/14 update design/`)
 
 The Figma pictures and their measurements are in `docs/update-design.md`; `built-*.png` (light, and `-dark`) are pictures of what was built, taken by

@@ -292,6 +292,17 @@ export async function backdateClockIn(entryId: string, hours: number, since: Dat
   });
 }
 
+/** Make a drawer a test opened one from the day before (nobody can wait a day in a test). Only an open one, made since it started. */
+export async function backdateDrawer(shiftId: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(
+      `update shifts set opened_at = opened_at - interval '1 day'
+        where id = $1 and opened_at >= $2 and status = 'open'`,
+      [shiftId, since],
+    );
+  });
+}
+
 /** Rota shifts a test planned at a location (only ones made since it started). */
 export async function purgeRota(locationId: string, since: Date) {
   await inOwnerTransaction(async (q) => {
