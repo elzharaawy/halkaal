@@ -70,7 +70,7 @@ test('clock in and out on the terminal, seen in HQ', async ({ page, request }) =
   await till.close();
   await hq.goto('/staff');
   const row = hq
-    .getByRole('table', { name: 'On now' })
+    .getByRole('table', { name: 'Staff' })
     .getByRole('row')
     .filter({ hasText: 'Marco Rossi' });
   await expect(row).toContainText('Server');

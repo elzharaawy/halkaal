@@ -690,3 +690,50 @@ export async function ledgerSales(tx: Tx, scope: SalesScope): Promise<LedgerSale
 
 export const matchesLedger = (s: SalesSummary, l: LedgerSales) =>
   s.netMinor === l.netMinor && s.taxMinor === l.taxMinor && s.tipsMinor === l.tipsMinor;
+
+/**
+ * One staff member's orders, net sales and tips at a location over a range, using the exact same rules and entry days as
+ * `salesByStaff` (`entriesOf` + `loadOrders`), but grouped by `membershipId` so people with the same name never mix.
+ */
+export async function staffSalesForMember(
+  tx: Tx,
+  input: {
+    businessId: string;
+    location: { id: string; timezone: string };
+    membershipId: string;
+    from: string;
+    to: string;
+  },
+): Promise<{ orders: number; netMinor: number; tipsMinor: number; paymentCount: number }> {
+  const saleEntries = await entriesOf(
+    tx,
+    { businessId: input.businessId, locations: [input.location], from: input.from, to: input.to },
+    'order',
+  );
+  const orderIds = [...new Set(saleEntries.map((e) => e.sourceId).filter((x): x is string => !!x))];
+  if (orderIds.length === 0) return { orders: 0, netMinor: 0, tipsMinor: 0, paymentCount: 0 };
+
+  const orderRows = await tx.select().from(orders).where(inArray(orders.id, orderIds));
+  const ownRows = orderRows.filter((o) => o.openedByMembershipId === input.membershipId);
+  const loadedOwn = ownRows.length ? await loadOrders(tx, ownRows) : [];
+  const netMinor = loadedOwn.reduce((sum, o) => sum + o.subtotalMinor, 0);
+
+  const tipRows = await tx
+    .select({ tipMinor: payments.tipMinor })
+    .from(payments)
+    .where(
+      and(
+        inArray(payments.orderId, orderIds),
+        eq(payments.kind, 'payment'),
+        eq(payments.takenByMembershipId, input.membershipId),
+        sql`${payments.tipMinor} > 0`,
+      ),
+    );
+  const tipsMinor = tipRows.reduce((sum, p) => sum + p.tipMinor, 0);
+  return {
+    orders: ownRows.length,
+    netMinor,
+    tipsMinor,
+    paymentCount: tipRows.length,
+  };
+}

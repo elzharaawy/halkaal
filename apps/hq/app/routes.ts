@@ -14,6 +14,7 @@ export default [
       route('staff/roles', 'routes/staff-roles.tsx'),
       route('staff/credit', 'routes/staff-credit.tsx'),
       route('staff/credit/:accountId', 'routes/staff-account.tsx'),
+      route('staff/:membershipId', 'routes/staff-details.tsx'),
       route('staff/:membershipId/pay', 'routes/staff-pay.tsx'),
       route('rota', 'routes/rota.tsx'),
       route('timesheets', 'routes/timesheets.tsx'),

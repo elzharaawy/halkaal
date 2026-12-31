@@ -168,3 +168,238 @@ export const pairedDeviceSchema = z.object({
 export type PairedDevice = z.infer<typeof pairedDeviceSchema>;
 
 export const switchOrgRequestSchema = z.object({ orgId: uuidSchema });
+
+export const STAFF_STATUSES = [
+  'on_shift',
+  'on_break',
+  'not_in_yet',
+  'on_leave',
+  'off_duty',
+] as const;
+export type StaffStatus = (typeof STAFF_STATUSES)[number];
+
+/** Late threshold in minutes: more than 5 minutes after a published shift starts. */
+export const STAFF_LATE_GRACE_MINUTES = 5;
+
+const staffClockSchema = z.object({
+  entryId: uuidSchema,
+  clockedInAt: z.string(),
+  clockedOutAt: z.string().nullable(),
+  onBreakSince: z.string().nullable(),
+  jobRoleName: z.string().nullable(),
+  checks: z.array(z.string()),
+});
+
+const staffShiftWindowSchema = z.object({
+  startsAt: z.string(),
+  endsAt: z.string(),
+  jobRoleName: z.string().nullable(),
+});
+
+export const staffOverviewRowSchema = staffMemberSchema.extend({
+  canManage: z.boolean(),
+  clockLocationId: uuidSchema.nullable(),
+  clockLocationName: z.string().nullable(),
+  today: z.string(),
+  status: z.enum(STAFF_STATUSES),
+  jobRoles: z.array(
+    z.object({
+      id: uuidSchema,
+      name: z.string(),
+      rateMinor: z.number().int().nullable(),
+    }),
+  ),
+  employmentType: z.enum(['hourly', 'salaried']).nullable(),
+  salaryMinor: z.number().int().nullable(),
+  todayShift: staffShiftWindowSchema.nullable(),
+  clocked: staffClockSchema.nullable(),
+  lateMinutes: z.number().int().nullable(),
+  leave: z
+    .object({
+      kind: z.enum(['pto', 'sick', 'unpaid']),
+      policyName: z.string(),
+      endsOn: z.string(),
+      backOn: z.string(),
+    })
+    .nullable(),
+});
+export type StaffOverviewRow = z.infer<typeof staffOverviewRowSchema>;
+
+export const staffOverviewSchema = z.object({
+  now: z.string(),
+  canSeeRota: z.boolean(),
+  canSeePay: z.boolean(),
+  behindRelays: z.array(
+    z.object({
+      locationId: uuidSchema,
+      locationName: z.string(),
+      since: z.string().nullable(),
+    }),
+  ),
+  tiles: z.object({
+    totalStaff: z.number().int(),
+    roleBreakdown: z.array(z.object({ roleName: z.string(), count: z.number().int() })),
+    onShiftNow: z.number().int(),
+    onBreak: z.number().int(),
+    notInYet: z.number().int().nullable(),
+    onLeaveToday: z.number().int(),
+    leaveBreakdown: z.array(
+      z.object({
+        kind: z.enum(['pto', 'sick', 'unpaid']),
+        label: z.string(),
+        count: z.number().int(),
+      }),
+    ),
+    openShiftsThisWeek: z.number().int().nullable(),
+    openShiftRoles: z.array(z.string()),
+  }),
+  jobRoles: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  staff: z.array(staffOverviewRowSchema),
+});
+export type StaffOverview = z.infer<typeof staffOverviewSchema>;
+
+export const STAFF_DAY_STATUSES = [
+  'worked',
+  'late',
+  'on_shift',
+  'on_break',
+  'not_in_yet',
+  'missed',
+  'planned',
+  'on_leave',
+  'day_off',
+] as const;
+export type StaffDayStatus = (typeof STAFF_DAY_STATUSES)[number];
+
+export const STAFF_ACTIVITY_KINDS = [
+  'clock_in',
+  'clock_out',
+  'break_start',
+  'break_end',
+  'order_opened',
+  'payment',
+  'refund',
+  'order_move',
+  'drawer_opened',
+] as const;
+export type StaffActivityKind = (typeof STAFF_ACTIVITY_KINDS)[number];
+
+export const staffDetailsSchema = z.object({
+  now: z.string(),
+  member: staffMemberSchema.extend({
+    canManage: z.boolean(),
+    status: z.enum(STAFF_STATUSES),
+    lateMinutes: z.number().int().nullable(),
+    checks: z.array(z.string()),
+  }),
+  location: z
+    .object({
+      id: uuidSchema,
+      name: z.string(),
+      timezone: z.string(),
+      dayRolloverHour: z.number().int(),
+      today: z.string(),
+    })
+    .nullable(),
+  locationChoices: z.array(
+    z.object({
+      id: uuidSchema,
+      name: z.string(),
+      businessName: z.string(),
+    }),
+  ),
+  relayBehind: z.object({ since: z.string().nullable() }).nullable(),
+  jobRoleNames: z.array(z.string()),
+  profile: z
+    .object({
+      employmentType: z.enum(['hourly', 'salaried']),
+      salaryMinor: z.number().int().nullable(),
+      startedOn: z.string().nullable(),
+      payrollId: z.string().nullable(),
+    })
+    .nullable(),
+  pay: z
+    .object({
+      employmentType: z.enum(['hourly', 'salaried']),
+      salaryMinor: z.number().int().nullable(),
+      roles: z.array(
+        z.object({
+          jobRoleId: uuidSchema,
+          jobRoleName: z.string(),
+          tipped: z.boolean(),
+          isDefault: z.boolean(),
+          rateMinor: z.number().int(),
+        }),
+      ),
+    })
+    .nullable(),
+  leave: z.object({
+    balances: z.array(
+      z.object({
+        policyId: uuidSchema,
+        name: z.string(),
+        kind: z.enum(['pto', 'sick', 'unpaid']),
+        trackedBy: z.enum(['tably', 'provider', 'none']),
+        availableSeconds: z.number().int().nullable(),
+      }),
+    ),
+    nextLeave: z
+      .object({
+        startsOn: z.string(),
+        endsOn: z.string(),
+        policyName: z.string(),
+        kind: z.enum(['pto', 'sick', 'unpaid']),
+      })
+      .nullable(),
+  }),
+  week: z
+    .object({
+      start: z.string(),
+      end: z.string(),
+      canSeeRota: z.boolean(),
+      canSeeSales: z.boolean(),
+      orders: z.object({ count: z.number().int(), netMinor: z.number().int() }).nullable(),
+      tips: z.object({ amountMinor: z.number().int(), paymentCount: z.number().int() }).nullable(),
+      attendance: z
+        .object({
+          attended: z.number().int(),
+          scheduled: z.number().int(),
+          lateCount: z.number().int(),
+        })
+        .nullable(),
+      hours: z.object({
+        workedSeconds: z.number().int(),
+        plannedSeconds: z.number().int().nullable(),
+      }),
+      days: z.array(
+        z.object({
+          day: z.string(),
+          isToday: z.boolean(),
+          shift: staffShiftWindowSchema.nullable(),
+          clocked: z
+            .object({
+              clockedInAt: z.string(),
+              clockedOutAt: z.string().nullable(),
+              onBreakSince: z.string().nullable(),
+              jobRoleName: z.string().nullable(),
+              checks: z.array(z.string()),
+            })
+            .nullable(),
+          workedSeconds: z.number().int().nullable(),
+          status: z.enum(STAFF_DAY_STATUSES),
+          lateMinutes: z.number().int().nullable(),
+        }),
+      ),
+    })
+    .nullable(),
+  recentActivity: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.enum(STAFF_ACTIVITY_KINDS),
+      at: z.string(),
+      text: z.string(),
+      orderId: uuidSchema.nullable(),
+    }),
+  ),
+});
+export type StaffDetails = z.infer<typeof staffDetailsSchema>;

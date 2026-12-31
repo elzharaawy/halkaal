@@ -93,10 +93,9 @@ test('make a role by copying one, give it, and change what it may do', async ({
     await expect(robin.getByRole('option', { name: /Manager|Owner|Bookkeeper/ })).toHaveCount(0);
     await robin.keyboard.press('Escape');
     await robin.keyboard.press('Escape');
-    await robin.getByRole('button', { name: 'Manage Ana Costa' }).click();
-    await expect(robin.getByRole('dialog', { name: 'Ana Costa' })).toContainText(
-      'only somebody with that access can change',
-    );
+    await robin.getByRole('link', { name: 'View Ana Costa' }).click();
+    await expect(robin.getByRole('heading', { name: 'Ana Costa' })).toBeVisible();
+    await expect(robin.getByRole('button', { name: 'Manage' })).toHaveCount(0);
 
     // Taken away again while Robin is signed in: the next page is refused, another one opens.
     await page.goto('/staff/roles');

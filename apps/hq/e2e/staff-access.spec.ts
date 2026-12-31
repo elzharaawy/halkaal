@@ -80,7 +80,9 @@ test('a bookkeeper, a payroll admin and a second owner get all locations', async
     // Added at one location by mistake: put right under Manage, and it counts at once.
     const pat = await as(browser, emailOf('pat'));
     expect((await pat.goto('/payroll'))?.status()).toBe(403);
-    await page.getByRole('button', { name: `Manage pat ${tag}` }).click();
+    await page.getByRole('link', { name: `View pat ${tag}` }).click();
+    await expect(page.getByRole('heading', { name: `pat ${tag}` })).toBeVisible();
+    await page.getByRole('button', { name: 'Manage' }).click();
     const sheet = page.getByRole('dialog', { name: `pat ${tag}` });
     await sheet.getByLabel('Location').click();
     await page.getByRole('option', { name: 'All locations' }).click();
