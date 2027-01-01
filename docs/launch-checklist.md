@@ -102,6 +102,22 @@ max-age=60`), and run one API process per core. Neither is needed for the first 
 14. **Your local dev database** holds 18 orphaned order lines from old e2e runs, so a backup of it will not restore.
     `pnpm db:reset` clears them (it wipes the dev data). Nothing else is affected.
 
+## Publishing an update: the order
+
+**The database first, then the new API.** A new API on a database that was not updated cannot save what a Relay sends, so it sets those events
+aside. That happened on the local copy on 2026-12-31: 26 kitchen taps, all sent again on 2027-01-01. On a live system a payment could be set aside
+the same way, and the sale would be missing from the books until somebody replays it.
+
+1. Make a backup (`docs/runbooks/backup-restore.md`).
+2. Stop the API, or start no new one yet. Venues go on: a Relay keeps its events and sends them when the API is back.
+3. Update the database: `pnpm db:migrate`. Go on only when it ended without an error.
+4. Start the new API, then HQ and the storefront.
+5. Look at HQ > Devices > Relay sync: nothing new may be set aside. If something is, find out why first, then replay it, the oldest first.
+6. Only now release a new Relay: an older API does not know its new events and sets them aside too.
+
+A host that publishes by itself must run step 3 before step 4, and must not start the new API when step 3 fails. The private test copy does
+it in this order already (`./tably update`).
+
 ## Postponed
 
 - **Online card payments and Stripe** (phase 7 §0, since 2026-12-23): slice 5, processor refunds and payouts, account

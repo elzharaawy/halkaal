@@ -85,7 +85,8 @@ old: `./tably check` shows it. Nobody is alerted by itself, so look once in a wh
    **Staging images** builds that commit and puts the images in GitHub's registry. It deploys nothing. (A tag, because GitHub
    shows a "Run" button only for workflows on `main`.)
 2. On the server: `git -C /opt/tably pull`, then `./tably update`. It makes a backup, downloads the images of exactly the
-   commit in the folder, migrates, starts and checks. The folder must be on the commit that was tagged.
+   commit in the folder, migrates, starts and checks. The folder must be on the commit that was tagged. The database always
+   comes before the new API, else a Relay's events are set aside (`docs/launch-checklist.md`, "Publishing an update").
 3. Without GitHub: `./tably update --build`.
 
 **Going back:** `git checkout <the previous commit>`, `./tably update`, then `./tably restore <the backup made before the
