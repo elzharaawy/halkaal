@@ -44,6 +44,8 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
     mode: 'up' as 'up' | 'down' | 'lost-answer' | 'table-taken',
     orders,
     applied,
+    /** Bills that are held since the PC was paired again (`held-bills.ts`), by their id, and the code they answer. */
+    held: new Map<string, string>(),
     calls: [] as {
       method: string;
       path: string;
@@ -73,6 +75,9 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
         if (path.endsWith('/menu')) return json(200, f.menu);
         if (path.endsWith('/floor')) return json(200, f.floor);
         const order = orders.get(path.split('/')[2] ?? '');
+        const why = relay.held.get(path.split('/')[2] ?? '');
+        if (order && why)
+          return json(200, { ...order, hold: { why: 'compare', message: 'Not compared yet' } });
         return order ? json(200, order) : json(404, { error: { code: 'NOT_FOUND', message: 'x' } });
       }
       const seen = commandId ? answers.get(commandId) : undefined;
@@ -81,6 +86,8 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
         if (relay.mode === 'lost-answer') throw new TypeError('Failed to fetch');
         return json(seen.status, seen.body);
       }
+      const code = relay.held.get(path.split('/')[2] ?? '');
+      if (code) return json(409, { error: { code, message: 'Not compared yet' } });
       const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
       let answer: { status: number; body: unknown };
       if (path === '/orders' || path === '/orders/place') {
@@ -284,6 +291,75 @@ describe('the terminal’s offline queue', () => {
 
     for (const x of failed) await dismissFailed(x.id);
     expect(queue.get().failed).toHaveLength(0);
+  });
+
+  it('keeps a change to a bill the Relay holds until it may be changed again; other bills go on', async () => {
+    const f = fixtures();
+    const relay = fakeRelay(f);
+    await pos.menu(f.locationId);
+    await pos.floor(f.locationId);
+    const at = (tableId: string) =>
+      pos.openOrder({ locationId: f.locationId, type: 'dine_in', tableId, covers: 2 });
+    relay.mode = 'down';
+    const [old, other] = [await at(f.tables.one), await at(f.tables.two)];
+    await pos.addLine(old.id, lineBody(f.water.id));
+    await pos.addLine(old.id, lineBody(f.water.id));
+    await pos.addLine(other.id, lineBody(f.water.id));
+
+    relay.mode = 'up';
+    relay.held.set(old.id, 'BILL_NOT_COMPARED');
+    await flush();
+    expect(queue.get()).toMatchObject({ pending: 2, orderIds: [old.id], failed: [] });
+    expect(relay.orders.get(other.id)!.lines).toHaveLength(1);
+    // The till says why, and nothing more is put on it meanwhile.
+    expect((await pos.order(old.id)).hold).toEqual({ why: 'compare', message: 'Not compared yet' });
+    await expect(pos.addLine(old.id, lineBody(f.water.id))).rejects.toMatchObject({
+      code: 'BILL_NOT_COMPARED',
+      message: 'Not compared yet',
+    });
+    relay.held.set(old.id, 'BILL_CONFLICT');
+    await flush();
+    expect((await pos.order(old.id)).hold?.why).toBe('conflict');
+    expect(queue.get()).toMatchObject({ pending: 2, failed: [] });
+
+    relay.held.clear();
+    await flush();
+    expect(queue.get()).toMatchObject({ pending: 0, orderIds: [], failed: [] });
+    expect(relay.orders.get(old.id)!.lines).toHaveLength(2);
+    expect((await pos.order(old.id)).hold ?? null).toBeNull();
+  });
+
+  it('puts nothing on a held bill while it is cut off from the Relay, and says so when the bill is gone', async () => {
+    const f = fixtures();
+    const relay = fakeRelay(f);
+    await pos.menu(f.locationId);
+    await pos.floor(f.locationId);
+    const o = await pos.openOrder({
+      locationId: f.locationId,
+      type: 'dine_in',
+      tableId: f.tables.one,
+      covers: 2,
+    });
+    relay.held.set(o.id, 'BILL_NOT_COMPARED');
+    await pos.order(o.id);
+    relay.mode = 'down';
+    await expect(pos.addLine(o.id, lineBody(f.water.id))).rejects.toMatchObject({
+      code: 'BILL_NOT_COMPARED',
+    });
+    expect(queue.get().pending).toBe(0);
+
+    // A change to one that a manager settled without it does not wait for ever.
+    const gone = await pos.openOrder({
+      locationId: f.locationId,
+      type: 'dine_in',
+      tableId: f.tables.two,
+      covers: 2,
+    });
+    await pos.addLine(gone.id, lineBody(f.water.id));
+    relay.mode = 'up';
+    relay.held.set(gone.id, 'BILL_SETTLED');
+    await flush();
+    expect(queue.get()).toMatchObject({ pending: 0, failed: [{ label: '1× Water' }] });
   });
 
   it('waits for a sign-in when its token has expired, and sends then', async () => {

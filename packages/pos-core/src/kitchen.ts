@@ -43,6 +43,15 @@ const NOTHING: LineKitchen = {
 export const kitchenOf = (line: { kitchen?: LineKitchen | null | undefined }): LineKitchen =>
   line.kitchen ?? NOTHING;
 
+/** When the kitchen or a waiter last said something about an item (ms); 0 = nothing yet. */
+export const latestKitchenTime = (k: LineKitchen | null | undefined): number =>
+  Math.max(
+    0,
+    ...[k?.preparingAt, k?.readyAt, k?.servedAt, k?.ask?.at, k?.ask?.answeredAt].map((t) =>
+      t ? Date.parse(t) : 0,
+    ),
+  );
+
 /** Nobody waits for it any more: cancelled, or paid and its money given back because the kitchen could not make it. */
 export const isOff = (line: Pick<KitchenLineRecord, 'status' | 'kitchen'>): boolean =>
   line.status === 'void' || line.kitchen?.ask?.status === 'refunded';

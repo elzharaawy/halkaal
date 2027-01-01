@@ -125,7 +125,33 @@ export const liveTickets = sqliteTable(
     /** Cut off this ticket when part of it moved to another bill. */
     splitFromId: text('split_from_id'),
   },
-  (t) => [index('live_tickets_status_idx').on(t.status, t.sentAt)],
+  (t) => [
+    index('live_tickets_status_idx').on(t.status, t.sentAt),
+    index('live_tickets_order_idx').on(t.orderId),
+  ],
+);
+
+/**
+ * What this PC has from before it was paired again, beside the live tables, which hold what Tably has (`holds.ts`): a bill with
+ * its tickets and payments, a cash drawer with its movements, or a time entry. `compare`: not compared with Tably yet.
+ * `conflict`: compared, and one side has something the other lacks; a manager settles it in HQ. `settled`: HQ kept Tably's
+ * version. The bill takes no change meanwhile. Nothing here is ever deleted but what Tably has too.
+ */
+export const liveHolds = sqliteTable(
+  'live_holds',
+  {
+    /** The order's, shift's or time entry's id. */
+    id: text('id').primaryKey(),
+    kind: text('kind', { enum: ['bill', 'drawer', 'time'] }).notNull(),
+    locationId: text('location_id').notNull(),
+    why: text('why', { enum: ['compare', 'conflict', 'settled'] }).notNull(),
+    /** This PC's own record; null when another PC's record is what waits in HQ. */
+    data: text('data', { mode: 'json' }),
+    /** When it was opened: the newest are compared first. */
+    openedAt: integer('opened_at', { mode: 'timestamp_ms' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('live_holds_why_idx').on(t.why, t.openedAt)],
 );
 
 /**

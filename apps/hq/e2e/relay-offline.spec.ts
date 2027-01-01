@@ -1,14 +1,12 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { spawn, execSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { closeOpenDrawer } from './drawer';
 import { E2E_CATEGORY, e2eMenu } from './menu';
 import { purgeTime } from './purge';
+import { buildRelayApps, RelayProcess } from './relay-process';
 
 /**
  * The terminal against a real Relay (not the cloud): the Relay is stopped in the middle of an order, the
@@ -26,9 +24,6 @@ const OWNER = {
   email: 'owner@harbour.test',
   password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
 };
-const relayDir = path.resolve(import.meta.dirname, '../../relay');
-const terminalDir = path.resolve(import.meta.dirname, '../../terminal');
-const consoleDir = path.resolve(import.meta.dirname, '../../relay-console');
 
 /** Void what was sent, then cancel: the way to close an unpaid order a test made (needs `orders:void`). */
 async function clearOrder(
@@ -85,47 +80,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
 }) => {
   test.setTimeout(360_000);
   page.setDefaultTimeout(60_000); // a control that cannot be reached fails here, not after five minutes
-  const data = mkdtempSync(path.join(tmpdir(), 'tably-relay-e2e-'));
-  let relay: ChildProcess | null = null;
-  const output: string[] = [];
-  const startRelay = async () => {
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
-      cwd: relayDir,
-      env: {
-        ...process.env,
-        NODE_ENV: 'development',
-        RELAY_PORT: String(RELAY_PORT),
-        RELAY_HOST: '127.0.0.1',
-        RELAY_DB_PATH: path.join(data, 'relay.sqlite'),
-        RELAY_API_URL: `http://127.0.0.1:${API_PORT}`,
-        RELAY_TERMINAL_DIST: path.join(terminalDir, 'dist'),
-        RELAY_CONSOLE_DIST: path.join(consoleDir, 'dist'),
-        RELAY_SYNC_INTERVAL_MS: '1000',
-        RELAY_PAIRING_POLL_MS: '500',
-        RELAY_LAN_ADDRESS: '127.0.0.1',
-        LOG_LEVEL: 'warn',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    child.stdout?.on('data', (d: Buffer) => output.push(String(d)));
-    child.stderr?.on('data', (d: Buffer) => output.push(String(d)));
-    relay = child;
-    await expect
-      .poll(async () => (await fetch(`${RELAY}/health`).catch(() => null))?.ok ?? false, {
-        message: `the Relay did not start:\n${output.join('')}`,
-        timeout: 60_000,
-      })
-      .toBe(true);
-  };
-  const stopRelay = async () => {
-    const child = relay;
-    relay = null;
-    if (!child || child.exitCode !== null) return;
-    await new Promise<void>((resolve) => {
-      child.once('exit', () => resolve());
-      child.kill();
-    });
-  };
+  const relay = new RelayProcess(RELAY_PORT);
 
   // The kitchen's printer: it keeps what it is sent and answers status questions with "all well".
   const paper: Buffer[] = [];
@@ -198,35 +153,11 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     expect(hired.ok(), await hired.text()).toBe(true);
     created.managerId = (await hired.json()).membershipId;
 
-    // The tablet app and the console the Relay serves are the built ones.
-    execSync('pnpm build', { cwd: terminalDir, stdio: 'ignore' });
-    execSync('pnpm build', { cwd: consoleDir, stdio: 'ignore' });
+    buildRelayApps();
 
-    // A real Relay, paired with the real API: the code it shows is entered "in HQ" (the API).
-    await startRelay();
-    let code = '';
-    await expect
-      .poll(
-        async () => {
-          const status = await (await fetch(`${RELAY}/relay/status`)).json();
-          code = status.pairing.status === 'unpaired' ? status.pairing.code : '';
-          return code;
-        },
-        { timeout: 60_000 },
-      )
-      .not.toBe('');
-    const claim = await request.post(`${API}/locations/${locationId}/relays`, {
-      headers: owner,
-      data: { code, replace: true },
-    });
-    expect(claim.ok(), await claim.text()).toBe(true);
-    relayDeviceId = (await claim.json()).device.id;
-    // It has the location's HQ copy (our table and menu) when it can sign staff in.
-    await expect
-      .poll(async () => (await (await fetch(`${RELAY}/relay/status`)).json()).hqData?.tables ?? 0, {
-        timeout: 60_000,
-      })
-      .toBeGreaterThan(0);
+    // A real Relay, paired with the real API.
+    await relay.start();
+    relayDeviceId = await relay.pair(request, owner, locationId);
 
     // The tablet: served by the Relay, paired with the seeded terminal's token, signed in as Marco.
     await page.addInitScript(
@@ -266,7 +197,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await expect(page.getByText(/^#\d+ · Marco/)).toBeVisible();
 
     // ── The Relay stops, in the middle of the order ───────────────────────────
-    await stopRelay();
+    await relay.stop();
     await tile('espresso').click();
     await expect(order.getByText(items.espresso.name)).toBeVisible();
     const offline = page.getByRole('status').filter({ hasText: 'Working offline' });
@@ -346,7 +277,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
 
     // ── The Relay is back ────────────────────────────────────────────────────
     const backAt = Date.now();
-    await startRelay();
+    await relay.start();
     await expect(offline).toBeHidden({ timeout: 60_000 });
     await expect(page.getByRole('status').filter({ hasText: 'Sending' })).toBeHidden({
       timeout: 60_000,
@@ -703,12 +634,12 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     await expect(order.getByRole('status')).toHaveText('Sent 1 item to the kitchen');
     const heading = await page.getByText(/^#\d+ · Marco/).textContent();
     const takeawayNumber = Number(/#(\d+)/.exec(heading ?? '')![1]);
-    await stopRelay();
+    await relay.stop();
     // Cut off from the Relay the kitchen's word stays as it was last heard, and cannot be answered.
     await expect(order.getByText('this is what the kitchen last said')).toBeVisible({
       timeout: 30_000,
     });
-    const file = new DatabaseSync(path.join(data, 'relay.sqlite'));
+    const file = new DatabaseSync(relay.database);
     const aged = file
       .prepare(
         `UPDATE print_jobs SET created_at = created_at - 16 * 60000 WHERE status = 'pending' AND kind = 'kitchen'`,
@@ -716,7 +647,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
       .run();
     file.close();
     expect(Number(aged.changes)).toBe(1);
-    await startRelay();
+    await relay.start();
     await page.getByRole('button', { name: 'Floor' }).click();
     await expect(failed).toHaveText('Failed prints (1)', { timeout: 60_000 });
     await failed.click();
@@ -841,7 +772,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
     // its queue has arrived, and then in the cloud), the Relay's claim on the location, and the table.
     if (relayDeviceId) {
       try {
-        if (!relay) await startRelay();
+        if (!relay.running) await relay.start();
         const queued = async () =>
           (await (await fetch(`${RELAY}/relay/status`)).json()).sync?.pending ?? 1;
         await expect.poll(queued, { timeout: 60_000 }).toBe(0);
@@ -856,7 +787,7 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
         // Best effort: the cloud sweep below still runs.
       }
     }
-    await stopRelay();
+    await relay.remove();
     await new Promise((r) => printer.close(r));
     if (relayDeviceId)
       await request.delete(`${API}/devices/${relayDeviceId}`, { headers: owner }).catch(() => null);
@@ -873,6 +804,5 @@ test('the Relay stops mid-order: the tablet keeps ordering, and everything arriv
         .patch(`${API}/staff/${created.managerId}`, { headers: owner, data: { isActive: false } })
         .catch(() => null);
     if (marcoId) await purgeTime(marcoId, started);
-    rmSync(data, { recursive: true, force: true });
   }
 });

@@ -143,7 +143,7 @@ function auditItems(locationIds: readonly string[]) {
     order by d.given->>'id', o.opened_at, o.id)
     union all
     select 'sync', q.id, q.occurred_at, q.location_id, o.id, o.order_number,
-      q.type, null, null, null, null, q.reason, q.resolved_by_name, null, null, q.status = 'open'
+      q.type, null, null, null, null, coalesce('Tably''s version kept: ' || q.kept_reason, q.reason), q.resolved_by_name, null, null, q.status = 'open'
     from sync_quarantine q
     left join orders o on o.id::text = q.aggregate_id
     where q.location_id in (${at})

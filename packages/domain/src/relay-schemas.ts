@@ -458,8 +458,24 @@ export type RelayOrderCounters = z.infer<typeof relayOrderCountersSchema>;
  * `RelayTakeover`). Records pass through as they are; the Relay reads them with the pos-core types.
  */
 const record = z.record(z.string(), z.unknown());
+
+/** What waits in HQ (`sync_quarantine`) about a bill or a drawer, for a Relay that compares its own with it. */
+export const relayWaitingSchema = z.object({
+  /** The order or shift. */
+  id: uuidSchema,
+  /** An event of another Relay waits, or one of this Relay that came after the bill had changed elsewhere. */
+  others: z.boolean(),
+  /** An event of this Relay waits for some other reason: what it did is not in the record yet. */
+  mine: z.boolean(),
+  /** Bills, payments and cash movements HQ closed without booking them ("Keep Tably's version"). */
+  dropped: z.array(z.string()),
+});
+export type RelayWaiting = z.infer<typeof relayWaitingSchema>;
+
 export const relayTakeoverSchema = z.object({
   shift: z.object({ state: record, movements: z.array(record) }).nullable(),
+  /** What waits in HQ about these bills and this drawer, and only where something does. */
+  waiting: z.array(relayWaitingSchema).optional(),
   /** Time entries still open at the location (pos-core `TimeEntryState`; phase 6 slice 3). */
   timeEntries: z.array(record).optional(),
   /** The printers of the Relay this one replaces, as it last reported them. */
@@ -481,6 +497,53 @@ export const relayTakeoverSchema = z.object({
 });
 /** The takeover as sent (records untyped); pos-core `RelayTakeover` is the typed view of it. */
 export type RelayTakeoverWire = z.infer<typeof relayTakeoverSchema>;
+
+/** Bills a Relay compares in one request. */
+export const RELAY_COMPARE_MAX = 50;
+
+/**
+ * What changed at the location without this Relay doing it (`GET /relay/news`): another Relay's changes that came in late, and
+ * what HQ set aside or settled. Asked for when `othersMark` in the answer to a batch is another one than last time.
+ */
+export const relayNewsQuerySchema = z.object({
+  /** `at` of the last answer; left out = since the Relay was paired. */
+  since: z.iso.datetime().optional(),
+});
+export const relayNewsSchema = z.object({
+  at: z.string(),
+  /** `live`: open, or paid with food to finish. The others matter only to a Relay that has them. */
+  orders: z.array(z.object({ id: uuidSchema, live: z.boolean() })),
+  shiftIds: z.array(uuidSchema),
+  timeEntryIds: z.array(uuidSchema),
+});
+export type RelayNews = z.infer<typeof relayNewsSchema>;
+
+/**
+ * A Relay asks how Tably has these records now (`POST /relay/compare`): the ones it kept from before it was paired again, or
+ * those the news names.
+ */
+export const relayCompareSchema = z.object({
+  orderIds: z.array(uuidSchema).max(RELAY_COMPARE_MAX),
+  shiftIds: z.array(uuidSchema).max(RELAY_COMPARE_MAX),
+  timeEntryIds: z.array(uuidSchema).max(200),
+});
+export type RelayCompare = z.infer<typeof relayCompareSchema>;
+
+/** Only what Tably knows: one that is asked for and not in the answer is not there. */
+export const relayComparedSchema = relayTakeoverSchema
+  .pick({
+    orders: true,
+    receiptRates: true,
+    moves: true,
+    paymentChecks: true,
+    onlineOrders: true,
+  })
+  .extend({
+    waiting: z.array(relayWaitingSchema),
+    shifts: z.array(z.object({ state: record, movements: z.array(record) })),
+    /** As they are now, closed ones too. */
+    timeEntries: z.array(record),
+  });
 
 export const relaySnapshotResponseSchema = z.discriminatedUnion('changed', [
   z.object({
@@ -630,6 +693,8 @@ export const relayEventAckSchema = z.object({
   kitchenCommands: z.array(hqKitchenCommandSchema).optional(),
   /** Somebody has one of those pages open: sync often. */
   kitchenWatched: z.boolean().optional(),
+  /** Another one than last time: something changed at the location without this Relay (`GET /relay/news`). */
+  othersMark: z.string().optional(),
 });
 export type RelayEventAck = z.infer<typeof relayEventAckSchema>;
 
@@ -637,6 +702,8 @@ export type RelayEventAck = z.infer<typeof relayEventAckSchema>;
 export const HELD_BEHIND = 'HELD_BEHIND';
 /** Why an event of a replaced or revoked Relay is held: it was made after the revocation (plan §8.5). */
 export const AFTER_REVOCATION = 'AFTER_REVOCATION';
+/** Why an event is held: the bill was changed on another Relay, or in Tably, since this Relay last heard of it. */
+export const CHANGED_ELSEWHERE = 'CHANGED_ELSEWHERE';
 
 export const quarantinedEventSchema = z.object({
   id: uuidSchema,
@@ -646,6 +713,9 @@ export const quarantinedEventSchema = z.object({
   seq: z.number().int(),
   type: z.string(),
   aggregateId: z.string(),
+  /** What it is about, for whoever decides: the bill's number there, and the money it took, gave back or moved. */
+  orderNumber: z.number().int().nullable(),
+  moneyMinor: z.number().int().nullable(),
   occurredAt: z.string(),
   reasonCode: z.string(),
   reason: z.string(),
@@ -654,6 +724,10 @@ export const quarantinedEventSchema = z.object({
   lastTriedAt: z.string().nullable(),
   resolvedAt: z.string().nullable(),
   resolvedByName: z.string().nullable(),
+  /** Closed without being booked, and why. */
+  keptReason: z.string().nullable(),
+  /** It may be closed that way: what it says is about a bill or drawer that went on elsewhere. */
+  canKeep: z.boolean(),
 });
 export type QuarantinedEvent = z.infer<typeof quarantinedEventSchema>;
 
@@ -687,12 +761,19 @@ export const quarantineQuerySchema = z.object({
   status: z.enum(['open', 'replayed', 'all']).default('open'),
 });
 
+/** "Keep Tably's version": close what waits without booking it. */
+export const keepTablysSchema = z.object({
+  reason: z.string().trim().min(1, 'Say why').max(300),
+});
+
 export const replayResultSchema = z.object({
   /** Applied now, in seq order (the event and those held behind it). */
   replayed: z.number().int(),
   /** Still in quarantine; `error` says why the first of them failed again. */
   stillHeld: z.number().int(),
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
+  /** Closed without being booked. */
+  kept: z.number().int().optional(),
 });
 export type ReplayResult = z.infer<typeof replayResultSchema>;
 

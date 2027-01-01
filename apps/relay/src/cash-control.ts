@@ -27,6 +27,7 @@ import { z } from 'zod';
 import { RelayError, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
 import { openShiftOf, shiftDto } from './drawer-routes';
+import { assertNotHeld } from './holds';
 import { checksOf, moneyOf, orderOf } from './money';
 import { parse } from './parse';
 import type { Store } from './store';
@@ -194,6 +195,7 @@ export function registerCashControlRoutes(
     return store.write(auth.venue().identity, async (w) => {
       const [row] = await w.db.select().from(livePayments).where(eq(livePayments.id, id));
       if (!row) throw new RelayError(404, 'NOT_FOUND', 'Payment not found');
+      await assertNotHeld(w.db, row.orderId);
       const p = row.data as PaymentRecord;
       const state = async () =>
         paymentCheckState(p.toCheck ?? false, (await checksOf(w.db, [row.orderId])).get(id) ?? []);

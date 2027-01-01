@@ -1127,6 +1127,11 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   open at the location with its movements and the orders/payments its report needs, plus every order still open, paid ones whose food is not finished
   (`paidInKitchen`) and the online orders among them. The Relay stores them as they are
   (`apps/relay/src/takeover.ts`, no events), so a drawer or order left in the cloud or on a replaced Relay is finished on the new one.
+- **A PC that is paired again** (`docs/relay-plan.md` §8.9; Relay `holds.ts` + `compare.ts`, cloud `relay/takeover.ts` `comparedOf` / `newsFor`, `@tably/domain` `held-bills.ts`, till `held-bills.tsx`): what is live on a Relay
+  is what Tably has. What the PC kept is set aside at the first answer (SQLite `live_holds`) and compared (`POST /relay/compare`, 50 at a time). Until then, and while the two do not agree, a bill is shut: 409 `BILL_NOT_COMPARED` /
+  `BILL_CONFLICT` / `BILL_SETTLED`. **A new Relay route that changes, pays or prints a bill reads it with `stateToChange`, or calls `assertNotHeld`**; one that only needs it to be there `assertHere`. Kitchen taps on a live bill go on.
+  Nothing unsent is ever lost: both records stay, and a manager ends it in HQ (`/devices/sync`: Retry, or "Keep Tably's version" with a reason, `POST /sync-quarantine/:id/keep`, which books nothing).
+  The cloud writes no older bill over a newer one of another Relay (`orders.relay_device_id`, `CHANGED_ELSEWHERE`), and tells the running Relay of late changes by `othersMark` in the batch answer (`GET /relay/news`).
 - **Printers from HQ** (`routes/printers.ts`, `/devices/printers`, `devices:manage`): the Relay stays the only owner of the list. HQ's
   add / change / remove / test is a `printer_commands` row, handed over in the answer to `POST /relay/events` and done once by id
   (`PrinterCommands`); batches report `printers` and `printerResults` (every 2 s for a minute after one). A test page expires after

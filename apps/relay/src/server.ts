@@ -1,7 +1,7 @@
 import fastifyStatic from '@fastify/static';
 import { schema } from '@tably/db/sqlite';
 import { count, eq } from 'drizzle-orm';
-import { PosError } from '@tably/pos-core';
+import { PosError, type RelayCompared } from '@tably/pos-core';
 import Fastify, { type FastifyError } from 'fastify';
 import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
@@ -37,12 +37,18 @@ import { PrintService } from './printing';
 import { registerApprovalAlerts } from './refused-approvals';
 import { Store } from './store';
 import { takeOver } from './takeover';
+import { Comparing } from './compare';
 import { RelayTls } from './tls';
 import { shippedUpdateKey, UpdateService, type UpdateOptions } from './updates';
 import { registerTabletRoutes } from './tablet-routes';
 import { lanAddresses, PairingWorker } from './pairing';
 import { SyncWorker, type SyncWorkerOptions } from './sync-worker';
-import { type RelayEventAck, type RelayUpdate } from '@tably/domain';
+import {
+  relayComparedSchema,
+  type RelayEventAck,
+  type RelayNews,
+  type RelayUpdate,
+} from '@tably/domain';
 
 const APPS = [
   { name: 'terminal', prefix: '/terminal/' },
@@ -161,6 +167,10 @@ export async function buildRelay(
   await hq.load();
 
   // A newly paired Relay takes over the drawer (and orders) still open at its location (plan §8.5).
+  // Bills the PC kept from before, and what another Relay sent late, are compared with the cloud (plan §8.9).
+  const comparing = new Comparing(store, app.log, () =>
+    pairing.state.status === 'paired' ? pairing.state.identity : null,
+  );
   hq.onTakeover = async (takeover) => {
     const identity = pairing.state.status === 'paired' ? pairing.state.identity : null;
     if (!identity) return;
@@ -222,6 +232,23 @@ export async function buildRelay(
         signedBy,
         timeoutMs: 30_000,
       });
+    comparing.cloud = {
+      compare: async (asked) =>
+        relayComparedSchema.parse(
+          await cloud.request('POST', '/relay/compare', {
+            body: asked,
+            signedBy,
+            timeoutMs: 30_000,
+          }),
+        ) as unknown as RelayCompared,
+      news: (since) =>
+        cloud.request<RelayNews>(
+          'GET',
+          `/relay/news${since ? `?since=${encodeURIComponent(since)}` : ''}`,
+          { signedBy },
+        ),
+    };
+    sync.compare = (mark) => comparing.run(mark);
     updates.cloud = {
       latest: (current) =>
         cloud.request<RelayUpdate>('GET', `/relay/update?current=${encodeURIComponent(current)}`, {
@@ -254,6 +281,8 @@ export async function buildRelay(
           app.log.warn({ sent }, 'this Relay was revoked in HQ: showing a new pairing code');
           sync.probe = null;
           sync.upload = null;
+          sync.compare = null;
+          comparing.cloud = null;
           onlineLink = null;
           updates.cloud = null;
           await clearPairing(db);

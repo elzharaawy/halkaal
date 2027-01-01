@@ -35,7 +35,8 @@ import { CloudError } from './cloud';
 import type { RelayDb } from './db';
 import { moneyOf, orderOf } from './money';
 import { parse } from './parse';
-import { loadState } from './pos-routes';
+import { assertHere, forgetHeldGuests } from './holds';
+import { loadState, stateToChange } from './pos-routes';
 import { queueKitchenTickets, type PrintService } from './printing';
 import type { Store, Writer } from './store';
 import { kitchenTicketOf } from './tickets';
@@ -368,7 +369,10 @@ export function registerOnlineRoutes(
       { command: false },
     );
     if (row.status !== 'claiming') {
-      const state = await store.read((db) => loadState(db, row.orderId));
+      const state = await store.read(async (db) => {
+        await assertHere(db, row.orderId);
+        return loadState(db, row.orderId);
+      });
       const answer = row.data as RelayOnlineAccepted;
       if (!state) throw unreachable();
       const order = orderOf(
@@ -442,7 +446,7 @@ export function registerOnlineRoutes(
           'NOT_ACCEPTED',
           'Only an order accepted on this Relay can be marked not collected',
         );
-      const state = await loadState(w.db, c.orderId);
+      const state = await stateToChange(w.db, c.orderId);
       if (!state) throw new RelayError(404, 'NOT_FOUND', 'Order not found');
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
       if (state.status === 'paid' || money.length > 0)
@@ -568,7 +572,12 @@ export function registerOnlineRoutes(
             .set({ data: withoutGuest(row.data as OrderState) })
             .where(eq(liveOrders.id, row.id));
         await db.delete(printJobs).where(lt(printJobs.createdAt, before));
-        return old.length + deliveries.length;
+        const kept = await forgetHeldGuests(
+          db,
+          before,
+          old.map((r) => r.orderId),
+        );
+        return old.length + deliveries.length + kept;
       });
     },
   };

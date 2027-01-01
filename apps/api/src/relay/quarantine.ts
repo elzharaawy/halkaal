@@ -1,13 +1,14 @@
 import { schema } from '@tably/db/pg';
-import { HELD_BEHIND, type RelayEventEnvelope } from '@tably/domain';
-import { and, asc, count, eq, inArray, or, sql } from 'drizzle-orm';
+import { CHANGED_ELSEWHERE, HELD_BEHIND, type RelayEventEnvelope } from '@tably/domain';
+import { and, asc, count, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { AppError } from '../errors';
 import { scrubHeldEvent } from '../online/retention';
 import { BALANCE_CHECKS_DEFERRED, BALANCE_CHECKS_NOW } from '../ledger/ledger-service';
 import { applyEvent, ApplyError, type ApplyContext } from './apply';
 
-const { syncQuarantine } = schema;
+const { devices, kitchenTickets, syncQuarantine } = schema;
+type QuarantineRow = typeof syncQuarantine.$inferSelect;
 
 export interface Reason {
   code: string;
@@ -187,4 +188,98 @@ export async function replay(
     replayed += 1;
   }
   return { replayed, stillHeld: 0, error: null };
+}
+
+/** What a held event is about, read from what the Relay sent: it may not fit the schemas (that can be why it is held). */
+export function aboutOf(payload: unknown): {
+  orderNumber: number | null;
+  moneyMinor: number | null;
+} {
+  const at = (from: unknown, key: string): unknown =>
+    typeof from === 'object' && from !== null ? (from as Record<string, unknown>)[key] : undefined;
+  const number = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) ? v : null);
+  const money = at(payload, 'payment') ?? at(payload, 'refund') ?? at(payload, 'movement');
+  const amount = number(at(money, 'amountMinor'));
+  return {
+    orderNumber: number(at(at(payload, 'order'), 'orderNumber')),
+    moneyMinor: amount === null ? null : amount + (number(at(money, 'tipMinor')) ?? 0),
+  };
+}
+
+/**
+ * Which of these waiting events a manager may close without booking them: those of a Relay that was replaced, or about a bill that
+ * went on without them. What a running Relay did and Tably could not book is money that is missing: that is fixed and replayed.
+ */
+export async function keepable(tx: Tx, rows: readonly QuarantineRow[]): Promise<Set<string>> {
+  const open = rows.filter((r) => r.status === 'open');
+  if (open.length === 0) return new Set();
+  const relays = [...new Set(open.map((r) => r.deviceId))];
+  const running = await tx
+    .select({ id: devices.id })
+    .from(devices)
+    .where(and(inArray(devices.id, relays), isNull(devices.revokedAt)));
+  const runs = new Set(running.map((d) => d.id));
+  const changed = await tx
+    .select({ aggregateId: syncQuarantine.aggregateId, deviceId: syncQuarantine.deviceId })
+    .from(syncQuarantine)
+    .where(
+      and(
+        inArray(syncQuarantine.deviceId, relays),
+        eq(syncQuarantine.status, 'open'),
+        eq(syncQuarantine.reasonCode, CHANGED_ELSEWHERE),
+      ),
+    );
+  return new Set(
+    open
+      .filter(
+        (r) =>
+          !runs.has(r.deviceId) ||
+          changed.some((c) => c.deviceId === r.deviceId && c.aggregateId === r.aggregateId),
+      )
+      .map((r) => r.id),
+  );
+}
+
+/**
+ * "Keep Tably's version": what this Relay did with a bill or a drawer is closed without being booked, and stays on record with
+ * the reason. Then whatever waited behind it is tried again.
+ */
+export async function keepTablys(
+  tx: Tx,
+  ctxFor: Parameters<typeof replay>[1],
+  row: QuarantineRow,
+  byName: string,
+  reason: string,
+) {
+  const now = new Date();
+  const close = (ids: string[]) =>
+    tx
+      .update(syncQuarantine)
+      .set({ status: 'replayed', keptReason: reason, resolvedAt: now, resolvedByName: byName })
+      .where(inArray(syncQuarantine.id, ids));
+  const mine = await tx
+    .select()
+    .from(syncQuarantine)
+    .where(and(eq(syncQuarantine.deviceId, row.deviceId), eq(syncQuarantine.status, 'open')))
+    .orderBy(asc(syncQuarantine.seq))
+    .for('update');
+  const known = new Set(
+    (
+      await tx
+        .select({ id: kitchenTickets.id })
+        .from(kitchenTickets)
+        .where(eq(kitchenTickets.locationId, row.locationId))
+    ).map((t) => t.id),
+  );
+  // Its own events, and the tickets of what was never booked: nobody cooks from them any more.
+  const closed = mine.filter(
+    (r) =>
+      r.aggregateId === row.aggregateId ||
+      (aggregatesOf(r).includes(row.aggregateId) &&
+        r.type.startsWith('ticket.') &&
+        !known.has(r.aggregateId)),
+  );
+  await close(closed.map((r) => r.id));
+  const rest = await replay(tx, ctxFor, row, byName);
+  return { ...rest, kept: closed.length };
 }

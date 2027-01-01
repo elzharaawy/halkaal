@@ -3,6 +3,7 @@ import type {
   CashierScreen,
   CheckPayment,
   Delivery,
+  HeldBills,
   FailedPrint,
   Floor,
   GiveDiscount,
@@ -318,6 +319,8 @@ export const api = {
   /** The kitchen says it cannot make it; the guest waits for it all the same. */
   keep: (id: string, lineId: string, askId: string) =>
     request<Order>(`/orders/${id}/lines/${lineId}/keep`, { method: 'POST', body: { askId } }),
+  /** On a Relay: bills nobody can change now, since its PC was paired again. */
+  heldBills: (locationId: string) => request<HeldBills>(`/locations/${locationId}/held-bills`),
   /** On a Relay: today's kitchen tickets and receipts that no printer brought out. */
   failedPrints: (locationId: string) =>
     request<{ prints: FailedPrint[] }>(`/locations/${locationId}/failed-prints`),

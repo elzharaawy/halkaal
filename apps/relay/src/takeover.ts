@@ -1,16 +1,12 @@
 import { schema } from '@tably/db/sqlite';
-import { relayPrinterInputSchema, type OnlineOrder, type RelayOnlineAccepted } from '@tably/domain';
-import { bumpedAtOf, type RelayTakeover } from '@tably/pos-core';
-import { and, eq } from 'drizzle-orm';
-import { saveCheck } from './cash-control';
+import { relayPrinterInputSchema } from '@tably/domain';
+import type { RelayTakeover } from '@tably/pos-core';
+import { NEWS_AT, NEWS_MARK } from './compare';
 import type { RelayDb } from './db';
-import { withBumped } from './kitchen-states';
-import { saveReceiptRate } from './receipt-rates';
-import { saveMove } from './waiter';
+import { setAside, settle } from './holds';
+import { deleteMeta } from './meta';
 
-const { liveShifts, liveCashMovements, liveOrders, liveTickets, livePayments, liveTimeEntries } =
-  schema;
-const { liveOnlineOrders, printers } = schema;
+const { printers } = schema;
 
 export interface TakeoverResult {
   shiftId: string | null;
@@ -24,150 +20,49 @@ export interface TakeoverResult {
 
 /**
  * Take over the live data the cloud hands a newly paired Relay (its first HQ data answer, plan §8.5): the open
- * drawer with its cash movements, and orders with their tickets and payments. Nothing it already holds is
- * replaced, and no events are written: this is the cloud's own state coming down, not a change. Run inside a
- * transaction, so it is all taken or not at all (the next first pull tries again).
+ * drawer with its cash movements, and orders with their tickets and payments. What the PC kept from an earlier pairing is set
+ * aside first and compared (`holds.ts`): the venue went on without it, so none of it counts by itself. No events are written:
+ * this is the cloud's own state coming down, not a change. Run inside a transaction, so it is all taken or not at all (the
+ * next first pull tries again).
  */
 export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverResult> {
+  await setAside(db);
+  await deleteMeta(db, NEWS_MARK, NEWS_AT);
+  const shifts = t.shift ? [t.shift] : [];
+  const timeEntries = t.timeEntries ?? [];
+  const later = new Set(
+    await settle(
+      db,
+      {
+        orderIds: t.orders.map((o) => o.order.id),
+        shiftIds: shifts.map((s) => s.state.id),
+        timeEntryIds: timeEntries.map((e) => e.id),
+      },
+      {
+        orders: t.orders,
+        receiptRates: t.receiptRates ?? [],
+        moves: t.moves ?? [],
+        paymentChecks: t.paymentChecks ?? [],
+        onlineOrders: t.onlineOrders ?? [],
+        waiting: t.waiting ?? [],
+        shifts,
+        timeEntries,
+      },
+    ),
+  );
+  const taken = (id: string) => !later.has(id);
   const result: TakeoverResult = {
-    shiftId: null,
-    orders: 0,
-    timeEntries: 0,
+    shiftId: shifts.map((s) => s.state.id).find(taken) ?? null,
+    orders: t.orders.filter((o) => taken(o.order.id)).length,
+    timeEntries: timeEntries.filter((e) => taken(e.id)).length,
     printers: 0,
-    skipped: [],
+    // Something of this PC's own, not sent yet, is in the way.
+    skipped: [
+      ...shifts.filter((s) => !taken(s.state.id)).map((s) => `drawer ${s.state.id}`),
+      ...t.orders.filter((o) => !taken(o.order.id)).map((o) => `order ${o.order.orderNumber}`),
+      ...timeEntries.filter((e) => !taken(e.id)).map((e) => `time entry ${e.id}`),
+    ],
   };
-  if (t.shift) {
-    const s = t.shift.state;
-    const [mine] = await db
-      .select({ id: liveShifts.id })
-      .from(liveShifts)
-      .where(eq(liveShifts.id, s.id));
-    const [other] = await db
-      .select({ id: liveShifts.id })
-      .from(liveShifts)
-      .where(eq(liveShifts.status, 'open'));
-    if (!mine && other && s.status === 'open') result.skipped.push(`drawer ${s.id}`);
-    else if (!mine) {
-      await db.insert(liveShifts).values({
-        id: s.id,
-        status: s.status,
-        data: s,
-        openedAt: new Date(s.openedAt),
-        updatedAt: new Date(),
-      });
-      for (const m of t.shift.movements)
-        await db
-          .insert(liveCashMovements)
-          .values({
-            id: m.id,
-            shiftId: s.id,
-            kind: m.kind,
-            amountMinor: m.amountMinor,
-            data: m,
-            createdAt: new Date(m.createdAt),
-          })
-          .onConflictDoNothing();
-      result.shiftId = s.id;
-    }
-  }
-  const saved = new Set<string>();
-  for (const { order: taken, tickets, payments } of t.orders) {
-    const order = withBumped(taken, tickets);
-    const [held] = await db
-      .select({ id: liveOrders.id })
-      .from(liveOrders)
-      .where(eq(liveOrders.id, order.id));
-    if (held) continue;
-    // A table already taken here, or a number already used: keep what the Relay has, say what was left.
-    const [made] = await db
-      .insert(liveOrders)
-      .values({
-        id: order.id,
-        locationId: order.locationId,
-        status: order.status,
-        tableId: order.tableId,
-        tradingDay: order.tradingDay,
-        orderNumber: order.orderNumber,
-        version: order.version,
-        data: order,
-        openedAt: new Date(order.openedAt),
-        updatedAt: new Date(order.closedAt ?? order.openedAt),
-      })
-      .onConflictDoNothing()
-      .returning({ id: liveOrders.id });
-    if (!made) {
-      result.skipped.push(`order ${order.orderNumber}`);
-      continue;
-    }
-    result.orders += 1;
-    saved.add(order.id);
-    for (const k of tickets) {
-      const bumpedAt = bumpedAtOf(k);
-      await db
-        .insert(liveTickets)
-        .values({
-          id: k.id,
-          orderId: k.orderId,
-          locationId: k.locationId,
-          stationId: k.stationId,
-          status: k.status,
-          sentAt: new Date(k.sentAt),
-          doneAt: k.doneAt ? new Date(k.doneAt) : null,
-          bumpedAt: bumpedAt ? new Date(bumpedAt) : null,
-          splitFromId: k.splitFromId ?? null,
-        })
-        .onConflictDoNothing();
-    }
-    for (const p of payments)
-      await db
-        .insert(livePayments)
-        .values({
-          id: p.record.id,
-          orderId: order.id,
-          shiftId: p.record.shiftId,
-          kind: p.record.kind,
-          method: p.record.method,
-          amountMinor: p.record.amountMinor,
-          tipMinor: p.record.tipMinor,
-          data: p.record,
-          lines: p.record.kind === 'refund' ? p.lines : null,
-          createdAt: new Date(p.record.createdAt),
-        })
-        .onConflictDoNothing();
-  }
-  for (const r of t.receiptRates ?? []) await saveReceiptRate(db, r, new Date());
-  for (const m of t.moves ?? []) await saveMove(db, m);
-  for (const c of t.paymentChecks ?? []) await saveCheck(db, c);
-  for (const o of t.onlineOrders ?? [])
-    if (o.orderId && saved.has(o.orderId)) await saveOnline(db, o.orderId, o);
-  // People still clocked in: they take breaks and clock out here (one open entry each, the Relay's own first).
-  for (const e of t.timeEntries ?? []) {
-    const [held] = await db
-      .select({ id: liveTimeEntries.id })
-      .from(liveTimeEntries)
-      .where(eq(liveTimeEntries.id, e.id));
-    if (held) continue;
-    const [other] = await db
-      .select({ id: liveTimeEntries.id })
-      .from(liveTimeEntries)
-      .where(
-        and(eq(liveTimeEntries.membershipId, e.membershipId), eq(liveTimeEntries.status, 'open')),
-      );
-    if (other) {
-      result.skipped.push(`time entry ${e.id}`);
-      continue;
-    }
-    await db.insert(liveTimeEntries).values({
-      id: e.id,
-      membershipId: e.membershipId,
-      status: e.clockedOutAt ? 'closed' : 'open',
-      tradingDay: e.tradingDay,
-      data: e,
-      clockedInAt: new Date(e.clockedInAt),
-      updatedAt: new Date(),
-    });
-    result.timeEntries += 1;
-  }
   // The printers of the Relay this one replaces, unless some were set up here already.
   const [set] = await db.select({ id: printers.id }).from(printers).limit(1);
   for (const p of set ? [] : (t.printers ?? [])) {
@@ -177,29 +72,4 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
     result.printers += 1;
   }
   return result;
-}
-
-/**
- * An online order somebody accepted before this Relay: as if it had been here, so the kitchen sees whose it is, the till
- * can close it as not collected, and its guest's details go when their time is up (`forgetGuests`, from the day it was placed).
- */
-async function saveOnline(db: RelayDb, orderId: string, onlineOrder: OnlineOrder): Promise<void> {
-  // The lines only make the bill, which is there.
-  const data: RelayOnlineAccepted = { onlineOrder, lines: [] };
-  await db
-    .insert(liveOnlineOrders)
-    .values({
-      id: onlineOrder.id,
-      orderId,
-      status: 'accepted',
-      claimedByMembershipId: '',
-      claimedByName: onlineOrder.decidedByName ?? '',
-      claimedByDeviceId: '',
-      guestName: onlineOrder.guestName,
-      pickupAt: new Date(onlineOrder.pickupAt),
-      data,
-      createdAt: new Date(onlineOrder.createdAt),
-      updatedAt: new Date(),
-    })
-    .onConflictDoNothing();
 }

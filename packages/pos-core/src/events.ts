@@ -6,6 +6,7 @@ import type {
   OnlineOrder,
   OrderMove,
   RelayPrinter,
+  RelayWaiting,
 } from '@tably/domain';
 import type { LineRecord, OrderRecord } from './orders';
 
@@ -383,6 +384,18 @@ export interface RelayTakeover {
   paymentChecks?: PaymentCheckRecord[];
   /** Those of them that guests ordered online: whose they are, and until when the Relay may know it. */
   onlineOrders?: OnlineOrder[];
+  /** What waits in HQ about them and the drawer. */
+  waiting?: RelayWaiting[];
+}
+
+/** How Tably has the records a Relay asked about (`@tably/domain` `relayComparedSchema`, typed). */
+export interface RelayCompared extends Pick<
+  RelayTakeover,
+  'orders' | 'receiptRates' | 'moves' | 'paymentChecks' | 'onlineOrders'
+> {
+  waiting: RelayWaiting[];
+  shifts: { state: ShiftState; movements: CashMovementRecord[] }[];
+  timeEntries: TimeEntryState[];
 }
 
 /** The aggregate an event belongs to (its order, ticket, item, device or membership). */

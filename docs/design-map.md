@@ -404,7 +404,7 @@ reason and, for staff, a manager PIN. The receipt lists refunds in red with the 
 - Lists Relay changes the cloud could not apply (plan §8.6, `sync_quarantine`): what it was ("Payment",
   `payment.captured · seq 41`), when it happened at the venue, which Relay, and the reason (error code and message, or
   "Waiting for an earlier change" for events held behind the first one of their order or drawer). **Retry** replays
-  that order's or drawer's held changes in order once the cause is fixed. "Recently fixed" keeps who retried them.
+  that order's or drawer's held changes in order once the cause is fixed. "Recently settled" keeps who retried them, or kept Tably's version and why.
   Built from the HQ card, table and status pill patterns. Devices shows a warning banner with **Review** while any
   are waiting.
 - Also (plan §8.4): "Flagged: removed staff and old PINs", the audit log entries for changes made or approved on a
@@ -749,6 +749,16 @@ Part 4, kitchen and waiter, has no mockups either: it keeps the design of the ki
 | `till-cant-make`, `till-taken-off`   | terminal | Order view: the kitchen's question under the item, and the item off the bill        |
 | `till-failed-prints`                 | terminal | Floor > Failed prints, at a Relay location                                          |
 | `hq-voids-kitchen`                   | hq       | `/reports/operations/voids`: asked by the kitchen                                   |
+
+## Bills on hold at the till (`docs/relay-plan.md` §8.9)
+
+No picture was drawn for these; they use the till's own notices, lists and buttons.
+
+| App      | Route / screen                                                                                                                | Status |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------- | ------ |
+| terminal | Floor: a notice while a PC that was paired again compares its bills, and when some need a manager; "Bills on hold" lists them | built  |
+| terminal | Order view: a bill on hold is shown, says why, and has no button to change, pay, refund or print it                           | built  |
+| hq       | `/devices/sync`: both records of the bill; "Retry", or "Keep Tably's version" with a reason                                   | built  |
 
 ## HQ kitchen (`docs/design/kitchen/`)
 

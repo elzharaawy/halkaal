@@ -37,7 +37,7 @@ import { RelayError, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
 import { moneyOf, orderOf } from './money';
 import { parse } from './parse';
-import { loadState, saveState } from './pos-routes';
+import { saveState, stateToChange } from './pos-routes';
 import type { Store, Writer } from './store';
 import { settleTickets } from './kitchen-states';
 import { ticketState } from './tickets';
@@ -72,7 +72,7 @@ export function registerMoveRoutes(
     );
 
   async function billOf(db: RelayDb, id: string): Promise<OrderState> {
-    const state = await loadState(db, id);
+    const state = await stateToChange(db, id);
     if (!state || state.locationId !== auth.venue().identity.locationId)
       throw notFound('Order not found');
     return state;

@@ -179,6 +179,29 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
    always uses the location's time zone.
 8. **Duplicates**: a repeated `commandId` (terminal → Relay) or `seq` (Relay → cloud) is a no-op that returns
    the first result.
+9. **A PC that is paired again** (it was replaced, and the venue went on without it) changes nothing it kept until that was
+   compared with Tably. What is live on a Relay is what Tably has; what only the PC has stands beside it, and shuts the bill.
+   - Before it can be paired again it has sent its queue (rule 5), so Tably has each of its records: booked, or waiting in HQ.
+   - With the first answer of the new pairing everything it kept is set aside (`live_holds` in SQLite, `holds.ts`): bills with
+     their tickets and payments, drawers, people clocked in. Tably's open bills, its drawer and its bills still in the kitchen
+     come with that answer and are live at once. The rest is asked for after it (`POST /relay/compare`, signed, 50 at a time,
+     the newest first, `compare.ts`) and after each upload until nothing is left.
+   - **Not compared yet** (`BILL_NOT_COMPARED`): the bill can be looked at; no change, payment, refund or print. Without internet it stays
+     so, also after a restart. New orders, and the bills Tably has sent, work. The report of a closed drawer waits for its bills.
+   - **They agree**: Tably's version is the live one: paid, closed, moved, cancelled. Nothing of the PC's copy is left.
+   - **They do not** (`BILL_CONFLICT`): a payment, refund or cash movement Tably has not booked, or a change of another Relay that waits
+     in HQ. Tably's version is shown, the PC's own is kept beside it, and nobody can pay or change the bill. The till lists such bills
+     with what each side has. A drawer is not shut: Tably's goes on, with a note that cash is missing from it.
+   - **A manager ends it in HQ** (Devices > Relay sync, `devices:manage`): "Retry" books what was set aside, where it can be; "Keep Tably's
+     version" (`POST /sync-quarantine/:id/keep`, a reason) closes it without booking anything, on record with who and why. It is offered only for
+     a replaced Relay or a bill that went on elsewhere. A bill Tably never took stays on the PC, shut (`BILL_SETTLED`).
+   - A bill only the replaced PC knew keeps its own id; when its number is taken by then, it gets a free one (the number + 1,000).
+   - **The cloud writes no older bill over a newer one**: `orders.relay_device_id` is the Relay that wrote it last, and an event of another one
+     that does not build on that version is set aside (`CHANGED_ELSEWHERE`). Of kitchen taps the newest counts.
+   - **The Relay that is running** hears of it: the answer to a batch has `othersMark`, which changes when another Relay sent something late or HQ
+     settled something; then it asks what (`GET /relay/news`) and compares those bills. The kitchen goes on cooking from a bill that is shut.
+   - A change a tablet had queued for such a bill waits on the tablet and is sent again.
+   - A Relay that was not paired again never gets here, and works as before, also without internet.
 
 ## 9. Relay SQLite schema (`packages/db/src/sqlite`)
 
@@ -187,7 +210,7 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   live with the live data (slice 4), since they change on the Relay.
 - **Live data** (the same columns as Postgres where they apply, money as integer cents): `orders`, `order_lines`,
   `kitchen_tickets`, `order_counters`, `payments`, `refund_lines`, `shifts`, `cash_movements`, `commands` (handled
-  command ids → result).
+  command ids → result). `live_holds`: what a PC kept from before it was paired again (§8.9).
 - Rows keep `org_id` / `business_id` / `location_id` so events map onto cloud rows without guessing. There is no
   RLS in SQLite: the Relay holds a single location.
 
@@ -328,11 +351,11 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   500 tickets to make, for venues that only print and never finish one. Any Relay version takes them. The takeover
   also carries the online orders among its bills (`onlineOrders`, needs Relay 0.1.11): the kitchen sees the guest's first name
   and the pickup time, the till can close one as not collected, and the Relay clears the guest's details after 90 days.
-- **A PC that was replaced and is paired again keeps its old bills** (found 2027-01-01, not fixed): nothing a Relay already
-  holds is replaced at a takeover, and it keeps its bills when it is revoked. A bill another Relay finished meanwhile is
-  still open there. In a trial the till took a second payment for it; the cloud set that event aside (quarantine), so
-  nothing was posted twice. Its finished tickets show as still to make. Until this is fixed, start such a PC with an empty
-  data folder.
+- ~~A PC that was replaced and is paired again keeps its old bills~~ (done 2027-01-02, §8.9): in a trial the till took a second card payment
+  for a bill another Relay had finished; the cloud set that event aside, so nothing was posted twice, but the guest had paid twice. Needs the new
+  database, then the new API and HQ, then Relay 0.1.11 (not released): with an older cloud the old bills stay shut, which is safe. A PC that was paired again
+  with an older Relay version took its old bills up as live ones before the update; they are not looked through again. No venue runs one; such a PC is
+  paired once more, or started with an empty data folder.
 - ~~Auto-start~~ (done): the Relay runs as the Windows service `TablyRelay` (`apps/relay/service/`: a small C#
   wrapper compiled at install time by the `csc.exe` that ships with Windows, so nothing is downloaded). It starts on
   boot, runs as the virtual account `NT SERVICE\TablyRelay` with its data in `C:\ProgramData\Tably\Relay` (only the

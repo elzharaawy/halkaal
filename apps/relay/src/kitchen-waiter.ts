@@ -24,6 +24,7 @@ import { failedPrints } from './failed-prints';
 import { saveItems } from './kitchen-states';
 import { moneyOf, orderOf } from './money';
 import { parse } from './parse';
+import { assertHere } from './holds';
 import { loadState } from './pos-routes';
 import type { PrintService } from './printing';
 import type { Store } from './store';
@@ -105,6 +106,7 @@ export function registerKitchenWaiterRoutes(
     const { identity } = auth.venue();
     return store.write(identity, async (w) => {
       const order = await loadState(w.db, orderId);
+      if (!order) await assertHere(w.db, orderId);
       if (!order || order.locationId !== identity.locationId) throw notFound('Order not found');
       if (order.status === 'void')
         throw new RelayError(409, 'ORDER_CLOSED', 'This order is closed');

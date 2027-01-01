@@ -36,6 +36,7 @@ import {
   voidLineSchema,
   type Floor,
   type GiveDiscount,
+  type HeldBills,
   type Order,
   type PosMenu,
   type Receipt,
@@ -98,6 +99,7 @@ import type { RelayDb } from './db';
 import { saveItems, settleTickets } from './kitchen-states';
 import { drawerFor } from './drawer-routes';
 import { eventTime, OCCURRED_AT_HEADER } from './event-time';
+import { assertHere, assertNotHeld, heldBillOf, heldBillsOf, heldCount, holdOf } from './holds';
 import { moneyOf, orderOf, paymentDto, priorRefunds, type StoredPayment } from './money';
 import { kitchenTicketOf } from './tickets';
 import { receipt as receiptLayout } from './print-layouts';
@@ -124,6 +126,12 @@ const notFound = (message: string) => new RelayError(404, 'NOT_FOUND', message);
 export async function loadState(db: RelayDb, id: string): Promise<OrderState | null> {
   const [row] = await db.select().from(liveOrders).where(eq(liveOrders.id, id));
   return row ? (row.data as OrderState) : null;
+}
+
+/** A bill to change: refused while it is not sure that Tably and this PC have the same one (`holds.ts`). */
+export async function stateToChange(db: RelayDb, id: string): Promise<OrderState | null> {
+  await assertNotHeld(db, id);
+  return loadState(db, id);
 }
 
 export async function saveState(db: RelayDb, state: OrderState): Promise<void> {
@@ -225,7 +233,7 @@ export function registerPosRoutes(
     const { identity } = auth.venue();
     const time = eventTime(req);
     return store.write(identity, async (w) => {
-      const state = await loadState(w.db, orderId);
+      const state = await stateToChange(w.db, orderId);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       if (already?.(state))
         return orderFor(state, (await moneyOf(w.db, [state.id])).get(state.id) ?? []);
@@ -254,7 +262,7 @@ export function registerPosRoutes(
   /** Before a manager's PIN is asked for or counted: is this bill this waiter's to change? */
   const mayChange = (req: FastifyRequest, claims: StaffClaims, orderId: string) =>
     store.read(async (db) => {
-      const state = await loadState(db, orderId);
+      const state = await stateToChange(db, orderId);
       if (state?.status === 'open')
         await guardWaiter(db, auth.venue(), claims, state, eventTime(req).at);
     });
@@ -404,8 +412,17 @@ export function registerPosRoutes(
       ...(await store.read(async (db) => ({
         drawer: floorDrawer(await openDrawerOf(db, snapshot.location), new Date()),
         paymentsToCheck: claims.perms.includes('payments:confirm') ? await countToCheck(db) : null,
+        heldBills: await heldCount(db, snapshot.location.id),
       }))),
     };
+  });
+
+  /** Bills nobody can change now, and why (`holds.ts`). */
+  app.get('/api/v1/locations/:locationId/held-bills', async (req): Promise<HeldBills> => {
+    await auth.pos(req);
+    const { locationId } = parse(locationParam, req.params);
+    here(locationId);
+    return store.read((db) => heldBillsOf(db, locationId, tableName));
   });
 
   // ─── orders ───────────────────────────────────────────────────────────────
@@ -512,6 +529,7 @@ export function registerPosRoutes(
           .select({ id: liveOrders.id })
           .from(liveOrders)
           .where(eq(liveOrders.id, b.id));
+        await assertNotHeld(w.db, b.id);
         if (same) throw new RelayError(409, 'ORDER_EXISTS', 'An order with that id already exists');
       }
       return orderFor(await openOrder(w, claims, b, eventTime(req)));
@@ -533,7 +551,7 @@ export function registerPosRoutes(
     const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
     /** This very request made an order before (a second tap, a lost answer): that order. */
     const before = async (db: RelayDb) => {
-      const state = await loadState(db, b.id);
+      const state = await stateToChange(db, b.id);
       if (!state) return null;
       const order = orderFor(state, (await moneyOf(db, [state.id])).get(state.id));
       if (!samePlacement(order, b)) throw placedAlready(order);
@@ -620,10 +638,15 @@ export function registerPosRoutes(
     await auth.pos(req);
     const { id } = parse(idParam, req.params);
     return store.read(async (db) => {
-      const state = await loadState(db, id);
+      const hold = await holdOf(db, id);
+      const live = await loadState(db, id);
+      // Not compared yet, or Tably does not have it: this PC's own, to look at.
+      const kept = hold && !live ? await heldBillOf(db, id) : null;
+      const state = live ?? kept?.order;
       if (!state || state.locationId !== auth.venue().identity.locationId)
         throw notFound('Order not found');
-      return orderFor(state, (await moneyOf(db, [id])).get(id));
+      const order = orderFor(state, kept?.payments ?? (await moneyOf(db, [id])).get(id));
+      return hold ? { ...order, hold } : order;
     });
   });
 
@@ -1217,7 +1240,7 @@ export function registerPosRoutes(
           )
         : null;
     const result = await store.write(identity, async (w) => {
-      const state = await loadState(w.db, id);
+      const state = await stateToChange(w.db, id);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       checkChange(state, b.version);
       await guardWaiter(w.db, auth.venue(), claims, state, new Date());
@@ -1295,12 +1318,13 @@ export function registerPosRoutes(
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(refundSchema, req.body);
+    await store.read((db) => assertNotHeld(db, id));
     // Checked before the change: the approver's PIN check takes its own turn.
     const approver = await auth.authorise(claims, 'payments:refund', b.approval);
     const approvedBy = approver?.name ?? null;
     const { identity } = auth.venue();
     const result = await store.write(identity, async (w) => {
-      const state = await loadState(w.db, id);
+      const state = await stateToChange(w.db, id);
       if (!state || state.locationId !== identity.locationId) throw notFound('Order not found');
       const money = (await moneyOf(w.db, [state.id])).get(state.id) ?? [];
       const plan = planRefund(orderFor(state, money), b, priorRefunds(money));
@@ -1442,6 +1466,7 @@ export function registerPosRoutes(
     const { printId } = parse(receiptPrintingSchema, req.body ?? {});
     const venue = auth.venue();
     return store.write(venue.identity, async (w) => {
+      await assertNotHeld(w.db, id);
       const { totalMinor } = await receiptFor(w.db, id);
       await keepReceiptRate(w, venue, { orderId: id, totalMinor }, actor(claims));
       const copy = await isCopy(w, claims, id, printId);
@@ -1456,15 +1481,16 @@ export function registerPosRoutes(
     const { id, ticketId } = parse(ticketParam, req.params);
     const { reason } = parse(reprintInputSchema, req.body);
     const venue = auth.venue();
-    const result = await store.write(venue.identity, (w) =>
-      reprintTicket(
+    const result = await store.write(venue.identity, async (w) => {
+      await assertHere(w.db, id);
+      return reprintTicket(
         w,
         venue,
         { orderId: id, ticketId },
         { by: actor(claims), reason, source: 'till', tabletName: device.name, at: new Date() },
         printing?.clock() ?? new Date(),
-      ),
-    );
+      );
+    });
     printing?.kick();
     return result;
   });
@@ -1481,6 +1507,7 @@ export function registerPosRoutes(
     const venue = auth.venue();
     const { identity, snapshot } = venue;
     const queued = await store.write(identity, async (w) => {
+      await assertNotHeld(w.db, id);
       const { totalMinor } = await receiptFor(w.db, id);
       await keepReceiptRate(w, venue, { orderId: id, totalMinor }, actor(claims));
       const copy = await isCopy(w, claims, id, b.printId);

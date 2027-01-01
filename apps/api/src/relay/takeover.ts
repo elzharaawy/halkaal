@@ -1,16 +1,39 @@
 import { schema } from '@tably/db/pg';
 import {
+  CHANGED_ELSEWHERE,
+  uuidSchema,
+  type RelayCompare,
+  type RelayNews,
+  type RelayWaiting,
+} from '@tably/domain';
+import {
   type CashMovementRecord,
   type KitchenTicketState,
   type OrderState,
   type PaymentRecord,
   type RefundLineRecord,
+  type RelayCompared,
   type RelayLine,
   type RelayTakeover,
   type ShiftState,
   type TimeEntryState,
 } from '@tably/pos-core';
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  max,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { unsettled } from '../cash/control';
 import { keptCustomers } from '../customers/accounts';
 import type { Tx } from '../db';
@@ -20,6 +43,7 @@ import { keptRates } from '../receipts/second-currency';
 import { lineRecord } from '../routes/orders';
 
 const {
+  devices,
   shifts,
   cashMovements,
   orders,
@@ -33,6 +57,7 @@ const {
   timeEntries,
   timeBreaks,
   relayStreams,
+  syncQuarantine,
 } = schema;
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
@@ -51,6 +76,19 @@ export async function takeoverOf(
 ): Promise<RelayTakeover> {
   const live = await liveData(tx, locationId);
   const ids = live.orders.map((o) => o.order.id);
+  return {
+    ...live,
+    ...(await besides(tx, ids)),
+    printers: await printersBefore(tx, locationId, deviceId),
+    waiting: await waitingOf(tx, locationId, deviceId, [
+      ...ids,
+      ...(live.shift ? [live.shift.state.id] : []),
+    ]),
+  };
+}
+
+/** What a Relay keeps beside its bills. */
+async function besides(tx: Tx, ids: string[]) {
   const moved = ids.length
     ? await tx
         .select()
@@ -59,17 +97,213 @@ export async function takeoverOf(
         .orderBy(asc(orderMoves.happenedAt), asc(orderMoves.createdAt))
     : [];
   return {
-    ...live,
     moves: moved.map(
       ({ orgId: _o, locationId: _l, deviceId: _d, createdAt: _c, happenedAt, ...m }) => ({
         ...m,
         happenedAt: happenedAt.toISOString(),
       }),
     ),
-    printers: await printersBefore(tx, locationId, deviceId),
     receiptRates: await keptRates(tx, ids),
     paymentChecks: await checkRecords(tx, ids),
     onlineOrders: await onlineOf(tx, ids),
+  };
+}
+
+/** What waits in HQ about these bills and drawers, or was closed there without being booked. */
+async function waitingOf(
+  tx: Tx,
+  locationId: string,
+  /** The Relay that asks. */
+  deviceId: string,
+  ids: readonly string[],
+): Promise<RelayWaiting[]> {
+  if (ids.length === 0) return [];
+  const other = sql<string | null>`${syncQuarantine.payload}->'other'->>'id'`;
+  const rows = await tx
+    .select({
+      aggregateId: syncQuarantine.aggregateId,
+      other,
+      deviceId: syncQuarantine.deviceId,
+      reasonCode: syncQuarantine.reasonCode,
+      kept: isNotNull(syncQuarantine.keptReason),
+      // The payment, refund or cash movement it would have booked.
+      record: sql<string | null>`coalesce(${syncQuarantine.payload}->'payment'->>'id',
+        ${syncQuarantine.payload}->'refund'->>'id', ${syncQuarantine.payload}->'movement'->>'id')`,
+    })
+    .from(syncQuarantine)
+    .where(
+      and(
+        eq(syncQuarantine.locationId, locationId),
+        or(eq(syncQuarantine.status, 'open'), isNotNull(syncQuarantine.keptReason)),
+        or(inArray(syncQuarantine.aggregateId, [...ids]), inArray(other, [...ids])),
+      ),
+    );
+  const byId = new Map<string, RelayWaiting>();
+  for (const r of rows)
+    for (const id of new Set([r.aggregateId, r.other])) {
+      if (!id || !ids.includes(id)) continue;
+      const w = byId.get(id) ?? { id, others: false, mine: false, dropped: [] };
+      if (r.kept) w.dropped.push(id, ...(r.record ? [r.record] : []));
+      else if (r.deviceId !== deviceId || r.reasonCode === CHANGED_ELSEWHERE) w.others = true;
+      else w.mine = true;
+      byId.set(id, w);
+    }
+  return [...byId.values()];
+}
+
+/** How Tably has the records a Relay asks about now (`POST /relay/compare`). Only those of its location. */
+export async function comparedOf(
+  tx: Tx,
+  locationId: string,
+  deviceId: string,
+  asked: RelayCompare,
+): Promise<RelayCompared> {
+  const here = eq(orders.locationId, locationId);
+  const rows = asked.orderIds.length
+    ? await tx
+        .select()
+        .from(orders)
+        .where(and(here, inArray(orders.id, asked.orderIds)))
+    : [];
+  const ids = rows.map((r) => r.id);
+  const drawers = asked.shiftIds.length
+    ? await tx
+        .select()
+        .from(shifts)
+        .where(and(eq(shifts.locationId, locationId), inArray(shifts.id, asked.shiftIds)))
+    : [];
+  const moved = drawers.length
+    ? await tx
+        .select()
+        .from(cashMovements)
+        .where(
+          inArray(
+            cashMovements.shiftId,
+            drawers.map((d) => d.id),
+          ),
+        )
+        .orderBy(asc(cashMovements.createdAt))
+    : [];
+  return {
+    orders: await statesOf(tx, rows),
+    ...(await besides(tx, ids)),
+    waiting: await waitingOf(tx, locationId, deviceId, [
+      ...new Set([...asked.orderIds, ...asked.shiftIds, ...asked.timeEntryIds]),
+    ]),
+    shifts: drawers.map((d) => ({
+      state: shiftState(d),
+      movements: moved.filter((m) => m.shiftId === d.id).map(movement),
+    })),
+    timeEntries: asked.timeEntryIds.length
+      ? await timeEntriesOf(
+          tx,
+          and(eq(timeEntries.locationId, locationId), inArray(timeEntries.id, asked.timeEntryIds)),
+        )
+      : [],
+  };
+}
+
+/** The events that wait or waited in HQ and a Relay should know of: not those of its own it can do nothing about. */
+const notItsOwn = (deviceId: string) =>
+  or(
+    ne(syncQuarantine.deviceId, deviceId),
+    eq(syncQuarantine.reasonCode, CHANGED_ELSEWHERE),
+    isNotNull(syncQuarantine.keptReason),
+  );
+
+/** Changes with every change at the location this Relay did not do itself. The Relay only compares it with the last one. */
+export async function othersMark(tx: Tx, locationId: string, deviceId: string): Promise<string> {
+  const [sent] = await tx
+    .select({ n: sql<string>`coalesce(sum(${relayStreams.lastSeq}), 0)` })
+    .from(relayStreams)
+    .where(and(eq(relayStreams.locationId, locationId), ne(relayStreams.deviceId, deviceId)));
+  const [held] = await tx
+    .select({
+      n: count(),
+      settled: count(syncQuarantine.resolvedAt),
+      tried: max(syncQuarantine.lastTriedAt),
+    })
+    .from(syncQuarantine)
+    .where(and(eq(syncQuarantine.locationId, locationId), notItsOwn(deviceId)));
+  return [sent?.n ?? 0, held?.n ?? 0, held?.settled ?? 0, held?.tried?.getTime() ?? 0].join('.');
+}
+
+/** A change is stamped before it is committed: look a little further back than the last time. */
+const LOOK_BACK_MS = 10 * 60_000;
+
+/** What changed at the location since, without this Relay (`GET /relay/news`). */
+export async function newsFor(
+  tx: Tx,
+  locationId: string,
+  deviceId: string,
+  since: Date | null,
+): Promise<RelayNews> {
+  const now = new Date();
+  const [relay] = await tx
+    .select({ pairedAt: devices.createdAt })
+    .from(devices)
+    .where(eq(devices.id, deviceId));
+  const from = new Date((since ?? relay?.pairedAt ?? now).getTime() - LOOK_BACK_MS);
+  const other = sql<string | null>`${syncQuarantine.payload}->'other'->>'id'`;
+  const waited = await tx
+    .select({ id: syncQuarantine.aggregateId, other, type: syncQuarantine.type })
+    .from(syncQuarantine)
+    .where(
+      and(
+        eq(syncQuarantine.locationId, locationId),
+        notItsOwn(deviceId),
+        or(
+          gte(syncQuarantine.quarantinedAt, from),
+          gte(syncQuarantine.lastTriedAt, from),
+          gte(syncQuarantine.resolvedAt, from),
+        ),
+      ),
+    );
+  const named = [
+    ...new Set(
+      waited
+        .filter((w) => !w.type.startsWith('ticket.'))
+        .flatMap((w) => [w.id, w.other])
+        .filter((id): id is string => uuidSchema.safeParse(id).success),
+    ),
+  ];
+  const changed = await tx
+    .select({ id: orders.id, status: orders.status })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.locationId, locationId),
+        or(
+          and(
+            isNotNull(orders.relayDeviceId),
+            ne(orders.relayDeviceId, deviceId),
+            gte(orders.updatedAt, from),
+          ),
+          named.length ? inArray(orders.id, named) : undefined,
+        ),
+      ),
+    );
+  const cooking = new Set(await paidInKitchen(tx, locationId, now));
+  const drawers = await tx
+    .select({ id: shifts.id, status: shifts.status })
+    .from(shifts)
+    .where(eq(shifts.locationId, locationId))
+    .orderBy(desc(shifts.openedAt))
+    .limit(3);
+  const clocked = await tx
+    .select({ id: timeEntries.id })
+    .from(timeEntries)
+    .where(and(eq(timeEntries.locationId, locationId), isNull(timeEntries.clockedOutAt)));
+  // One that is waiting only, and never came in, is named too: the Relay may have its own of it.
+  const known = new Set(changed.map((o) => o.id));
+  return {
+    at: now.toISOString(),
+    orders: [
+      ...changed.map((o) => ({ id: o.id, live: o.status === 'open' || cooking.has(o.id) })),
+      ...named.filter((id) => !known.has(id)).map((id) => ({ id, live: false })),
+    ],
+    shiftIds: drawers.map((d) => d.id),
+    timeEntryIds: clocked.map((e) => e.id),
   };
 }
 
@@ -187,11 +421,14 @@ async function liveData(tx: Tx, locationId: string): Promise<RelayTakeover> {
 }
 
 /** People still clocked in at the location (phase 6 slice 3): they take breaks and clock out on the Relay. */
-export async function openTimeEntries(tx: Tx, locationId: string): Promise<TimeEntryState[]> {
+export const openTimeEntries = (tx: Tx, locationId: string): Promise<TimeEntryState[]> =>
+  timeEntriesOf(tx, and(eq(timeEntries.locationId, locationId), isNull(timeEntries.clockedOutAt)));
+
+async function timeEntriesOf(tx: Tx, which: SQL | undefined): Promise<TimeEntryState[]> {
   const rows = await tx
     .select()
     .from(timeEntries)
-    .where(and(eq(timeEntries.locationId, locationId), isNull(timeEntries.clockedOutAt)))
+    .where(which)
     .orderBy(asc(timeEntries.clockedInAt), asc(timeEntries.id));
   if (rows.length === 0) return [];
   const bs = await tx
@@ -211,7 +448,7 @@ export async function openTimeEntries(tx: Tx, locationId: string): Promise<TimeE
     jobRoleId: e.jobRoleId,
     tradingDay: e.tradingDay,
     clockedInAt: e.clockedInAt.toISOString(),
-    clockedOutAt: null,
+    clockedOutAt: iso(e.clockedOutAt),
     breaks: bs
       .filter((b) => b.entryId === e.id)
       .map((b) => ({

@@ -4,6 +4,7 @@ import {
   compedQuantity,
   VOID_REASONS,
   courseName,
+  isBillHeld,
   KITCHEN_STATE_LABEL,
   kitchenStateOf,
   openAskOf,
@@ -73,7 +74,7 @@ function LineRow({
 }: {
   line: OrderLine;
   now: number;
-  /** Another waiter's bill: to look at only. What is said to the kitchen changes nothing on it, so that stays open. */
+  /** Another waiter's bill, or one on hold: to look at only. What is said to the kitchen changes nothing on it, so that stays open. */
   disabled: boolean;
   /** The kitchen's buttons are off. */
   quiet: boolean;
@@ -309,6 +310,8 @@ export function OrderScreen({
   const changes = useRef(0);
   const { feed } = useOnlineOrders();
   const { relayDown, online } = useContext(ShellContext);
+  /** It was on hold while it was open here: say what became of it when it is closed after that. */
+  const [wasHeld, setWasHeld] = useState(false);
   const queue = useQueue();
   // Changes made offline are not on the Relay yet: the bill cannot be paid, and when they have all gone
   // out this tablet takes the Relay's copy of the order again (its version, numbers and kitchen tickets).
@@ -336,6 +339,7 @@ export function OrderScreen({
         if (!alive) return;
         setOrder(o);
         setMenu(m);
+        if (o.hold) setWasHeld(true);
       },
       (e) => alive && setError(e instanceof ApiError ? e.message : 'Could not load the order'),
     );
@@ -359,15 +363,18 @@ export function OrderScreen({
     return () => clearInterval(timer);
   }, [refreshMenu]);
 
-  // How far the kitchen is. Only that: the bill stays the copy on the screen, with its version.
-  const listening = order !== null && !busy && !unsynced && cutOff === null;
+  // How far the kitchen is. Only that: the bill stays the copy on the screen, with its version. One on hold is shown as the
+  // Relay has it each time: it may change there, and is free again by itself.
+  const listening = order !== null && !busy && (unsynced || cutOff === null);
   useEffect(() => {
     if (!listening) return;
     const timer = setInterval(() => {
       const before = changes.current;
       void pos.order(orderId).then(
         (now) => {
-          if (before === changes.current) setOrder((mine) => mine && withKitchen(mine, now));
+          if (before !== changes.current) return;
+          if (now.hold) setWasHeld(true);
+          setOrder((mine) => mine && (mine.hold || now.hold ? now : withKitchen(mine, now)));
         },
         () => undefined, // next time
       );
@@ -397,6 +404,10 @@ export function OrderScreen({
           const now = await pos.order(orderId).catch(() => null);
           if (now?.mergedInto) setOrder(now);
           else onBack();
+        } else if (e instanceof ApiError && isBillHeld(e.code)) {
+          // The note on the bill says why.
+          setWasHeld(true);
+          setOrder(await pos.order(orderId).catch(() => order));
         } else if (e instanceof ApiError && e.code === 'NOT_YOUR_BILL') {
           // Handed over, protected since, or the time a PIN opened it for is over.
           unlocks.remove(me.membershipId, orderId);
@@ -465,6 +476,27 @@ export function OrderScreen({
     );
   }
 
+  if (wasHeld && !order.hold && order.status !== 'open') {
+    return (
+      <>
+        <TopBar tab="order" />
+        <main className="m-auto flex max-w-60 flex-col items-center gap-2 text-center text-body-lg">
+          <h1 className="text-title font-semibold">
+            Bill {orderRef(order.orderNumber)} is {order.status === 'paid' ? 'paid' : 'cancelled'}
+          </h1>
+          <p className="text-muted-foreground">
+            {order.status === 'paid'
+              ? 'Tably has it as paid, so there is nothing left to pay. It is under Closed bills.'
+              : 'Tably has it as cancelled.'}
+          </p>
+          <Button size="lg" onClick={onBack}>
+            Back to the floor
+          </Button>
+        </main>
+      </>
+    );
+  }
+
   /** Whose bill it is, when this person may only look at it. */
   const waiter = lockedBy(order, {
     menu,
@@ -473,7 +505,8 @@ export function OrderScreen({
     open: opened,
   });
   /** Nothing on the bill can be changed now. */
-  const off = busy || waiter !== null;
+  const held = order.hold ?? null;
+  const off = busy || waiter !== null || held !== null;
 
   /** Something said to the kitchen: the bill and its version stay as they are. */
   const say = async (work: () => Promise<Order>, done: string) => {
@@ -536,7 +569,7 @@ export function OrderScreen({
     (l) => l.status === 'sent' && kitchenStateOf(l).state === 'ready',
   );
   const readyCount = readyLines.reduce((n, l) => n + l.quantity, 0);
-  const quiet = busy || unsynced || cutOff !== null;
+  const quiet = busy || unsynced || cutOff !== null || held?.why === 'compare';
 
   const dineIn = order.type === 'dine_in';
   const stationName = (id: string | null | undefined) =>
@@ -569,13 +602,24 @@ export function OrderScreen({
                 · {clock(order.openedAt)}
               </p>
             </div>
-            {order.billRequestedAt ? (
+            {held ? (
+              <StatusPill tone="warning">On hold</StatusPill>
+            ) : order.billRequestedAt ? (
               <StatusPill tone="warning">Bill requested</StatusPill>
             ) : (
               <StatusPill tone="info">Open</StatusPill>
             )}
           </div>
-          {waiter ? (
+          {held ? (
+            <div role="note" className="border-b bg-warning-soft px-2 py-1 text-body">
+              <p className="text-title-sm font-semibold">
+                {held.why === 'compare'
+                  ? 'Not compared with Tably yet'
+                  : 'Nobody can change this bill'}
+              </p>
+              <p>{held.message}</p>
+            </div>
+          ) : waiter ? (
             <div role="note" className="flex items-center gap-1 border-b bg-warning-soft px-2 py-1">
               <div className="min-w-0 flex-1">
                 <p className="text-title-sm font-semibold">{shortName(waiter)}&rsquo;s bill</p>
@@ -709,9 +753,9 @@ export function OrderScreen({
                       key={l.id}
                       line={l}
                       now={kitchen.now || Date.now()}
-                      disabled={waiter !== null}
+                      disabled={waiter !== null || held !== null}
                       quiet={quiet}
-                      canTakeOff={waiter === null}
+                      canTakeOff={waiter === null && held === null}
                       onClick={() => setEditing(l.id)}
                       onServe={(served) =>
                         void say(
@@ -786,7 +830,9 @@ export function OrderScreen({
                 <Button
                   variant="outline"
                   className={TOOL}
-                  disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
+                  disabled={
+                    busy || held !== null || order.pendingCount > 0 || relayDown || unsynced
+                  }
                   onClick={onPrintBill}
                 >
                   Print bill
@@ -854,7 +900,7 @@ export function OrderScreen({
                     'aria-pressed:border-warning aria-pressed:bg-warning-soft aria-pressed:text-warning',
                   )}
                   aria-pressed={Boolean(order.billRequestedAt)}
-                  disabled={busy}
+                  disabled={busy || held !== null}
                   onClick={() =>
                     void run((v) =>
                       pos.updateOrder(order.id, {

@@ -16,6 +16,11 @@ import {
   RELAY_TIMESTAMP_HEADER,
   quarantinedEventSchema,
   quarantineQuerySchema,
+  keepTablysSchema,
+  relayComparedSchema,
+  relayCompareSchema,
+  relayNewsQuerySchema,
+  relayNewsSchema,
   relayEventAckSchema,
   relayEventBatchSchema,
   replayResultSchema,
@@ -78,6 +83,7 @@ import {
   isOrgWide,
   isUniqueViolation,
 } from '../authz';
+import type { AccessClaims } from '../auth/claims';
 import { randomToken, sha256 } from '../auth/crypto';
 import { relayOnlineRoutes } from './relay-online';
 import { relayTableRoutes } from './relay-table';
@@ -89,12 +95,19 @@ import { loadRooms } from '../floor-rooms';
 import { drawerExpenseCategories } from '../drawer-expense';
 import { assertVenue } from '../head-office';
 import { type RelayCertificateIssuer } from '../relay/certificates';
-import { takeoverOf } from '../relay/takeover';
+import { comparedOf, newsFor, othersMark, takeoverOf } from '../relay/takeover';
 import { bundleFile, releasesIn } from '../relay/updates';
 import { AppError, forbidden, notFound, unauthorized } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import { applyContextFor } from '../relay/apply';
-import { applyOrQuarantine, heldCount, replay } from '../relay/quarantine';
+import {
+  aboutOf,
+  applyOrQuarantine,
+  heldCount,
+  keepable,
+  keepTablys,
+  replay,
+} from '../relay/quarantine';
 import type { LedgerService } from '../ledger/ledger-service';
 import { policyOf, rolesOf } from './clock';
 import { addDays, publishedShifts, workweekStartOf } from './rota';
@@ -746,6 +759,49 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     },
   );
 
+  app.get(
+    '/relay/news',
+    {
+      preHandler: requireRelay,
+      schema: {
+        tags: ['relays'],
+        summary:
+          "What changed at the Relay's location without it: changes another Relay sent late, and what HQ set aside or settled (ids only)",
+        querystring: relayNewsQuerySchema,
+        response: { 200: relayNewsSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const relay = req.relay!;
+      const since = req.query.since ? new Date(req.query.since) : null;
+      return withTenant(db, relay.orgId, (tx) =>
+        newsFor(tx, relay.locationId, relay.deviceId, since),
+      );
+    },
+  );
+
+  app.post(
+    '/relay/compare',
+    {
+      preHandler: requireRelay,
+      config: { rateLimit: { max: 600, timeWindow: '1 minute' } },
+      schema: {
+        tags: ['relays'],
+        summary:
+          "How Tably has these bills, drawers and time entries of the Relay's location now, and what about them waits in HQ. Changes nothing.",
+        body: relayCompareSchema,
+        response: { 200: relayComparedSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const relay = req.relay!;
+      const compared = await withTenant(db, relay.orgId, (tx) =>
+        comparedOf(tx, relay.locationId, relay.deviceId, req.body),
+      );
+      return compared as unknown as z.input<typeof relayComparedSchema>;
+    },
+  );
+
   app.post(
     '/relay/certificate',
     {
@@ -1106,11 +1162,16 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           )
           .orderBy(asc(syncQuarantine.occurredAt), asc(syncQuarantine.seq))
           .limit(500);
-        return list.filter((r) => canAccessLocation(c, r.loc));
+        const mine = list.filter((r) => canAccessLocation(c, r.loc));
+        const may = await keepable(
+          tx,
+          mine.map((r) => r.q),
+        );
+        return mine.map((r) => ({ ...r, canKeep: may.has(r.q.id) }));
       });
       const iso = (d: Date | null) => (d ? d.toISOString() : null);
       return {
-        events: rows.map(({ q, relayName }) => ({
+        events: rows.map(({ q, relayName, canKeep }) => ({
           id: q.id,
           locationId: q.locationId,
           relayId: q.deviceId,
@@ -1118,6 +1179,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           seq: q.seq,
           type: q.type,
           aggregateId: q.aggregateId,
+          ...aboutOf(q.payload),
           occurredAt: q.occurredAt.toISOString(),
           reasonCode: q.reasonCode,
           reason: q.reason,
@@ -1126,10 +1188,30 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           lastTriedAt: iso(q.lastTriedAt),
           resolvedAt: iso(q.resolvedAt),
           resolvedByName: q.resolvedByName,
+          keptReason: q.keptReason,
+          canKeep,
         })),
       };
     },
   );
+
+  /** An event that waits, for somebody who may settle it, and their name. */
+  async function waitingEvent(tx: Tx, c: AccessClaims, id: string) {
+    const [row] = await tx
+      .select({ q: syncQuarantine, loc: locations })
+      .from(syncQuarantine)
+      .innerJoin(locations, eq(locations.id, syncQuarantine.locationId))
+      .where(eq(syncQuarantine.id, id));
+    if (!row) throw notFound('Quarantined event not found');
+    assertLocationAccess(c, row.loc);
+    if (row.q.status !== 'open')
+      throw conflict('This event was already replayed', 'ALREADY_REPLAYED');
+    const [me] = await tx
+      .select({ name: users.displayName })
+      .from(users)
+      .where(eq(users.id, c.sub));
+    return { event: row.q, by: me?.name ?? 'HQ' };
+  }
 
   app.post(
     '/sync-quarantine/:id/replay',
@@ -1147,20 +1229,36 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     async (req) => {
       const c = req.user;
       return withTenant(db, c.org, async (tx) => {
-        const [row] = await tx
-          .select({ q: syncQuarantine, loc: locations })
-          .from(syncQuarantine)
-          .innerJoin(locations, eq(locations.id, syncQuarantine.locationId))
-          .where(eq(syncQuarantine.id, req.params.id));
-        if (!row) throw notFound('Quarantined event not found');
-        assertLocationAccess(c, row.loc);
-        if (row.q.status !== 'open')
-          throw conflict('This event was already replayed', 'ALREADY_REPLAYED');
-        const [me] = await tx
-          .select({ name: users.displayName })
-          .from(users)
-          .where(eq(users.id, c.sub));
-        return replay(tx, (r) => applyContext(tx, r), row.q, me?.name ?? 'HQ');
+        const { event, by } = await waitingEvent(tx, c, req.params.id);
+        return replay(tx, (r) => applyContext(tx, r), event, by);
+      });
+    },
+  );
+
+  app.post(
+    '/sync-quarantine/:id/keep',
+    {
+      preHandler: app.requirePermission('devices:manage'),
+      schema: {
+        tags: ['relays'],
+        summary:
+          "Keep Tably's version: close what a replaced Relay did with this bill or drawer without booking it, with a reason. It stays on record; what waited behind it is applied",
+        security: bearer,
+        params: z.object({ id: uuidSchema }),
+        body: keepTablysSchema,
+        response: { 200: replayResultSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const c = req.user;
+      return withTenant(db, c.org, async (tx) => {
+        const { event, by } = await waitingEvent(tx, c, req.params.id);
+        if (!(await keepable(tx, [event])).has(event.id))
+          throw conflict(
+            'This change is not in Tably yet, and nothing else happened with it since: fix the reason and try it again',
+            'NOT_KEEPABLE',
+          );
+        return keepTablys(tx, (r) => applyContext(tx, r), event, by, req.body.reason);
       });
     },
   );
@@ -1338,6 +1436,9 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           quarantined,
           held: await heldCount(tx, relay.deviceId),
           receivedAt: receivedAt.toISOString(),
+          ...(relay.revokedAt
+            ? {}
+            : { othersMark: await othersMark(tx, relay.locationId, relay.deviceId) }),
           ...(wanted ? { printerCommands: wanted } : {}),
           ...(toClose ? { closeCommands: toClose } : {}),
           ...(taps

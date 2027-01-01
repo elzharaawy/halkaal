@@ -3,13 +3,15 @@ import {
   addDays,
   AUDIT_OLD_PIN,
   AUDIT_REMOVED_STAFF,
+  CHANGED_ELSEWHERE,
   compedQuantity,
   formatMinor,
   tradingDay,
   uuidSchema,
+  type LineKitchen,
   type RelayEventEnvelope,
 } from '@tably/domain';
-import { bumpedAtOf, fillBumped } from '@tably/pos-core';
+import { bumpedAtOf, fillBumped, latestKitchenTime } from '@tably/pos-core';
 import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { setAvailability } from '../availability';
 import { closedByRelay } from '../cash/hq-close';
@@ -81,6 +83,8 @@ export interface ApplyContext extends RelayScope {
   ledger: LedgerService;
   /** Cloud clock minus the Relay's (ms), measured on the batch being applied. */
   clockOffsetMs?: number;
+  /** It was replaced or revoked: another Relay, or Tably itself, may have gone on since. */
+  replaced: boolean;
 }
 
 /** The apply context of a Relay's event at a location (for replays from HQ). */
@@ -101,7 +105,17 @@ export async function applyContextFor(
     .innerJoin(businesses, eq(businesses.id, locations.businessId))
     .where(eq(locations.id, relay.locationId));
   if (!place) throw new ApplyError('UNKNOWN_LOCATION', 'Location not found');
-  return { ...place, deviceId: relay.deviceId, locationId: relay.locationId, ledger };
+  const [device] = await tx
+    .select({ revokedAt: devices.revokedAt })
+    .from(devices)
+    .where(eq(devices.id, relay.deviceId));
+  return {
+    ...place,
+    deviceId: relay.deviceId,
+    locationId: relay.locationId,
+    ledger,
+    replaced: !!device?.revokedAt,
+  };
 }
 
 /** Why an event cannot be applied (it is set aside; see quarantine). */
@@ -155,15 +169,80 @@ async function keptCustomer(tx: Tx, relay: RelayScope, id: string): Promise<stri
   return c.erasedAt ? null : kept;
 }
 
+type HadOrder = Pick<
+  typeof orders.$inferSelect,
+  'version' | 'relayDeviceId' | 'relayVersion' | 'locationId'
+>;
+
+async function hadOrder(tx: Tx, id: string): Promise<HadOrder | undefined> {
+  const [had] = await tx
+    .select({
+      version: orders.version,
+      relayDeviceId: orders.relayDeviceId,
+      relayVersion: orders.relayVersion,
+      locationId: orders.locationId,
+    })
+    .from(orders)
+    .where(eq(orders.id, id))
+    .for('update');
+  return had;
+}
+
+/**
+ * Whether what a Relay says builds on the newest bill. Each change raises the version by one, so the same version twice is a
+ * change the Relay did not know of: on the Relay that took its place, on the one before it, or in HQ. Two events of one
+ * change have the same version: its own.
+ */
+function buildsOnNewest(ctx: ApplyContext, had: HadOrder, version: number): boolean {
+  if (version !== had.version) return version > had.version;
+  // Kept from before the writer was noted: only a Relay that still runs the location may say it again.
+  if (!had.relayDeviceId) return !ctx.replaced;
+  return had.relayDeviceId === ctx.deviceId && had.relayVersion === had.version;
+}
+
+/** A replaced Relay numbered a bill like the one that took its place did: a number of its own, far from the day's. */
+async function freeNumber(tx: Tx, s: OrderStatePayload): Promise<number> {
+  const used = new Set(
+    (
+      await tx
+        .select({ n: orders.orderNumber })
+        .from(orders)
+        .where(and(eq(orders.locationId, s.locationId), eq(orders.tradingDay, s.tradingDay)))
+    ).map((o) => o.n),
+  );
+  let n = s.orderNumber;
+  while (used.has(n)) n += 1_000;
+  return n;
+}
+
 /** The order's own row, as the event says it now is. */
-async function applyOrderRow(tx: Tx, relay: RelayScope, sent: OrderStatePayload) {
+async function applyOrderRow(tx: Tx, relay: ApplyContext, sent: OrderStatePayload) {
   const s = withoutOldGuest(sent);
   sameLocation(relay, s);
   if (s.orgId !== relay.orgId || s.businessId !== relay.businessId)
     throw new ApplyError('WRONG_LOCATION', 'The order belongs to another business');
   if (!s.openedByMembershipId)
     throw new ApplyError('MISSING_STAFF', 'The order has no staff member who opened it');
+  const had = await hadOrder(tx, s.id);
+  if (had?.locationId === relay.locationId && !buildsOnNewest(relay, had, s.version))
+    throw new ApplyError(
+      CHANGED_ELSEWHERE,
+      'The bill was changed or paid somewhere else since this Relay last heard of it. Nothing of this change is booked',
+    );
+  if (s.status === 'open' && s.tableId) {
+    const [there] = await tx
+      .select({ number: orders.orderNumber })
+      .from(orders)
+      .where(and(eq(orders.tableId, s.tableId), eq(orders.status, 'open'), ne(orders.id, s.id)));
+    if (there)
+      throw new ApplyError(
+        'TABLE_OCCUPIED',
+        `Order ${there.number} is open at that table now. Once it is closed, this can be tried again`,
+      );
+  }
   const row = {
+    relayDeviceId: relay.deviceId,
+    relayVersion: s.version,
     type: s.type,
     status: s.status,
     tableId: s.tableId,
@@ -199,7 +278,7 @@ async function applyOrderRow(tx: Tx, relay: RelayScope, sent: OrderStatePayload)
       orgId: relay.orgId,
       businessId: relay.businessId,
       locationId: relay.locationId,
-      orderNumber: s.orderNumber,
+      orderNumber: relay.replaced && !had ? await freeNumber(tx, s) : s.orderNumber,
       tradingDay: s.tradingDay,
       currency: s.currency,
       openedByMembershipId: s.openedByMembershipId,
@@ -239,14 +318,23 @@ async function applyOrderRow(tx: Tx, relay: RelayScope, sent: OrderStatePayload)
  */
 async function applyOrderState(
   tx: Tx,
-  relay: RelayScope,
+  relay: ApplyContext,
   sent: OrderStatePayload,
+  /** When it happened there. */
+  occurredAt: string,
   tickets: TicketStatePayload[] = [],
 ) {
   const s = withoutOldGuest(sent);
   await applyOrderRow(tx, relay, s);
   // Tickets before lines: sent lines point at their ticket.
-  for (const t of tickets) await applyTicket(tx, relay, t);
+  for (const t of tickets) await applyTicket(tx, relay, t, occurredAt);
+  const cookedSince = relay.replaced
+    ? await newerKitchen(
+        tx,
+        s.lines.map((l) => l.id),
+        occurredAt,
+      )
+    : new Set<string>();
 
   for (const l of s.lines) {
     const line = {
@@ -269,7 +357,7 @@ async function applyOrderState(
       voidedByName: l.voidedByName,
       voidApprovedByName: l.voidApprovedByName,
       voidAskedByName: l.voidAskedByName,
-      kitchen: l.kitchen,
+      kitchen: cookedSince.has(l.id) ? undefined : l.kitchen,
       // Left out by an older Relay: what the cloud has stays.
       comps: l.comps,
       alcohol: l.alcohol,
@@ -337,15 +425,31 @@ async function applyOrderState(
   if (anonymised) await scrubPosOrders(tx, [s.id]);
 }
 
+/** Lines the kitchen or a waiter did something with after this: what a replaced Relay says of them late is older. */
+async function newerKitchen(tx: Tx, ids: string[], occurredAt: string): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await tx
+    .select({ id: orderLines.id, kitchen: orderLines.kitchen })
+    .from(orderLines)
+    .where(inArray(orderLines.id, ids));
+  return new Set(
+    rows
+      .filter((l) => latestKitchenTime(l.kitchen as LineKitchen | null) > Date.parse(occurredAt))
+      .map((l) => l.id),
+  );
+}
+
 async function applyTicket(
   tx: Tx,
-  relay: RelayScope,
+  relay: ApplyContext,
   t: TicketStatePayload,
+  occurredAt: string,
   /** It may be another bill's now. */
   moved = false,
 ) {
   sameLocation(relay, t);
   const state = { status: t.status, doneAt: at(t.doneAt), bumpedAt: at(bumpedAtOf(t)) };
+  if (relay.replaced && !moved && (await touchedSince(tx, t.id, occurredAt))) return;
   const [saved] = await tx
     .insert(kitchenTickets)
     .values({
@@ -367,13 +471,39 @@ async function applyTicket(
   if (!saved) throw new ApplyError('WRONG_LOCATION', 'That ticket id belongs to another location');
 }
 
+/** Whether the ticket, or an item on it, was finished, bumped or tapped after this. */
+async function touchedSince(tx: Tx, ticketId: string, occurredAt: string): Promise<boolean> {
+  const [t] = await tx
+    .select({ doneAt: kitchenTickets.doneAt, bumpedAt: kitchenTickets.bumpedAt })
+    .from(kitchenTickets)
+    .where(eq(kitchenTickets.id, ticketId));
+  if (!t) return false;
+  const since = Date.parse(occurredAt);
+  if ((t.doneAt?.getTime() ?? 0) > since || (t.bumpedAt?.getTime() ?? 0) > since) return true;
+  const on = await tx
+    .select({ id: orderLines.id })
+    .from(orderLines)
+    .where(eq(orderLines.ticketId, ticketId));
+  return (
+    (
+      await newerKitchen(
+        tx,
+        on.map((l) => l.id),
+        occurredAt,
+      )
+    ).size > 0
+  );
+}
+
 /** The kitchen tapped, bumped or recalled, or a waiter served: the ticket, and its items. Never the bill. */
 async function applyTicketItems(
   tx: Tx,
-  relay: RelayScope,
-  { ticket, lines }: Extract<RelayEventPayload, { ticket: unknown }>,
+  relay: ApplyContext,
+  { ticket, lines, occurredAt }: Extract<RelayEventPayload, { ticket: unknown }>,
 ) {
-  await applyTicket(tx, relay, ticket);
+  // Sent late by a Relay that was replaced: what was done with the ticket since is how it stands.
+  if (relay.replaced && (await touchedSince(tx, ticket.id, occurredAt))) return;
+  await applyTicket(tx, relay, ticket, occurredAt);
   const changes = lines
     ? new Map(lines.map((l) => [l.id, l.kitchen]))
     : // An older Relay says only that the whole ticket was bumped, or brought back.
@@ -399,7 +529,7 @@ async function applyMove(tx: Tx, ctx: ApplyContext, e: OrderMoveEventPayload) {
     throw new ApplyError('INVALID_EVENT', 'The event does not carry the bill the items went to');
   if (e.other) {
     await applyOrderRow(tx, ctx, e.other);
-    for (const t of e.tickets ?? []) await applyTicket(tx, ctx, t, true);
+    for (const t of e.tickets ?? []) await applyTicket(tx, ctx, t, e.occurredAt, true);
     if (e.other.lines.length)
       await tx
         .update(orderLines)
@@ -413,9 +543,12 @@ async function applyMove(tx: Tx, ctx: ApplyContext, e: OrderMoveEventPayload) {
             ),
           ),
         );
-    await applyOrderState(tx, ctx, e.other);
+    await applyOrderState(tx, ctx, e.other, e.occurredAt);
   }
-  await applyOrderState(tx, ctx, e.order);
+  // A bill opened for somebody with a PIN has not changed: only who opened it is new.
+  const had = e.type === 'order.unlocked' ? await hadOrder(tx, e.order.id) : undefined;
+  if (!had || buildsOnNewest(ctx, had, e.order.version))
+    await applyOrderState(tx, ctx, e.order, e.occurredAt);
   await tx
     .insert(orderMoves)
     .values({
@@ -571,7 +704,7 @@ async function applyMoney(
 ) {
   if (e.orderId !== e.order.id)
     throw new ApplyError('INVALID_EVENT', 'The event names another order than it carries');
-  await applyOrderState(tx, ctx, e.order);
+  await applyOrderState(tx, ctx, e.order, e.occurredAt);
   const day = dayOf(ctx, e.occurredAt);
   if (e.type === 'payment.captured') {
     await insertPayment(tx, ctx, e.order.id, e.payment);
@@ -1073,7 +1206,7 @@ export async function applyEvent(
     default:
       if (e.orderId !== e.order.id)
         throw new ApplyError('INVALID_EVENT', 'The event names another order than it carries');
-      await applyOrderState(tx, relay, e.order, e.tickets);
+      await applyOrderState(tx, relay, e.order, e.occurredAt, e.tickets);
       if (e.tableRequestId) await linkRelayBill(tx, relay.locationId, e.tableRequestId, e.orderId);
       if (e.type === 'order.cancelled' && e.notCollected) await closeNotCollected(tx, relay, e);
       if ((e.type === 'order.comped' || e.type === 'order.closed') && e.order.status === 'paid')

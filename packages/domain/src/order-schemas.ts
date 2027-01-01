@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { floorDrawerSchema } from './cash-control';
 import { deliveryInputSchema, deliverySchema } from './delivery';
 import { carriedDiscountsSchema, givenDiscountSchema } from './discounts';
+import { billHoldSchema, heldCountSchema } from './held-bills';
 import { lineKitchenSchema, stationNumbersSchema } from './kitchen-states';
 import { ORDER_TYPES } from './order-types';
 import { approvalSchema, paymentSchema, reasonSchema } from './payments';
@@ -304,6 +305,8 @@ export const orderSchema = z.object({
   refundedMinor: minorSchema,
   refundedTipsMinor: minorSchema,
   balanceMinor: minorSchema,
+  /** On a Relay only: nothing can be changed or paid on it now, and why. */
+  hold: billHoldSchema.nullish(),
 });
 export type Order = z.infer<typeof orderSchema>;
 
@@ -396,6 +399,8 @@ export const floorSchema = z.object({
   drawer: floorDrawerSchema.nullish(),
   /** Payments waiting to be checked, for somebody who may (`payments:confirm`). */
   paymentsToCheck: z.number().int().nullish(),
+  /** Bills this Relay does not let anybody change (`held-bills.ts`). Missing in the cloud and on an older Relay. */
+  heldBills: heldCountSchema.nullish(),
 });
 export type Floor = z.infer<typeof floorSchema>;
 

@@ -1189,6 +1189,12 @@ export const orders = pgTable(
     customerId: uuid('customer_id'),
     /** Who a delivery goes to. A guest's details: emptied after `GUEST_DATA_RETENTION_DAYS` (`online/retention.ts`). */
     delivery: jsonb('delivery').$type<Delivery>(),
+    /**
+     * The Relay that wrote the bill last, and the version it wrote (`relay/apply.ts`): another Relay's change has to build on a
+     * newer one. Null: no Relay did since this is kept. A note for comparing, so no foreign key.
+     */
+    relayDeviceId: uuid('relay_device_id'),
+    relayVersion: integer('relay_version'),
     closedAt: timestamp('closed_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1827,9 +1833,15 @@ export const syncQuarantine = pgTable(
     lastTriedAt: timestamp('last_tried_at', { withTimezone: true }),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     resolvedByName: text('resolved_by_name'),
+    /** Closed without being booked ("Keep Tably's version"): why, in the words of whoever did. Null on one that was replayed. */
+    keptReason: text('kept_reason'),
   },
   (t) => [
     unique('sync_quarantine_device_seq_unique').on(t.deviceId, t.seq),
+    check(
+      'sync_quarantine_kept_check',
+      sql`${t.keptReason} is null or (${t.status} = 'replayed' and length(${t.keptReason}) between 1 and 300)`,
+    ),
     foreignKey({
       name: 'sync_quarantine_location_fk',
       columns: [t.locationId, t.orgId],

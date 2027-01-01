@@ -35,10 +35,11 @@ import {
   Printer,
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, ApiError } from './api';
+import { api, ApiError, relayLink } from './api';
 import { drawer, useQueue } from './offline';
 import { ApprovalDialog } from './approval';
 import { CreditPaymentDialog } from './guest-credit';
+import { DrawerHeld } from './held-bills';
 import { approvalText } from './kitchen-feed';
 import { Bar, Loading, timeOf } from './payment';
 import { formatMoney } from './selection';
@@ -225,6 +226,7 @@ export function DrawerScreen({
   const [spent, setSpent] = useState<SpentOn | null>(null);
   const [collecting, setCollecting] = useState(false);
   const [taken, setTaken] = useState<string | null>(null);
+  const [held, setHeld] = useState<string | null>(null);
   const stopMoving = () => {
     setReasonStep(null);
     setSpent(null);
@@ -238,6 +240,9 @@ export function DrawerScreen({
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not load the drawer');
     }
+    // Only a Relay has any, and only since its PC was paired again.
+    if (relayLink.get().onRelay)
+      setHeld((await api.heldBills(locationId).catch(() => null))?.drawer ?? null);
   }, [locationId]);
   useEffect(() => {
     const t = setTimeout(() => void load(), 0);
@@ -252,6 +257,7 @@ export function DrawerScreen({
       <>
         <Bar title="Cash drawer" onBack={onBack} />
         <main className="m-auto flex w-full max-w-50 flex-col gap-2 p-3">
+          {held ? <DrawerHeld message={held} /> : null}
           <Card className="grid gap-2 p-3">
             <div>
               <h1 className="text-title font-semibold">Open the cash drawer</h1>
@@ -301,6 +307,7 @@ export function DrawerScreen({
     <>
       <Bar title={`Cash drawer · ${shift.drawerName}`} onBack={onBack} />
       <main className="m-auto flex w-full max-w-70 flex-col gap-2 p-3">
+        {held ? <DrawerHeld message={held} /> : null}
         <Card className="grid gap-1 p-3" role="region" aria-label="Drawer">
           <div className="flex items-center justify-between">
             <h1 className="text-title font-semibold">{shift.drawerName}</h1>

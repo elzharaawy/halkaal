@@ -34,6 +34,7 @@ import {
 import { ApiError } from './api';
 import { isMine } from './bills';
 import { OldDrawerNotice } from './cashier';
+import { HeldBillsNotice } from './held-bills';
 import { AreaTabs, RoomCard } from './floor-room';
 import { useKitchen } from './kitchen-feed';
 import { MyTables, type OpenGroup } from './my-tables';
@@ -93,6 +94,7 @@ export function FloorScreen({
   onOnline,
   onTableOrders,
   onFailedPrints,
+  onHeldBills,
 }: {
   device: PairedDevice['device'];
   me: Staff;
@@ -105,6 +107,7 @@ export function FloorScreen({
   onOnline: () => void;
   onTableOrders: () => void;
   onFailedPrints: () => void;
+  onHeldBills: () => void;
 }) {
   const { online, relayDown } = useContext(ShellContext);
   const { feed } = useOnlineOrders();
@@ -258,6 +261,7 @@ export function FloorScreen({
       {oldDrawer ? (
         <OldDrawerNotice day={drawer.day} offline={relayDown} onDrawer={onDrawer} />
       ) : null}
+      <HeldBillsNotice held={floor?.heldBills} offline={relayDown} onOpen={onHeldBills} />
       {/* Below 1024px the page scrolls and the buttons stand at the bottom of the screen. */}
       <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3 max-lg:gap-2 max-lg:px-2 max-lg:pt-2 max-lg:pb-26 [@media(max-height:859px)]:gap-1.5 [@media(max-height:859px)]:py-2 [@media(max-height:859px)]:max-lg:pb-26">
         <div className="shrink-0">

@@ -11,6 +11,7 @@ import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './a
 import { CashierScreen, PaymentChecksScreen } from './cashier';
 import { ClockScreen } from './clock';
 import { FailedPrintsScreen } from './failed-prints';
+import { HeldBillsScreen } from './held-bills';
 import { LeaveScreen } from './leave';
 import { drafts } from './draft';
 import { FloorScreen } from './floor';
@@ -233,6 +234,7 @@ type View =
   | { name: 'tables' }
   | { name: 'kitchen' }
   | { name: 'failed-prints' }
+  | { name: 'held' }
   | { name: 'close-shift'; shiftId: string }
   | { name: 'shift-report'; shiftId: string }
   | { name: 'refund'; orderId: string };
@@ -450,12 +452,19 @@ export function App() {
                     onOnline={() => setView({ name: 'online' })}
                     onTableOrders={() => setView({ name: 'tables' })}
                     onFailedPrints={() => setView({ name: 'failed-prints' })}
+                    onHeldBills={() => setView({ name: 'held' })}
                   />
                 ) : view.name === 'kitchen' ? (
                   <KitchenScreen
                     onBack={() => setView({ name: 'floor' })}
                     onOpen={(orderId) => setView({ name: 'order', orderId })}
                     onRefund={(orderId) => setView({ name: 'refund', orderId })}
+                  />
+                ) : view.name === 'held' ? (
+                  <HeldBillsScreen
+                    locationId={device.locationId}
+                    onBack={() => setView({ name: 'floor' })}
+                    onOpen={(orderId) => setView({ name: 'order', orderId })}
                   />
                 ) : view.name === 'failed-prints' ? (
                   <FailedPrintsScreen

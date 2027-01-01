@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/sqlite';
 import {
+  isBillHeld,
   acceptTableRequestSchema,
   isOldDrawer,
   newId,
@@ -28,6 +29,7 @@ import type { RelayDb } from './db';
 import { moneyOf, orderOf } from './money';
 import { fromCloud, type OnlineLink } from './online-routes';
 import { parse } from './parse';
+import { assertHere, assertNotHeld, heldCount } from './holds';
 import { loadState } from './pos-routes';
 import { queueKitchenTickets, type PrintService } from './printing';
 import type { Store, Writer } from './store';
@@ -152,7 +154,10 @@ export function registerTableRoutes(
       .select()
       .from(liveTableRequests)
       .where(eq(liveTableRequests.id, c.id));
-    if (mine?.orderId) return (await loadState(w.db, mine.orderId))!;
+    if (mine?.orderId) {
+      await assertHere(w.db, mine.orderId);
+      return (await loadState(w.db, mine.orderId))!;
+    }
     const { identity, snapshot } = auth.venue();
     const { location } = snapshot;
     const now = new Date();
@@ -165,7 +170,8 @@ export function registerTableRoutes(
     };
     const { tableId, tableName } = answer.request;
     let [state] = await openAt(w.db, tableId);
-    if (!state) {
+    if (state) await assertNotHeld(w.db, state.id);
+    else {
       const day = tradingDay(now, location.timezone, location.dayRolloverHour);
       const [counter] = await w.db
         .insert(orderCounters)
@@ -309,7 +315,11 @@ export function registerTableRoutes(
         .select({ id: liveTableRequests.id })
         .from(liveTableRequests)
         .where(eq(liveTableRequests.id, id));
-      return !claimed && isOldDrawer(await openDrawerOf(db, location), new Date());
+      return (
+        !claimed &&
+        (isOldDrawer(await openDrawerOf(db, location), new Date()) ||
+          (await heldCount(db, location.id)).conflict > 0)
+      );
     });
     if (!stop) return;
     let list: TableRequestsList;
@@ -320,8 +330,9 @@ export function registerTableRoutes(
     }
     const asked = list.requests.find((r) => r.id === id);
     await store.read(async (db) => {
-      if (!asked || (await openAt(db, asked.tableId)).length === 0)
-        await assertNewOrders(db, location, new Date());
+      const [bill] = asked ? await openAt(db, asked.tableId) : [];
+      if (bill) await assertNotHeld(db, bill.id);
+      else await assertNewOrders(db, location, new Date());
     });
   }
 
@@ -382,9 +393,10 @@ export function registerTableRoutes(
       { command: false },
     );
     if (row.orderId) {
-      const order = await store.read(async (db) =>
-        orderFor(db, (await loadState(db, row.orderId!))!),
-      );
+      const order = await store.read(async (db) => {
+        await assertHere(db, row.orderId!);
+        return orderFor(db, (await loadState(db, row.orderId!))!);
+      });
       return { request: withOrder((row.data as RelayTableAccepted).request, order), order };
     }
     let answer: RelayTableAccepted;
@@ -441,7 +453,13 @@ export function registerTableRoutes(
           if (refused(err)) await drop(c);
           continue;
         }
-        await finish(c, answer);
+        try {
+          await finish(c, answer);
+        } catch (err) {
+          // The table's bill is held: it goes on once a manager settled that.
+          if (err instanceof RelayError && isBillHeld(err.code)) continue;
+          throw err;
+        }
         made += 1;
       }
       return made;

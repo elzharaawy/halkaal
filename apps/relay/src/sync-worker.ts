@@ -139,6 +139,10 @@ export class SyncWorker {
     readonly watched: boolean;
   } | null = null;
 
+  /** After an upload: records somebody else changed are compared with the cloud (`compare.ts`). */
+  compare: ((othersMark: string | null) => Promise<void>) | null = null;
+  private othersMark: string | null = null;
+
   /** When `probe` last went well: the HQ copy is not asked for with every quick batch while HQ looks at the kitchen. */
   private probedAt = 0;
 
@@ -212,6 +216,7 @@ export class SyncWorker {
         if (!res.ok) throw new Error(`API health returned ${res.status}`);
       }
       if (this.upload) await this.flush(this.upload);
+      await this.compare?.(this.othersMark);
       if (this.status.cloud !== 'ok')
         this.opts.log.info({ apiUrl: this.opts.apiUrl }, 'cloud API reachable');
       this.status.cloud = 'ok';
@@ -255,6 +260,7 @@ export class SyncWorker {
     await this.alone(() => this.opts.db.delete(outbox));
     this.status.lastSyncedSeq = 0;
     this.status.held = 0;
+    this.othersMark = null;
     return { sent: before[0]?.n ?? 0 };
   }
 
@@ -296,6 +302,7 @@ export class SyncWorker {
         this.opts.log.warn({ err }, 'a kitchen tap from HQ failed');
         return false;
       });
+      this.othersMark = ack.othersMark ?? null;
       const confirmed = ack.lastSeq;
       if (confirmed > 0)
         await this.alone(() =>

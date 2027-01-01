@@ -1,8 +1,12 @@
 import {
+  BILL_CONFLICT,
   cashExpenseReason,
+  holdCode,
+  isBillHeld,
   newId,
   orderPlace,
   type Approval,
+  type BillHold,
   type CashMovementInput,
   type ClockState,
   type Delivery,
@@ -30,6 +34,7 @@ import { sealApproval, type SealedApproval } from './seal';
  * first with those ids, so one that already got through (the answer was lost) is answered from the Relay's
  * memory and never applies twice. Giving items free, discounts above the staff limit and cash in or out of the drawer work the same way, with a
  * manager's PIN sealed for the Relay (`seal.ts`). Payments, refunds, voids, the count and receipts always need the Relay.
+ * A change to a bill the Relay holds since its PC was paired again (`held-bills.ts` in `@tably/domain`) waits until it does not.
  */
 
 /** A change waiting for the Relay: the request as it will be sent, and what to call it on screen. */
@@ -185,6 +190,8 @@ const waitingForPin = () =>
     'This was given free with a PIN that is checked when the Relay is back. The bill stays open until then.',
   );
 
+const billHeld = (hold: BillHold) => new ApiError(409, holdCode(hold.why), hold.message);
+
 /** Rules that said no while working offline answer like the Relay would. */
 function asApiError(e: unknown): unknown {
   if (e instanceof PosError) return new ApiError(e.statusCode, e.code, e.message);
@@ -239,9 +246,12 @@ async function change(opts: {
     }
   }
   const sealed = await sealFor(opts.approval, commandId);
+  const base = await opts.base();
+  // The Relay took no change to this bill when it was last asked: nothing more is put on it here.
+  if (base?.hold) throw billHeld(base.hold);
   let next: Order;
   try {
-    next = await opts.apply(await opts.base());
+    next = await opts.apply(base);
   } catch (e) {
     throw asApiError(e);
   }
@@ -955,7 +965,14 @@ async function fail(item: OutboxItem, error: string) {
   await localDb.outbox.update(item.id, { status: 'failed', error, payload: { ...c, body } });
 }
 
-type Outcome = 'sent' | 'refused' | 'stop';
+/** `held`: the bill takes no change now. It waits, and so do the later changes to this bill; others go on. */
+type Outcome = 'sent' | 'refused' | 'held' | 'stop';
+
+/** What this tablet shows of a bill with changes waiting is its own copy: it says there why they wait. */
+async function markHeld(orderId: string, hold: BillHold | null) {
+  const mine = await cachedOrder(orderId);
+  if (mine && (mine.hold ?? null)?.why !== hold?.why) await cacheOrder({ ...mine, hold });
+}
 
 async function sendOne(item: OutboxItem): Promise<Outcome> {
   const c = item.payload as QueuedChange;
@@ -973,6 +990,7 @@ async function sendOne(item: OutboxItem): Promise<Outcome> {
         occurredAt: c.at,
       });
       await localDb.outbox.delete(item.id);
+      await markHeld(c.orderId, null);
       return 'sent';
     } catch (e) {
       if (!(e instanceof ApiError)) return 'stop';
@@ -981,6 +999,11 @@ async function sendOne(item: OutboxItem): Promise<Outcome> {
         if (i < tokens.length - 1) continue;
         waitingForSignIn = true;
         return 'stop';
+      }
+      if (isBillHeld(e.code)) {
+        const why = e.code === BILL_CONFLICT ? 'conflict' : 'compare';
+        await markHeld(c.orderId, { why, message: e.message });
+        return 'held';
       }
       // A refused PIN the Relay keeps an alert of, for a manager to see on every terminal: nothing is left here.
       if ((e.details as { alertId?: string } | undefined)?.alertId)
@@ -997,14 +1020,20 @@ async function run() {
   await refreshQueue();
   const touched = new Set<string>();
   const dead = new Set<string>();
+  const held = new Set<string>();
   for (const item of (await changes()).filter((i) => i.status === 'pending')) {
     const c = item.payload as QueuedChange;
     if (dead.has(c.orderId)) {
       await fail(item, 'An earlier change to this order was refused, so this one was not sent.');
       continue;
     }
+    if (held.has(c.orderId)) continue;
     const outcome = await sendOne(item);
     if (outcome === 'stop') break;
+    if (outcome === 'held') {
+      held.add(c.orderId);
+      continue;
+    }
     touched.add(c.orderId);
     if (outcome === 'refused' && !c.soft) dead.add(c.orderId);
   }

@@ -31,6 +31,7 @@ import { z } from 'zod';
 import { RelayError, type RelayAuth, type StaffClaims } from './auth';
 import type { RelayDb } from './db';
 import { eventTime, OCCURRED_AT_HEADER } from './event-time';
+import { assertCompared, assertDrawerHere } from './holds';
 import { moneyOf, orderOf } from './money';
 import { parse } from './parse';
 import { authoriseQueued } from './refused-approvals';
@@ -132,6 +133,7 @@ export function registerDrawerRoutes(
   };
   const findShift = async (db: RelayDb, id: string) => {
     const shift = await loadShift(db, id);
+    if (!shift) await assertDrawerHere(db, id);
     if (!shift) throw new RelayError(404, 'NOT_FOUND', 'Shift not found');
     return shift;
   };
@@ -450,6 +452,7 @@ export function registerDrawerRoutes(
           'MISSING_PERMISSION',
           'Only a manager can run an X report before the drawer is counted',
         );
+      if (shift.closedAt) await assertCompared(db, shift.closedAt);
       return report(db, shift);
     });
   });

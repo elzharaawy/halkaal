@@ -22,6 +22,7 @@ export * from './discounts';
 export * from './place-order';
 export * from './shifts';
 export * from './photos';
+export * from './held-bills';
 export * from './relay-schemas';
 export * from './quantity';
 export * from './stock-categories';
