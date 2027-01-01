@@ -816,7 +816,7 @@ The Figma pictures and their measurements are in `docs/update-design.md`; `built
 ## Kitchen screen and terminal (`docs/design/15 kitchen and terminal/`)
 
 From the Figma page "kitchen and tables"; `figma-layers.xml` has every layer's place and size. `built/` are pictures of what was built, at 1440px
-unless the name says another width. Names, prices and times in the pictures are examples, and "Concept layout" and "Illustrative seating and statuses" are the
+unless the name says another width; `built/beside-*` has the design on the left and the built screen on the right. Names, prices and times in the pictures are examples, and "Concept layout" and "Illustrative seating and statuses" are the
 designer's notes: neither is on a screen. The plan and its choices: `docs/kitchen-terminal-plan.md`.
 
 | Image                                                                                                       | App      | Route / screen                                                                | Status |
