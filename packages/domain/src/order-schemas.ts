@@ -60,8 +60,50 @@ export const diningTableUpdateSchema = z.object({
 export const venueLinkSchema = z.enum(['cloud', 'relay', 'relay_offline']);
 export type VenueLink = z.infer<typeof venueLinkSchema>;
 
+/** How an area is drawn on the floor plan (docs/design/15 kitchen and terminal). */
+export const ROOM_BACKGROUNDS = [
+  'plain',
+  'bar',
+  'dining',
+  'pods',
+  'private',
+  'garden',
+  'terrace',
+] as const;
+export type RoomBackground = (typeof ROOM_BACKGROUNDS)[number];
+export const ROOM_BACKGROUND_LABELS: Record<RoomBackground, string> = {
+  plain: 'Plain',
+  bar: 'Bar counter',
+  dining: 'Banquettes and main dining',
+  pods: 'Four pods around a service station',
+  private: 'Private dining with side tables',
+  garden: 'Garden with umbrellas',
+  terrace: 'Terrace with railing',
+};
+export const ROOM_DESCRIPTION_MAX = 60;
+
+/** An area that was given a look. The others are plain and have no row. */
+export const floorRoomSchema = z.object({
+  area: z.string(),
+  /** Any word: a tablet or a Relay that does not know a newer one draws the room plain. */
+  background: z.string(),
+  description: z.string(),
+});
+export type FloorRoom = z.infer<typeof floorRoomSchema>;
+
+export const floorRoomInputSchema = z.object({
+  area: areaNameSchema,
+  background: z.enum(ROOM_BACKGROUNDS),
+  description: z
+    .string()
+    .trim()
+    .max(ROOM_DESCRIPTION_MAX, `Use up to ${ROOM_DESCRIPTION_MAX} characters`)
+    .default(''),
+});
+
 /** The tables HQ manages at one location. */
 export const tablePlanSchema = z.object({
+  rooms: z.array(floorRoomSchema),
   tables: z.array(
     diningTableSchema.extend({
       /** Its open order's number: such a table cannot be removed. */
@@ -100,7 +142,7 @@ export function freeSpots(taken: readonly Spot[], n: number): Spot[] {
     let spot: Spot | undefined;
     // A crowded floor gets a tighter grid rather than two tables on one spot.
     for (const [gapX, gapY] of [
-      [18, 24],
+      [18, 30],
       [10, 14],
       [4, 6],
     ] as const) {
@@ -341,6 +383,8 @@ export const sendResultSchema = z.object({
 
 export const floorSchema = z.object({
   tables: z.array(floorTableSchema),
+  /** How the areas are drawn (missing from an older Relay: all plain). */
+  rooms: z.array(floorRoomSchema).optional(),
   /** Open orders that are not at a table (takeaway). */
   takeaways: z.array(orderSchema),
   /** The open cash drawer: one from an earlier trading day stops new orders. Missing from an older Relay. */

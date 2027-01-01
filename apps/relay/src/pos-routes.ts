@@ -364,6 +364,7 @@ export function registerPosRoutes(
     const byTable = new Map(open.filter((o) => o.tableId).map((o) => [o.tableId!, o]));
     const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     return {
+      rooms: snapshot.rooms ?? [],
       tables: snapshot.tables
         // A table removed in HQ stays until its bill here is closed.
         .filter((t) => t.isActive || byTable.has(t.id))

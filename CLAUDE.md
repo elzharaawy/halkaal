@@ -263,12 +263,16 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - **Whose bill it is**: `orders.server_membership_id` (a handover changes it), else `opened_by`, which never changes and is what sales by staff go by. **Protected** (`locations.protect_waiter_bills`, off, HQ `/locations/:id/bills`): a change
   to a colleague's bill needs `orders:change_others` or a PIN that opens it for that person for 15 minutes (`POST /orders/:id/unlock`), else 403 `NOT_YOUR_BILL`. **A new route that changes an order must check it** (pos-core `checkWaiter`). Looking, printing and
   "bill asked for" stay open.
+- **The floor plan** (`docs/design/15 kitchen and terminal/`; `@tably/ui` `floor-plan.tsx`, terminal `floor-room.tsx` + `floor-layout.ts` + `my-tables.tsx`, HQ `/tables`): both plans are drawn on the design's 922 x 408, table shapes by seats
+  (`tableShape`). `posX` is a table's middle, `posY` its top, chairs included. The tablet never lets two tables overlap: `layoutTables` moves them on that screen only, never in the data. What a table shows first: `floorState` (food ready, bill, over 90 min, ordered, seated).
+- **Room backgrounds** (`floor_rooms`, one row per location and area, `PUT /locations/:id/areas/room`, `location:manage`; `ROOM_BACKGROUNDS`): decoration only (`RoomBackground`: `aria-hidden`, no taps, tokens). An area without a row is plain, and so is a key an app does not
+  know: reading takes any word. Renaming an area keeps its row; whatever can take the last table of an area calls `dropEmptyRooms`. They go to the Relay with the tables (`snapshot.rooms`, missing in older copies).
 - **Live floor** (HQ `/floor`, `routes/live-floor.ts`, `GET /locations/:id/live-floor`, `pos:use`): tables, orders and how far the
   kitchen is. `POST /orders/:id/move` moves an order to a free table (cloud locations only: 409 `RELAY_OWNED`).
 - `orders.version` bumps on every change; clients send it back and get 409 `VERSION_CONFLICT` when stale.
 - Pending lines are freely editable/removable; sent lines can only be voided (`orders:void` + reason) and stay on record.
 - **Fast entry** (`apps/terminal/src/quick-add.tsx`): `findItems` searches all categories of the menu the tablet holds, and the quantity pad (`pressQuantity`, 1 to 99) applies to the next item tapped,
-  then goes back to 1. Neither calls the server, so both work offline. On the floor a busy table shows total, guests and minutes; `textFor` (`table-label.ts`) picks the text size that fits.
+  then goes back to 1. Neither calls the server, so both work offline. On the floor a busy table shows total and minutes, guests in My tables and the spoken label; `textFor` (`table-label.ts`) picks the text size that fits.
 - Tax: **added on top only** (there is no tax-inclusive/VAT mode, and the UI says "Tax", never "VAT"). Rates are stored in
   parts per million (`ratePpm`: 88_750 = 8.875%; demo business: one "Sales tax" rate). `computeTax()` (`@tably/domain`)
   works tax out per line, exact BigInt maths, half-even, so net + tax = gross to the cent; order totals sum the lines.

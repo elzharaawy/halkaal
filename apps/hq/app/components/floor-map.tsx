@@ -1,5 +1,5 @@
 import type { TablePlan } from '@tably/domain';
-import { cn } from '@tably/ui';
+import { cn, PLAN, planLimits, RoomBackground, tableBox, tableShape } from '@tably/ui';
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 
 export type PlanTable = TablePlan['tables'][number];
@@ -10,10 +10,12 @@ export interface Spot {
 
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 /** Kept inside the floor: tables are drawn centred on posX and down from posY, as on the tablet. */
-const within = (x: number, y: number): Spot => ({
-  posX: clamp(Math.round(x), 6, 94),
-  posY: clamp(Math.round(y), 1, 84),
-});
+const within = (x: number, y: number, seats: number): Spot => {
+  const { minX, maxX, maxY } = planLimits(seats);
+  return { posX: clamp(Math.round(x), minX, maxX), posY: clamp(Math.round(y), 0, maxY) };
+};
+/** A length on the tablet's plan, at this plan's size. */
+const scaled = (px: number) => `${(px / PLAN.width) * 100}cqw`;
 /** Less than this is a click, not a drag. */
 const DRAG_PX = 4;
 const ARROWS: Record<string, readonly [number, number]> = {
@@ -24,15 +26,18 @@ const ARROWS: Record<string, readonly [number, number]> = {
 };
 
 /**
- * An area's floor, drawn like the terminal's. Drag a table, or focus it and use the arrow keys (Shift: bigger steps);
+ * An area's floor, drawn like the terminal's: the same room, tables of the same shape, smaller. Drag a table, or focus it and use the arrow keys (Shift: bigger steps);
  * `onMove` gets the place once, when it is let go. A click or Enter opens it.
  */
 export function FloorMap({
   tables,
+  background,
   onMove,
   onOpen,
 }: {
   tables: PlanTable[];
+  /** What stands in the room. */
+  background: string;
   onMove: (id: string, to: Spot) => void;
   onOpen: (id: string) => void;
 }) {
@@ -45,7 +50,12 @@ export function FloorMap({
   const down = (e: PointerEvent<HTMLButtonElement>, t: PlanTable) => {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    grip.current = { x: e.clientX, y: e.clientY, from: t, dragged: false };
+    grip.current = {
+      x: e.clientX,
+      y: e.clientY,
+      from: within(t.posX, t.posY, t.seats),
+      dragged: false,
+    };
     dragged.current = false;
   };
   const move = (e: PointerEvent<HTMLButtonElement>, t: PlanTable) => {
@@ -58,7 +68,11 @@ export function FloorMap({
     dragged.current = true;
     setHeld({
       id: t.id,
-      at: within(g.from.posX + (dx / box.width) * 100, g.from.posY + (dy / box.height) * 100),
+      at: within(
+        g.from.posX + (dx / box.width) * 100,
+        g.from.posY + (dy / box.height) * 100,
+        t.seats,
+      ),
     });
   };
   const drop = (t: PlanTable) => {
@@ -76,24 +90,34 @@ export function FloorMap({
     if (!step) return;
     e.preventDefault();
     const by = e.shiftKey ? 5 : 1;
-    const at = held?.id === t.id ? held.at : t;
-    setHeld({ id: t.id, at: within(at.posX + step[0] * by, at.posY + step[1] * by) });
+    const at = held?.id === t.id ? held.at : within(t.posX, t.posY, t.seats);
+    setHeld({ id: t.id, at: within(at.posX + step[0] * by, at.posY + step[1] * by, t.seats) });
   };
 
   return (
     <section
       ref={floor}
       aria-label="Floor plan"
-      className="relative aspect-[4/3] w-full overflow-hidden rounded-lg border bg-surface bg-[radial-gradient(var(--tably-border)_1.5px,transparent_1.5px)] bg-size-[24px_24px]"
+      style={{ aspectRatio: `${PLAN.width} / ${PLAN.height}` }}
+      className="@container relative w-full overflow-hidden rounded-xl border bg-surface"
     >
+      <RoomBackground room={background} />
       {tables.map((t) => {
-        const at = held?.id === t.id ? held.at : t;
+        const at = held?.id === t.id ? held.at : within(t.posX, t.posY, t.seats);
+        const shape = tableShape(t.seats);
+        // The tablet draws chairs above it.
+        const chairs = (tableBox(t.seats).height - shape.height) / 2;
         const busy = t.openOrderNumber !== null;
         return (
           <button
             key={t.id}
             type="button"
-            style={{ left: `${at.posX}%`, top: `${at.posY}%` }}
+            style={{
+              left: `${at.posX}%`,
+              top: `calc(${at.posY}% + ${scaled(chairs)})`,
+              width: scaled(shape.width),
+              height: scaled(shape.height),
+            }}
             aria-label={`Table ${t.name}, ${t.seats} seats${busy ? ', open order' : ''}. Arrow keys move it`}
             onPointerDown={(e) => down(e, t)}
             onPointerMove={(e) => move(e, t)}
@@ -109,17 +133,17 @@ export function FloorMap({
             className={cn(
               'absolute flex -translate-x-1/2 cursor-grab touch-none flex-col items-center justify-center border-2 active:cursor-grabbing',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
-              t.seats <= 2
-                ? 'size-7 rounded-full'
-                : t.seats >= 6
-                  ? 'h-8 w-14 rounded-lg'
-                  : 'size-8 rounded-lg',
+              t.seats > 5 ? 'rounded-[20px]' : 'rounded-lg',
               busy ? 'border-info bg-info-soft' : 'border-border bg-surface',
               held?.id === t.id && 'z-10 border-primary shadow-modal',
             )}
           >
-            <span className="max-w-full truncate px-0.5 text-body font-semibold">{t.name}</span>
-            <span className="text-caption tabular-nums text-muted-foreground">{t.seats}</span>
+            <span className="max-w-full truncate px-0.5 text-caption font-semibold @min-[560px]:text-body">
+              {t.name}
+            </span>
+            <span className="text-caption tabular-nums text-muted-foreground @max-[420px]:hidden">
+              {t.seats} {t.seats === 1 ? 'seat' : 'seats'}
+            </span>
           </button>
         );
       })}

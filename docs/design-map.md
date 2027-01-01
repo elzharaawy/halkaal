@@ -227,6 +227,7 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
   tap-a-free-table then "Open table T3".
 - Since phase 10 a busy table shows its name, the bill's total, and guests and minutes (`13 phase 10/floor-totals.png`); a long
   name or amount takes a smaller size, never below 13px. Free tables are as in the image.
+- Replaced in January 2027 by the floor of `15 kitchen and terminal` (last section of this file).
 - "Bill requested": set on the order screen ("Bill asked for", a toggle), taken back there or by adding an item; it wins
   over "Over 90 min". Offline banner text says what is true in phase 1 (orders
   need the internet until the Relay arrives).
@@ -818,9 +819,10 @@ From the Figma page "kitchen and tables"; `figma-layers.xml` has every layer's p
 unless the name says another width. Names, prices and times in the pictures are examples, and "Concept layout" and "Illustrative seating and statuses" are the
 designer's notes: neither is on a screen. The plan and its choices: `docs/kitchen-terminal-plan.md`.
 
-| Image             | App | Route / screen                                                                | Status |
-| ----------------- | --- | ----------------------------------------------------------------------------- | ------ |
-| `kitchen-display` | kds | The board: Start cooking, Cooking, Finish (`built/kitchen-display`, `-start`) | built  |
+| Image                                                                                                       | App      | Route / screen                                                                | Status |
+| ----------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------- | ------ |
+| `kitchen-display`                                                                                           | kds      | The board: Start cooking, Cooking, Finish (`built/kitchen-display`, `-start`) | built  |
+| `floor-bar`, `floor-dining-room`, `floor-e2e-room`, `floor-offline-room`, `floor-qa-patio`, `floor-terrace` | terminal | Floor plan, one picture per room background (`built/floor-*`)                 | built  |
 
 **Kitchen screen**
 
@@ -831,3 +833,22 @@ designer's notes: neither is on a screen. The plan and its choices: `docs/kitche
   that is not as far as its card. After the first ticket of the day the line says how many were finished and the average.
 - Without a picture: the start page, tickets without a station, a question to the waiter ("Waiting for the waiter", the button is off), voided items, online orders,
   no connection, and the narrow screens: one lane with three tabs below 1024px, the stations in a second row; below 820px height the title gets smaller.
+
+**Terminal top bar and floor plan**
+
+- Matches: the 80px bar (brand, business, location, "Terminal", the two tabs, connection, the person), title and line, the row of equal area buttons, the room card (name,
+  available tables, "ROOM 01 / 06", description, the plan, tables and seats, location name, legend), table shapes and chairs by seats, the six rooms, My tables with its groups
+  and buttons, the colours of each state.
+- Shapes go by seats only: up to 2 small, up to 5 for four, up to 9 round ends, 10 and more long. The pictures draw two-seaters rounder in the bar and umbrellas round;
+  one rule for every room was chosen.
+- Differs on purpose: a busy table shows its total and minutes where the picture has seats. The number on a table with ready food (amber after 5 minutes, red after 10) and the "!" of
+  a kitchen question stay. The minutes go under the total where a bill over $1,000 stands on a small table.
+  The legend's dots have the same fill as the tables. "Choose a free table" is pale until a table is chosen, as it does nothing before.
+  "Banquettes" and "Main dining" stand 8px higher, clear of the first row of tables. "Cashier" is there for whoever may open it.
+- Real tables stand where HQ put them, so they are not in the middle of the drawn furniture until somebody moves them in HQ > Tables, on the same background. Where two lie too
+  close at this size, the tablet moves the second one to the nearest free place, on the screen only; a full room scrolls.
+- Without a picture: 1024px (My tables 320px wide, names of areas in full, the row scrolls), below 1024px (one column, the buttons stand at the bottom of the screen), heights below
+  860px (smaller headings), no connection, the old drawer, Table orders, Online orders, Check payments and Failed prints (below the other buttons, when they apply).
+- The other screens that had the old bar have the new one with their own title in its middle; sign-in too.
+- HQ > Tables (no picture): the plan is the tablet's, smaller: same room, same shapes. "Background" opens the seven rooms as small pictures and the description.
+  `08 sidebar/tables.png` is how it looked before.

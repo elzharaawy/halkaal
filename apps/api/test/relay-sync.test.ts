@@ -4405,6 +4405,20 @@ describe('tables and availability changed in HQ at a Relay location', () => {
     expect((await v.pos('POST', '/orders', seat)).statusCode).toBe(404);
   });
 
+  it('how an area is drawn comes down with the tables, and is there when the internet is not', async () => {
+    const v = await setup();
+    const rooms = async () =>
+      (await ok<{ rooms: object[] }>(v.pos('GET', `/locations/${loc}/floor`))).rooms;
+    expect(await rooms()).toEqual([]);
+    const bar = { area: 'Main', background: 'bar', description: 'Counter seating' };
+    await ok(cloud('PUT', `/locations/${loc}/areas/room`, bar));
+    await v.r.sync.tick();
+    expect(await rooms()).toEqual([bar]);
+    v.line.down = true;
+    await ok(cloud('PUT', `/locations/${loc}/areas/room`, { ...bar, background: 'garden' }));
+    expect(await rooms()).toEqual([bar]);
+  });
+
   it('a requested bill reaches HQ at the time the guests asked; HQ only looks at the floor', async () => {
     const v = await setup();
     const seat = { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2 };

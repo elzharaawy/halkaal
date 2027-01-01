@@ -1,6 +1,6 @@
 import type { FloorTable } from '@tably/domain';
 import { describe, expect, it } from 'vitest';
-import { tableLabel, textFor } from './table-label';
+import { floorState, shortTime, tableLabel, textFor } from './table-label';
 
 const now = Date.parse('2026-03-01T12:30:00Z');
 const table = (order: object | null) => ({ name: '7', seats: 2, order }) as unknown as FloorTable;
@@ -38,6 +38,40 @@ describe('what a table on the floor says', () => {
 
   it('a free one stays as it was', () => {
     expect(tableLabel(table(null), now)).toBe('Table 7, free');
+  });
+});
+
+describe('floorState', () => {
+  const ready = { ready: 1, asks: 0, wait: 'fresh' } as const;
+  const long = { ...order, openedAt: '2026-03-01T10:00:00Z' };
+  const of = (o: object | null, mark?: object) => floorState(table(o).order, now, mark as never);
+
+  it('shows the one thing somebody must act on first', () => {
+    const asked = { ...long, billRequestedAt: order.openedAt };
+    expect(of(asked, ready)).toBe('ready');
+    expect(of(asked)).toBe('bill');
+    expect(of(long)).toBe('long');
+    expect(of(order)).toBe('ordered');
+    expect(of({ ...order, allSent: false })).toBe('seated');
+    expect(of(null)).toBe('available');
+  });
+
+  it('a question of the kitchen changes nothing: it has its own mark', () => {
+    expect(of(order, { ...ready, ready: 0, asks: 1 })).toBe('ordered');
+  });
+});
+
+describe('shortTime', () => {
+  it('fits on a table, also for a bill left open for days', () => {
+    expect([0, 42, 599, 600, 2879, 2880, 18_105].map(shortTime)).toEqual([
+      '0m',
+      '42m',
+      '599m',
+      '10h',
+      '47h',
+      '2d',
+      '12d',
+    ]);
   });
 });
 

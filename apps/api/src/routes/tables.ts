@@ -7,6 +7,7 @@ import {
   diningTableSchema,
   diningTableUpdateSchema,
   errorResponseSchema,
+  floorRoomInputSchema,
   freeSpots,
   tablePlanSchema,
   uuidSchema,
@@ -19,10 +20,11 @@ import { z } from 'zod';
 import { assertLocationAccess, conflict, isUniqueViolation } from '../authz';
 import { withTenant, type Db, type Tx } from '../db';
 import { notFound } from '../errors';
+import { dropEmptyRooms, loadRooms } from '../floor-rooms';
 import { assertVenue } from '../head-office';
 import { venueLink } from '../relay/link';
 
-const { diningTables, locations, orders } = schema;
+const { diningTables, floorRooms, locations, orders } = schema;
 
 const errors = {
   400: errorResponseSchema,
@@ -110,6 +112,7 @@ export const tableRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       tables.map((t) => t.id),
     );
     return {
+      rooms: await loadRooms(tx, locationId),
       tables: tables.map((t) => ({ ...tableDto(t), openOrderNumber: open.get(t.id) ?? null })),
       link: await venueLink(tx, locationId),
     };
@@ -237,6 +240,8 @@ export const tableRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
             .set(set)
             .where(eq(diningTables.id, found.id))
             .returning();
+          if (set.area !== undefined || set.isActive === false)
+            await dropEmptyRooms(tx, found.locationId);
           return tableDto(t!);
         }),
       ),
@@ -315,6 +320,48 @@ export const tableRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
           .update(diningTables)
           .set({ area: to })
           .where(and(eq(diningTables.locationId, loc.id), eq(diningTables.area, from)));
+        await tx
+          .update(floorRooms)
+          .set({ area: to })
+          .where(and(eq(floorRooms.locationId, loc.id), eq(floorRooms.area, from)));
+        return plan(tx, loc.id);
+      }),
+  );
+
+  app.put(
+    '/locations/:locationId/areas/room',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['floor'],
+        summary:
+          'How an area is drawn on the floor plan: its background and a few words (decoration only)',
+        security: bearer,
+        params: locationParam,
+        body: floorRoomInputSchema,
+        response: { 200: tablePlanSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, async (tx) => {
+        const loc = await venue(tx, req, req.params.locationId);
+        const { area, background, description } = req.body;
+        const tables = await activeTables(tx, loc.id);
+        if (!tables.some((t) => t.area === area)) throw notFound('Area not found');
+        await tx
+          .insert(floorRooms)
+          .values({
+            area,
+            background,
+            description,
+            orgId: req.user.org,
+            businessId: loc.businessId,
+            locationId: loc.id,
+          })
+          .onConflictDoUpdate({
+            target: [floorRooms.locationId, floorRooms.area],
+            set: { background, description, updatedAt: new Date() },
+          });
         return plan(tx, loc.id);
       }),
   );
@@ -362,6 +409,7 @@ export const tableRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
                 tables.map((t) => t.id),
               ),
             );
+          await dropEmptyRooms(tx, loc.id);
           return plan(tx, loc.id);
         }
         const there = (await activeTables(tx, loc.id)).filter((t) => t.area === moveTo);
@@ -373,6 +421,7 @@ export const tableRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
             .update(diningTables)
             .set({ area: moveTo, ...spots[i]! })
             .where(eq(diningTables.id, t.id));
+        await dropEmptyRooms(tx, loc.id);
         return plan(tx, loc.id);
       }),
   );

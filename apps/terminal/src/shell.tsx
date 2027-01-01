@@ -1,7 +1,7 @@
 import type { PairedDevice, StaffListItem } from '@tably/domain';
-import { Avatar, BrandMark, Button, ConnectionStatus, type ConnectionState } from '@tably/ui';
-import { BellRing, Lock, ServerOff } from 'lucide-react';
-import { createContext, useContext, type ReactNode } from 'react';
+import { Avatar, BrandMark, Button, cn, ConnectionStatus, type ConnectionState } from '@tably/ui';
+import { BellRing, LayoutGrid, Lock, ReceiptText, ServerOff } from 'lucide-react';
+import { createContext, useContext, type KeyboardEvent, type ReactNode } from 'react';
 import { RefusedApprovals } from './approval-alerts';
 import { KitchenBars } from './kitchen-alerts';
 import { dismissFailed, useQueue } from './offline';
@@ -39,6 +39,8 @@ interface Shell {
   /** Who can sign in here; managers among them approve voids and refunds. */
   staff: StaffListItem[];
   signOut: () => void;
+  /** To the floor plan, or to a new order. */
+  go: (tab: TerminalTab) => void;
 }
 
 export const ShellContext = createContext<Shell>({
@@ -49,6 +51,7 @@ export const ShellContext = createContext<Shell>({
   me: null,
   staff: [],
   signOut: () => {},
+  go: () => {},
 });
 
 /** An order made offline has no number until the Relay numbers it. */
@@ -172,11 +175,55 @@ const timeOf = (iso: string) =>
     hourCycle: 'h23',
   });
 
+const TABS = [
+  { tab: 'floor', label: 'Floor plan', Icon: LayoutGrid },
+  { tab: 'order', label: 'Order taking', Icon: ReceiptText },
+] as const;
+export type TerminalTab = (typeof TABS)[number]['tab'];
+
+/** The two halves of the terminal: where the tables are, and taking an order. */
+function Tabs({ tab }: { tab: TerminalTab }) {
+  const { go } = useContext(ShellContext);
+  const key = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    if (tab === 'order') go('floor');
+  };
+  return (
+    <div
+      role="tablist"
+      aria-label="Terminal"
+      onKeyDown={key}
+      className="flex shrink-0 gap-1 rounded-xl bg-muted p-0.5"
+    >
+      {TABS.map(({ tab: t, label, Icon }) => (
+        <button
+          key={t}
+          type="button"
+          role="tab"
+          aria-selected={t === tab}
+          tabIndex={t === tab ? 0 : -1}
+          disabled={t === 'order' && tab === 'floor'}
+          onClick={() => go(t)}
+          className={cn(
+            'flex h-6 items-center gap-1 rounded-lg border border-transparent px-2 text-body font-medium whitespace-nowrap transition-colors max-lg:px-1.5',
+            'hover:bg-surface/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+            'aria-selected:border-border aria-selected:bg-surface aria-selected:text-primary aria-selected:shadow-sm',
+          )}
+        >
+          <Icon className="size-3 max-lg:hidden" aria-hidden />
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
- * The 72px terminal top bar (design: terminal-01..04): brand, business and location, a screen
- * specific middle (device name, floor areas, "Ordering"), connection status and the user chip.
+ * The 80px terminal top bar (docs/design/15 kitchen and terminal): brand, business and location, then the tabs on the floor
+ * and order screens (`tab`) or what the screen puts there (its title, a way back), the connection and who is signed in.
  */
-export function TopBar({ children }: { children?: ReactNode }) {
+export function TopBar({ tab, children }: { tab?: TerminalTab; children?: ReactNode }) {
   const { device, online, relayDown, pending, me, signOut } = useContext(ShellContext);
   const state: ConnectionState = relayDown
     ? 'relay-offline'
@@ -187,31 +234,37 @@ export function TopBar({ children }: { children?: ReactNode }) {
         : 'online';
   return (
     <>
-      <header className="flex h-9 shrink-0 items-center gap-3 border-b bg-surface px-2">
-        <div className="flex items-center gap-1.5">
-          <BrandMark className="size-6 rounded-lg text-title" />
-          <div className="leading-tight">
-            <div className="text-body-lg text-muted-foreground">
+      <header className="flex h-10 shrink-0 items-center gap-2 border-b bg-surface px-4 max-lg:gap-1.5 max-lg:px-2">
+        <div className={cn('flex min-w-0 items-center gap-1.5', tab && 'xl:mr-6')}>
+          <BrandMark className="size-5.5 shrink-0 rounded-lg text-title" />
+          <div className="min-w-0">
+            <div className="truncate text-title-sm leading-[26px] font-semibold">
               {device?.businessName ?? 'Tably'}
             </div>
-            <div className="text-title-sm font-semibold">{device?.locationName ?? 'Terminal'}</div>
+            <div className="truncate text-caption text-muted-foreground">
+              {device?.locationName ?? 'Terminal'}
+            </div>
           </div>
+          <span className="flex h-3 shrink-0 items-center self-center rounded-md bg-primary-soft px-1 text-caption text-primary max-xl:hidden">
+            Terminal
+          </span>
         </div>
+        {tab && me ? <Tabs tab={tab} /> : null}
         <div className="flex min-w-0 flex-1 items-center">{children}</div>
-        <ConnectionStatus state={state} pending={pending} size="lg" />
+        <ConnectionStatus state={state} pending={pending} size="bar" className="shrink-0" />
         {me ? (
           <button
             type="button"
             onClick={signOut}
             aria-label={`Lock the terminal (${me.displayName})`}
-            className="flex h-7 items-center gap-1 rounded-full border bg-surface pl-0.5 pr-2 text-title-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-background pr-1.5 pl-1 text-body font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-lg:pr-1"
           >
-            <Avatar name={me.displayName} tone="soft" size="lg" />
-            {shortName(me.displayName)}
+            <Avatar name={me.displayName} tone="soft" size="md" />
+            <span className="max-lg:hidden">{shortName(me.displayName)}</span>
           </button>
         ) : (
-          <span className="flex h-7 items-center gap-1 rounded-full border bg-surface pl-0.5 pr-2 text-title-sm">
-            <span className="flex size-6 items-center justify-center rounded-full bg-muted">
+          <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-background pr-1.5 pl-1 text-body font-medium">
+            <span className="flex size-4 items-center justify-center rounded-full bg-muted">
               <Lock className="size-2" aria-hidden />
             </span>
             Locked

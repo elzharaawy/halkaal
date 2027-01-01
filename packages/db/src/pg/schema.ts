@@ -33,6 +33,7 @@ import {
   type RelaySoftware,
   type SegmentRules,
   type TaxPart,
+  ROOM_BACKGROUNDS,
 } from '@tably/domain';
 import { sql } from 'drizzle-orm';
 import {
@@ -1091,6 +1092,39 @@ export const diningTables = pgTable(
       foreignColumns: [locations.id, locations.orgId],
     }),
     check('dining_tables_seats_check', sql`${t.seats} between 1 and 50`),
+  ],
+);
+
+/**
+ * How an area of the floor is drawn: what stands in the room, and a few words about it. Decoration only. An area is the
+ * name its tables carry; one without a row here is plain.
+ */
+export const floorRooms = pgTable(
+  'floor_rooms',
+  {
+    id: id(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    area: text('area').notNull(),
+    background: text('background', { enum: ROOM_BACKGROUNDS }).notNull(),
+    description: text('description').notNull().default(''),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('floor_rooms_area_unique').on(t.locationId, t.area),
+    businessFk('floor_rooms_business_fk', t),
+    foreignKey({
+      name: 'floor_rooms_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    check(
+      'floor_rooms_background_check',
+      sql`${t.background} in ('plain', 'bar', 'dining', 'pods', 'private', 'garden', 'terrace')`,
+    ),
+    check('floor_rooms_description_check', sql`char_length(${t.description}) <= 60`),
   ],
 );
 
@@ -6324,6 +6358,7 @@ export const TENANT_TABLES = [
   'modifier_options',
   'item_modifier_groups',
   'dining_tables',
+  'floor_rooms',
   'order_counters',
   'orders',
   'kitchen_tickets',

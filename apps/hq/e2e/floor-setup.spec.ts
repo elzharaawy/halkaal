@@ -103,9 +103,32 @@ test('tables: an area is added, a table moved, edited and removed, never with an
     await page.keyboard.press('ArrowLeft');
     await expect.poll(async () => (await plan()).posX).toBe(dropped.posX - 1);
 
+    // The area gets a background and a few words; both stay when it is renamed.
+    await page.getByRole('button', { name: 'Background', exact: true }).click();
+    await expect(dialog.getByRole('radio', { name: 'Plain' })).toBeChecked();
+    await dialog.getByRole('radio', { name: 'Garden with umbrellas' }).check();
+    await dialog.getByLabel('Short description (optional)').fill('Seats under umbrellas');
+    await shot(page, 'tables-background');
+    await dialog.getByRole('button', { name: 'Save background' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(map.locator('[data-room=garden]')).toBeVisible();
+    await page.getByRole('button', { name: 'Rename area' }).click();
+    await dialog.getByLabel('Area name').fill(`${area} 2`);
+    await dialog.getByRole('button', { name: 'Rename area' }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('tab', { name: `${area} 2` }).click();
+    await expect(map.locator('[data-room=garden]')).toBeVisible();
+    await page.getByRole('button', { name: 'Rename area' }).click();
+    await dialog.getByLabel('Area name').fill(area);
+    await dialog.getByRole('button', { name: 'Rename area' }).click();
+    await expect(dialog).toHaveCount(0);
+
     // The terminal has the new area.
     await terminal(till);
     await till.getByRole('tab', { name: area }).click();
+    const room = till.getByRole('region', { name: 'Floor plan' });
+    await expect(room).toContainText('Seats under umbrellas');
+    await expect(room.locator('[data-room=garden]')).toHaveAttribute('aria-hidden', 'true');
     await till.getByRole('button', { name: `Table ${prefix}1, free` }).click();
     await till.getByRole('button', { name: `Open table ${prefix}1` }).click();
     await till.getByRole('button', { name: '2', exact: true }).click();

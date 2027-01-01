@@ -268,6 +268,8 @@ describe('the floor with this tablet’s own orders on it', () => {
     expect(merged.tables.find((t) => t.id === f.tables.one)?.order?.id).toBe(order.id);
     expect(merged.tables.find((t) => t.id === f.tables.two)?.order).toBeNull();
     expect(merged.takeaways.map((o) => o.id)).toEqual([takeaway.id]);
+    const rooms = [{ area: 'Main', background: 'bar', description: '' }];
+    expect(mergeLocalFloor({ ...f.floor, rooms }, [order]).rooms).toEqual(rooms);
 
     const gone = mergeLocalFloor(merged, [cancelLocal(order, now)]);
     expect(gone.tables.find((t) => t.id === f.tables.one)?.order).toBeNull();

@@ -85,6 +85,7 @@ import { relayLeaveRoutes } from './terminal-leave';
 import { currentRate } from '../receipts/second-currency';
 import { withTenant, type Db, type Tx } from '../db';
 import { logoRaster } from '../photos';
+import { loadRooms } from '../floor-rooms';
 import { drawerExpenseCategories } from '../drawer-expense';
 import { assertVenue } from '../head-office';
 import { type RelayCertificateIssuer } from '../relay/certificates';
@@ -670,6 +671,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           posY: t.posY,
           isActive: t.isActive,
         })),
+        rooms: await loadRooms(tx, loc.id),
         staff: staff.map((m) => ({
           ...m,
           pinHash: m.pinHash!,

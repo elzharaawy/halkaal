@@ -24,7 +24,7 @@ import { OrderScreen } from './order-screen';
 import { PaymentScreen, ReceiptScreen, SplitScreen, type BillTarget } from './payment';
 import { ClosedBillsScreen, RefundScreen } from './refunds';
 import { CloseShiftScreen, DrawerScreen, ShiftReportScreen } from './shift';
-import { ShellContext, TopBar, type Staff } from './shell';
+import { ShellContext, TopBar, type Staff, type TerminalTab } from './shell';
 import { useOnline } from './use-online';
 
 type Device = PairedDevice['device'];
@@ -375,6 +375,9 @@ export function App() {
     me,
     staff: staffList,
     signOut: () => signOut(),
+    go: (tab: TerminalTab) => {
+      if (tab === 'floor') setView({ name: 'floor' });
+    },
   };
 
   return (

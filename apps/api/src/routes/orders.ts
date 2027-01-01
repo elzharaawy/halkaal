@@ -98,6 +98,7 @@ import {
 } from '@tably/pos-core';
 import { posDiscounts } from './discounts';
 import { loadPosMenu } from './menu';
+import { loadRooms } from '../floor-rooms';
 import { tableDto } from './tables';
 
 /** Cash refused after the blind count: the drawer's cash is fixed until the shift closes. */
@@ -405,6 +406,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
         const open = await loadOrders(tx, openRows);
         const byTable = new Map(open.filter((o) => o.tableId).map((o) => [o.tableId!, o]));
         return {
+          rooms: await loadRooms(tx, req.params.locationId),
           // A removed table stays until its bill is closed (one taken on a Relay HQ had not heard from).
           tables: tables
             .filter((t) => t.isActive || byTable.has(t.id))

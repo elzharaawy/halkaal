@@ -1,4 +1,9 @@
-import type { TablePlan } from '@tably/domain';
+import {
+  ROOM_BACKGROUND_LABELS,
+  ROOM_BACKGROUNDS,
+  ROOM_DESCRIPTION_MAX,
+  type TablePlan,
+} from '@tably/domain';
 import {
   Button,
   Card,
@@ -7,6 +12,8 @@ import {
   ModalContent,
   ModalFooter,
   ModalTrigger,
+  PLAN,
+  RoomBackground,
   SegmentedControl,
   StatusPill,
   Table,
@@ -48,6 +55,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   return {
     venue,
     link: plan.link,
+    rooms: plan.rooms,
     tables: plan.tables.toSorted(
       (a, b) => names.compare(a.area, b.area) || names.compare(a.name, b.name),
     ),
@@ -84,6 +92,17 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
         from: text(form, 'area'),
         to: text(form, 'name'),
       });
+    case 'room':
+      return send(
+        context,
+        `/locations/${id}/areas/room`,
+        {
+          area: text(form, 'area'),
+          background: text(form, 'background'),
+          description: text(form, 'description'),
+        },
+        'PUT',
+      );
     case 'remove-area':
       return send(context, `/locations/${id}/areas/remove`, {
         area: text(form, 'area'),
@@ -94,6 +113,7 @@ export async function action({ request, context }: Route.ActionArgs): Promise<Ac
   }
 }
 
+type Room = TablePlan['rooms'][number];
 type Fetcher = ReturnType<typeof useFetcher<typeof action>>;
 
 /** A dialog's form: hidden intent and id, the fields, what went wrong, Cancel and the button. */
@@ -346,6 +366,63 @@ function RenameArea({ venueId, area }: { venueId: string; area: string }) {
   );
 }
 
+/** What the area looks like on the floor plan: what stands in it, and a few words. */
+function RoomLook({ venueId, area, room }: { venueId: string; area: string; room?: Room }) {
+  const fetcher = useFetcher<typeof action>();
+  const [open, setOpen] = useDialogState(fetcher.data);
+  const [background, setBackground] = useState<string>(room?.background ?? 'plain');
+  return (
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalTrigger asChild>
+        <Button variant="outline">Background</Button>
+      </ModalTrigger>
+      <ModalContent
+        title={`Background of ${area}`}
+        description="What the tablets draw behind the tables. It changes no table and no order."
+      >
+        <DialogForm fetcher={fetcher} intent="room" id={venueId} submit="Save background">
+          <input type="hidden" name="area" value={area} />
+          <fieldset className="grid grid-cols-2 gap-1 sm:grid-cols-3">
+            <legend className="mb-0.5 text-body-sm font-medium">Background</legend>
+            {ROOM_BACKGROUNDS.map((key) => (
+              <label
+                key={key}
+                className="grid cursor-pointer content-start gap-0.5 rounded-lg border p-0.5 text-body-sm has-checked:border-primary has-checked:bg-primary-soft has-focus-visible:ring-2 has-focus-visible:ring-primary"
+              >
+                <span
+                  style={{ aspectRatio: `${PLAN.width} / ${PLAN.height}` }}
+                  className="relative overflow-hidden rounded-md border bg-surface"
+                >
+                  <RoomBackground room={key} labels={false} />
+                </span>
+                <span className="flex items-start gap-0.5">
+                  <input
+                    type="radio"
+                    name="background"
+                    value={key}
+                    checked={background === key}
+                    onChange={() => setBackground(key)}
+                    className="mt-0.25 accent-primary"
+                  />
+                  {ROOM_BACKGROUND_LABELS[key]}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <TextField
+            id="room-description"
+            name="description"
+            label="Short description (optional)"
+            hint={`Up to ${ROOM_DESCRIPTION_MAX} characters, shown above the plan. Like "Seats along the window".`}
+            defaultValue={room?.description}
+            maxLength={ROOM_DESCRIPTION_MAX}
+          />
+        </DialogForm>
+      </ModalContent>
+    </Modal>
+  );
+}
+
 function RemoveArea({
   venueId,
   area,
@@ -412,7 +489,7 @@ function RemoveArea({
 
 /** A venue's floor: areas and tables, placed as the tablets show them. */
 export default function Tables({ loaderData }: Route.ComponentProps) {
-  const { venue, link, tables } = loaderData;
+  const { venue, link, tables, rooms } = loaderData;
   const [picked, setPicked] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [close] = useState(() => () => setEditing(null));
@@ -433,6 +510,7 @@ export default function Tables({ loaderData }: Route.ComponentProps) {
   const areas = [...new Set(tables.map((t) => t.area))];
   const area = picked && areas.includes(picked) ? picked : (areas[0] ?? null);
   const shown = tables.filter((t) => t.area === area).map((t) => ({ ...t, ...moved[t.id] }));
+  const room = rooms.find((r) => r.area === area);
   const edited = tables.find((t) => t.id === editing);
   const seats = shown.reduce((s, t) => s + t.seats, 0);
 
@@ -470,7 +548,14 @@ export default function Tables({ loaderData }: Route.ComponentProps) {
               onChange={setPicked}
               className="flex-wrap"
             />
-            <div className="flex gap-1">
+            <div className="flex flex-wrap gap-1">
+              {/* Starts from what is saved each time another area is picked or somebody changes it. */}
+              <RoomLook
+                key={`room-${area}-${room?.background}-${room?.description}`}
+                venueId={venue.id}
+                area={area}
+                room={room}
+              />
               <RenameArea key={`rename-${area}`} venueId={venue.id} area={area} />
               <RemoveArea
                 key={`remove-${area}`}
@@ -484,7 +569,15 @@ export default function Tables({ loaderData }: Route.ComponentProps) {
           {mover.data && !mover.data.ok ? <FormError message={mover.data.error} /> : null}
           <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <div className="grid gap-1">
-              <FloorMap tables={shown} onMove={move} onOpen={setEditing} />
+              {room?.description ? (
+                <p className="text-body-sm text-muted-foreground">{room.description}</p>
+              ) : null}
+              <FloorMap
+                tables={shown}
+                background={room?.background ?? 'plain'}
+                onMove={move}
+                onOpen={setEditing}
+              />
               <p className="text-body-sm text-muted-foreground">
                 Drag a table to move it, or select it and use the arrow keys. Blue tables have an
                 open order.

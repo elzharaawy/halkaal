@@ -5,7 +5,7 @@ import { hqKitchenCommandSchema, hqKitchenResultSchema } from './hq-kitchen';
 import { posMenuSchema } from './menu-schemas';
 import { myShiftSchema } from './labour';
 import { orderMoveSchema } from './order-moves';
-import { diningTableSchema } from './order-schemas';
+import { diningTableSchema, floorRoomSchema } from './order-schemas';
 import { receiptLogoSchema, receiptSettingsSchema } from './photos';
 import { pinSchema, uuidSchema } from './schemas';
 import { keptRateSchema, printRateSchema } from './second-currency';
@@ -366,6 +366,8 @@ export const relaySnapshotSchema = z.object({
   /** Revenue account per menu item (from its category), copied onto order lines for the ledger. */
   revenueAccounts: z.record(z.string(), uuidSchema.nullable()),
   tables: z.array(diningTableSchema),
+  /** How the areas are drawn (missing in a copy from before 0.1.11: all plain). */
+  rooms: z.array(floorRoomSchema).optional(),
   /** Staff who can sign in here: active, with a PIN, scoped to this location, business or the org. */
   staff: z.array(
     z.object({

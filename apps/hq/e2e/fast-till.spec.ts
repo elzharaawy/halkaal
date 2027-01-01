@@ -113,7 +113,9 @@ test('search, 12 at once, the bill before payment, and totals on the floor', asy
     await search.fill('LASAGNE e2e');
     await expect(tile('lasagne')).toBeVisible();
     await expect(tile('tiramisu')).toHaveCount(0);
-    await expect(page.getByRole('tab', { selected: true })).toHaveCount(0);
+    // The menu's categories, not the two tabs of the top bar.
+    const categories = page.getByRole('tablist', { name: 'Menu categories' });
+    await expect(categories.getByRole('tab', { selected: true })).toHaveCount(0);
     await press('123'); // 123 is too many: it stays 12
     await expect(quantity).toHaveText('12×');
     await shot(page, 'order-search');
@@ -139,7 +141,7 @@ test('search, 12 at once, the bill before payment, and totals on the floor', asy
     await search.fill('no such thing');
     await expect(page.getByText('No item with that name.')).toBeVisible();
     await page.getByRole('button', { name: 'Clear the search' }).click();
-    await expect(page.getByRole('tab', { selected: true })).toHaveCount(1);
+    await expect(categories.getByRole('tab', { selected: true })).toHaveCount(1);
 
     // ── The bill before payment ──────────────────────────────────────────────
     const printBill = order.getByRole('button', { name: 'Print bill' });
@@ -190,37 +192,50 @@ test('search, 12 at once, the bill before payment, and totals on the floor', asy
     await expect(on(mine.name)).toHaveAccessibleName(
       new RegExp(`open order \\d+, \\${total}, 2 guests, \\d minutes?, bill requested$`),
     );
-    await expect(on(small.name)).toContainText(/\$2,047\.942 · 124m$/);
+    await expect(on(small.name)).toContainText(/\$2,047\.94\s*124mOver 90 min$/);
     await expect(on(square.name)).toContainText('$62.06');
-    await expect(on(wide.name)).toContainText(/8 · \dm/);
+    // The guests are in My tables and in the spoken name; the table has the total, the minutes and its state.
+    await expect(on(wide.name)).toContainText(/\$[\d,.]+\s*\dm(Seated|Ordered)$/);
+    await expect(on(wide.name)).toHaveAccessibleName(/8 guests/);
     await shot(page, 'floor-totals');
-    // Readable on a small round table: every line inside the circle, none of them tiny or cut off.
+    // Readable on a small table: every word inside its rounded shape, none of them tiny or cut off.
     for (const t of [mine, small]) {
-      const lines = await on(t.name).evaluate((el) => {
+      const words = await on(t.name).evaluate((el) => {
         const box = el.getBoundingClientRect();
-        const [cx, cy, r] = [box.x + box.width / 2, box.y + box.height / 2, box.width / 2];
-        return [...el.children].map((line) => {
-          const range = document.createRange();
-          range.selectNodeContents(line);
-          const text = range.getBoundingClientRect();
-          const size = parseFloat(getComputedStyle(line).fontSize);
-          // The letters themselves, not the empty space of the line above and below them.
-          const [top, bottom] = [
-            text.y + text.height / 2 - size / 2,
-            text.y + text.height / 2 + size / 2,
-          ];
-          const far = Math.max(
-            ...[text.left, text.right].flatMap((x) =>
-              [top, bottom].map((y) => Math.hypot(x - cx, y - cy)),
-            ),
-          );
-          return { inside: far <= r, size, cut: line.scrollWidth > line.clientWidth + 1 };
-        });
+        const round = Math.min(
+          parseFloat(getComputedStyle(el).borderTopLeftRadius),
+          box.width / 2,
+          box.height / 2,
+        );
+        /** Inside the shape: past a round corner when it is within the corner's own square. */
+        const inside = (x: number, y: number) => {
+          const dx = Math.max(box.left + round - x, x - (box.right - round), 0);
+          const dy = Math.max(box.top + round - y, y - (box.bottom - round), 0);
+          return x >= box.left && x <= box.right && Math.hypot(dx, dy) <= round;
+        };
+        return [...el.querySelectorAll('span')]
+          .filter((s) => s.children.length === 0 && s.textContent && !s.closest('[data-mark]'))
+          .map((line) => {
+            const range = document.createRange();
+            range.selectNodeContents(line);
+            const text = range.getBoundingClientRect();
+            const size = parseFloat(getComputedStyle(line).fontSize);
+            // The letters themselves, not the empty space of the line above and below them.
+            const middle = text.y + text.height / 2;
+            return {
+              text: line.textContent,
+              inside: [text.left, text.right].every((x) =>
+                [middle - size / 2, middle + size / 2].every((y) => inside(x, y)),
+              ),
+              size,
+              cut: line.scrollWidth > line.clientWidth + 1,
+            };
+          });
       });
-      expect(lines).toHaveLength(3);
-      for (const line of lines) {
-        expect(line).toMatchObject({ inside: true, cut: false });
-        expect(line.size).toBeGreaterThanOrEqual(13);
+      expect(words).toHaveLength(4); // name, total, minutes, state
+      for (const [n, word] of words.entries()) {
+        expect(word, word.text ?? '').toMatchObject({ inside: true, cut: false });
+        expect(word.size).toBeGreaterThanOrEqual(n < 2 ? 13 : 12);
       }
     }
 

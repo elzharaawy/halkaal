@@ -377,5 +377,5 @@ export function mergeLocalFloor(floor: Floor, local: readonly Order[]): Floor {
     ...floor.takeaways.filter((o) => !byId.has(o.id)),
     ...local.filter((o) => open(o) && !o.tableId),
   ];
-  return { tables, takeaways };
+  return { ...floor, tables, takeaways };
 }

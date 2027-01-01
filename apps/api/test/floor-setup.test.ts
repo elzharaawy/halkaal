@@ -1,6 +1,6 @@
 import { type Floor, type ItemAvailability, type Order, type TablePlan } from '@tably/domain';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { bearer, createTestApp, loginAs, ORG_A, resetDatabase, STAFF_PIN } from './helpers';
+import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase, STAFF_PIN } from './helpers';
 
 // HQ > Tables and HQ > Item availability at a location without a Relay (with one: `relay-sync.test.ts`).
 
@@ -151,6 +151,92 @@ describe('tables and areas', () => {
   it('is for people who manage the location', async () => {
     expect((await refused(call('GET', tables, staff))).status).toBe(403);
     expect((await refused(call('POST', tables, staff, { name: '1' }))).status).toBe(403);
+  });
+
+  describe('how an area is drawn', () => {
+    const draw = (body: object, token = owner, at: string = loc) =>
+      call('PUT', `/locations/${at}/areas/room`, token, body);
+    const rooms = async () => (await ok<TablePlan>(call('GET', tables, owner))).rooms;
+    const garden = { area: 'Patio', background: 'garden', description: 'Seats under umbrellas' };
+
+    it('is chosen in HQ and seen on the tablets; an area without a choice is plain', async () => {
+      await add({ name: '1', area: 'Patio' });
+      await add({ name: '2', area: 'Main' });
+      expect(await rooms()).toEqual([]);
+      expect((await ok<TablePlan>(draw(garden))).rooms).toEqual([garden]);
+      // Chosen again: one row per area, the last word counts.
+      const terrace = { area: 'Patio', background: 'terrace', description: '' };
+      await ok(draw(terrace));
+      expect(await rooms()).toEqual([terrace]);
+      expect((await ok<Floor>(call('GET', `/locations/${loc}/floor`, staff))).rooms).toEqual([
+        terrace,
+      ]);
+    });
+
+    it('takes only an area that is there, a background Tably has and up to 60 characters', async () => {
+      await add({ name: '1', area: 'Patio' });
+      expect(await refused(draw({ ...garden, area: 'Attic' }))).toEqual({
+        status: 404,
+        code: 'NOT_FOUND',
+      });
+      expect((await refused(draw({ ...garden, background: 'beach' }))).status).toBe(400);
+      await ok(draw({ ...garden, description: 'x'.repeat(60) }));
+      expect((await refused(draw({ ...garden, description: 'x'.repeat(61) }))).status).toBe(400);
+    });
+
+    it('goes along when the area is renamed, and is gone with the area', async () => {
+      const t = await add({ name: '1', area: 'Patio' });
+      await add({ name: '2', area: 'Bar' });
+      await ok(draw(garden));
+      await ok(draw({ area: 'Bar', background: 'bar', description: '' }));
+      const areas = `/locations/${loc}/areas`;
+      await ok(call('POST', `${areas}/rename`, owner, { from: 'Patio', to: 'Garden' }));
+      const bar = { area: 'Bar', background: 'bar', description: '' };
+      expect(await rooms()).toEqual([bar, { ...garden, area: 'Garden' }]);
+
+      // Its last table moves to the bar: a later "Garden" starts plain again.
+      await ok(call('PATCH', `/tables/${t.id}`, owner, { area: 'Bar' }));
+      expect(await rooms()).toEqual([bar]);
+      await add({ name: '3', area: 'Garden' });
+      expect(await rooms()).toEqual([bar]);
+      await ok(call('POST', `${areas}/remove`, owner, { area: 'Bar', moveTo: 'Garden' }));
+      expect(await rooms()).toEqual([]);
+    });
+
+    it('is changed by whoever may change the tables there, never for another location', async () => {
+      await add({ name: '1', area: 'Patio' });
+      const other = await ok(
+        call('POST', '/locations', owner, {
+          businessId: biz,
+          name: 'Second Venue',
+          timezone: 'America/New_York',
+        }),
+        201,
+      );
+      await ok(
+        call('POST', `/locations/${other.id}/tables`, owner, { name: '1', area: 'Patio' }),
+        201,
+      );
+      await ok(
+        call('POST', '/staff', owner, {
+          displayName: 'Lee',
+          roleKey: 'manager',
+          locationId: other.id,
+          email: 'lee@alpha.test',
+          password: 'member-password-1',
+        }),
+        201,
+      );
+      const lee = await loginAs(ctx.app, 'lee@alpha.test', 'member-password-1');
+      expect((await refused(draw(garden, staff))).status).toBe(403);
+      expect((await refused(draw(garden, lee))).code).toBe('OUT_OF_SCOPE');
+      const theirs = await ok<TablePlan>(draw(garden, lee, other.id));
+      expect(theirs.rooms).toEqual([garden]);
+      // The same name here is another area.
+      expect(await rooms()).toEqual([]);
+      const stranger = await loginAs(ctx.app, ORG_B.ownerEmail);
+      expect((await refused(draw(garden, stranger))).status).toBe(404);
+    });
   });
 });
 

@@ -756,9 +756,7 @@ export function OrderScreen({
   if (!order || !menu) {
     return (
       <>
-        <TopBar>
-          <span className="text-title-sm text-muted-foreground">Ordering</span>
-        </TopBar>
+        <TopBar tab="order" />
         <main className="m-auto flex flex-col items-center gap-1 text-body-lg">
           {error ? (
             <p role="alert" className="text-danger">
@@ -777,9 +775,7 @@ export function OrderScreen({
     const { orderId: into, orderNumber } = order.mergedInto;
     return (
       <>
-        <TopBar>
-          <span className="text-title-sm text-muted-foreground">Ordering</span>
-        </TopBar>
+        <TopBar tab="order" />
         <main className="m-auto flex max-w-60 flex-col items-center gap-2 text-center text-body-lg">
           <h1 className="text-title font-semibold">
             Bill {orderRef(order.orderNumber)} was joined into {orderRef(orderNumber)}
@@ -895,9 +891,7 @@ export function OrderScreen({
 
   return (
     <>
-      <TopBar>
-        <span className="text-title-sm text-muted-foreground">Ordering</span>
-      </TopBar>
+      <TopBar tab="order" />
       <main className="flex min-h-0 flex-1">
         <aside
           aria-label="Order"
