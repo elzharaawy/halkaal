@@ -1,15 +1,12 @@
 import {
-  type CantMake,
+  newId,
   type KitchenBoard,
   type KitchenItem,
-  type KitchenStep,
   type KitchenTicket,
-  newId,
   type PairedDevice,
-  type TicketStep,
 } from '@tably/domain';
 import { createRelayLink } from '@tably/ui';
-import type { StationFilter } from './board';
+import type { KitchenServer, StationFilter } from '@tably/ui/kitchen';
 
 /**
  * The kitchen display signs in as a paired device (no staff PIN). Phase 1 calls the cloud API
@@ -93,34 +90,38 @@ async function request<T>(
   return json as T;
 }
 
-export const api = {
-  pair: (code: string) =>
-    request<PairedDevice>('/devices/pair', { method: 'POST', body: { code }, device: false }),
+const server: KitchenServer = {
   board: () => request<KitchenBoard>('/kds/board'),
-  bump: (ticketId: string) =>
+  bump: (ticketId) =>
     request<KitchenTicket>(`/kds/tickets/${ticketId}/bump`, {
       method: 'POST',
       body: { ready: true },
     }),
-  /** Start cooking, Finish cooking: several items in one tap. */
-  steps: (ticketId: string, steps: TicketStep[]) =>
+  steps: (ticketId, steps) =>
     request<KitchenTicket>(`/kds/tickets/${ticketId}/steps`, { method: 'POST', body: { steps } }),
   recall: () => request<KitchenTicket>('/kds/recall', { method: 'POST' }),
-  step: (ticketId: string, lineId: string, step: KitchenStep) =>
+  step: (ticketId, lineId, step) =>
     request<KitchenTicket>(`/kds/tickets/${ticketId}/lines/${lineId}/state`, {
       method: 'POST',
       body: step,
     }),
-  cantMake: (ticketId: string, lineId: string, ask: CantMake) =>
+  cantMake: (ticketId, lineId, ask) =>
     request<KitchenTicket>(`/kds/tickets/${ticketId}/lines/${lineId}/cant-make`, {
       method: 'POST',
       body: ask,
     }),
-  canMake: (ticketId: string, lineId: string, askId: string) =>
+  canMake: (ticketId, lineId, askId) =>
     request<KitchenTicket>(`/kds/tickets/${ticketId}/lines/${lineId}/cant-make/withdraw`, {
       method: 'POST',
       body: { id: askId },
     }),
+  says: (error) => (error instanceof ApiError ? error.message : null),
+};
+
+export const api = {
+  ...server,
+  pair: (code: string) =>
+    request<PairedDevice>('/devices/pair', { method: 'POST', body: { code }, device: false }),
   items: () => request<{ items: KitchenItem[] }>('/kds/items'),
   setAvailable: (itemId: string, isAvailable: boolean) =>
     request<KitchenItem>(`/kds/items/${itemId}/availability`, {

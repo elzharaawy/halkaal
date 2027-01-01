@@ -102,6 +102,27 @@ export async function recallLast(w: Writer, by: EventActor, now: Date) {
   throw new RelayError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
 }
 
+/** "86" an item here, or bring it back, and tell the cloud. */
+export async function setAvailable(
+  w: Writer,
+  itemId: string,
+  isAvailable: boolean,
+  by: EventActor,
+): Promise<void> {
+  const updatedAt = new Date();
+  await w.db
+    .insert(itemAvailability)
+    .values({ itemId, isAvailable, updatedAt })
+    .onConflictDoUpdate({ target: itemAvailability.itemId, set: { isAvailable, updatedAt } });
+  w.emit({
+    type: 'item.availability_set',
+    occurredAt: updatedAt.toISOString(),
+    by,
+    itemId,
+    isAvailable,
+  });
+}
+
 /** Kitchen display routes on the Relay: the same as the cloud's, from the Relay's live data. */
 export function registerKitchenRoutes(
   app: FastifyInstance,
@@ -175,12 +196,15 @@ export function registerKitchenRoutes(
           t.splitFromId === null &&
           orders.get(t.orderId)?.tradingDay === day,
       );
+      const older = (t: TicketRow) => orders.get(t.orderId)?.tradingDay !== day;
       const seconds = today.map((t) => (t.doneAt!.getTime() - t.sentAt.getTime()) / 1000);
       return {
+        now: now.toISOString(),
         location: {
           id: identity.locationId,
           name: location.name,
           businessName: snapshot.business.name,
+          timezone: location.timezone,
         },
         courseNames: snapshot.menu.courseNames,
         stations: snapshot.menu.stations,
@@ -188,6 +212,7 @@ export function registerKitchenRoutes(
           .filter(live)
           .map((t) => ticketDto(t, orders.get(t.orderId), online.get(t.orderId))),
         toBump: toBump.map((t) => ticketDto(t, orders.get(t.orderId), online.get(t.orderId))),
+        olderTicketIds: [...open.filter(live), ...toBump].filter(older).map((t) => t.id),
         doneToday: today.length,
         averageTicketSeconds: seconds.length
           ? Math.round(seconds.reduce((s, x) => s + x, 0) / seconds.length)
@@ -270,7 +295,7 @@ export function registerKitchenRoutes(
       req,
       (line, now, d) => askItem(line, b, d.name, now),
       async (w, { menuItemId }, d) => {
-        if (b.soldOut && menuItemId) await setAvailable(w, menuItemId, false, d);
+        if (b.soldOut && menuItemId) await setAvailable(w, menuItemId, false, actorOf(d));
       },
     );
   });
@@ -279,22 +304,6 @@ export function registerKitchenRoutes(
     const { id: askId } = parse(withdrawAskSchema, req.body);
     return changeItem(req, (line, now, d) => withdrawAsk(line, askId, d.name, now));
   });
-
-  /** "86" an item here, or bring it back, and tell the cloud. */
-  async function setAvailable(w: Writer, itemId: string, isAvailable: boolean, d: DeviceContext) {
-    const updatedAt = new Date();
-    await w.db
-      .insert(itemAvailability)
-      .values({ itemId, isAvailable, updatedAt })
-      .onConflictDoUpdate({ target: itemAvailability.itemId, set: { isAvailable, updatedAt } });
-    w.emit({
-      type: 'item.availability_set',
-      occurredAt: updatedAt.toISOString(),
-      by: actorOf(d),
-      itemId,
-      isAvailable,
-    });
-  }
 
   app.post('/api/v1/kds/recall', async (req) => {
     const d = await kds(req);
@@ -323,7 +332,7 @@ export function registerKitchenRoutes(
         : undefined;
       if (!item) throw notFound('Item not found');
       const { isAvailable } = body.data;
-      await setAvailable(w, item.id, isAvailable, d);
+      await setAvailable(w, item.id, isAvailable, actorOf(d));
       return { ...item, isAvailable };
     });
   });

@@ -8,10 +8,9 @@ const API_PORT = Number(process.env.E2E_API_PORT ?? 4000);
 const API = `http://127.0.0.1:${API_PORT}/api/v1`;
 const app = (name: string) => path.resolve(import.meta.dirname, '../..', name);
 
-/** The tablet app and the console a Relay serves are the built ones. */
-export function buildRelayApps() {
-  for (const name of ['terminal', 'relay-console'])
-    execSync('pnpm build', { cwd: app(name), stdio: 'ignore' });
+/** The apps a Relay serves are the built ones. */
+export function buildRelayApps(names = ['terminal', 'relay-console']) {
+  for (const name of names) execSync('pnpm build', { cwd: app(name), stdio: 'ignore' });
 }
 
 /** A real Relay (node, its own SQLite file in a temporary folder) on a port of this computer. */
@@ -43,6 +42,7 @@ export class RelayProcess {
         // Nothing listens on port 9.
         RELAY_API_URL: `http://127.0.0.1:${cut ? 9 : API_PORT}`,
         RELAY_TERMINAL_DIST: path.join(app('terminal'), 'dist'),
+        RELAY_KDS_DIST: path.join(app('kds'), 'dist'),
         RELAY_CONSOLE_DIST: path.join(app('relay-console'), 'dist'),
         RELAY_SYNC_INTERVAL_MS: '1000',
         RELAY_PAIRING_POLL_MS: '500',

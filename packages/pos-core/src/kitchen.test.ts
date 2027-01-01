@@ -309,6 +309,37 @@ describe('a button on a ticket in HQ', () => {
     ]);
   });
 
+  it('taps one item, takes it back, asks the waiter and takes that back, as the kitchen screen does', () => {
+    const steps = (...all: NonNullable<Parameters<typeof hqItems>[0]['steps']>) => ({
+      action: 'steps' as const,
+      steps: all,
+    });
+    const tap = (l: KitchenLineRecord, ...all: Parameters<typeof steps>) =>
+      hqItems(steps(...all), [l], 'Olivia', at(5)).get('a');
+    const ready = line('a', { preparingAt: at(1), readyAt: at(2) });
+    for (const [l, from, to] of [
+      [line('a'), 'sent', 'preparing'],
+      [line('a', { preparingAt: at(1) }), 'preparing', 'ready'],
+      [ready, 'ready', 'preparing'],
+      [line('a', { preparingAt: at(1) }), 'preparing', 'sent'],
+      [line('a', { readyAt: at(1) }), 'ready', 'sent'],
+      // Another screen was first.
+      [ready, 'sent', 'preparing'],
+    ] as const)
+      expect(tap(l, { lineId: 'a', from, to }) ?? null).toEqual(stepItem(l, { from, to }, at(5)));
+
+    const ask = { id: 'ask-9', reason: 'No bread', soldOut: false };
+    const open = tap(line('a'), { lineId: 'a', ask });
+    expect(open).toEqual(askItem(line('a'), ask, 'Olivia', at(5)));
+    expect(tap(line('a', open), { lineId: 'a', ask })).toBeUndefined();
+    expect(tap(line('a', open), { lineId: 'a', withdraw: 'ask-9' })!.ask).toMatchObject({
+      status: 'withdrawn',
+      answeredByName: 'Olivia',
+    });
+    expect(code(() => tap(ready, { lineId: 'a', ask }))).toBe('ITEM_READY');
+    expect(code(() => tap(line('a'), { lineId: 'gone', ask }))).toBe('ITEM_MOVED');
+  });
+
   it('knows food that waits from food that was eaten before its bill was paid', () => {
     expect(stillWaits({ status: 'open', closedAt: null }, at(5))).toBe(true);
     expect(stillWaits({ status: 'paid', closedAt: at(4) }, at(5))).toBe(true);
@@ -413,5 +444,29 @@ describe('what the till is told', () => {
       { stationId: 'bar', new: 0, preparing: 0, ready: 0, urgent: 0, older: 0 },
       { stationId: null, new: 1, preparing: 0, ready: 0, urgent: 0, older: 0 },
     ]);
+  });
+
+  it('counts what an earlier day left on the screen: to make, and finished but never bumped', () => {
+    const old = (over: Partial<CountedTicket>): CountedTicket => ({
+      stationId: null,
+      status: 'done',
+      sentAt: at(5),
+      doneAt: at(6),
+      bumpedAt: null,
+      order: { status: 'paid', tradingDay: 'old' },
+      lines: [line('a', { readyAt: at(6) })],
+      ...over,
+    });
+    const older = (...tickets: CountedTicket[]) =>
+      stationNumbers([], tickets, 'today', new Date(at(21)))[0]!.older;
+    expect(older(old({}), old({ status: 'new', doneAt: null, lines: [line('a')] }))).toBe(2);
+    // Bumped, served, or its bill cancelled: off the screen.
+    expect(
+      older(
+        old({ bumpedAt: at(7) }),
+        old({ lines: [line('a', { readyAt: at(6), servedAt: at(7), servedByName: 'S' })] }),
+        old({ order: { status: 'void', tradingDay: 'old' } }),
+      ),
+    ).toBe(0);
   });
 });

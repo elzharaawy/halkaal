@@ -4,7 +4,7 @@ import { hqItems, PosError, type EventActor } from '@tably/pos-core';
 import { eq } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import { RelayError } from './auth';
-import { recallLast, ticketAndOrder } from './kitchen-routes';
+import { recallLast, setAvailable, ticketAndOrder } from './kitchen-routes';
 import { bumpTicket, saveItems } from './kitchen-states';
 import type { Store, Tenant, Writer } from './store';
 
@@ -89,7 +89,7 @@ export class HqKitchen {
     }
     const { ticket, order } = await ticketAndOrder(w.db, c.ticketId!);
     if (c.action === 'bump') {
-      await bumpTicket(w, ticket, order, by, now);
+      await bumpTicket(w, ticket, order, by, now, { onlyReady: true });
       return;
     }
     const changes = hqItems(
@@ -98,6 +98,12 @@ export class HqKitchen {
       c.by.name,
       now.toISOString(),
     );
+    // "Mark it sold out too", when the item was asked about just now: the cloud checked that this person may.
+    for (const s of c.steps ?? []) {
+      const item = 'ask' in s && s.ask.soldOut && changes.has(s.lineId);
+      const menuItemId = item && order.lines.find((l) => l.id === s.lineId)?.menuItemId;
+      if (menuItemId) await setAvailable(w, menuItemId, false, by);
+    }
     await saveItems(w, order, changes, by, now);
   }
 

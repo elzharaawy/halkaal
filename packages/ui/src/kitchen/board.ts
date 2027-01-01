@@ -13,6 +13,11 @@ import {
   type TicketStep,
 } from '@tably/domain';
 
+/*
+ * The rules of the kitchen's board, for the kitchen screen and for HQ's kitchen pages: what both show is worked out here
+ * and nowhere else.
+ */
+
 export type TicketTone = 'normal' | 'warn' | 'late';
 
 /** How long the kitchen has had it. A finished ticket stands still at the time it took. */
@@ -54,6 +59,25 @@ export const onScreen = (board: Pick<KitchenBoard, 'tickets' | 'toBump'>): Kitch
     (a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt) || a.id.localeCompare(b.id),
   );
 
+/**
+ * Tickets of an earlier trading day stand apart: nobody waits for them any more, so they are in none of today's numbers.
+ * A Relay from before this does not say which they are.
+ */
+export function byDay(
+  board: Pick<KitchenBoard, 'olderTicketIds'>,
+  tickets: KitchenTicket[],
+): { today: KitchenTicket[]; older: KitchenTicket[] } {
+  const ids = new Set(board.olderTicketIds);
+  return {
+    today: tickets.filter((t) => !ids.has(t.id)),
+    older: tickets.filter((t) => ids.has(t.id)),
+  };
+}
+
+/** "Dec 30", on the location's calendar. */
+export const dayOf = (at: string, timeZone: string | undefined): string =>
+  new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone });
+
 export interface StationChip {
   value: StationFilter;
   label: string;
@@ -61,7 +85,7 @@ export interface StationChip {
 }
 
 /** A ticket of a station that was removed since is one without a station: nobody would find it otherwise. */
-export function arrived(board: KitchenBoard): KitchenBoard {
+export function arrived<B extends KitchenBoard>(board: B): B {
   const known = new Set(board.stations.map((s) => s.id));
   const placed = (t: KitchenTicket) =>
     t.stationId && !known.has(t.stationId) ? { ...t, stationId: null } : t;
@@ -74,10 +98,11 @@ export function arrived(board: KitchenBoard): KitchenBoard {
 
 /** "All 9", "Grill 4", ... and "No station" only when such tickets exist, or that board is open. */
 export function stationChips(
-  board: Pick<KitchenBoard, 'stations' | 'tickets' | 'toBump'>,
+  board: Pick<KitchenBoard, 'stations' | 'tickets' | 'toBump' | 'olderTicketIds'>,
   open: StationFilter = 'all',
 ): StationChip[] {
-  const shown = onScreen(board);
+  const all = onScreen(board);
+  const shown = byDay(board, all).today;
   const chips: StationChip[] = [
     { value: 'all', label: 'All', count: shown.length },
     ...board.stations.map((s) => ({
@@ -86,9 +111,12 @@ export function stationChips(
       count: shown.filter((t) => t.stationId === s.id).length,
     })),
   ];
-  const unassigned = shown.filter((t) => t.stationId === null).length;
-  if (unassigned > 0 || open === 'none')
-    chips.push({ value: 'none', label: 'No station', count: unassigned });
+  if (open === 'none' || all.some((t) => t.stationId === null))
+    chips.push({
+      value: 'none',
+      label: 'No station',
+      count: shown.filter((t) => t.stationId === null).length,
+    });
   return chips;
 }
 
@@ -109,7 +137,10 @@ export interface StationCard extends Omit<StationNumbers, 'stationId'> {
 const COUNTS = ['new', 'preparing', 'ready', 'urgent', 'older'] as const;
 
 /** A card per station, one for tickets without, and one for all of them together. */
-export function stationCards(board: KitchenBoard, now: number): StationCard[] {
+export function stationCards(
+  board: Pick<KitchenBoard, 'stations' | 'tickets' | 'numbers'>,
+  now: number,
+): StationCard[] {
   const numbers =
     board.numbers ??
     // A Relay or API from before the start page knows whole tickets only: none is preparing or waits to be served.
@@ -202,7 +233,7 @@ const NOTHING: LineKitchen = {
 };
 
 /** Each ticket in its own list: with the last item ready it is finished, and an undo makes it one to make again. */
-function sorted(board: KitchenBoard, tickets: KitchenTicket[], at: string): KitchenBoard {
+function sorted<B extends KitchenBoard>(board: B, tickets: KitchenTicket[], at: string): B {
   const settled = tickets.map((t): KitchenTicket => {
     const done = laneOf({ ...t, status: 'new' }) === 'finish';
     if (done === (t.status === 'done')) return t;
@@ -216,11 +247,11 @@ function sorted(board: KitchenBoard, tickets: KitchenTicket[], at: string): Kitc
 }
 
 /** The board as it will be once the server took the tap: a cook does not wait for the network. */
-export const withSteps = (
-  board: KitchenBoard,
+export const withSteps = <B extends KitchenBoard>(
+  board: B,
   steps: readonly { lineId: string; from: KitchenState; to: KitchenState }[],
   at: string,
-): KitchenBoard =>
+): B =>
   sorted(
     board,
     onScreen(board).map((t) => ({
@@ -242,14 +273,14 @@ export const withSteps = (
   );
 
 /** Bumped: off the screen. */
-export const withoutTicket = (board: KitchenBoard, id: string): KitchenBoard => ({
+export const withoutTicket = <B extends KitchenBoard>(board: B, id: string): B => ({
   ...board,
   tickets: board.tickets.filter((t) => t.id !== id),
   toBump: (board.toBump ?? []).filter((t) => t.id !== id),
 });
 
 /** The server's answer in its place. A bumped ticket leaves, and one that was recalled comes back. */
-export function withTicket(board: KitchenBoard, ticket: KitchenTicket): KitchenBoard {
+export function withTicket<B extends KitchenBoard>(board: B, ticket: KitchenTicket): B {
   const rest = withoutTicket(board, ticket.id);
   // One from before the bump was kept says only that it is done.
   if (ticket.status === 'done' && ticket.bumpedAt !== null) return rest;
@@ -267,12 +298,15 @@ export function byCourse(lines: KitchenLine[]): [number, KitchenLine[]][] {
   return [...groups.entries()].sort(([a], [b]) => a - b);
 }
 
-/** The bottom bar: "8 open tickets", "12 finished today · average 7:48", and how many took too long. */
+/** The bottom bar: "8 open tickets", "12 finished today · average 7:48", and how many took too long. All of today. */
 export function summary(
-  board: Pick<KitchenBoard, 'tickets' | 'toBump' | 'doneToday' | 'averageTicketSeconds'>,
+  board: Pick<
+    KitchenBoard,
+    'tickets' | 'toBump' | 'olderTicketIds' | 'doneToday' | 'averageTicketSeconds'
+  >,
   now: number,
 ) {
-  const shown = onScreen(board);
+  const shown = byDay(board, onScreen(board)).today;
   return {
     open: `${shown.length} open ${shown.length === 1 ? 'ticket' : 'tickets'}`,
     today:

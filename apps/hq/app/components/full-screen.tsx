@@ -10,11 +10,13 @@ const never = () => () => undefined;
 
 /** Full screen as the browser says it is, so Esc changes it too. */
 export function useFullScreen() {
-  const on = useSyncExternalStore(
+  /** What is shown in full screen: the whole page, or one part of it. */
+  const element = useSyncExternalStore(
     watch,
-    () => document.fullscreenElement !== null,
-    () => false,
+    () => document.fullscreenElement,
+    () => null,
   );
+  const on = element !== null;
   // Nearly every browser has it, so the server draws it and nothing moves once the page is live.
   const supported = useSyncExternalStore(
     never,
@@ -29,7 +31,7 @@ export function useFullScreen() {
       // The browser said no (it asks for a click, or the window is closing): the button still shows how things are.
       () => undefined,
     );
-  return { on, supported, toggle };
+  return { on, element, supported, toggle };
 }
 
 /** Full screen, on and off; gone where the browser has none. */

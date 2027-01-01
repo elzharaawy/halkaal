@@ -53,14 +53,27 @@ what waits for that bill is closed without being booked, kept with who and why. 
 
 ## Part 4. HQ's kitchen is the kitchen screen
 
-- One shared place: `packages/ui/src/kitchen/` (rules, lanes, cards, dialogs, station cards). Both apps draw the board from it and keep
-  only their frame: how they sign in, load, send a tap, and say that a line is down.
+Built. The rows are in `docs/design-map.md`, "HQ kitchen".
+
+- One shared place: `packages/ui/src/kitchen/` (rules, lanes, cards, dialogs, station cards, reading and tapping). Both apps draw the board from it and keep
+  only their frame: how they sign in, which server they ask, and how they say that a line is down.
 - The kitchen screen stays dark; HQ follows its own light or dark look, with the same tokens.
 - HQ can do what the kitchen screen can: tap an item and undo it, "Can't make this" and take it back, 86 an item. At a Relay location each
-  is asked of the Relay (`hq_kitchen_commands`), as "Bump" is today.
-- "Kitchen orders" is the compact list of the same tickets in the same three steps.
-- Tickets of earlier days stand apart, in the same way in both.
-- No action button: for somebody who may only look, while the Relay is offline, or when it is too old. The page says which, and how old its picture is.
+  is asked of the Relay (`hq_kitchen_commands`), as "Bump" was.
+- "Kitchen orders" is the compact list of the same tickets in the same three steps, with its station filter. It never had a search.
+- "Kitchen stations" has the start page's cards. A card opens its station on the display.
+- Tickets of earlier days stand at the end of their lane, in the same way in both, and are in no number.
+- No action button: while the Relay is offline, when it is too old, or when the organisation only reads. The page says which, and how old its picture is.
+
+**Choices.**
+
+- "Mark served" has no place on the kitchen screen's board (the waiter says it on the till). HQ had it, so it moved to "Needs attention" on Kitchen stations:
+  food that waits 5 minutes or longer.
+- Without a Relay a tap in HQ shows at once, as on the kitchen screen. With one it shows when the Relay made it: HQ must not show what may still be refused.
+- Selling out from HQ's kitchen needs the right to change the menu, as everywhere in HQ. The kitchen screen has no such rights and keeps its button.
+- "Ready" on a station's card counts bills still open, as on the kitchen screen. Food of a bill that was paid meanwhile is named in the figure "Ready to serve".
+- No database change. The kitchen screen's board now also carries the server's time, the location's time zone and the tickets of earlier days; an older Relay does not
+  send them, and the screen works as before.
 
 ## Order
 

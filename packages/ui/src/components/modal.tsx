@@ -10,6 +10,12 @@ export const ModalClose = Dialog.Close;
 /** Scrim behind modals and sheets (design: rgba(15,23,42,0.45)). */
 export const overlayClass = 'fixed inset-0 z-50 bg-scrim';
 
+/**
+ * Where dialogs open: the page, or the one part of it that is shown in full screen, as the browser shows nothing outside
+ * that part.
+ */
+export const ModalContainer = React.createContext<HTMLElement | null>(null);
+
 export interface ModalContentProps extends Omit<
   React.ComponentPropsWithoutRef<typeof Dialog.Content>,
   'title'
@@ -25,7 +31,7 @@ export const ModalContent = React.forwardRef<
   React.ComponentRef<typeof Dialog.Content>,
   ModalContentProps
 >(({ className, children, title, description, hideTitle = false, ...props }, ref) => (
-  <Dialog.Portal>
+  <Dialog.Portal container={React.useContext(ModalContainer)}>
     <Dialog.Overlay className={overlayClass} />
     <Dialog.Content
       ref={ref}

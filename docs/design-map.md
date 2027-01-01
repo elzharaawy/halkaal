@@ -662,7 +662,7 @@ waits, older versions, "They answered…" (by phone) and Withdraw on the quotati
 | `quotation-yes`    | 4b   | hq         | `/quotations/:id` after a yes                                |
 
 Slice 5, drawn and **built 2026-12-29** (§8 of the plan). Differences: the rounding is saved at once when it is chosen; an old rate and venues with an older Relay each have a line of their own, not drawn.
-Since 2027-01-02 it is a part of Settings › Taxes & currency, not a page of its own (`docs/repair-settings-kitchen-plan.md`).
+Since 2027-01-02 it is a part of Settings › Taxes & currency, not a page of its own (`docs/repair-settings-kitchen-plan.md`); `built/settings*` are pictures of that page.
 
 | Image                     | App             | Route / screen                                        |
 | ------------------------- | --------------- | ----------------------------------------------------- |
@@ -768,19 +768,26 @@ No picture was drawn for these; they use the till's own notices, lists and butto
 
 HTML source in `source/`. All three are in the sidebar module Kitchen, after Menus, and show one location: the selected one.
 
-| Image              | App | Route / screen                                                                     | Status |
-| ------------------ | --- | ---------------------------------------------------------------------------------- | ------ |
-| `kitchen-orders`   | hq  | `/kitchen/orders`: New, Preparing, Ready to serve; one button moves a ticket on    | built  |
-| `kitchen-display`  | hq  | `/kitchen/display`: large tickets with timers, Bump, Recall last bumped            | built  |
-| `kitchen-stations` | hq  | `/kitchen`: four figures, a card per station, what needs attention, sold out items | built  |
+**Since 2027-01-02 these pages are the kitchen screen's board** (`15 kitchen and terminal`, built once in `packages/ui/src/kitchen/` for both apps), in
+HQ's frame. That replaces the older look of the first two images; `built/` has pictures of what is there now, taken by `e2e/kitchen-pages.spec.ts`.
 
-- Matches: layout, sizes, colours, texts and the order of the tickets, compared with the images' own data at 1440px, light.
-- Beyond the images: **tickets of earlier days** stand under "From earlier days" and are in none of today's figures; a tap that did not work says why
-  under its button; a line on top says when the page is out of date or the Relay is out of reach; a ticket with only an open question of the kitchen
-  left shows "Waiting for the waiter"; with "All locations" selected the page names the location it shows.
+| Image              | App | Route / screen                                                                                              | Status                                             |
+| ------------------ | --- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `kitchen-display`  | hq  | `/kitchen/display`: the kitchen screen's board (`built/beside-display`, `-full-screen`, `-sending`)         | replaced by the kitchen screen's design            |
+| `kitchen-orders`   | hq  | `/kitchen/orders`: the same tickets and steps as a compact list (`built/orders`)                            | replaced by the kitchen screen's design            |
+| `kitchen-stations` | hq  | `/kitchen`: the start page's station cards, four figures, what needs attention, sold out (`built/stations`) | figures and lists as drawn, station cards replaced |
+
+- **The same on both**: lanes, cards, words, buttons, timers and their colours, the order of the tickets, tickets of earlier days at the end of each lane
+  ("From earlier days", with the day instead of a timer), station names and numbers, the line at the foot, every dialog.
+- **Only in HQ**: the order behind a ticket's name (a link, not in full screen); on the stations page the oldest ticket and average of each station, the four
+  figures, "Needs attention" with "Mark served" for food that waits 5 minutes or longer, and "Back on".
+- **Differs because it has to**: HQ follows its light or dark look, the kitchen screen is always dark. Beside HQ's sidebar three lanes fit from 930px of room
+  (the compact list: 680px), below that it is one lane with tabs, as on the kitchen screen below 1024px. HQ's page scrolls as a page with the foot kept in
+  view; in full screen each lane scrolls, as on the kitchen screen. "86 an item", "Mark as sold out" and "Back on" are for people who may change the menu.
 - **At a location with a Relay** a tap shows "Sending to the kitchen…" until the Relay made the change: a few seconds, up to 15 for the first one. The Relay
-  must be 0.1.11 or newer; with an older one the pages only show.
-- Without a picture: dark, the phone (one column, the station chips scroll sideways), 768 to 1280px, full screen, empty columns.
+  must be 0.1.11 or newer. With an older one, one that is out of reach, or in an organisation that only reads, there are no buttons for the tickets, and a line
+  says why; while the Relay is away also how old the picture is. When HQ itself cannot be reached the buttons wait.
+- With "All locations" selected the page names the location it shows.
 
 ## HQ top bar, template customizer and notifications (`docs/design/14 update design/`)
 
@@ -849,6 +856,8 @@ designer's notes: neither is on a screen. The plan and its choices: `docs/kitche
   that is not as far as its card. After the first ticket of the day the line says how many were finished and the average.
 - Without a picture: the start page, tickets without a station, a question to the waiter ("Waiting for the waiter", the button is off), voided items, online orders,
   no connection, and the narrow screens: one lane with three tabs below 1024px, the stations in a second row; below 820px height the title gets smaller.
+- Since 2027-01-02: **tickets of earlier days** stand at the end of their lane under "From earlier days", with the day instead of a timer, and are in none of the numbers.
+  The board is shared with HQ (`packages/ui/src/kitchen/`, "HQ kitchen" above).
 
 **Terminal top bar and floor plan**
 

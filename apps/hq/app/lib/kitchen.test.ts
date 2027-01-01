@@ -3,30 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { clockOf } from './clock';
 import {
   askedOf,
-  atStation,
   attentionOf,
   closedBecause,
-  cooked,
-  cookedTone,
-  displayTicketsOf,
-  isAlert,
+  figuresOf,
   minutes,
-  pack,
-  personOf,
+  paceOf,
   shortName,
-  stationCards,
-  stationChips,
-  stationIn,
-  stepsOf,
-  stopwatch,
-  tableLabel,
-  ticketsOf,
-  toneOf,
-  whereOf,
   shortWhere,
+  stationIn,
+  tableLabel,
 } from './kitchen';
 
-// The kitchen of the designs (docs/design/kitchen), at 6:47:22 PM.
+// What only HQ's kitchen pages have around the shared board (its own rules: packages/ui/src/kitchen). The kitchen of the
+// designs (docs/design/kitchen), at 6:47:22 PM.
 const clock = clockOf('America/New_York');
 const NOW = Date.parse('2026-12-31T23:47:22Z');
 const ago = (mm: number, ss = 0) => new Date(NOW - (mm * 60 + ss) * 1000).toISOString();
@@ -99,6 +88,26 @@ const MAKING = { preparingAt: ago(5) };
 const board = () => ({
   stations: STATIONS,
   olderTicketIds: [] as string[],
+  averageTicketSeconds: 462,
+  /** As the server counts them: new, preparing, ready, urgent, older. */
+  numbers: (
+    [
+      ['grill', 0, 1, 1, 0, 0],
+      ['pizza oven', 1, 1, 1, 0, 0],
+      ['pasta', 1, 2, 0, 1, 0],
+      ['cold', 1, 0, 1, 0, 0],
+      ['bar', 1, 0, 0, 0, 0],
+      [null, 0, 0, 0, 0, 0],
+    ] as const
+  ).map(([stationId, fresh, preparing, ready, urgent, older]) => ({
+    stationId,
+    new: fresh,
+    preparing,
+    ready,
+    urgent,
+    older,
+  })),
+  toBump: [] as KitchenTicket[],
   stationPace: [
     { stationId: 'grill', averageSeconds: 545 },
     { stationId: 'pizza oven', averageSeconds: 418 },
@@ -147,81 +156,71 @@ const board = () => ({
     }),
   ],
 });
-const all = () => ticketsOf(board());
-const one = (n: number, from = all()) => from.find((t) => t.orderNumber === n)!;
 
-describe('the board', () => {
-  it('has the numbers of the designs, the same on every page', () => {
-    const tickets = all();
-    const column = (c: string) => tickets.filter((t) => t.column === c).map((t) => t.orderNumber);
-    expect(column('new')).toEqual([46, 47, 48, 49]);
-    expect(column('preparing')).toEqual([41, 43, 44, 45]);
-    expect(column('ready')).toEqual([39, 40, 42]);
-    const chips = (list = tickets) =>
-      stationChips(STATIONS, list, 'all').map((c) => `${c.label} ${c.count}`);
-    expect(chips()).toEqual([
-      'All stations 11',
-      'Grill 2',
-      'Pizza oven 3',
-      'Pasta 3',
-      'Cold 2',
-      'Bar 1',
-    ]);
-    expect(chips(tickets.filter((t) => t.column !== 'ready'))).toEqual([
-      'All stations 8',
-      'Grill 1',
-      'Pizza oven 2',
-      'Pasta 3',
-      'Cold 1',
-      'Bar 1',
-    ]);
-    expect(
-      stationCards(board(), tickets, NOW).map((s) => [
-        s.name,
-        s.new,
-        s.preparing,
-        s.ready,
-        s.urgent,
-        stopwatch(s.oldest!),
-        stopwatch(s.average!),
-      ]),
-    ).toEqual([
-      ['Grill', 0, 1, 1, 0, '6:05', '9:05'],
-      ['Pizza oven', 1, 1, 1, 0, '8:20', '6:58'],
-      ['Pasta', 1, 2, 0, 1, '16:42', '9:40'],
-      ['Cold', 1, 0, 1, 0, '3:05', '4:12'],
-      ['Bar', 1, 0, 0, 0, '0:40', '2:50'],
-    ]);
-  });
-
-  it('colours by time: 10 and 15 minutes to make it, 5 and 10 to serve it', () => {
-    const tickets = all();
-    expect([41, 43, 44, 39, 40].map((n) => toneOf(one(n, tickets), NOW))).toEqual([
-      'danger',
-      'warning',
-      'none',
-      'warning',
-      'none',
-    ]);
-    const later = NOW + 4 * 60_000;
-    expect(toneOf(one(39, tickets), later)).toBe('danger');
-  });
-
-  it('shows a ticket of a removed station, and the ones without, together', () => {
+describe('the stations page', () => {
+  it('has its four figures from the numbers of the station cards', () => {
     const b = board();
-    b.stations = STATIONS.filter((s) => s.id !== 'bar');
-    b.tickets.push(ticket(50, null, null, null, ago(1), [line(1, 'Water')]));
-    const tickets = ticketsOf(b);
-    expect(stationChips(b.stations, tickets, 'all').at(-1)).toEqual({
-      value: 'none',
-      label: 'No station',
-      count: 2,
+    expect(figuresOf(b, NOW)).toEqual({
+      fresh: 4,
+      preparing: 4,
+      ready: 3,
+      urgent: 1,
+      late: { orderNumber: 41, where: 'Table 5', station: 'Pasta' },
+      // #39, ready for 6:10.
+      longestWait: 370,
+      onPaidBills: 0,
     });
-    expect(atStation(tickets, 'none').map((t) => t.orderNumber)).toEqual([49, 50]);
-    expect(stationCards(b, tickets, NOW).at(-1)).toMatchObject({ id: null, new: 2 });
-    // Open on it, the last one leaves: the chip stays.
-    expect(stationChips(b.stations, [], 'none').at(-1)!.value).toBe('none');
-    expect(stationChips(b.stations, [], 'all').at(-1)!.value).toBe('cold');
+    // Food of a bill that was paid meanwhile is on no station's card, as on the kitchen screen; here it is named.
+    b.numbers[0]!.ready = 0;
+    expect(figuresOf(b, NOW)).toMatchObject({ ready: 2, onPaidBills: 1 });
+    b.readyTickets = [];
+    b.tickets = [];
+    expect(figuresOf(b, NOW)).toMatchObject({ longestWait: null, late: null, onPaidBills: 0 });
+  });
+
+  it('adds each station’s oldest open ticket and its average', () => {
+    const b = board();
+    const pace = (station: string) => paceOf(b, station, NOW);
+    expect(['grill', 'pizza oven', 'pasta', 'cold', 'bar'].map(pace)).toEqual([
+      { oldest: 365, average: 545 },
+      { oldest: 500, average: 418 },
+      { oldest: 1_002, average: 580 },
+      { oldest: 185, average: 252 },
+      { oldest: 40, average: 170 },
+    ]);
+    expect(pace('none')).toEqual({ oldest: null, average: null });
+    expect(pace('all')).toEqual({ oldest: 1_002, average: 462 });
+  });
+
+  it('keeps tickets of earlier days out of them, and names them apart', () => {
+    const b = board();
+    b.tickets.unshift(
+      ticket(7, 'grill', 'T2', 'Ana Costa', '2026-12-21T20:00:00Z', [line(1, 'Steak')]),
+    );
+    b.olderTicketIds = ['t7'];
+    expect(paceOf(b, 'grill', NOW).oldest).toBe(365);
+    expect(figuresOf(b, NOW).late).toMatchObject({ orderNumber: 41 });
+    expect(attentionOf(b, NOW, clock).at(-1)).toMatchObject({
+      kind: 'older',
+      orderId: 'o7',
+      title: '#7 · Table T2 is from Dec 21',
+      detail: 'Grill · 1× Steak · not finished that day',
+    });
+    // One that was finished that day, and that nobody took off the kitchen's screen.
+    b.toBump = [
+      ticket(3, 'grill', null, null, '2026-12-20T20:00:00Z', [line(1, 'Steak')], {
+        status: 'done',
+        doneAt: '2026-12-20T20:10:00Z',
+      }),
+    ];
+    b.olderTicketIds.push('t3');
+    expect(attentionOf(b, NOW, clock).filter((a) => a.kind === 'older')).toMatchObject([
+      {
+        orderId: null,
+        title: '2 tickets are from earlier days',
+        detail: 'The oldest is #3 of Dec 20 · bump them if they were made',
+      },
+    ]);
   });
 
   it('opens the station of the address, or all of them when it is gone', () => {
@@ -233,45 +232,37 @@ describe('the board', () => {
       'all',
     ]);
   });
-
-  it('keeps tickets of earlier days out of the numbers, and names them', () => {
-    const b = board();
-    b.tickets.unshift(
-      ticket(7, 'grill', 'T2', 'Ana Costa', '2026-12-21T20:00:00Z', [line(1, 'Steak')]),
-    );
-    b.olderTicketIds = ['t7'];
-    let tickets = ticketsOf(b);
-    expect(stationCards(b, tickets, NOW)[0]).toMatchObject({ new: 0, urgent: 0, oldest: 365 });
-    expect(attentionOf(tickets, NOW, clock).at(-1)).toMatchObject({
-      kind: 'older',
-      orderId: 'o7',
-      title: '#7 · Table T2 is from Dec 21',
-    });
-    b.tickets.unshift(ticket(3, 'grill', null, null, '2026-12-20T20:00:00Z', [line(1, 'Steak')]));
-    b.olderTicketIds.push('t3');
-    tickets = ticketsOf(b);
-    expect(attentionOf(tickets, NOW, clock).filter((a) => a.kind === 'older')).toMatchObject([
-      {
-        orderId: null,
-        title: '2 tickets are from earlier days',
-        detail: 'The oldest is #3 of Dec 20 · bump them if they were made',
-      },
-    ]);
-  });
 });
 
-describe('what a card says', () => {
-  it('where it goes, and who to ask', () => {
-    const say = (n: number) =>
-      [whereOf(one(n), clock), personOf(one(n))].filter(Boolean).join(' · ');
-    expect(say(46)).toBe('Dine-in · Table 4 · Marco R.');
-    expect(say(48)).toBe('Takeaway · Priya S.');
-    expect(say(49)).toBe('Dine-in · Bar 2 · Leo K.');
-    expect(say(44)).toBe('Online · Pickup 7:05 PM · Lucia');
-    const delivery = { ...one(48), orderType: 'delivery' as const, deliveryName: 'Lucia' };
-    expect(whereOf(delivery, clock)).toBe('Delivery · Lucia');
-    expect(personOf(delivery)).toBe('Priya S.');
-    expect(shortWhere(delivery)).toBe('Delivery');
+describe('what needs attention', () => {
+  it('is what the design lists, in its order', () => {
+    expect(
+      attentionOf(board(), NOW, clock).map(({ kind, title, detail }) => [kind, title, detail]),
+    ).toEqual([
+      [
+        'late',
+        '#41 · Table 5 is 16 min old',
+        'Pasta · 2× Pappardelle ragù, 1× Linguine vongole · Marco R.',
+      ],
+      [
+        'ask',
+        'Can’t make 1× Bruschetta for #47 · Table 7',
+        'Cold · No bread left · waiting for Chloé D. to answer',
+      ],
+      ['ready', '#39 · Takeaway has been ready for 6 min', 'Pizza oven · 1× Quattro formaggi'],
+    ]);
+  });
+
+  it('can say that ready food was served, and nothing else', () => {
+    expect(attentionOf(board(), NOW, clock).map((a) => a.toServe)).toEqual([null, null, 't39']);
+  });
+
+  it('calls a table, a guest and a waiter as people do', () => {
+    const b = board();
+    const where = (n: number) =>
+      shortWhere([...b.tickets, ...b.readyTickets].find((t) => t.orderNumber === n)!);
+    expect([46, 48, 49, 44].map(where)).toEqual(['Table 4', 'Takeaway', 'Bar 2', 'Online']);
+    expect(shortWhere({ ...b.tickets[6]!, orderType: 'delivery' })).toBe('Delivery');
     expect(['4', 'T1', '12b', 'Bar 2', 'Table 9', 'Patio'].map(tableLabel)).toEqual([
       'Table 4',
       'Table T1',
@@ -281,53 +272,30 @@ describe('what a card says', () => {
       'Patio',
     ]);
     expect([shortName('Hiil'), shortName(' '), shortName(null)]).toEqual(['Hiil', null, null]);
-  });
-
-  it('times and allergies', () => {
     expect([minutes(40), minutes(60), minutes(1_002)]).toEqual(['<1 min', '1 min', '16 min']);
-    expect(['Nut allergy', 'COELIAC', 'No chilli'].map(isAlert)).toEqual([true, true, false]);
   });
 });
 
-describe('the buttons', () => {
-  it('send each item’s step from what the card shows, never one the waiter has to answer about', () => {
-    const steps = (n: number) => {
-      const t = one(n);
-      return stepsOf(t).map((s) => [t.lines.find((l) => l.id === s.lineId)!.name, s.from, s.to]);
-    };
-    expect(steps(47)).toEqual([['Burrata', 'sent', 'preparing']]);
-    expect(steps(43)).toEqual([
-      ['Rigatoni alla vodka', 'preparing', 'ready'],
-      ['Cacio e pepe', 'sent', 'ready'],
-    ]);
-  });
-
-  it('have nothing to send when all that is left waits for the waiter, was cancelled or given back', () => {
-    const b = board();
-    b.tickets = [
-      ticket(60, 'grill', '1', null, ago(3), [
-        line(1, 'Made', { ...MAKING, readyAt: ago(1) }),
-        line(1, 'Asked', ask('Sold out', ago(1))),
-        line(1, 'Cancelled', {}, { status: 'void' }),
-        line(1, 'Given back', ask('Sold out', ago(1), 'refunded')),
-      ]),
-    ];
-    const [t] = ticketsOf(b);
-    expect(t!.column).toBe('preparing');
-    expect(stepsOf(t!)).toEqual([]);
-  });
-
-  it('cannot be tapped while the Relay is away or too old, and say why', () => {
+describe('a venue with a Relay', () => {
+  it('takes no taps while the Relay is away or too old, and says why and how old the picture is', () => {
     const at = { location: { id: 'x', name: 'Camden', businessName: 'N', timezone: 'UTC' } };
-    const why = (link: 'cloud' | 'relay' | 'relay_offline', relayTooOld = false) =>
-      closedBecause({ ...at, link, relayTooOld });
+    const why = (
+      link: 'cloud' | 'relay' | 'relay_offline',
+      relayTooOld = false,
+      relaySeenAt: string | null = ago(12),
+    ) => closedBecause({ ...at, link, relayTooOld, relaySeenAt }, NOW, clock);
     expect(why('cloud')).toBeNull();
     expect(why('relay')).toBeNull();
-    expect(why('relay', true)).toMatch(/Camden is too old/);
-    expect(why('relay_offline')).toMatch(/Camden cannot be reached/);
+    expect(why('relay', true)).toMatch(/Camden is too old to take changes from HQ/);
+    expect(why('relay_offline')).toBe(
+      'The Relay at Camden cannot be reached. This is the kitchen as it was 12 min ago (6:35 PM). You can change tickets here again once it is back; its own kitchen screens go on working.',
+    );
+    expect(why('relay_offline', false, '2026-12-30T20:05:00Z')).toContain('(Dec 30, 3:05 PM)');
+    // Paired, and never heard.
+    expect(why('relay_offline', false, null)).toContain('It has not sent anything yet.');
   });
 
-  it('say what became of a tap the Relay was asked for, for a short while', () => {
+  it('says what became of a tap the Relay was asked for, for a short while', () => {
     const asked = (status: HqKitchenAsked['status'], s = 1, detail: string | null = null) => ({
       asked: [
         {
@@ -346,63 +314,5 @@ describe('the buttons', () => {
     expect(askedOf(asked('refused', 2, 'It moved'), 't41', NOW).problem).toBe('It moved');
     expect(askedOf(asked('expired', 61), 't41', NOW).problem).toMatch(/did not answer in time/);
     expect(askedOf(asked('expired', 120), 't41', NOW).problem).toBeNull();
-  });
-});
-
-describe('the display', () => {
-  it('shows what the kitchen screen shows: to make, and finished until it is bumped, at the time it took', () => {
-    const made = { readyAt: ago(2) };
-    const board = {
-      stations: STATIONS,
-      olderTicketIds: [],
-      tickets: [ticket(1, 'grill', '4', 'Marco Rossi', ago(5), [line(1, 'Steak')])],
-      toBump: [
-        ticket(2, 'grill', '5', 'Marco Rossi', ago(14), [line(1, 'Soup', made)], {
-          status: 'done',
-          doneAt: ago(2),
-        }),
-      ],
-    };
-    const cards = displayTicketsOf(board);
-    expect(cards.map((t) => [t.orderNumber, t.column])).toEqual([
-      [2, 'ready'],
-      [1, 'new'],
-    ]);
-    // 12 minutes, however long it waits to be bumped.
-    expect(cards.map((t) => cooked(t, NOW))).toEqual([12 * 60, 5 * 60]);
-    expect(cards.map((t) => cookedTone(t, NOW))).toEqual(['warning', 'none']);
-  });
-
-  it('fills its columns from the oldest ticket on, as the design does', () => {
-    const open = all().filter((t) => t.column !== 'ready');
-    const packed = (n: number) => pack(open, n).map((c) => c.map((t) => t.orderNumber));
-    expect(packed(4)).toEqual([
-      [41, 46],
-      [43, 47],
-      [44, 48],
-      [45, 49],
-    ]);
-    expect(packed(1)).toEqual([[41, 43, 44, 45, 46, 47, 48, 49]]);
-    expect(packed(0)).toEqual(packed(1));
-  });
-});
-
-describe('what needs attention', () => {
-  it('is what the design lists, in its order', () => {
-    expect(
-      attentionOf(all(), NOW, clock).map(({ kind, title, detail }) => [kind, title, detail]),
-    ).toEqual([
-      [
-        'late',
-        '#41 · Table 5 is 16 min old',
-        'Pasta · 2× Pappardelle ragù, 1× Linguine vongole · Marco R.',
-      ],
-      [
-        'ask',
-        'Can’t make 1× Bruschetta for #47 · Table 7',
-        'Cold · No bread left · waiting for Chloé D. to answer',
-      ],
-      ['ready', '#39 · Takeaway has been ready for 6 min', 'Pizza oven · 1× Quattro formaggi'],
-    ]);
   });
 });

@@ -3,21 +3,23 @@ import {
   errorResponseSchema,
   hqKitchenAskedSchema,
   hqKitchenBoardSchema,
-  ticketStepsSchema,
+  hqKitchenStepsSchema,
   kitchenTicketSchema,
   uuidSchema,
   type HqKitchenCommand,
 } from '@tably/domain';
-import { hqItems } from '@tably/pos-core';
+import { hqItems, type KitchenChanges } from '@tably/pos-core';
 import { and, asc, eq } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { assertLocationAccess } from '../authz';
+import { setAvailability } from '../availability';
 import { withTenant, type Db, type Tx } from '../db';
-import { notFound } from '../errors';
+import { forbidden, notFound } from '../errors';
 import { assertVenue } from '../head-office';
 import {
+  kitchenBoard,
   loadKitchenBoardCore,
   loadTickets,
   recallLatestTicket,
@@ -33,7 +35,7 @@ import {
 } from '../kitchen/states';
 import type { GuestMail } from '../online/guest-mail';
 import { memberName } from '../orders/moves';
-import { venueLink } from '../relay/link';
+import { venueLink, venueRelay } from '../relay/link';
 
 const { itemLocationOverrides, kitchenStations, kitchenTickets, locations, menuCategories } =
   schema;
@@ -50,6 +52,10 @@ const answers = { 200: kitchenTicketSchema, 202: hqKitchenAskedSchema, ...errors
 const bearer = [{ bearerAuth: [] }];
 const locationParam = z.object({ locationId: uuidSchema });
 const ticketParam = locationParam.extend({ ticketId: uuidSchema });
+
+/** The items "Can't make this" marks sold out too. */
+const soldOutWith = (steps: HqKitchenCommand['steps']): Set<string> =>
+  new Set((steps ?? []).flatMap((s) => ('ask' in s && s.ask.soldOut ? [s.lineId] : [])));
 
 /**
  * HQ's kitchen pages (docs/design/kitchen): what the kitchen screen shows, and its taps by somebody signed in to HQ
@@ -89,7 +95,7 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
         const loc = await venue(tx, req, req.params.locationId);
         const now = new Date();
         const core = await loadKitchenBoardCore(tx, loc.id, now);
-        const link = await venueLink(tx, loc.id);
+        const { link, seenAt } = await venueRelay(tx, loc.id);
         const soldOut = await tx
           .select({
             id: menuItems.id,
@@ -118,23 +124,11 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
         const tooOld = link !== 'cloud' && (await relayTooOld(tx, loc.id));
         if (link !== 'cloud') await noteWatching(tx, loc.id);
         return {
-          now: now.toISOString(),
+          ...(await kitchenBoard(tx, core)),
           link,
           relayTooOld: tooOld,
-          location: {
-            id: core.location.id,
-            name: core.location.name,
-            businessName: core.location.businessName,
-            timezone: core.location.timezone,
-          },
-          courseNames: core.courseNames,
-          stations: core.stations,
-          tickets: core.tickets,
-          olderTicketIds: core.olderTicketIds,
+          relaySeenAt: seenAt?.toISOString() ?? null,
           readyTickets: await loadTickets(tx, core.ready),
-          toBump: await loadTickets(tx, core.toBump),
-          doneToday: core.doneToday,
-          averageTicketSeconds: core.averageTicketSeconds,
           stationPace: await stationPace(tx, core),
           soldOutItems: soldOut.map((r) => ({ ...r, since: r.since?.toISOString() ?? null })),
           asked,
@@ -164,15 +158,26 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
         return { asked: await askRelay(tx, place, { action, ticketId, steps, by }) };
       }
       const ticket = await lockTicket(tx, loc.id, ticketId);
-      const lines = (await linesOfTickets(tx, [ticket.id])).map(kitchenLine);
-      const updated =
-        action === 'bump'
-          ? await bumpTicket(tx, ticket)
-          : await changeItems(
-              tx,
-              ticket,
-              hqItems({ action, steps }, lines, by.name, new Date().toISOString()),
-            );
+      if (action === 'bump') {
+        const bumped = await bumpTicket(tx, ticket, { onlyReady: true });
+        return { ticket: (await loadTickets(tx, [bumped]))[0]! };
+      }
+      const rows = await linesOfTickets(tx, [ticket.id]);
+      const changes: KitchenChanges = hqItems(
+        { action, steps },
+        rows.map(kitchenLine),
+        by.name,
+        new Date().toISOString(),
+      );
+      // Only for what changed: sent twice, somebody may have put it back on sale in between.
+      for (const { id, menuItemId } of rows)
+        if (menuItemId && changes.has(id) && soldOutWith(steps).has(id))
+          await setAvailability(
+            tx,
+            { orgId: org, businessId: loc.businessId, locationId: loc.id, itemId: menuItemId },
+            false,
+          );
+      const updated = await changeItems(tx, ticket, changes);
       return { ticket: (await loadTickets(tx, [updated]))[0]! };
     });
     if (out.asked) return reply.code(202).send(out.asked);
@@ -187,14 +192,20 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
       preHandler: usePos,
       schema: {
         tags: ['kitchen'],
-        summary: 'Start cooking, or mark ready: every item’s step carries what the page showed',
+        summary:
+          'The kitchen screen’s taps on a ticket’s items: a step or its undo, which carries what the page showed, “Can’t make this” (marking it sold out needs menu:manage), or that it can be made after all',
         security: bearer,
         params: ticketParam,
-        body: ticketStepsSchema,
+        body: hqKitchenStepsSchema,
         response: answers,
       },
     },
-    async (req, reply) => change(req, reply, req.params, 'steps', req.body.steps),
+    async (req, reply) => {
+      const { steps } = req.body;
+      if (soldOutWith(steps).size > 0 && !req.user.perms.includes('menu:manage'))
+        throw forbidden('Missing permission menu:manage', 'MISSING_PERMISSION');
+      return change(req, reply, req.params, 'steps', steps);
+    },
   );
 
   app.post(
@@ -204,7 +215,7 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
       schema: {
         tags: ['kitchen'],
         summary:
-          'Make everything left on a ticket ready and take it off the kitchen screen; an item the waiter still has to answer about stays',
+          'Take a finished ticket off the kitchen screen (another screen may already have done so); 409 NOT_READY while something is left to make',
         security: bearer,
         params: ticketParam,
         response: answers,

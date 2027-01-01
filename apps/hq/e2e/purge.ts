@@ -340,6 +340,21 @@ export async function backdateTicket(ticketId: string, minutes: number, since: D
   });
 }
 
+/** Make an order a test sent one of the day before: nobody can wait a day in a test. Only one made since it started. */
+export async function backdateOrder(orderId: string, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(
+      `update orders set trading_day = trading_day - 1, opened_at = opened_at - interval '1 day'
+        where id = $1 and opened_at >= $2`,
+      [orderId, since],
+    );
+    await q(
+      `update kitchen_tickets set sent_at = sent_at - interval '1 day' where order_id = $1 and sent_at >= $2`,
+      [orderId, since],
+    );
+  });
+}
+
 /** The Relay of a location a test made was last heard from some minutes ago (nobody waits for that in a test). */
 export async function backdateRelay(locationId: string, minutes: number, since: Date) {
   await inOwnerTransaction(async (q) => {

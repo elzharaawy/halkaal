@@ -162,6 +162,9 @@ Details and every choice: `docs/phase-10-plan.md`, part 4.
 
 ## HQ kitchen pages (designs of 2026-12-31, `docs/design/kitchen/`)
 
+**Replaced on 2027-01-02**: the three pages show the kitchen screen's own board, in its three steps and words (`docs/repair-settings-kitchen-plan.md`, part 4). What is written here about a Relay, earlier days and the
+rights still holds; "Mark served" is on Kitchen stations now.
+
 Not a part of the phase's plan; asked for on 2027-01-01. Three pages in a new sidebar module, Kitchen, after Menus. Everybody who may use the till (`pos:use`) has them, for one location at a time.
 
 - **Kitchen orders** (`/kitchen/orders`). New, Preparing, Ready to serve. One button moves a ticket on: Start cooking, Mark ready, Mark served. Filter by station.

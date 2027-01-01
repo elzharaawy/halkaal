@@ -25,7 +25,12 @@ import { withTenant, type Db, type Tx } from '../db';
 import { forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER, type DeviceContext } from '../plugins/auth';
 import { type GuestMail } from '../online/guest-mail';
-import { loadKitchenBoardCore, loadTickets, recallLatestTicket } from '../kitchen/board';
+import {
+  kitchenBoard,
+  loadKitchenBoardCore,
+  loadTickets,
+  recallLatestTicket,
+} from '../kitchen/board';
 import {
   bumpTicket,
   changeItems,
@@ -104,21 +109,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
     async (req) => {
       const d = req.device!;
       return withTenant(db, d.orgId, async (tx) => {
-        const core = await loadKitchenBoardCore(tx, d.locationId, new Date());
-        return {
-          location: {
-            id: core.location.id,
-            name: core.location.name,
-            businessName: core.location.businessName,
-          },
-          courseNames: core.courseNames,
-          stations: core.stations,
-          tickets: core.tickets,
-          toBump: await loadTickets(tx, core.toBump),
-          doneToday: core.doneToday,
-          averageTicketSeconds: core.averageTicketSeconds,
-          numbers: core.numbers,
-        };
+        return kitchenBoard(tx, await loadKitchenBoardCore(tx, d.locationId, new Date()));
       });
     },
   );

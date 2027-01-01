@@ -89,6 +89,17 @@ const board = (token = owner) =>
 const steps = (o: Order, ...all: [name: string, from: string, to: string][]) => ({
   steps: all.map(([name, from, to]) => ({ lineId: lineOf(o, name).id, from, to })),
 });
+/** Everything on that item's ticket is cooked, then bumped. */
+async function finish(o: Order, name: string): Promise<KitchenTicket> {
+  const { ticketId } = lineOf(o, name);
+  const all = o.lines.filter((l) => l.ticketId === ticketId);
+  await ok(
+    api('POST', `${ticketOf(o, name)}/steps`, {
+      steps: all.map((l) => ({ lineId: l.id, from: 'sent', to: 'ready' })),
+    }),
+  );
+  return ok<KitchenTicket>(api('POST', `${ticketOf(o, name)}/bump`));
+}
 const pay = (o: Order) =>
   ok(api('POST', `/orders/${o.id}/payments`, { method: 'card', amountMinor: o.totalMinor }), 201);
 /** What a tap in the kitchen may never change. */
@@ -197,19 +208,15 @@ describe('HQ kitchen pages without a Relay', () => {
     const before = await books();
     const same = async () => {
       const screen = await ok<KitchenBoard>(kds('GET', '/kds/board'));
-      const { tickets, stations, doneToday, averageTicketSeconds, courseNames } = await board();
-      expect({ tickets, stations, doneToday, averageTicketSeconds, courseNames }).toEqual({
-        tickets: screen.tickets,
-        stations: screen.stations,
-        doneToday: screen.doneToday,
-        averageTicketSeconds: screen.averageTicketSeconds,
-        courseNames: screen.courseNames,
-      });
+      // Every part of the kitchen screen's board, and only the clock may be a moment later.
+      expect(screen.numbers).toHaveLength(3);
+      expect(await board()).toMatchObject({ ...screen, now: expect.any(String) });
     };
     await same();
     expect(await board()).toMatchObject({
       link: 'cloud',
       relayTooOld: false,
+      relaySeenAt: null,
       asked: [],
       olderTicketIds: [],
       readyTickets: [],
@@ -225,7 +232,7 @@ describe('HQ kitchen pages without a Relay', () => {
     expect(first.lines.every((l) => l.kitchen!.preparingAt && !l.kitchen!.readyAt)).toBe(true);
     await same();
 
-    // Mark ready: one is being made, the other was put back by the kitchen. Both are ready, so the ticket is done.
+    // Finish cooking: one is being made, the other was put back by the kitchen. Both are ready, so the ticket is done.
     await ok(
       kds('POST', `/kds/tickets/${first.id}/lines/${lineOf(a, 'Fries').id}/state`, {
         from: 'preparing',
@@ -249,13 +256,15 @@ describe('HQ kitchen pages without a Relay', () => {
     expect((await board()).readyTickets.map((t) => t.id)).toEqual([ready.id]);
     await same();
 
-    // Bump the other station's, bring it back, bump it again.
-    expect((await ok<KitchenTicket>(api('POST', `${ticketOf(a, 'Rigatoni')}/bump`))).status).toBe(
-      'done',
-    );
+    // Bump the other station's, not before it is finished; bring it back, bump it again.
+    expect(await refusal(api('POST', `${ticketOf(a, 'Rigatoni')}/bump`))).toEqual([
+      409,
+      'NOT_READY',
+    ]);
+    expect((await finish(a, 'Rigatoni')).bumpedAt).not.toBeNull();
     const back = await ok<KitchenTicket>(api('POST', `/locations/${loc}/kitchen-recall`));
     expect(back).toMatchObject({ status: 'done', bumpedAt: null, lines: [{ name: 'Rigatoni' }] });
-    // "Mark ready" is not a bump: the kitchen screen and HQ's display both show it until somebody bumps it.
+    // "Finish cooking" is not a bump: the kitchen screen and HQ's display both show it until somebody bumps it.
     const both = [ready.id, back.id].sort();
     expect((await board()).toBump.map((t) => t.id).sort()).toEqual(both);
     const screen = await ok<KitchenBoard>(kds('GET', '/kds/board'));
@@ -282,7 +291,65 @@ describe('HQ kitchen pages without a Relay', () => {
     });
   });
 
-  it('refuse a step back, an item of another ticket, and one the waiter has to answer about', async () => {
+  it('do with one item what the kitchen screen does: a tap, its undo, "Can\'t make this" and its way back', async () => {
+    const a = await bill(1, [
+      [item.burger, 1],
+      [item.fries, 1],
+    ]);
+    const before = await books();
+    const at = `${ticketOf(a, 'Burger')}/steps`;
+    const tap = async (from: string, to: string) => {
+      const t = await ok<KitchenTicket>(api('POST', at, steps(a, ['Burger', from, to])));
+      const k = t.lines.find((l) => l.name === 'Burger')!.kitchen!;
+      return [!!k.preparingAt, !!k.readyAt];
+    };
+    expect(await tap('sent', 'preparing')).toEqual([true, false]);
+    expect(await tap('preparing', 'ready')).toEqual([true, true]);
+    expect(await tap('ready', 'preparing')).toEqual([true, false]);
+    // Somebody else was first: nothing changes.
+    expect(await tap('ready', 'sent')).toEqual([true, false]);
+    expect(await tap('preparing', 'sent')).toEqual([false, false]);
+
+    // Asked and taken back by the person who tapped it; each sent twice, done once.
+    const manager = await member('Mona', 'manager', loc);
+    const fries = lineOf(a, 'Fries').id;
+    const ask = { id: newId(), reason: 'No potatoes', soldOut: false };
+    const say = (step: object, token = owner) =>
+      api('POST', at, { steps: [{ lineId: fries, ...step }] }, token);
+    const open = (await board()).soldOutItems;
+    const [first, again] = await Promise.all([
+      ok<KitchenTicket>(say({ ask }, manager)),
+      ok<KitchenTicket>(say({ ask }, manager)),
+    ]);
+    expect(again).toEqual(first);
+    const asked = (t: KitchenTicket) => t.lines.find((l) => l.id === fries)!.kitchen!.ask;
+    expect(asked(first)).toMatchObject({
+      id: ask.id,
+      reason: ask.reason,
+      byName: 'Mona',
+      status: 'open',
+    });
+    expect((await board()).soldOutItems).toEqual(open);
+    // The kitchen screen shows it, and may take it back too.
+    const screen = await ok<KitchenBoard>(kds('GET', '/kds/board'));
+    expect(asked(screen.tickets[0]!)).toEqual(asked(first));
+    expect(asked(await ok<KitchenTicket>(say({ withdraw: ask.id })))).toMatchObject({
+      status: 'withdrawn',
+      answeredByName: ORG_A.ownerName,
+    });
+    await ok(say({ withdraw: ask.id }));
+
+    // "Mark it sold out too" is for who may change the menu here; the others can ask without it.
+    const waiter = await member('Wanda', 'staff', loc);
+    const out = { ...ask, id: newId(), soldOut: true };
+    expect(await refusal(say({ ask: out }, waiter))).toEqual([403, 'MISSING_PERMISSION']);
+    expect((await board()).soldOutItems).toEqual([]);
+    await ok(say({ ask: out }, manager));
+    expect((await board()).soldOutItems.map((i) => i.id)).toEqual([item.fries]);
+    expect(await books()).toEqual(before);
+  });
+
+  it('refuse a step the kitchen has not, an item of another ticket, and one the waiter has to answer about', async () => {
     const a = await bill(1, [
       [item.burger, 1],
       [item.fries, 1],
@@ -290,9 +357,9 @@ describe('HQ kitchen pages without a Relay', () => {
     ]);
     const at = `${ticketOf(a, 'Burger')}/steps`;
     for (const [from, to] of [
-      ['ready', 'sent'],
-      ['preparing', 'sent'],
       ['ready', 'served'],
+      ['served', 'ready'],
+      ['sent', 'sent'],
     ] as const)
       expect(await refusal(api('POST', at, steps(a, ['Burger', from, to])))).toEqual([
         400,
@@ -326,10 +393,11 @@ describe('HQ kitchen pages without a Relay', () => {
     ).toEqual([409, 'ASK_OPEN']);
     const shown = (await board()).tickets.find((t) => t.lines.some((l) => l.name === 'Burger'))!;
     expect(shown.lines.map((l) => l.kitchen?.preparingAt ?? null)).toEqual([null, null]);
-    // Bump makes the rest ready; the ticket stays until the waiter answered.
-    const bumped = await ok<KitchenTicket>(api('POST', `${ticketOf(a, 'Burger')}/bump`));
-    expect(bumped.status).toBe('new');
-    expect(bumped.lines.map((l) => !!l.kitchen!.readyAt)).toEqual([true, false]);
+    // The rest can be finished; the ticket is not bumped until the waiter answered.
+    const rest = await ok<KitchenTicket>(api('POST', at, steps(a, ['Burger', 'sent', 'ready'])));
+    expect(rest.status).toBe('new');
+    expect(rest.lines.map((l) => !!l.kitchen!.readyAt)).toEqual([true, false]);
+    expect(await refusal(api('POST', `${ticketOf(a, 'Burger')}/bump`))).toEqual([409, 'NOT_READY']);
     // The kitchen marked it sold out; "Back on" is for who may change the menu here.
     const [out] = (await board()).soldOutItems;
     expect(out).toMatchObject({ id: item.fries, name: 'Fries', stationName: 'Grill' });
@@ -348,9 +416,9 @@ describe('HQ kitchen pages without a Relay', () => {
     // Paid before the food was ready: it still has to be brought. Paid after: it was eaten.
     const early = await bill(1, [[item.burger, 1]]);
     await pay(early);
-    await ok(api('POST', `${ticketOf(early, 'Burger')}/bump`));
+    await finish(early, 'Burger');
     const eaten = await bill(2, [[item.burger, 1]]);
-    await ok(api('POST', `${ticketOf(eaten, 'Burger')}/bump`));
+    await finish(eaten, 'Burger');
     await pay(eaten);
     let now = await board();
     expect(now.readyTickets.map((t) => t.orderId)).toEqual([early.id]);
@@ -371,22 +439,42 @@ describe('HQ kitchen pages without a Relay', () => {
     );
     expect(bills.filter((b) => b.ready.length).map((b) => b.orderId)).toEqual([early.id]);
 
-    // Yesterday's: one left open, one finished and never served.
+    // Yesterday's: one left open, one finished and never served, one finished and never bumped.
     const open = await bill(2, [[item.rigatoni, 1]]);
     const done = await bill(3, [[item.rigatoni, 1]]);
-    await ok(api('POST', `${ticketOf(done, 'Rigatoni')}/bump`));
+    await finish(done, 'Rigatoni');
+    const left = await bill(4, [[item.rigatoni, 1]]);
+    await ok(
+      api(
+        'POST',
+        `${ticketOf(left, 'Rigatoni')}/steps`,
+        steps(left, ['Rigatoni', 'sent', 'ready']),
+      ),
+    );
     await owners.db
       .update(schema.kitchenTickets)
       .set({ sentAt: sql`done_at - interval '90 seconds'` })
       .where(eq(schema.kitchenTickets.orderId, early.id));
-    for (const o of [open, done])
+    for (const o of [open, done, left])
       await owners.db
         .update(schema.orders)
         .set({ tradingDay: '2026-01-02' })
         .where(eq(schema.orders.id, o.id));
     now = await board();
     expect(now.tickets.map((t) => t.orderId)).toEqual([open.id]);
-    expect(now.olderTicketIds).toEqual(now.tickets.map((t) => t.id));
+    expect(now.toBump.map((t) => t.orderId)).toEqual([left.id]);
+    expect(now.olderTicketIds).toEqual([...now.tickets, ...now.toBump].map((t) => t.id));
+    // On the kitchen screen the same, and its stations count them apart.
+    const screen = await ok<KitchenBoard>(kds('GET', '/kds/board'));
+    expect(screen.olderTicketIds).toEqual(now.olderTicketIds);
+    expect(screen.location.timezone).toBe(now.location.timezone);
+    expect(screen.numbers).toEqual(now.numbers);
+    expect(now.numbers.map((n) => [n.stationId, n.new, n.ready, n.older])).toEqual([
+      // Food of a closed bill is in `readyTickets` only.
+      [station.grill, 0, 0, 0],
+      [station.pasta, 0, 0, 2],
+      [null, 0, 0, 0],
+    ]);
     expect(now.readyTickets.map((t) => t.orderId)).toEqual([early.id]);
     // Averages are today's: two burgers, one of them a minute and a half.
     const pace = (id: string | null) =>
@@ -433,7 +521,12 @@ describe('HQ kitchen pages at a location with a Relay', () => {
     ]);
     const id = await relay();
     const before = { ...(await board()), now: '' };
-    expect(before).toMatchObject({ link: 'relay', relayTooOld: false, asked: [] });
+    expect(before).toMatchObject({
+      link: 'relay',
+      relayTooOld: false,
+      relaySeenAt: expect.any(String),
+      asked: [],
+    });
 
     const start = steps(a, ['Burger', 'sent', 'preparing']);
     const tapped = await Promise.all(
@@ -469,9 +562,40 @@ describe('HQ kitchen pages at a location with a Relay', () => {
     );
     expect(
       await refusal(
-        api('POST', `${ticketOf(a, 'Burger')}/steps`, steps(a, ['Burger', 'ready', 'sent'])),
+        api('POST', `${ticketOf(a, 'Burger')}/steps`, steps(a, ['Burger', 'ready', 'served'])),
       ),
     ).toEqual([400, 'VALIDATION_ERROR']);
+  });
+
+  it("hand over one item's tap as it is; who may not change the menu cannot have it marked sold out", async () => {
+    const a = await bill(1, [
+      [item.burger, 1],
+      [item.fries, 1],
+      [item.rigatoni, 1],
+    ]);
+    await relay();
+    const lineId = lineOf(a, 'Fries').id;
+    const ask = { id: newId(), reason: 'No potatoes', soldOut: true };
+    const waiter = await member('Wanda', 'staff', loc);
+    const url = `${ticketOf(a, 'Fries')}/steps`;
+    expect(await refusal(api('POST', url, { steps: [{ lineId, ask }] }, waiter))).toEqual([
+      403,
+      'MISSING_PERMISSION',
+    ]);
+    expect(await commands()).toEqual([]);
+    await ok(api('POST', url, { steps: [{ lineId, ask }] }), 202);
+    await ok(
+      api('POST', `${ticketOf(a, 'Rigatoni')}/steps`, {
+        steps: [{ lineId: lineOf(a, 'Rigatoni').id, withdraw: ask.id }],
+      }),
+      202,
+    );
+    expect((await commands()).map((c) => c.steps)).toEqual(
+      expect.arrayContaining([
+        [{ lineId, ask }],
+        [{ lineId: lineOf(a, 'Rigatoni').id, withdraw: ask.id }],
+      ]),
+    );
   });
 
   it('stop asking after a minute and say so; then the button works again', async () => {
@@ -511,13 +635,18 @@ describe('HQ kitchen pages at a location with a Relay', () => {
     );
     const id = await relay('0.1.10');
     expect(await board()).toMatchObject({ link: 'relay', relayTooOld: true });
+    const last = new Date(Date.now() - 121_000);
     const bump = () => refusal(api('POST', `${ticketOf(a, 'Burger')}/bump`));
     expect(await bump()).toEqual([409, 'RELAY_TOO_OLD']);
     await owners.db
       .update(schema.devices)
-      .set({ lastSeenAt: new Date(Date.now() - 121_000) })
+      .set({ lastSeenAt: last })
       .where(eq(schema.devices.id, id));
-    expect((await board()).link).toBe('relay_offline');
+    // How old the picture is: since the Relay was last heard.
+    expect(await board()).toMatchObject({
+      link: 'relay_offline',
+      relaySeenAt: last.toISOString(),
+    });
     expect(await bump()).toEqual([409, 'RELAY_OFFLINE']);
     expect(await refusal(api('POST', `/locations/${loc}/kitchen-recall`))).toEqual([
       409,

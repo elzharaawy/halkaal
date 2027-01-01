@@ -1,10 +1,6 @@
-import { ticketStepsSchema, type HqKitchenBoard } from '@tably/domain';
-import { fail, type ActionResult } from '../components/bits';
-import { apiOrThrow, type Ctx } from './api.server';
-import { send, text } from './bank.server';
+import type { HqKitchenBoard, HqKitchenTap } from '@tably/domain';
+import { api, apiOrThrow, type ApiResult, type Ctx } from './api.server';
 import { loadVenue } from './venue.server';
-
-export const ID = /^[0-9a-f-]{36}$/;
 
 /** What each of the three kitchen pages opens with; `/kitchen/board` keeps it up to date. */
 export async function loadKitchenBoard(request: Request, context: Ctx) {
@@ -12,44 +8,29 @@ export async function loadKitchenBoard(request: Request, context: Ctx) {
   return { board: await apiOrThrow<HqKitchenBoard>(context, `/locations/${id}/kitchen-board`) };
 }
 
-function readSteps(form: FormData) {
-  try {
-    return ticketStepsSchema.safeParse({ steps: JSON.parse(text(form, 'steps')) }).data;
-  } catch {
-    return undefined;
-  }
+/** The location a kitchen page's own requests name; null when it names none. */
+export function locationOf(request: Request): string | null {
+  const id = new URL(request.url).searchParams.get('location') ?? '';
+  return /^[0-9a-f-]{36}$/.test(id) ? id : null;
 }
 
-/** The buttons of the kitchen pages. They name their location: another tab may have switched to another one. */
-export async function kitchenAction(request: Request, context: Ctx): Promise<ActionResult> {
-  const form = await request.formData();
-  const at = `/locations/${text(form, 'locationId')}`;
-  const ticket = `${at}/kitchen-tickets/${text(form, 'ticketId')}`;
-  const named = (...fields: string[]) => fields.every((f) => ID.test(text(form, f)));
-  switch (text(form, 'intent')) {
-    case 'steps': {
-      const body = readSteps(form);
-      if (named('locationId', 'ticketId') && body) return send(context, `${ticket}/steps`, body);
-      break;
-    }
+export function tapKitchen(context: Ctx, tap: HqKitchenTap): Promise<ApiResult<unknown>> {
+  const at = `/locations/${tap.locationId}`;
+  const post = (path: string, body?: unknown) =>
+    api(context, `${at}${path}`, { method: 'POST', ...(body ? { body } : {}) });
+  switch (tap.tap) {
+    case 'steps':
+      return post(`/kitchen-tickets/${tap.ticketId}/steps`, { steps: tap.steps });
     case 'bump':
-      if (named('locationId', 'ticketId')) return send(context, `${ticket}/bump`);
-      break;
+      return post(`/kitchen-tickets/${tap.ticketId}/bump`);
     case 'served':
-      if (named('locationId', 'ticketId')) return send(context, `${ticket}/served`);
-      break;
+      return post(`/kitchen-tickets/${tap.ticketId}/served`);
     case 'recall':
-      if (named('locationId')) return send(context, `${at}/kitchen-recall`);
-      break;
-    case 'back-on':
-      if (named('locationId', 'itemId'))
-        return send(
-          context,
-          `${at}/items/${text(form, 'itemId')}/availability`,
-          { isAvailable: true },
-          'PUT',
-        );
-      break;
+      return post('/kitchen-recall');
+    case 'sell':
+      return api(context, `${at}/items/${tap.itemId}/availability`, {
+        method: 'PUT',
+        body: { isAvailable: tap.isAvailable },
+      });
   }
-  return fail('Something went wrong');
 }

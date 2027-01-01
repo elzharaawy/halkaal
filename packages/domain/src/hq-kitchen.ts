@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ticketStepSchema } from './kitchen-states';
+import { hqKitchenStepSchema, hqKitchenStepsSchema, stationNumbersSchema } from './kitchen-states';
 import { kitchenBoardSchema, kitchenTicketSchema, venueLinkSchema } from './order-schemas';
 import { uuidSchema } from './schemas';
 
@@ -27,7 +27,7 @@ export const hqKitchenCommandSchema = z.object({
   action: z.enum(HQ_KITCHEN_ACTIONS),
   /** Null for a recall: the Relay knows which ticket was finished last. */
   ticketId: uuidSchema.nullable(),
-  steps: z.array(ticketStepSchema).nullable(),
+  steps: z.array(hqKitchenStepSchema).nullable(),
   by: z.object({ membershipId: uuidSchema, name: z.string() }),
 });
 export type HqKitchenCommand = z.infer<typeof hqKitchenCommandSchema>;
@@ -52,18 +52,20 @@ export const hqKitchenAskedSchema = z.object({
 });
 export type HqKitchenAsked = z.infer<typeof hqKitchenAskedSchema>;
 
-export const hqKitchenBoardSchema = kitchenBoardSchema.omit({ numbers: true }).extend({
-  /** The server's clock, which every time below is of. */
+/** The kitchen screen's board, and what only HQ shows. */
+export const hqKitchenBoardSchema = kitchenBoardSchema.extend({
   now: z.string(),
   link: venueLinkSchema,
   /** The Relay here is from before HQ's taps: the pages only show. */
   relayTooOld: z.boolean(),
+  /** When the Relay was last heard: how old the picture is while it is away. Null without a Relay, or one never heard. */
+  relaySeenAt: z.string().nullable(),
   location: kitchenBoardSchema.shape.location.extend({ timezone: z.string() }),
-  /** Open tickets of an earlier trading day. */
   olderTicketIds: z.array(uuidSchema),
+  numbers: z.array(stationNumbersSchema),
   /**
-   * Finished today and not served yet, the longest wait first. As on the till, and unlike the kitchen screen's start page,
-   * food that became ready after its bill was paid is here too.
+   * Finished today and not served yet, the longest wait first. As on the till, and unlike the numbers of the stations, food
+   * that became ready after its bill was paid is here too.
    */
   readyTickets: z.array(kitchenTicketSchema),
   /** Finished and not bumped yet: still on the kitchen screen. Food of a closed bill may be here and not in `readyTickets`. */
@@ -85,3 +87,26 @@ export const hqKitchenBoardSchema = kitchenBoardSchema.omit({ numbers: true }).e
   asked: z.array(hqKitchenAskedSchema),
 });
 export type HqKitchenBoard = z.infer<typeof hqKitchenBoardSchema>;
+
+/**
+ * A tap on HQ's kitchen pages, from the browser to HQ's own server, which makes the API call of it. Each names its
+ * location: another tab may have switched to another one.
+ */
+export const hqKitchenTapSchema = z.discriminatedUnion('tap', [
+  z.object({
+    tap: z.literal('steps'),
+    locationId: uuidSchema,
+    ticketId: uuidSchema,
+    ...hqKitchenStepsSchema.shape,
+  }),
+  z.object({ tap: z.literal('bump'), locationId: uuidSchema, ticketId: uuidSchema }),
+  z.object({ tap: z.literal('served'), locationId: uuidSchema, ticketId: uuidSchema }),
+  z.object({ tap: z.literal('recall'), locationId: uuidSchema }),
+  z.object({
+    tap: z.literal('sell'),
+    locationId: uuidSchema,
+    itemId: uuidSchema,
+    isAvailable: z.boolean(),
+  }),
+]);
+export type HqKitchenTap = z.infer<typeof hqKitchenTapSchema>;

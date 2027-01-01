@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./kitchen": "./src/kitchen/index.ts",
     "./tokens": "./src/tokens.ts",
     "./styles.css": "./src/styles.css",
     "./look": "./src/look.ts",

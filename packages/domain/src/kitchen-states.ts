@@ -38,7 +38,7 @@ export const kitchenAskSchema = z.object({
   id: uuidSchema,
   reason: z.string(),
   at: z.string(),
-  /** The kitchen screen's name: nobody signs in there. */
+  /** The kitchen screen's name, as nobody signs in there, or who tapped it in HQ. */
   byName: z.string(),
   status: z.enum(KITCHEN_ASK_STATUSES),
   answeredAt: z.string().nullable(),
@@ -137,6 +137,26 @@ export const cantMakeSchema = z.object({
 export type CantMake = z.infer<typeof cantMakeSchema>;
 export const withdrawAskSchema = z.object({ id: uuidSchema });
 
+/**
+ * What a tap in HQ does to one item (`hq-kitchen.ts`): a step of the kitchen screen or its undo, "Can't make this", or that it
+ * can be made after all. The kitchen screen has an address of its own for each.
+ */
+export const hqKitchenStepSchema = z.union([
+  z
+    .object({ lineId: uuidSchema, from: z.enum(KITCHEN_STATES), to: z.enum(KITCHEN_STATES) })
+    .refine(
+      ({ from, to }) =>
+        [...KITCHEN_STEPS, ...TICKET_STEPS].some(([a, b]) => a === from && b === to),
+      'The kitchen cannot do that step',
+    ),
+  z.object({ lineId: uuidSchema, ask: cantMakeSchema }),
+  z.object({ lineId: uuidSchema, withdraw: uuidSchema }),
+]);
+export type HqKitchenStep = z.infer<typeof hqKitchenStepSchema>;
+export const hqKitchenStepsSchema = z.object({
+  steps: z.array(hqKitchenStepSchema).min(1).max(200),
+});
+
 /** One card of the kitchen's start page: tickets of the current trading day. */
 export const stationNumbersSchema = z.object({
   /** Null: tickets without a station. */
@@ -147,7 +167,7 @@ export const stationNumbersSchema = z.object({
   ready: z.number().int(),
   /** Not done after `KITCHEN_LATE_MINUTES`. */
   urgent: z.number().int(),
-  /** Still on the board from an earlier trading day: in none of the numbers above. */
+  /** Still on the board from an earlier trading day, to make or to bump: in none of the numbers above. */
   older: z.number().int(),
 });
 export type StationNumbers = z.infer<typeof stationNumbersSchema>;

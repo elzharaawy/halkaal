@@ -1,7 +1,11 @@
 import type { Lane, TicketTone } from './board';
 
-/** How long a ticket waits, as the heading of its card. Said in words too. */
-export const TONE: Record<TicketTone, { header: string; timer: string; word: string | null }> = {
+/** How long a ticket waits, as the heading of its card. Said in words too. `older`: from an earlier day. */
+export const TONE: Record<
+  TicketTone | 'older',
+  { header: string; timer: string; word: string | null }
+> = {
+  older: { header: 'border-b bg-muted', timer: 'text-warning', word: 'Earlier day' },
   late: { header: 'bg-danger-soft', timer: 'text-danger', word: 'Over target' },
   warn: { header: 'bg-warning-soft', timer: 'text-warning', word: 'Approaching' },
   normal: { header: 'border-b', timer: 'text-foreground', word: null },

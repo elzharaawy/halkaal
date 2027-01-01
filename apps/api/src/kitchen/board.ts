@@ -145,6 +145,7 @@ export async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTic
 }
 
 export interface KitchenBoardCore {
+  now: Date;
   location: {
     id: string;
     name: string;
@@ -157,12 +158,12 @@ export interface KitchenBoardCore {
   courseNames: string[];
   stations: { id: string; name: string }[];
   tickets: KitchenTicket[];
-  /** Those of them from an earlier trading day. */
-  olderTicketIds: string[];
   /** Finished today and not served yet, by `stillWaits`. */
   ready: TicketRow[];
   /** Finished and still on the kitchen screen, by `waitsForBump`; the oldest first. */
   toBump: TicketRow[];
+  /** Those of `tickets` and `toBump` from an earlier trading day. */
+  olderTicketIds: string[];
   doneToday: number;
   averageTicketSeconds: number | null;
   numbers: StationNumbers[];
@@ -261,7 +262,10 @@ export async function loadKitchenBoardCore(
 
   // Finished and not bumped, also on a bill of last night.
   const unbumped = await tx
-    .select({ ticket: kitchenTickets, order: { status: orders.status } })
+    .select({
+      ticket: kitchenTickets,
+      order: { status: orders.status, tradingDay: orders.tradingDay },
+    })
     .from(kitchenTickets)
     .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
     .where(
@@ -290,11 +294,10 @@ export async function loadKitchenBoardCore(
     .filter(({ ticket, order }) => waitsForWaiter(order, linesByTicket.get(ticket.id) ?? []))
     .map((r) => r.ticket);
 
-  const toBump = unbumped
-    .filter(({ ticket, order }) =>
-      waitsForBump(timesOf(ticket), order, linesByTicket.get(ticket.id) ?? [], now),
-    )
-    .map((r) => r.ticket);
+  const toBump = unbumped.filter(({ ticket, order }) =>
+    waitsForBump(timesOf(ticket), order, linesByTicket.get(ticket.id) ?? [], now),
+  );
+  const older = [...open, ...toBump].filter((r) => r.order.tradingDay !== day);
 
   const tickets = await loadTickets(
     tx,
@@ -303,32 +306,53 @@ export async function loadKitchenBoardCore(
 
   const numbers = stationNumbers(
     stations,
-    [...open, ...finished].map(({ ticket: t, order }): CountedTicket => ({
-      stationId: t.stationId,
-      status: t.status as CountedTicket['status'],
-      sentAt: t.sentAt.toISOString(),
-      doneAt: iso(t.doneAt),
-      order,
-      lines: linesByTicket.get(t.id) ?? [],
-    })),
+    [...open, ...finished, ...toBump.filter((r) => r.order.tradingDay !== day)].map(
+      ({ ticket: t, order }): CountedTicket => ({
+        ...timesOf(t),
+        stationId: t.stationId,
+        sentAt: t.sentAt.toISOString(),
+        order,
+        lines: linesByTicket.get(t.id) ?? [],
+      }),
+    ),
     day,
     now,
   );
 
   return {
+    now,
     location: loc,
     day,
     courseNames: loc.courseNames,
     stations,
     tickets,
-    olderTicketIds: open.filter((r) => r.order.tradingDay !== day).map((r) => r.ticket.id),
     ready,
-    toBump,
+    toBump: toBump.map((r) => r.ticket),
+    olderTicketIds: older.map((r) => r.ticket.id),
     doneToday: pace?.done ?? 0,
     averageTicketSeconds: pace?.avg ?? null,
     numbers,
   };
 }
+
+/** The board as the kitchen screen gets it; HQ's has more around it. */
+export const kitchenBoard = async (tx: Tx, core: KitchenBoardCore) => ({
+  now: core.now.toISOString(),
+  location: {
+    id: core.location.id,
+    name: core.location.name,
+    businessName: core.location.businessName,
+    timezone: core.location.timezone,
+  },
+  courseNames: core.courseNames,
+  stations: core.stations,
+  tickets: core.tickets,
+  toBump: await loadTickets(tx, core.toBump),
+  olderTicketIds: core.olderTicketIds,
+  doneToday: core.doneToday,
+  averageTicketSeconds: core.averageTicketSeconds,
+  numbers: core.numbers,
+});
 
 /** The average ticket time of a trading day per station, and of tickets without one (HQ's Kitchen stations). */
 export async function stationPace(

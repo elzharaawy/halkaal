@@ -24,8 +24,16 @@ const LOCATIONS = [
   { id: 'l1', name: 'Los Angeles', kind: 'venue', timezone: 'America/Los_Angeles' },
 ];
 
-/** What a person reads on the page. */
-async function read(page: () => Promise<{ default: unknown }>, loaderData: object) {
+interface Viewer {
+  permissions?: string[];
+  subscription?: { access: string };
+}
+
+async function draw(
+  page: () => Promise<{ default: unknown }>,
+  loaderData: object,
+  { permissions = ['inventory:manage'], subscription }: Viewer = {},
+) {
   const Page = (await page()).default as ComponentType<{ loaderData: object }>;
   const Stub = createRoutesStub([
     {
@@ -39,18 +47,24 @@ async function read(page: () => Promise<{ default: unknown }>, loaderData: objec
       children: [{ index: true, Component: () => <Page loaderData={loaderData} /> }],
     },
   ]);
-  const html = renderToStaticMarkup(
+  return renderToStaticMarkup(
     <Stub
       hydrationData={{
         loaderData: {
           'routes/app-layout': {
-            me: { membership: { permissions: ['inventory:manage'], locationId: null } },
+            me: { membership: { permissions, locationId: null } },
+            currentLocationId: 'l1',
+            subscription: subscription ?? null,
           },
         },
       }}
     />,
   );
-  return html
+}
+
+/** What a person reads on the page. */
+async function read(page: () => Promise<{ default: unknown }>, loaderData: object) {
+  return (await draw(page, loaderData))
     .replace(/<[^>]+>/g, ' ')
     .replace(/&#x27;/g, "'")
     .replace(/\s+/g, ' ');
@@ -58,6 +72,162 @@ async function read(page: () => Promise<{ default: unknown }>, loaderData: objec
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date('2026-12-24T18:00:00Z'), toFake: ['Date'] });
+});
+
+const dish = {
+  id: 'k1',
+  name: 'Diavola',
+  quantity: 2,
+  course: 1,
+  seat: null,
+  note: null,
+  modifiers: [],
+  status: 'sent',
+  kitchen: null,
+};
+/** A kitchen at 10 AM in Los Angeles: a ticket of today, one of an earlier day, and something sold out. */
+const kitchen = {
+  board: {
+    now: '2026-12-24T18:00:00Z', // 10 AM in Los Angeles
+    location: {
+      id: 'l1',
+      name: 'Los Angeles',
+      businessName: 'Nonna’s Kitchen',
+      timezone: 'America/Los_Angeles',
+    },
+    courseNames: ['Starters', 'Mains', 'Desserts'],
+    link: 'cloud',
+    relayTooOld: false,
+    relaySeenAt: null,
+    stations: [{ id: 's1', name: 'Pizza oven' }],
+    numbers: [
+      { stationId: 's1', new: 1, preparing: 0, ready: 0, urgent: 0, older: 1 },
+      { stationId: null, new: 0, preparing: 0, ready: 0, urgent: 0, older: 0 },
+    ],
+    tickets: [
+      {
+        id: 't1',
+        orderId: 'o1',
+        orderNumber: 44,
+        orderType: 'takeaway',
+        tableName: null,
+        serverName: null,
+        stationId: 's1',
+        status: 'new',
+        sentAt: '2026-12-24T17:51:40Z',
+        doneAt: null,
+        lines: [dish],
+        online: { guestName: 'Lucia', pickupAt: '2026-12-24T18:30:00Z', pickupLabel: '10:30' },
+      },
+    ],
+    // Sent at 10 PM there, which was already the 23rd in London.
+    toBump: [
+      {
+        id: 't0',
+        orderId: 'o0',
+        orderNumber: 7,
+        orderType: 'dine_in',
+        tableName: '4',
+        serverName: 'Ana Costa',
+        stationId: 's1',
+        status: 'done',
+        sentAt: '2026-12-23T06:00:00Z',
+        doneAt: '2026-12-23T06:10:00Z',
+        lines: [{ ...dish, id: 'k0' }],
+        online: null,
+      },
+    ],
+    olderTicketIds: ['t0'],
+    readyTickets: [],
+    doneToday: 0,
+    averageTicketSeconds: null,
+    stationPace: [],
+    soldOutItems: [
+      {
+        id: 'i1',
+        name: 'Burrata',
+        categoryName: 'Starters',
+        stationName: 'Cold',
+        since: '2026-12-24T17:20:00Z',
+      },
+    ],
+    asked: [],
+  },
+};
+
+describe('the kitchen pages', () => {
+  const PAGES = [
+    () => import('./kitchen-orders'),
+    () => import('./kitchen-display'),
+    () => import('./kitchen'),
+  ];
+  const board = {
+    ...kitchen.board,
+    // Ready for 10 minutes: the stations page offers to mark it served.
+    readyTickets: [
+      { ...kitchen.board.tickets[0], id: 't2', status: 'done', doneAt: '2026-12-24T17:50:00Z' },
+    ],
+  };
+  /** The buttons that change something in the kitchen, page by page. */
+  const buttons = async (more: object, viewer: Viewer) => {
+    const found: string[][] = [];
+    for (const page of PAGES) {
+      const html = await draw(page, { board: { ...board, ...more } }, viewer);
+      const all = [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/gs)].map(
+        ([, props, inside]) =>
+          /aria-label="([^"]*)"/.exec(props!)?.[1] ?? inside!.replace(/<[^>]+>/g, '').trim(),
+      );
+      found.push(
+        all.filter((b) =>
+          /^(Start cooking: (?!\d+ tickets?$)|Bump ticket: |.*Tap when|Can’t make|Undo|Recall|86 |Mark served|.* back on$)/.test(
+            b,
+          ),
+        ),
+      );
+    }
+    return found;
+  };
+  const manager = { permissions: ['pos:use', 'menu:manage'], subscription: { access: 'full' } };
+
+  it('offer every button to somebody who may use them, and 86 only to who changes the menu', async () => {
+    const [orders, display, stations] = await buttons({}, manager);
+    expect(orders).toEqual(['Start cooking: #44 · Lucia', 'Bump ticket: 4', 'Recall last bumped']);
+    expect(display).toEqual([
+      '2× Diavola: Sent. Tap when preparing',
+      'Can’t make this: Diavola',
+      'Start cooking: #44 · Lucia',
+      expect.stringContaining('Diavola'),
+      expect.stringContaining('Can’t make this'),
+      'Bump ticket: 4',
+      'Recall last bumped',
+      '86 an item',
+    ]);
+    expect(stations).toEqual(['Mark served', 'Burrata back on']);
+    const waiter = await buttons({}, { ...manager, permissions: ['pos:use'] });
+    expect(waiter[1]).not.toContain('86 an item');
+    expect(waiter[2]).toEqual(['Mark served']);
+  });
+
+  it('offer none that cannot work: the Relay is away or too old, or the organisation only reads', async () => {
+    const away = { link: 'relay_offline', relaySeenAt: '2026-12-24T17:48:00Z' };
+    expect(await buttons(away, manager)).toEqual([[], [], []]);
+    // What is sold out is HQ's own: an old Relay takes it with the menu.
+    expect(await buttons({ link: 'relay', relayTooOld: true }, manager)).toEqual([
+      [],
+      ['86 an item'],
+      ['Burrata back on'],
+    ]);
+    expect(await buttons({}, { ...manager, subscription: { access: 'read_only' } })).toEqual([
+      [],
+      [],
+      [],
+    ]);
+    // The tickets are still shown, and how old the picture is.
+    for (const page of PAGES)
+      expect(await read(page, { board: { ...board, ...away } })).toMatch(
+        /The Relay at Los Angeles cannot be reached\. This is the kitchen as it was 12 min ago \(9:48 AM\)\..*Diavola/,
+      );
+  });
 });
 
 describe('times', () => {
@@ -108,64 +278,15 @@ describe('times', () => {
   });
 
   it('are the location’s on the kitchen pages too', async () => {
-    const item = {
-      id: 'k1',
-      name: 'Diavola',
-      quantity: 2,
-      course: 1,
-      seat: null,
-      note: null,
-      modifiers: [],
-      status: 'sent',
-      kitchen: null,
-    };
-    const loaderData = {
-      board: {
-        now: '2026-12-24T18:00:00Z', // 10 AM in Los Angeles
-        location: { id: 'l1', name: 'Los Angeles', timezone: 'America/Los_Angeles' },
-        link: 'cloud',
-        relayTooOld: false,
-        stations: [{ id: 's1', name: 'Pizza oven' }],
-        tickets: [
-          {
-            id: 't1',
-            orderId: 'o1',
-            orderNumber: 44,
-            orderType: 'takeaway',
-            tableName: null,
-            serverName: null,
-            stationId: 's1',
-            status: 'new',
-            sentAt: '2026-12-24T17:51:40Z',
-            doneAt: null,
-            lines: [item],
-            online: { guestName: 'Lucia', pickupAt: '2026-12-24T18:30:00Z', pickupLabel: '10:30' },
-          },
-        ],
-        toBump: [],
-        olderTicketIds: [],
-        readyTickets: [],
-        doneToday: 0,
-        averageTicketSeconds: null,
-        stationPace: [],
-        soldOutItems: [
-          {
-            id: 'i1',
-            name: 'Burrata',
-            categoryName: 'Starters',
-            stationName: 'Cold',
-            since: '2026-12-24T17:20:00Z',
-          },
-        ],
-        asked: [],
-      },
-    };
-    const orders = await read(() => import('./kitchen-orders'), loaderData);
-    expect(orders).toMatch(/#44 .*8 min .*Online · Pickup 10:30 AM · Lucia .*Start cooking/);
-    const display = await read(() => import('./kitchen-display'), loaderData);
-    expect(display).toMatch(/10:00:00 AM .*1 active ticket .*#44 8:20 .*Bump/);
-    const stations = await read(() => import('./kitchen'), loaderData);
-    expect(stations).toMatch(/updated 10:00:00 AM .*Burrata Cold · since 9:20 AM/);
+    const orders = await read(() => import('./kitchen-orders'), kitchen);
+    // The kitchen screen's card: its words for an online order, its timer and its button.
+    expect(orders).toMatch(/Lucia .*Online · pickup 10:30.* 8:20 .*Diavola .*Start cooking/);
+    expect(orders).toMatch(/From earlier days · 1 .*Dec 22/);
+    const display = await read(() => import('./kitchen-display'), kitchen);
+    expect(display).toMatch(/10:00:00 AM .*Showing 1 kitchen ticket · 1 from an earlier day/);
+    expect(display).toMatch(/8:20 .*Dec 22/);
+    const stations = await read(() => import('./kitchen'), kitchen);
+    expect(stations).toMatch(/Updated 10:00:00 AM .*Burrata Cold · since 9:20 AM/);
   });
 
   it('are never formatted without saying in which time zone', () => {

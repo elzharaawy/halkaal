@@ -450,7 +450,14 @@ export type KitchenTicket = z.infer<typeof kitchenTicketSchema>;
 
 /** Everything the kitchen display shows: open tickets oldest first, stations, today's pace. */
 export const kitchenBoardSchema = z.object({
-  location: z.object({ id: uuidSchema, name: z.string(), businessName: z.string() }),
+  /** The server's clock, which every time below is of (missing from an older Relay, like the other optional parts). */
+  now: z.string().optional(),
+  location: z.object({
+    id: uuidSchema,
+    name: z.string(),
+    businessName: z.string(),
+    timezone: z.string().optional(),
+  }),
   /** Course 1 is courseNames[0]. */
   courseNames: z.array(z.string()),
   stations: z.array(z.object({ id: uuidSchema, name: z.string() })),
@@ -461,6 +468,8 @@ export const kitchenBoardSchema = z.object({
    * nowhere instead of as new.
    */
   toBump: z.array(kitchenTicketSchema).optional(),
+  /** Those of both lists that are from an earlier trading day: shown apart, and in none of today's numbers. */
+  olderTicketIds: z.array(uuidSchema).optional(),
   /** Tickets finished this trading day, and their average time from send to ready in seconds. */
   doneToday: z.number().int(),
   averageTicketSeconds: z.number().int().nullable(),

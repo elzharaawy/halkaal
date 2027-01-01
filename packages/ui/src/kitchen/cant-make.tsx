@@ -5,19 +5,25 @@ import {
   type KitchenLine,
   type KitchenTicket,
 } from '@tably/domain';
-import { Button, ChoiceTrack, Input, Label, Modal, ModalContent, ModalFooter } from '@tably/ui';
 import { useState } from 'react';
+import { Button } from '../components/button';
+import { ChoiceTrack } from '../components/choice';
+import { Input, Label } from '../components/input';
+import { Modal, ModalContent, ModalFooter } from '../components/modal';
 import { ticketTitle } from './board';
 
 /** "Can't make this": tells the waiter, who answers on the till. The item stays on the bill until then. */
 export function CantMakeDialog({
   item,
   cutOff,
+  maySellOut,
   onClose,
   onAsk,
 }: {
   item: { ticket: KitchenTicket; line: KitchenLine } | null;
   cutOff: boolean;
+  /** Without it the item is only asked about, and stays on the menu. */
+  maySellOut: boolean;
   onClose: () => void;
   onAsk: (ticket: KitchenTicket, line: KitchenLine, ask: CantMake) => void;
 }) {
@@ -33,6 +39,7 @@ export function CantMakeDialog({
             key={item.line.id}
             name={item.line.name}
             cutOff={cutOff}
+            maySellOut={maySellOut}
             onCancel={onClose}
             onAsk={(ask) => {
               onAsk(item.ticket, item.line, ask);
@@ -48,11 +55,13 @@ export function CantMakeDialog({
 function Form({
   name,
   cutOff,
+  maySellOut,
   onCancel,
   onAsk,
 }: {
   name: string;
   cutOff: boolean;
+  maySellOut: boolean;
   onCancel: () => void;
   onAsk: (ask: CantMake) => void;
 }) {
@@ -62,7 +71,7 @@ function Form({
   const [typed, setTyped] = useState('');
   /** Null: as the reason suggests, until somebody chooses. */
   const [chosen, setChosen] = useState<boolean | null>(null);
-  const soldOut = chosen ?? why === 'sold_out';
+  const soldOut = maySellOut && (chosen ?? why === 'sold_out');
   const reason = why === 'sold_out' ? CANT_MAKE_REASON : typed.trim();
   return (
     <form
@@ -100,15 +109,17 @@ function Form({
           />
         </div>
       ) : null}
-      <label className="flex min-h-7 cursor-pointer items-center gap-1 text-body-lg">
-        <input
-          type="checkbox"
-          checked={soldOut}
-          onChange={(e) => setChosen(e.target.checked)}
-          className="size-2.5 accent-primary"
-        />
-        <span>Mark {name} as sold out, so nobody orders another</span>
-      </label>
+      {maySellOut ? (
+        <label className="flex min-h-7 cursor-pointer items-center gap-1 text-body-lg">
+          <input
+            type="checkbox"
+            checked={soldOut}
+            onChange={(e) => setChosen(e.target.checked)}
+            className="size-2.5 accent-primary"
+          />
+          <span>Mark {name} as sold out, so nobody orders another</span>
+        </label>
+      ) : null}
       <ModalFooter>
         <Button variant="secondary" size="lg" onClick={onCancel}>
           Cancel

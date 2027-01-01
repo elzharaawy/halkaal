@@ -172,6 +172,8 @@ export default [
     route('relay-status', 'routes/relay-status.ts'),
     route('nav-counts', 'routes/nav-counts.ts'),
     route('kitchen/board', 'routes/kitchen-board.ts'),
+    route('kitchen/items', 'routes/kitchen-items.ts'),
+    route('kitchen/tap', 'routes/kitchen-tap.ts'),
     route('notifications/latest', 'routes/notifications-latest.ts'),
     route('notifications/open', 'routes/notifications-open.ts'),
     route('approval-alerts', 'routes/approval-alerts.ts'),

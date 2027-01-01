@@ -9,6 +9,7 @@
 
 /* Let Tailwind find the classes used by the shared components. */
 @source './components';
+@source './kitchen';
 
 @custom-variant dark (&:where(.dark, .dark *, [data-theme='dark'], [data-theme='dark'] *));
 

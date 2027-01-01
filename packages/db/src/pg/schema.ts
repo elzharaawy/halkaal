@@ -20,7 +20,7 @@ import {
   STORAGE_PLACE_CHANGES,
   STORAGE_PLACE_KINDS,
   WASTE_REASONS,
-  type TicketStep,
+  type HqKitchenStep,
   type DayRollup,
   ORDER_MOVE_KINDS,
   type CarriedDiscounts,
@@ -1765,7 +1765,7 @@ export const hqKitchenCommands = pgTable(
     action: text('action', { enum: HQ_KITCHEN_ACTIONS }).notNull(),
     /** Null for a recall. */
     ticketId: uuid('ticket_id'),
-    steps: jsonb('steps').$type<TicketStep[]>(),
+    steps: jsonb('steps').$type<HqKitchenStep[]>(),
     status: text('status', { enum: HQ_KITCHEN_STATUSES }).notNull().default('waiting'),
     /** Why the Relay did not do it. */
     detail: text('detail'),

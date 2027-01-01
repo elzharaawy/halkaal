@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   arrived,
   byCourse,
+  byDay,
   byLane,
   elapsedSeconds,
   filterTickets,
@@ -30,7 +31,6 @@ import {
   withSteps,
   withTicket,
 } from './board';
-import { chosenStation } from './api';
 
 const NOW = Date.parse('2026-12-18T14:06:00Z');
 let n = 0;
@@ -108,21 +108,48 @@ describe('stations', () => {
 });
 
 describe('a screen set to one kitchen', () => {
-  it('still shows that kitchen after a reload', () => {
-    localStorage.clear();
-    // A new screen has none: it begins on the start page.
-    expect(chosenStation.get()).toBeNull();
-    chosenStation.set('grill');
-    expect(chosenStation.get()).toBe('grill');
-    localStorage.clear();
-  });
-
   it('says how many tickets no kitchen has, unless they are on the screen already', () => {
     const tickets = [ticket({ stationId: 'grill' }), ticket(), ticket()];
     expect(unseenWithoutStation(tickets, 'grill')).toBe(2);
     expect(unseenWithoutStation(tickets, 'all')).toBe(0);
     expect(unseenWithoutStation(tickets, 'none')).toBe(0);
     expect(unseenWithoutStation(tickets.slice(0, 1), 'grill')).toBe(0);
+  });
+});
+
+describe('tickets of an earlier day', () => {
+  const old = ticket({ stationId: 'grill', minutesAgo: 2_000 });
+  const made = ticket({
+    minutesAgo: 1_990,
+    status: 'done',
+    doneAt: new Date(NOW - 1_980 * 60_000).toISOString(),
+  });
+  const today = ticket({ stationId: 'grill', minutesAgo: 16 });
+  const board = {
+    stations: [{ id: 'grill', name: 'Grill' }],
+    tickets: [old, today],
+    toBump: [made],
+    olderTicketIds: [old.id, made.id],
+  };
+
+  it('stay on the screen, apart from those of today', () => {
+    const { today: now, older } = byDay(board, onScreen(board));
+    expect([now, older]).toEqual([[today], [old, made]]);
+    // An older Relay does not say which they are: one list, as before.
+    expect(byDay({ olderTicketIds: undefined }, onScreen(board)).today).toHaveLength(3);
+  });
+
+  it('are in none of today’s numbers, and can still be found', () => {
+    expect(stationChips(board).map((c) => `${c.label} ${c.count}`)).toEqual([
+      'All 1',
+      'Grill 1',
+      // Nobody would find the one without a station otherwise.
+      'No station 0',
+    ]);
+    expect(summary({ ...board, doneToday: 0, averageTicketSeconds: null }, NOW)).toMatchObject({
+      open: '1 open ticket',
+      over: 1,
+    });
   });
 });
 

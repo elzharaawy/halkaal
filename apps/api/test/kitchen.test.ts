@@ -172,6 +172,7 @@ describe('kitchen display', () => {
       id: loc,
       name: ORG_A.locationName,
       businessName: ORG_A.businessName,
+      timezone: 'Europe/London',
     });
     expect(board.courseNames).toEqual(['Starters', 'Mains', 'Desserts']);
     expect(board.stations.map((s) => s.name).sort()).toEqual(['Bar', 'Grill']);

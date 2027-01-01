@@ -5,7 +5,7 @@ import {
   openAskOf,
   type CantMake,
   type HqKitchenCommand,
-  type TicketStep,
+  type HqKitchenStep,
   type KitchenAlertBill,
   type KitchenAsk,
   type KitchenState,
@@ -114,7 +114,7 @@ export function stepItem(
   return step.from === 'ready' ? { ...k, readyAt: null } : { ...k, preparingAt: null };
 }
 
-/** "Finish cooking" and HQ's Bump: everything left on the ticket is ready, but for what the waiter still has to answer. */
+/** A bump by a screen from before the three lanes: everything left is ready, but for what the waiter still has to answer. */
 export function bumpItems(lines: readonly KitchenLineRecord[], now: string): KitchenChanges {
   return new Map(
     lines
@@ -164,7 +164,7 @@ export const canRecall = (
   ]
 ): boolean => ticket.bumpedAt !== null && waitsToBeFetched(ticket, ...rest);
 
-/** "Bump ticket" on the kitchen screen: what is not finished stays. */
+/** "Bump ticket", on the kitchen screen and in HQ: what is not finished stays. */
 export function checkReady(ticket: { status: string }): void {
   if (ticket.status !== 'done')
     throw conflict('NOT_READY', 'Something on this ticket is not ready yet');
@@ -319,28 +319,42 @@ export function serveItems(
   );
 }
 
-// ─── HQ's kitchen pages ─────────────────────────────────────────────────────
+// ─── a whole ticket, and HQ's kitchen pages ─────────────────────────────────
 
-/** The steps of one button on a ticket, all of them or none. An item that is no longer as the page showed it stays as it is. */
-export function stepItems(
-  lines: readonly KitchenLineRecord[],
-  steps: readonly TicketStep[],
+type MoveStep = Extract<HqKitchenStep, { from: unknown }>;
+
+/** Like `stepItem`, and from sent straight to ready: undone, such an item is sent again. */
+function moveItem(
+  line: KitchenLineRecord,
+  { from, to }: Omit<MoveStep, 'lineId'>,
   now: string,
+): LineKitchen | null {
+  if (from !== 'sent' || to !== 'ready') return stepItem(line, { from, to }, now);
+  return stepItem(line, { from, to: 'preparing' }, now) && { ...kitchenOf(line), readyAt: now };
+}
+
+/** What one button does to several items of a ticket, all of them or none. An item that is no longer as it was shown stays as it is. */
+function eachItem<S extends { lineId: string }>(
+  lines: readonly KitchenLineRecord[],
+  steps: readonly S[],
+  change: (line: KitchenLineRecord, step: S) => LineKitchen | null,
 ): KitchenChanges {
   const changes: KitchenChanges = new Map();
-  for (const { lineId, from, to } of steps) {
-    const line = lines.find((l) => l.id === lineId);
+  for (const step of steps) {
+    const line = lines.find((l) => l.id === step.lineId);
     if (!line) throw conflict('ITEM_MOVED', 'This item moved to another ticket');
-    // From sent straight to ready is what a bump does: undone, the item is sent again.
-    const next = stepItem(line, from === 'sent' ? { from, to: 'preparing' } : { from, to }, now);
-    if (!next) continue;
-    changes.set(
-      line.id,
-      from === 'sent' && to === 'ready' ? { ...kitchenOf(line), readyAt: now } : next,
-    );
+    const next = change(line, step);
+    if (next) changes.set(line.id, next);
   }
   return changes;
 }
+
+/** "Start cooking" and "Finish cooking". */
+export const stepItems = (
+  lines: readonly KitchenLineRecord[],
+  steps: readonly MoveStep[],
+  now: string,
+): KitchenChanges => eachItem(lines, steps, (line, step) => moveItem(line, step, now));
 
 /** What a tap in HQ does to one ticket's items, in the cloud and on the Relay. A bump and a recall are about the ticket. */
 export function hqItems(
@@ -352,8 +366,12 @@ export function hqItems(
   by: string,
   now: string,
 ): KitchenChanges {
-  if (command.action === 'steps') return stepItems(lines, command.steps ?? [], now);
-  return serveItems(lines, { served: true }, by, now);
+  if (command.action === 'served') return serveItems(lines, { served: true }, by, now);
+  return eachItem(lines, command.steps ?? [], (line, step) => {
+    if ('ask' in step) return askItem(line, step.ask, by, now);
+    if ('withdraw' in step) return withdrawAsk(line, step.withdraw, by, now);
+    return moveItem(line, step, now);
+  });
 }
 
 // ─── what the till is told ──────────────────────────────────────────────────
@@ -414,6 +432,8 @@ export function kitchenAlertsOf(orders: readonly AlertOrder[]): KitchenAlertBill
 
 /** A ticket as the start page counts it. */
 export interface CountedTicket extends TicketTimes {
+  /** Left out: taken as bumped. */
+  bumpedAt?: string | null;
   stationId: string | null;
   sentAt: string;
   order: { status: string; tradingDay: string };
@@ -428,6 +448,7 @@ export function stationNumbers(
   now: Date,
 ): StationNumbers[] {
   const known = new Set(stations.map((s) => s.id));
+  const onScreen = (t: CountedTicket) => waitsToBeFetched(t, t.order, t.lines, now);
   return [...stations.map((s) => s.id), null].map((stationId) => {
     const out = { stationId, new: 0, preparing: 0, ready: 0, urgent: 0, older: 0 };
     for (const t of tickets) {
@@ -435,17 +456,14 @@ export function stationNumbers(
       const station = t.stationId && known.has(t.stationId) ? t.stationId : null;
       if (station !== stationId || t.order.status === 'void') continue;
       const lines = t.lines.filter((l) => !isOff(l));
-      if (t.status === 'done') {
-        if (
-          t.order.status === 'open' &&
-          t.order.tradingDay === day &&
-          lines.some((l) => kitchenStateOf(l).state === 'ready')
-        )
-          out.ready += 1;
+      if (t.order.tradingDay !== day) {
+        // Left on the screen: to make, or finished and never bumped.
+        if (t.status === 'new' || (t.bumpedAt === null && onScreen(t))) out.older += 1;
         continue;
       }
-      if (t.order.tradingDay !== day) {
-        out.older += 1;
+      if (t.status === 'done') {
+        if (t.order.status === 'open' && lines.some((l) => kitchenStateOf(l).state === 'ready'))
+          out.ready += 1;
         continue;
       }
       if (lines.some((l) => kitchenStateOf(l).state !== 'sent')) out.preparing += 1;

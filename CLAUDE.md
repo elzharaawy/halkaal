@@ -494,12 +494,16 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 /kds/tickets/:id/bump` (idempotent; `{ ready: true }` only when all is ready, 409 `NOT_READY`; without it, from a screen of before, everything left becomes ready too), `POST
 /kds/tickets/:id/lines/:lineId/state|cant-make|cant-make/withdraw`, `POST /kds/recall` (the ticket bumped last, its items still ready), `GET /kds/items` and
   `PUT /kds/items/:id/availability` (86 an item: a location override, so the POS menu drops it at once).
-- **Three lanes** (`docs/design/15 kitchen and terminal/`; `laneOf` in `apps/kds/src/board.ts`, `lanes.tsx`): Start cooking, Cooking (also a ticket that waits for the waiter), Finish, one button each; below 1024px one lane with tabs. The
+- **One board for both apps** (`packages/ui/src/kitchen/`, imported as `@tably/ui/kitchen`): rules (`board.ts`), cards, lanes, dialogs, station cards, `useKitchen(server)` (reading, taps in turn, what shows at once) and
+  `KitchenView`. **A change to the kitchen's board is made there and nowhere else.** `apps/kds` keeps pairing, its header and "Relay offline"; HQ its pages, `lib/kitchen-client.ts` (the `KitchenServer` behind `POST /kitchen/tap`) and what only HQ shows.
+- **Three lanes** (`docs/design/15 kitchen and terminal/`; `laneOf` in `board.ts`, `lanes.tsx`): Start cooking, Cooking (also a ticket that waits for the waiter), Finish, one button each; one lane with tabs where three do not fit (by the room there is, a container query). The
   timer of a finished ticket stands still at what it took. APPROACHING from `KITCHEN_WARN_MINUTES` (10), OVER TARGET from `KITCHEN_LATE_MINUTES` (15), in words too. A tap shows at once (`withSteps`), then the
-  server's answer. The screen keeps its station (`localStorage`; none yet = the start page, `start-page.tsx`) and says when tickets without a station wait.
+  server's answer. The screen keeps its station (`localStorage`; none yet = the start page, `stations.tsx`) and says when tickets without a station wait.
+  Tickets of an earlier trading day (`olderTicketIds`, `byDay`) stand at the end of their lane with their day, and are in none of the numbers.
 - **HQ Kitchen** (`docs/design/kitchen/`; HQ `/kitchen/orders`, `/kitchen/display`, `/kitchen` = stations, all `pos:use`, one location; API `routes/hq-kitchen.ts` + `kitchen/board.ts`, which the kitchen screen uses too; `@tably/domain`
-  `hq-kitchen.ts`): the same tickets, `from`, bump and rules (pos-core `hqItems`, `bumpTicket`) as the kitchen screen, done by somebody signed in to HQ. What the pages show is worked out in `apps/hq/app/lib/kitchen.ts` only; they read `/kitchen/board` every 5 s while in view
-  and count time by the server's clock. Tickets of an earlier trading day (`olderTicketIds`) are shown apart and are in none of today's numbers.
+  `hq-kitchen.ts`): the same board, tickets, `from`, bump and rules (pos-core `hqItems`, `bumpTicket`) as the kitchen screen, done by somebody signed in to HQ (`useHqKitchen`). `/kitchen/orders` is the compact list, `/kitchen` the start page's station
+  cards with HQ's figures, what needs attention ("Mark served") and "Back on" (`apps/hq/app/lib/kitchen.ts`). They read `/kitchen/board` every 5 s while in view. Selling out (86, "Mark as sold out", "Back on") needs `menu:manage`.
+  - **No button that cannot work**: none for tickets while the Relay is away or too old (`closedBecause`, with how old the picture is) or the organisation is read-only.
   - **At a Relay location the cloud only asks** (202, `hq_kitchen_commands`, `kitchen/hq-commands.ts`): handed over in the batch answer for 60 s, done once by id on the Relay (`apps/relay/src/hq-kitchen.ts`), whose own event changes the ticket here.
     One waiting tap per ticket (409 `ASKED`), `RELAY_OFFLINE`, `RELAY_TOO_OLD` (before 0.1.11, `HQ_KITCHEN_RELAY_VERSION`). While a page is open (`relay_streams.kitchen_watched_at`) the Relay syncs every 2 s.
 

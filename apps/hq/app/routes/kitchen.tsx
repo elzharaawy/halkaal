@@ -1,32 +1,25 @@
 import type { HqKitchenBoard } from '@tably/domain';
 import { Button, Card, cn, StatTile } from '@tably/ui';
+import {
+  formatElapsed,
+  STATIONS_HINT,
+  stationCards,
+  StationTile,
+  type StationCard,
+} from '@tably/ui/kitchen';
 import { AlertCircle, BarChart3, BellRing, Clock, History, Monitor } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
-import { usePermissions } from '../components/bits';
 import {
   KitchenHeader,
   KitchenNotice,
-  TapProblem,
-  useKitchenBoard,
-  useServerNow,
-  useTap,
+  useHqKitchen,
+  type HqKitchen,
 } from '../components/hq-kitchen';
-import { useClockOf } from '../components/location-clock';
 import type { Clock as LocationClock } from '../lib/clock';
-import { kitchenAction, loadKitchenBoard } from '../lib/hq-kitchen.server';
-import {
-  attentionOf,
-  isUrgent,
-  minutes,
-  shortWhere,
-  stationCards,
-  stopwatch,
-  ticketsOf,
-  waited,
-  type Attention,
-  type StationCard,
-} from '../lib/kitchen';
+import { loadKitchenBoard } from '../lib/hq-kitchen.server';
+import { attentionOf, figuresOf, minutes, paceOf, type Attention } from '../lib/kitchen';
+import { tapIn } from '../lib/kitchen-client';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/kitchen';
 
@@ -35,66 +28,45 @@ export const handle: PageHandle = { section: 'Kitchen', title: 'Kitchen stations
 
 export const loader = ({ request, context }: Route.LoaderArgs) =>
   loadKitchenBoard(request, context);
-export const action = ({ request, context }: Route.ActionArgs) => kitchenAction(request, context);
 
 const countPill =
   'inline-flex h-3 items-center rounded-full px-1 text-caption font-medium tabular-nums';
 
-function Station({ s }: { s: StationCard }) {
+/** The card of the kitchen screen's start page, with what only HQ adds below it. */
+function Station({ card, board, now }: { card: StationCard; board: HqKitchenBoard; now: number }) {
+  const { oldest, average } = paceOf(board, card.value, now);
   return (
-    <Card role="listitem" aria-label={s.name} className="grid grid-cols-1 gap-1.5 p-2">
-      <div className="flex h-3 items-center justify-between gap-1">
-        <h4 className="min-w-0 truncate text-body-lg font-semibold">{s.name}</h4>
-        {s.urgent > 0 ? (
-          <span className={cn(countPill, 'shrink-0 bg-danger-soft text-danger')}>
-            {s.urgent} urgent
-          </span>
-        ) : null}
-      </div>
-      <div className="flex justify-between gap-1">
-        {(
-          [
-            ['New', s.new],
-            ['Preparing', s.preparing],
-            ['Ready', s.ready],
-          ] as const
-        ).map(([label, n]) => (
-          <div key={label}>
-            <b
-              className={cn(
-                'block text-display tabular-nums',
-                n === 0 ? 'font-medium text-muted-foreground' : 'font-semibold',
-              )}
-            >
-              {n}
-            </b>
-            <span className="block text-caption text-muted-foreground">{label}</span>
-          </div>
-        ))}
-      </div>
-      <dl className="grid gap-0.5 border-t pt-1.5 text-body-sm">
+    <StationTile
+      card={card}
+      open={(numbers, props) => (
+        <Link
+          to={card.value === 'all' ? '/kitchen/display' : `/kitchen/display?station=${card.value}`}
+          {...props}
+        >
+          {numbers}
+        </Link>
+      )}
+    >
+      <dl className="mx-2 grid gap-0.5 border-t py-1.5 text-body-sm">
         <div className="flex justify-between gap-1">
           <dt className="text-muted-foreground">Oldest ticket</dt>
           <dd
             className={cn(
               'tabular-nums',
-              s.urgent > 0 ? 'font-semibold text-danger' : 'font-medium',
+              card.urgent > 0 ? 'font-semibold text-danger' : 'font-medium',
             )}
           >
-            {s.oldest === null ? '—' : stopwatch(s.oldest)}
+            {oldest === null ? '—' : formatElapsed(oldest)}
           </dd>
         </div>
         <div className="flex justify-between gap-1">
           <dt className="text-muted-foreground">Average today</dt>
           <dd className="font-medium tabular-nums">
-            {s.average === null ? '—' : stopwatch(s.average)}
+            {average === null ? '—' : formatElapsed(average)}
           </dd>
         </div>
       </dl>
-      <Button asChild variant="outline" className="w-full">
-        <Link to={`/kitchen/orders?station=${s.id ?? 'none'}`}>Open station</Link>
-      </Button>
-    </Card>
+    </StationTile>
   );
 }
 
@@ -122,32 +94,72 @@ function CardHead({
 
 const ICON = { late: Clock, ask: AlertCircle, ready: BellRing, older: History };
 
-function AttentionRow({ a }: { a: Attention }) {
+/** What became of a tap here, in words. */
+const Problem = ({ text }: { text: string | null }) =>
+  text ? (
+    <p role="alert" className="text-body-sm font-medium text-danger">
+      {text}
+    </p>
+  ) : null;
+
+/** A button of this page for a ticket or an item: whether it is on its way, and what went wrong. */
+function stateOf({ kitchen, tap }: HqKitchen, id: string) {
+  const asked = tap(id);
+  return {
+    waiting: asked.waiting || kitchen.sending.includes(id),
+    problem: kitchen.notice?.about === id ? kitchen.notice.text : asked.problem,
+  };
+}
+
+function AttentionRow({ a, view }: { a: Attention; view: HqKitchen }) {
   const Icon = ICON[a.kind];
+  const ticketId = view.readOnly ? null : a.toServe;
+  const { waiting, problem } = stateOf(view, a.toServe ?? '');
   return (
-    <li className="flex items-center gap-2 border-t px-2.5 py-1.5">
-      <span
-        aria-hidden
-        className={cn(
-          'flex size-5.5 shrink-0 items-center justify-center rounded-md',
-          a.kind === 'late' ? 'bg-danger-soft text-danger' : 'bg-warning-soft text-warning',
-        )}
-      >
-        <Icon className="size-2.5" />
-      </span>
-      <div className="min-w-0 flex-1 wrap-anywhere">
-        <b className="block text-body font-medium">{a.title}</b>
-        <span className="mt-0.25 block text-body-sm text-muted-foreground">{a.detail}</span>
+    <li className="grid gap-0.5 border-t px-2.5 py-1.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span
+          aria-hidden
+          className={cn(
+            'flex size-5.5 shrink-0 items-center justify-center rounded-md',
+            a.kind === 'late' ? 'bg-danger-soft text-danger' : 'bg-warning-soft text-warning',
+          )}
+        >
+          <Icon className="size-2.5" />
+        </span>
+        <div className="min-w-25 flex-1 wrap-anywhere">
+          <b className="block text-body font-medium">{a.title}</b>
+          <span className="mt-0.25 block text-body-sm text-muted-foreground">{a.detail}</span>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {ticketId ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={waiting || view.cutOff !== null}
+              onClick={() =>
+                void view.kitchen.change(
+                  ticketId,
+                  () => tapIn({ tap: 'served', locationId: view.board.location.id, ticketId }),
+                  'Could not mark it served',
+                )
+              }
+            >
+              {waiting ? 'Sending to the kitchen…' : 'Mark served'}
+            </Button>
+          ) : null}
+          <Button asChild variant="outline" size="sm">
+            {a.orderId ? (
+              <Link to={`/kitchen?order=${a.orderId}`} preventScrollReset>
+                Open order
+              </Link>
+            ) : (
+              <Link to="/kitchen/display">Open tickets</Link>
+            )}
+          </Button>
+        </div>
       </div>
-      <Button asChild variant="outline" size="sm">
-        {a.orderId ? (
-          <Link to={`/kitchen?order=${a.orderId}`} preventScrollReset>
-            Open order
-          </Link>
-        ) : (
-          <Link to="/kitchen/display">Open tickets</Link>
-        )}
-      </Button>
+      <Problem text={problem} />
     </li>
   );
 }
@@ -158,17 +170,13 @@ const since = (at: string, now: number, clock: LocationClock) =>
 
 function SoldOut({
   item,
-  board,
-  now,
-  mayChange,
+  view,
 }: {
   item: HqKitchenBoard['soldOutItems'][number];
-  board: HqKitchenBoard;
-  now: number;
-  mayChange: boolean;
+  view: HqKitchen;
 }) {
-  const clock = useClockOf()(board.location.id);
-  const tap = useTap(board, item.id, now);
+  const { board, now, clock, items } = view;
+  const { waiting, problem } = stateOf(view, item.id);
   return (
     <li className="grid gap-0.5 border-t px-2.5 py-1.5">
       <div className="flex items-center gap-2">
@@ -179,36 +187,40 @@ function SoldOut({
             {item.since ? ` · since ${since(item.since, now, clock)}` : ''}
           </span>
         </div>
-        {mayChange ? (
+        {items ? (
           <Button
             variant="outline"
             size="sm"
             aria-label={`${item.name} back on`}
-            disabled={tap.busy}
-            onClick={() => tap.send({ intent: 'back-on', itemId: item.id })}
+            disabled={waiting || view.cutOff !== null}
+            onClick={() =>
+              void view.kitchen.change(
+                item.id,
+                () =>
+                  tapIn({
+                    tap: 'sell',
+                    locationId: board.location.id,
+                    itemId: item.id,
+                    isAvailable: true,
+                  }),
+                'Could not put it back on',
+              )
+            }
           >
             Back on
           </Button>
         ) : null}
       </div>
-      <TapProblem text={tap.problem} />
+      <Problem text={problem} />
     </li>
   );
 }
 
-export default function KitchenStationsPage({ loaderData }: Route.ComponentProps) {
-  const { board, behind } = useKitchenBoard(loaderData.board);
-  const now = useServerNow(board.now);
-  const clock = useClockOf()(board.location.id);
-  const permissions = usePermissions();
-  const tickets = ticketsOf(board);
-  const today = tickets.filter((t) => !t.older);
-  const count = (column: string) => today.filter((t) => t.column === column).length;
-  const ready = today.filter((t) => t.column === 'ready');
-  const urgent = today.filter((t) => isUrgent(t, now));
-  const stations = stationCards(board, tickets, now);
-  const attention = attentionOf(tickets, now, clock);
-  const [late] = urgent;
+function Stations({ loaded }: { loaded: HqKitchenBoard }) {
+  const view = useHqKitchen(loaded);
+  const { board, now, clock, permissions, closed } = view;
+  const figures = figuresOf(board, now);
+  const attention = attentionOf(board, now, clock);
   return (
     <div className="grid grid-cols-1 gap-3">
       <KitchenHeader
@@ -229,35 +241,40 @@ export default function KitchenStationsPage({ loaderData }: Route.ComponentProps
           </Link>
         </Button>
       </KitchenHeader>
-      <KitchenNotice board={board} behind={behind} />
+      <KitchenNotice text={closed} />
+      <KitchenNotice text={view.cutOff} />
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
           label="Active tickets"
-          value={count('new') + count('preparing')}
-          detail={`${count('new')} new · ${count('preparing')} preparing`}
+          value={figures.fresh + figures.preparing}
+          detail={`${figures.fresh} new · ${figures.preparing} preparing`}
         />
         <StatTile
           label="Ready to serve"
-          value={ready.length}
+          value={figures.ready}
           detail={
-            ready.length
-              ? `Longest wait ${minutes(Math.max(...ready.map((t) => waited(t, now))))}`
-              : 'Nothing waits'
+            figures.longestWait === null
+              ? 'Nothing waits'
+              : `Longest wait ${minutes(figures.longestWait)}${
+                  figures.onPaidBills > 0 ? ` · ${figures.onPaidBills} more on paid bills` : ''
+                }`
           }
         />
         <StatTile
           label="Over 15 min"
-          value={urgent.length}
+          value={figures.urgent}
           detail={
-            late
-              ? `#${late.orderNumber} · ${shortWhere(late)} · ${late.stationName}`
+            figures.late
+              ? `#${figures.late.orderNumber} · ${figures.late.where} · ${figures.late.station}`
               : 'All on time'
           }
         />
         <StatTile
           label="Average ticket time"
-          value={board.averageTicketSeconds === null ? '—' : stopwatch(board.averageTicketSeconds)}
+          value={
+            board.averageTicketSeconds === null ? '—' : formatElapsed(board.averageTicketSeconds)
+          }
           detail={`${board.doneToday} ${board.doneToday === 1 ? 'ticket' : 'tickets'} done today`}
         />
       </div>
@@ -266,23 +283,20 @@ export default function KitchenStationsPage({ loaderData }: Route.ComponentProps
         <div className="flex min-h-3.5 flex-wrap items-center justify-between gap-1">
           <h3 className="text-body-lg font-semibold">Stations</h3>
           <span className="text-body-sm text-muted-foreground tabular-nums">
-            Tickets of today · updated {clock.timeWithSeconds(board.now)}
+            Updated {clock.timeWithSeconds(board.now)}
           </span>
         </div>
-        {stations.length > 0 ? (
-          <div
-            role="list"
-            className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
-          >
-            {stations.map((s) => (
-              <Station key={s.id ?? 'none'} s={s} />
-            ))}
-          </div>
-        ) : (
-          <Card className="p-2.5 text-body text-muted-foreground">
-            No stations yet. Add them under Menus, Categories &amp; tax.
-          </Card>
-        )}
+        <p className="text-body-sm text-muted-foreground">
+          {STATIONS_HINT}
+          {board.stations.length === 0
+            ? ' There are no stations yet: add them under Menus, Categories & tax.'
+            : ''}
+        </p>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(288px,100%),1fr))] gap-2">
+          {stationCards(board, now).map((card) => (
+            <Station key={card.value} card={card} board={board} now={now} />
+          ))}
+        </div>
       </section>
 
       <div className="grid grid-cols-1 items-start gap-2 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
@@ -295,7 +309,7 @@ export default function KitchenStationsPage({ loaderData }: Route.ComponentProps
           {attention.length > 0 ? (
             <ul>
               {attention.map((a) => (
-                <AttentionRow key={a.key} a={a} />
+                <AttentionRow key={a.key} a={a} view={view} />
               ))}
             </ul>
           ) : (
@@ -322,13 +336,7 @@ export default function KitchenStationsPage({ loaderData }: Route.ComponentProps
           {board.soldOutItems.length > 0 ? (
             <ul>
               {board.soldOutItems.map((i) => (
-                <SoldOut
-                  key={i.id}
-                  item={i}
-                  board={board}
-                  now={now}
-                  mayChange={permissions.includes('menu:manage')}
-                />
+                <SoldOut key={i.id} item={i} view={view} />
               ))}
             </ul>
           ) : (
@@ -340,4 +348,8 @@ export default function KitchenStationsPage({ loaderData }: Route.ComponentProps
       </div>
     </div>
   );
+}
+
+export default function KitchenStationsPage({ loaderData }: Route.ComponentProps) {
+  return <Stations key={loaderData.board.location.id} loaded={loaderData.board} />;
 }
