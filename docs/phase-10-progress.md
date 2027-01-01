@@ -173,6 +173,9 @@ Not a part of the phase's plan; asked for on 2027-01-01. Three pages in a new si
 **With a Relay.** Only the Relay changes its tickets, so HQ asks it: the button says "Sending to the kitchen…" until the change is back, a few seconds, up to 15 for the first tap. No answer within a minute = nothing changed, and the ticket says so.
 It needs Relay 0.1.11 (prepared, not released); at a location with an older Relay, or one that cannot be reached, the pages only show, and say why.
 
+**When a Relay is replaced** (2027-01-01), the new one also takes over bills that were paid before their food was done. Before, such a ticket stayed in HQ and was on no kitchen screen. Details: `docs/relay-plan.md`, "Paid bills whose food is not
+finished".
+
 **Tickets of earlier days** that nobody finished stand apart, under "From earlier days", and are in none of today's figures.
 
 **Migrations.** Postgres `0173_hq_kitchen` (table `hq_kitchen_commands`, column `relay_streams.kitchen_watched_at`) and `0174_hq_kitchen_rules` (row-level security and rights). They only add. The Relay needs none.

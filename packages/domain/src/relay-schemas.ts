@@ -4,6 +4,7 @@ import { hqCloseCommandSchema, hqCloseResultSchema } from './hq-close';
 import { hqKitchenCommandSchema, hqKitchenResultSchema } from './hq-kitchen';
 import { posMenuSchema } from './menu-schemas';
 import { myShiftSchema } from './labour';
+import { onlineOrderSchema } from './online-orders';
 import { orderMoveSchema } from './order-moves';
 import { diningTableSchema, floorRoomSchema } from './order-schemas';
 import { receiptLogoSchema, receiptSettingsSchema } from './photos';
@@ -468,6 +469,8 @@ export const relayTakeoverSchema = z.object({
   moves: z.array(orderMoveSchema).optional(),
   /** What was said about the payments of the bills taken over (pos-core `PaymentCheckRecord`). */
   paymentChecks: z.array(record).optional(),
+  /** The online orders among the bills taken over. */
+  onlineOrders: z.array(onlineOrderSchema).optional(),
   orders: z.array(
     z.object({
       order: record,

@@ -1124,7 +1124,8 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   Refunds (`payments:refund` or approval; pos-core `planRefund` with the net/tax already given back) go to
   `live_payments` with their lines and emit `refund.issued`; the cloud posts the reversing entry.
   **Takeover**: the first `GET /relay/snapshot` answer (no `since`) carries `takeover` (`relay/takeover.ts`): the drawer
-  open at the location with its movements and the orders/payments its report needs, plus every order still open. The Relay stores them as they are
+  open at the location with its movements and the orders/payments its report needs, plus every order still open, paid ones whose food is not finished
+  (`paidInKitchen`) and the online orders among them. The Relay stores them as they are
   (`apps/relay/src/takeover.ts`, no events), so a drawer or order left in the cloud or on a replaced Relay is finished on the new one.
 - **Printers from HQ** (`routes/printers.ts`, `/devices/printers`, `devices:manage`): the Relay stays the only owner of the list. HQ's
   add / change / remove / test is a `printer_commands` row, handed over in the answer to `POST /relay/events` and done once by id

@@ -1,5 +1,5 @@
 import { schema } from '@tably/db/sqlite';
-import { relayPrinterInputSchema } from '@tably/domain';
+import { relayPrinterInputSchema, type OnlineOrder, type RelayOnlineAccepted } from '@tably/domain';
 import { bumpedAtOf, type RelayTakeover } from '@tably/pos-core';
 import { and, eq } from 'drizzle-orm';
 import { saveCheck } from './cash-control';
@@ -10,7 +10,7 @@ import { saveMove } from './waiter';
 
 const { liveShifts, liveCashMovements, liveOrders, liveTickets, livePayments, liveTimeEntries } =
   schema;
-const { printers } = schema;
+const { liveOnlineOrders, printers } = schema;
 
 export interface TakeoverResult {
   shiftId: string | null;
@@ -70,6 +70,7 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
       result.shiftId = s.id;
     }
   }
+  const saved = new Set<string>();
   for (const { order: taken, tickets, payments } of t.orders) {
     const order = withBumped(taken, tickets);
     const [held] = await db
@@ -78,7 +79,7 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
       .where(eq(liveOrders.id, order.id));
     if (held) continue;
     // A table already taken here, or a number already used: keep what the Relay has, say what was left.
-    const [saved] = await db
+    const [made] = await db
       .insert(liveOrders)
       .values({
         id: order.id,
@@ -94,11 +95,12 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
       })
       .onConflictDoNothing()
       .returning({ id: liveOrders.id });
-    if (!saved) {
+    if (!made) {
       result.skipped.push(`order ${order.orderNumber}`);
       continue;
     }
     result.orders += 1;
+    saved.add(order.id);
     for (const k of tickets) {
       const bumpedAt = bumpedAtOf(k);
       await db
@@ -136,6 +138,8 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
   for (const r of t.receiptRates ?? []) await saveReceiptRate(db, r, new Date());
   for (const m of t.moves ?? []) await saveMove(db, m);
   for (const c of t.paymentChecks ?? []) await saveCheck(db, c);
+  for (const o of t.onlineOrders ?? [])
+    if (o.orderId && saved.has(o.orderId)) await saveOnline(db, o.orderId, o);
   // People still clocked in: they take breaks and clock out here (one open entry each, the Relay's own first).
   for (const e of t.timeEntries ?? []) {
     const [held] = await db
@@ -173,4 +177,29 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
     result.printers += 1;
   }
   return result;
+}
+
+/**
+ * An online order somebody accepted before this Relay: as if it had been here, so the kitchen sees whose it is, the till
+ * can close it as not collected, and its guest's details go when their time is up (`forgetGuests`, from the day it was placed).
+ */
+async function saveOnline(db: RelayDb, orderId: string, onlineOrder: OnlineOrder): Promise<void> {
+  // The lines only make the bill, which is there.
+  const data: RelayOnlineAccepted = { onlineOrder, lines: [] };
+  await db
+    .insert(liveOnlineOrders)
+    .values({
+      id: onlineOrder.id,
+      orderId,
+      status: 'accepted',
+      claimedByMembershipId: '',
+      claimedByName: onlineOrder.decidedByName ?? '',
+      claimedByDeviceId: '',
+      guestName: onlineOrder.guestName,
+      pickupAt: new Date(onlineOrder.pickupAt),
+      data,
+      createdAt: new Date(onlineOrder.createdAt),
+      updatedAt: new Date(),
+    })
+    .onConflictDoNothing();
 }

@@ -16,9 +16,23 @@ import {
   stillWaits,
   waitsForBump,
   type CountedTicket,
+  type KitchenLineRecord,
   type KitchenTicketTimes,
 } from '@tably/pos-core';
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import type { Tx } from '../db';
 import { AppError, notFound } from '../errors';
 import { assertNotRelayOwned } from '../relay/owned';
@@ -273,16 +287,7 @@ export async function loadKitchenBoardCore(
   }
 
   const ready = finished
-    .filter(({ ticket, order }) =>
-      (linesByTicket.get(ticket.id) ?? []).some((l) => {
-        const { state, at } = kitchenStateOf(l);
-        return (
-          !isOff(l) &&
-          state === 'ready' &&
-          stillWaits({ status: order.status, closedAt: iso(order.closedAt) }, at!)
-        );
-      }),
-    )
+    .filter(({ ticket, order }) => waitsForWaiter(order, linesByTicket.get(ticket.id) ?? []))
     .map((r) => r.ticket);
 
   const toBump = unbumped
@@ -360,6 +365,53 @@ const timesOf = (t: TicketRow): KitchenTicketTimes => ({
 /** Finished so lately that it may still stand on the kitchen's table. */
 const doneLately = (now: Date) =>
   gt(kitchenTickets.doneAt, new Date(now.getTime() - BUMP_WAIT_HOURS * 3_600_000));
+
+/** Something on a finished ticket is ready and nobody served it yet. */
+const waitsForWaiter = (
+  order: { status: string; closedAt: Date | null },
+  lines: readonly KitchenLineRecord[],
+): boolean =>
+  lines.some((l) => {
+    const { state, at } = kitchenStateOf(l);
+    return (
+      !isOff(l) &&
+      state === 'ready' &&
+      stillWaits({ status: order.status, closedAt: iso(order.closedAt) }, at!)
+    );
+  });
+
+/** A venue that only prints its tickets finishes none of them: a Relay gets the newest of thousands, not all. */
+const MOST_UNFINISHED = 500;
+
+/**
+ * The bills paid before their food was done whose tickets are still on a screen: to make, to bump, or ready for the
+ * waiter. A Relay that takes over gets them besides the open bills (`relay/takeover.ts`), or they could only be seen in HQ.
+ */
+export async function paidInKitchen(tx: Tx, locationId: string, now: Date): Promise<string[]> {
+  const ofPaid = (which: SQL | undefined) =>
+    tx
+      .select({
+        ticket: kitchenTickets,
+        order: { status: orders.status, closedAt: orders.closedAt },
+      })
+      .from(kitchenTickets)
+      .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
+      .where(and(eq(kitchenTickets.locationId, locationId), eq(orders.status, 'paid'), which))
+      .orderBy(desc(kitchenTickets.sentAt), desc(kitchenTickets.id));
+  const toMake = await ofPaid(eq(kitchenTickets.status, 'new')).limit(MOST_UNFINISHED);
+  const finished = await ofPaid(and(eq(kitchenTickets.status, 'done'), doneLately(now)));
+  const lines = (
+    await linesOfTickets(
+      tx,
+      finished.map((r) => r.ticket.id),
+    )
+  ).map(kitchenLine);
+  const waiting = finished.filter(({ ticket, order }) => {
+    const mine = lines.filter((l) => l.ticketId === ticket.id);
+    return waitsForBump(timesOf(ticket), order, mine, now) || waitsForWaiter(order, mine);
+  });
+  return [...new Set([...toMake, ...waiting].map((r) => r.ticket.orderId))];
+}
 
 /** Bring back the ticket bumped last at a location without a Relay, its items still ready. */
 export async function recallLatestTicket(tx: Tx, locationId: string): Promise<KitchenTicket> {

@@ -307,6 +307,16 @@ async function pairedRelay(
 
 type Relay = Awaited<ReturnType<typeof pairedRelay>>;
 
+/** A new venue PC in place of the one there is. */
+async function replacedRelay(net: Net): Promise<Relay> {
+  const { r, code } = await unpairedRelay(net);
+  await ok(cloud('POST', `/locations/${loc}/relays`, { code, name: 'New PC', replace: true }), 201);
+  expect((await r.pairing.tick()).status).toBe('paired');
+  await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
+  expect((await r.sync.tick()).cloud).toBe('ok');
+  return r;
+}
+
 async function staffOn(
   r: Relay,
   who = { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN },
@@ -4043,6 +4053,65 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
     );
   });
 
+  it('a Relay that takes over knows whose they are, closes one nobody collected, and forgets the guest in time', async () => {
+    const old = await pairedRelay(newNet());
+    await storefront();
+    const { code } = await ok<{ code: string }>(
+      cloud('POST', '/devices/pairing-codes', { locationId: loc, kind: 'kds', name: 'Pass' }),
+      201,
+    );
+    const { deviceToken } = await ok<{ deviceToken: string }>(
+      ctx.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } }),
+    );
+    // One is still to be paid at pickup, one was paid and its food is not ready.
+    const waits = await placeOrder('0161');
+    const paid = await placeOrder('0162');
+    const first = await staffOn(old);
+    for (const { id } of [waits, paid]) await ok(first('POST', `/online-orders/${id}/accept`, {}));
+    const orderOfPaid = (await onlineRow(paid.id)).relayOrderId!;
+    await ok(
+      first('POST', `/orders/${orderOfPaid}/payments`, {
+        method: 'card',
+        amountMinor: (await onlineRow(paid.id)).totalMinor,
+      }),
+      201,
+    );
+    for (let i = 0; i < 4; i++) await old.sync.tick();
+
+    const r = await replacedRelay(newNet());
+    const board = await ok<KitchenBoard>(
+      r.app.inject({
+        method: 'GET',
+        url: '/api/v1/kds/board',
+        headers: { 'x-device-token': deviceToken },
+      }),
+    );
+    const hq = await ok<HqKitchenBoard>(cloud('GET', `/locations/${loc}/kitchen-board`));
+    expect(hq.tickets.map((t) => t.online?.guestName)).toEqual(['Lucia', 'Lucia']);
+    expect(board.tickets).toEqual(hq.tickets);
+
+    const pos = await staffOn(r);
+    const close = (id: string) =>
+      pos('POST', `/online-orders/${id}/not-collected`, {
+        reason: 'No show',
+        approval: { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN },
+      });
+    expect((await close(paid.id)).json().error.code).toBe('ONLINE_ORDER_PAID');
+    expect((await ok<{ onlineOrder: object }>(close(waits.id))).onlineOrder).toMatchObject({
+      id: waits.id,
+      status: 'not_collected',
+      guestName: 'Lucia',
+    });
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect((await onlineRow(waits.id)).status).toBe('not_collected');
+
+    const kept = async () =>
+      JSON.stringify([await liveOrders(r), await r.db.select().from(sqlite.liveOnlineOrders)]);
+    expect(await kept()).toContain('Lucia');
+    await r.online.forgetGuests(new Date(Date.now() + 91 * 86_400_000));
+    expect(await kept()).not.toMatch(/Lucia|\+1212555|\(212\) 555|Ring the bell|no onions/);
+  });
+
   it('e-mails the guest once a Relay accepts, with the number once its order has synced (slice 9)', async () => {
     const net = newNet();
     const r = await pairedRelay(net);
@@ -7393,15 +7462,7 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
       .update(schema.orderLines)
       .set({ kitchen: null })
       .where(eq(schema.orderLines.orderId, old.id));
-    const { r, code } = await unpairedRelay(net());
-    await ok(
-      cloud('POST', `/locations/${loc}/relays`, { code, name: 'New PC', replace: true }),
-      201,
-    );
-    expect((await r.pairing.tick()).status).toBe('paired');
-    await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
-    expect((await r.sync.tick()).cloud).toBe('ok');
-    const next = await on(r);
+    const next = await on(await replacedRelay(net()));
     expect(await next.read(a)).toEqual(await inCloud(a));
     const [bumped] = (await next.read(old)).lines;
     expect(bumped!.kitchen!.readyAt).not.toBeNull();
@@ -7418,6 +7479,163 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
     await synced(next.r);
     expect(await inCloud(a)).toEqual(await next.read(a));
     await sameTickets(next.r);
+  });
+
+  describe('a Relay that takes over, and bills paid before their food was done', () => {
+    const FLOAT = 10_000;
+    const hq = () => ok<HqKitchenBoard>(cloud('GET', `/locations/${loc}/kitchen-board`));
+    const pay = async (pos: Pos, o: { id: string }, method: 'cash' | 'card' = 'card') => {
+      const { balanceMinor } = await ok<Order>(pos('GET', `/orders/${o.id}`));
+      const tendered = method === 'cash' ? { tenderedMinor: balanceMinor } : {};
+      const paid = { method, amountMinor: balanceMinor, ...tendered };
+      await ok(pos('POST', `/orders/${o.id}/payments`, paid), 201);
+      return balanceMinor;
+    };
+    const idsOf = (tickets: readonly { id: string }[]) => tickets.map((t) => t.id);
+    /** What HQ shows, the Relay's kitchen screen and till show too. */
+    async function sameAsHq(s: Awaited<ReturnType<typeof on>>) {
+      const [there, here] = [await hq(), await s.board()];
+      expect(here.tickets).toEqual(there.tickets);
+      expect(here.toBump).toEqual(there.toBump);
+      const waiting = (await s.alerts()).bills.filter((b) => b.ready.length > 0);
+      expect(waiting.map((b) => b.orderId).sort()).toEqual(
+        there.readyTickets.map((t) => t.orderId).sort(),
+      );
+      return there;
+    }
+
+    it('has every ticket that is not finished, and they are finished there', async () => {
+      const old = await on(await pairedRelay(net()));
+      const { sam } = old;
+      // Paid first: one is being cooked, one is on the pass, one was bumped and waits for the waiter.
+      const cooking = await old.bill(1, [
+        [steak, 1],
+        [beer, 1],
+      ]);
+      const onPass = await old.bill(2, [[soup, 1]]);
+      const bumped = await old.bill(3, [[steak, 1]]);
+      for (const o of [cooking, onPass, bumped]) await pay(sam, o);
+      await ok(old.step(cooking, 'Steak', 'sent', 'preparing'));
+      await ok(old.step(onPass, 'Soup', 'sent', 'preparing'));
+      await ok(old.step(onPass, 'Soup', 'preparing', 'ready'));
+      await old.bump(bumped, 'Steak');
+      // Nothing left to do for these two: one was served after it was paid, one eaten before.
+      const served = await old.bill(1, [[beer, 1]]);
+      await pay(sam, served);
+      await old.bump(served, 'Beer');
+      await ok(old.serve(served));
+      const eaten = await old.bill(2, [[beer, 1]]);
+      await old.bump(eaten, 'Beer');
+      await pay(sam, eaten);
+      await synced(old.r);
+      const shown = await sameAsHq(old);
+      expect([shown.tickets.length, shown.toBump.length, shown.readyTickets.length]).toEqual([
+        2, 1, 2,
+      ]);
+      const before = await books();
+
+      const s = await on(await replacedRelay(net()));
+      expect(await sameAsHq(s)).toMatchObject({
+        tickets: shown.tickets,
+        toBump: shown.toBump,
+        readyTickets: shown.readyTickets,
+      });
+      for (const o of [cooking, onPass, bumped]) expect(await s.read(o)).toEqual(await inCloud(o));
+      for (const o of [served, eaten])
+        expect(await refusal(s.sam('GET', `/orders/${o.id}`))).toEqual([404, 'NOT_FOUND']);
+
+      // Finished there: on the kitchen screen, by a tap in HQ, and by the waiter.
+      await s.bump(cooking, 'Steak');
+      await s.bump(cooking, 'Beer');
+      const url = `/locations/${loc}/kitchen-tickets/${lineOf(onPass, 'Soup').ticketId}/bump`;
+      await ok(cloud('POST', url, {}), 202);
+      await synced(s.r);
+      for (const o of [cooking, onPass, bumped]) await ok(s.serve(o));
+      await synced(s.r);
+      const after = await sameAsHq(s);
+      expect([after.tickets, after.toBump, after.readyTickets]).toEqual([[], [], []]);
+      for (const o of [cooking, onPass, bumped]) expect(await inCloud(o)).toEqual(await s.read(o));
+      expect(await books()).toEqual(before);
+    });
+
+    it('from the cloud: the bill is in no drawer and no report there, and is refunded once', async () => {
+      const terminal = (await cloudTerminal()) as Pos;
+      const drawer = (pos: Pos) =>
+        ok<{ id: string }>(
+          pos('POST', `/locations/${loc}/shifts`, { openingFloatMinor: FLOAT }),
+          201,
+        );
+      const first = await drawer(terminal);
+      const o = await ok<Order>(
+        terminal('POST', '/orders', {
+          locationId: loc,
+          type: 'dine_in',
+          tableId: tables[0],
+          covers: 2,
+        }),
+        201,
+      );
+      const line = { version: o.version, menuItemId: steak, quantity: 1 };
+      await ok(terminal('POST', `/orders/${o.id}/lines`, line), 201);
+      await ok(terminal('POST', `/orders/${o.id}/send`, { version: o.version + 1 }));
+      const total = await pay(terminal, o, 'cash');
+      await ok(terminal('POST', `/shifts/${first.id}/count`, { count: { '1': FLOAT + total } }));
+      await ok(terminal('POST', `/shifts/${first.id}/close`, {}));
+      const before = await books();
+
+      const s = await on(await pairedRelay(net()));
+      expect(idsOf((await sameAsHq(s)).tickets)).toHaveLength(1);
+      expect(await books()).toEqual(before);
+      const second = await drawer(s.sam);
+      const x = await ok<ShiftReport>(s.mia('GET', `/shifts/${second.id}/report`));
+      expect([x.orders, x.payments.map((p) => p.count), x.shift.expectedMinor]).toEqual([
+        0,
+        [0, 0],
+        FLOAT,
+      ]);
+
+      const back = () =>
+        s.mia('POST', `/orders/${o.id}/refunds`, { method: 'cash', reason: 'Cold' });
+      await ok(back(), 201);
+      expect((await back()).statusCode).toBe(409);
+      const count = await ok<{ expectedMinor: number }>(
+        s.sam('POST', `/shifts/${second.id}/count`, { count: { '1': FLOAT - total } }),
+      );
+      expect(count.expectedMinor).toBe(FLOAT - total);
+      await synced(s.r);
+      expect((await inCloud(o)).refundedMinor).toBe(total);
+      const { debits, credits } = await journal();
+      expect(debits).toBe(credits);
+    });
+
+    it('takes the newest 500 where nobody ever finishes a ticket, and every open bill', async () => {
+      const terminal = (await cloudTerminal()) as Pos;
+      const open = await ok<Order>(
+        terminal('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+        201,
+      );
+      const [like] = await owners.db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, open.id));
+      const old = Array.from({ length: 503 }, (_, i) => {
+        const at = new Date(Date.now() - (i + 1) * 60_000);
+        const order = { ...like!, id: newId(), orderNumber: 1_000 + i, openedAt: at };
+        return { ...order, status: 'paid', closedAt: at };
+      });
+      await owners.db.insert(schema.orders).values(old);
+      await owners.db
+        .insert(schema.kitchenTickets)
+        .values(
+          old.map((o) => ({ orgId: o.orgId, locationId: loc, orderId: o.id, sentAt: o.openedAt })),
+        );
+      const r = await pairedRelay(net());
+      const held = (await r.db.select().from(sqlite.liveOrders)).map((o) => o.orderNumber);
+      expect(held.sort((a, b) => a - b)).toEqual([
+        open.orderNumber,
+        ...old.slice(0, 500).map((o) => o.orderNumber),
+      ]);
+    });
   });
 
   // ─── HQ's kitchen pages ───────────────────────────────────────────────────

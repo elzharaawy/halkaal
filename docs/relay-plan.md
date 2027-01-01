@@ -321,6 +321,18 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   (lines, kitchen tickets, part payments). The Relay finishes and takes payment for them like its own; the cloud's
   rows are overwritten by the order events as usual and the sale is posted once. An order whose table or number the
   Relay already uses is left in the cloud and logged (`skipped`).
+- ~~Paid bills whose food is not finished~~ (done 2027-01-01): a guest may pay before the food is ready. The takeover
+  carries these bills too (`paidInKitchen` in `apps/api/src/kitchen/board.ts`): with a ticket to make, one that waits for
+  the bump, or food the waiter still has to serve, by the same rules as the screens. Before, such a ticket stayed in HQ and
+  was on no kitchen screen. Nothing is posted, and the bill is in no drawer or report of the new Relay. At most the newest
+  500 tickets to make, for venues that only print and never finish one. Any Relay version takes them. The takeover
+  also carries the online orders among its bills (`onlineOrders`, needs Relay 0.1.11): the kitchen sees the guest's first name
+  and the pickup time, the till can close one as not collected, and the Relay clears the guest's details after 90 days.
+- **A PC that was replaced and is paired again keeps its old bills** (found 2027-01-01, not fixed): nothing a Relay already
+  holds is replaced at a takeover, and it keeps its bills when it is revoked. A bill another Relay finished meanwhile is
+  still open there. In a trial the till took a second payment for it; the cloud set that event aside (quarantine), so
+  nothing was posted twice. Its finished tickets show as still to make. Until this is fixed, start such a PC with an empty
+  data folder.
 - ~~Auto-start~~ (done): the Relay runs as the Windows service `TablyRelay` (`apps/relay/service/`: a small C#
   wrapper compiled at install time by the `csc.exe` that ships with Windows, so nothing is downloaded). It starts on
   boot, runs as the virtual account `NT SERVICE\TablyRelay` with its data in `C:\ProgramData\Tably\Relay` (only the

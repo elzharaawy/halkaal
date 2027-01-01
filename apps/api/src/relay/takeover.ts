@@ -14,6 +14,8 @@ import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, or } from 'dri
 import { unsettled } from '../cash/control';
 import { keptCustomers } from '../customers/accounts';
 import type { Tx } from '../db';
+import { paidInKitchen } from '../kitchen/board';
+import { staffViews } from '../online/online-orders';
 import { keptRates } from '../receipts/second-currency';
 import { lineRecord } from '../routes/orders';
 
@@ -24,6 +26,7 @@ const {
   orderLines,
   orderMoves,
   kitchenTickets,
+  onlineOrders,
   payments,
   paymentChecks,
   refundLines,
@@ -36,8 +39,9 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 /**
  * The live data a newly paired Relay takes over (plan §8.5): the orders still open at the location (to be
- * finished and paid there), and the drawer still open, with its cash movements and the orders whose payments or
- * closing fall in it (the drawer's expected cash and its Z report need them). For a replaced Relay this is its state as of its last sync.
+ * finished and paid there), paid ones whose food is not finished (`paidInKitchen`), and the drawer still open, with its
+ * cash movements and the orders whose payments or closing fall in it (the drawer's expected cash and its Z report need
+ * them). For a replaced Relay this is its state as of its last sync.
  */
 export async function takeoverOf(
   tx: Tx,
@@ -65,7 +69,25 @@ export async function takeoverOf(
     printers: await printersBefore(tx, locationId, deviceId),
     receiptRates: await keptRates(tx, ids),
     paymentChecks: await checkRecords(tx, ids),
+    onlineOrders: await onlineOf(tx, ids),
   };
+}
+
+/** The online orders these bills were made from, unless their guests' details are gone already. */
+async function onlineOf(tx: Tx, orderIds: readonly string[]) {
+  if (orderIds.length === 0) return [];
+  const ids = [...orderIds];
+  const rows = await tx
+    .select()
+    .from(onlineOrders)
+    .where(
+      and(
+        eq(onlineOrders.status, 'accepted'),
+        isNull(onlineOrders.anonymisedAt),
+        or(inArray(onlineOrders.orderId, ids), inArray(onlineOrders.relayOrderId, ids)),
+      ),
+    );
+  return staffViews(tx, rows);
 }
 
 /** What was said about the payments of these orders. */
@@ -113,11 +135,13 @@ async function liveData(tx: Tx, locationId: string): Promise<RelayTakeover> {
     .select()
     .from(shifts)
     .where(and(eq(shifts.locationId, locationId), eq(shifts.status, 'open')));
-  // Orders still open here are finished and paid on the Relay, and payments still to check are checked there.
+  // Orders still open here are finished and paid on the Relay, payments still to check are checked there, and food
+  // somebody paid for already is made and served there.
   const stillOpen = and(
     eq(orders.locationId, locationId),
     or(
       eq(orders.status, 'open'),
+      inArray(orders.id, await paidInKitchen(tx, locationId, new Date())),
       inArray(
         orders.id,
         tx.select({ id: payments.orderId }).from(payments).where(unsettled(tx, locationId)),

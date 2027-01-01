@@ -3,6 +3,7 @@ import type {
   KeptRate,
   KitchenReprint,
   LineKitchen,
+  OnlineOrder,
   OrderMove,
   RelayPrinter,
 } from '@tably/domain';
@@ -363,8 +364,9 @@ export interface TakeoverOrder {
 
 /**
  * What a newly paired Relay takes over from the cloud (its first HQ data answer): the orders still open at the
- * location, and the drawer still open there (the cloud's, or a replaced Relay's as of its last sync) with its cash
- * movements and the orders whose money belongs to it, so they are finished, counted and closed on the Relay.
+ * location, paid ones whose food is not finished, and the drawer still open there (the cloud's, or a replaced Relay's
+ * as of its last sync) with its cash movements and the orders whose money belongs to it, so they are finished, counted
+ * and closed on the Relay.
  */
 export interface RelayTakeover {
   shift: { state: ShiftState; movements: CashMovementRecord[] } | null;
@@ -379,6 +381,8 @@ export interface RelayTakeover {
   moves?: OrderMove[];
   /** What was said about their payments. */
   paymentChecks?: PaymentCheckRecord[];
+  /** Those of them that guests ordered online: whose they are, and until when the Relay may know it. */
+  onlineOrders?: OnlineOrder[];
 }
 
 /** The aggregate an event belongs to (its order, ticket, item, device or membership). */
