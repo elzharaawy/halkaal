@@ -1,4 +1,6 @@
-import { sql } from 'drizzle-orm';
+import { schema } from '@tably/db/pg';
+import { tradingDay } from '@tably/domain';
+import { eq, sql } from 'drizzle-orm';
 import { buildApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import { createDb } from '../src/db';
@@ -66,6 +68,29 @@ export async function resetDatabase(): Promise<void> {
   await seedOrganisation(db, ORG_A);
   await seedOrganisation(db, ORG_B);
   await pool.end();
+}
+
+type Owners = ReturnType<typeof createDb>['db'];
+
+/** The trading day it is at a location now. Not the calendar day: until 04:00 there it is still the day before. */
+export async function tradingDayAt(db: Owners, locationId: string): Promise<string> {
+  const [l] = await db
+    .select({ timezone: schema.locations.timezone, rollover: schema.locations.dayRolloverHour })
+    .from(schema.locations)
+    .where(eq(schema.locations.id, locationId));
+  return tradingDay(new Date(), l!.timezone, l!.rollover);
+}
+
+/**
+ * Makes it 14:xx at a location whenever the test runs, for a test whose clock goes hours back or minutes ahead and must
+ * stay in one trading day. (Etc/GMT-3 is three hours ahead of UTC.)
+ */
+export async function afternoonAt(db: Owners, locationId: string): Promise<void> {
+  const ahead = 14 - new Date().getUTCHours();
+  await db
+    .update(schema.locations)
+    .set({ timezone: `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}` })
+    .where(eq(schema.locations.id, locationId));
 }
 
 export async function createTestApp(env: Record<string, string> = {}) {

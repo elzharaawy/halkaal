@@ -71,6 +71,7 @@ import { reconcileStock } from '../src/stock/levels';
 import { reconcileCredit, reconcileSales } from '../src/stock/reconcile-job';
 import { createRelayCa } from '../src/relay/certificates';
 import {
+  afternoonAt,
   bearer,
   createTestApp,
   loginAs,
@@ -79,6 +80,7 @@ import {
   ORG_B,
   resetDatabase,
   STAFF_PIN,
+  tradingDayAt,
 } from './helpers';
 
 /*
@@ -3054,13 +3056,8 @@ describe('clock in and out on the Relay (phase 6 slice 3)', () => {
     expect(Math.abs((d?.getTime() ?? 0) - ms)).toBeLessThan(5_000);
 
   it('clocks in, takes a break and clocks out offline; the cloud records it at the times it happened, once', async () => {
-    // Four hours of work are one trading day only when it is not early morning, so it is 14:xx at the venue
-    // whenever this runs. (Etc/GMT-3 is three hours ahead of UTC.)
-    const ahead = 14 - new Date().getUTCHours();
-    await owners.db
-      .update(schema.locations)
-      .set({ timezone: `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}` })
-      .where(eq(schema.locations.id, loc));
+    // Four hours of work are one trading day only when it is not early morning.
+    await afternoonAt(owners.db, loc);
     const server = await giveRole('Server');
     const net: Net = { down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 };
     const r = await pairedRelay(net, 2);
@@ -6225,7 +6222,7 @@ describe('cash control at a Relay location (phase 10 part 3)', () => {
   const cashier = `/locations/${loc}/cashier?totals=1`;
   const toCheck = `/locations/${loc}/payments-to-check`;
   const live = async () => {
-    const day = new Date().toISOString().slice(0, 10);
+    const day = await tradingDayAt(owners.db, loc);
     return ok<LiveShifts>(cloud('GET', `/businesses/${biz}/live-shifts?from=${day}&to=${day}`));
   };
   const here = async () => (await live()).venues.find((v) => v.id === loc)!;
@@ -7653,6 +7650,8 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
   // ─── failed prints ────────────────────────────────────────────────────────
 
   describe('failed prints on the till', () => {
+    // The till lists today's, and the printers' clock is set up to 32 minutes ahead here.
+    beforeEach(() => afternoonAt(owners.db, loc));
     const servers: ReturnType<typeof createServer>[] = [];
     afterEach(async () => {
       for (const s of servers.splice(0)) await new Promise((done) => s.close(done));

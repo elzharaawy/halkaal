@@ -1,4 +1,18 @@
-import type { Locator, Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
+
+/**
+ * Put HQ on a location with the sidebar's switch. HQ's "today" and "this month" are the selected location's, so a test
+ * with a location of its own in another time zone switches to it before it reads a list of the month.
+ */
+export async function switchTo(page: Page, location: string) {
+  const picker = page.getByRole('combobox', { name: 'Location' });
+  await picker.click();
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/switch') && r.request().method() === 'POST'),
+    page.getByRole('option', { name: location, exact: true }).click(),
+  ]);
+  await expect(picker).toContainText(location);
+}
 
 /** Open a page from the sidebar the way a person does: its module, its group when it has one, then the page. */
 export async function openPage(page: Page, module: string, label: string, group?: string) {

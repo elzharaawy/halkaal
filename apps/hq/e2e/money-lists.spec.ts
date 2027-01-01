@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { e2eMenu } from './menu';
-import { openPage } from './nav';
+import { openPage, switchTo } from './nav';
 import { purgeLocations } from './purge';
 
 // HQ > Live shifts, Expenses and Payments, at a location of the test's own that is removed again with its books.
@@ -142,6 +142,8 @@ test('expenses: recorded with a photo, listed, exported and undone', async ({ pa
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page);
+    // Expenses open on this month, by the day of the location HQ is on.
+    await switchTo(page, v.name);
     await openPage(page, 'Finance', 'Expenses');
     await expect(page.getByRole('heading', { name: 'Expenses' })).toBeVisible();
     await choose(page, v.name);

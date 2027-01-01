@@ -28,6 +28,7 @@ import {
   ORG_B,
   resetDatabase,
   STAFF_PIN,
+  tradingDayAt,
 } from './helpers';
 
 // Phase 10 part 3: the cashier screen, a drawer from an earlier day, closing one from HQ, and checking payments, in the cloud.
@@ -405,8 +406,8 @@ describe('a drawer left open from an earlier trading day', () => {
 });
 
 describe('closing a drawer from HQ', () => {
-  const live = (token = owner) => {
-    const day = new Date().toISOString().slice(0, 10);
+  const live = async (token = owner) => {
+    const day = await tradingDayAt(owners.db, loc);
     return ok<LiveShifts>(
       api('GET', `/businesses/${biz}/live-shifts?from=${day}&to=${day}`, token),
     );

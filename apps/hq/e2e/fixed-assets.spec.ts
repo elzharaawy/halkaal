@@ -48,7 +48,9 @@ test('register equipment from a bill, buy, sell and undo', async ({ page, reques
       paymentTermsDays: 30,
     });
     const register = () => read(`/businesses/${businessId}/fixed-assets?locationId=${locationId}`);
-    const { today } = await register();
+    // The venue's own day: the register's `today` is that of the venue furthest ahead, which may be a month further.
+    const { places } = await register();
+    const { today } = places.find((p: { id: string }) => p.id === locationId);
     const [y, m] = today.split('-').map(Number) as [number, number];
     const billDate = new Date(Date.UTC(y, m - 2, 10)).toISOString().slice(0, 10);
     // Last month has ended; this one too when the test runs on its last day.

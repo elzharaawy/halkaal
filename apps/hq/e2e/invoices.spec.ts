@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import path from 'node:path';
 import { e2eMenu } from './menu';
-import { openPage } from './nav';
+import { openPage, switchTo } from './nav';
 import { purgeLocations } from './purge';
 
 // HQ > Customers > Invoices: a typed invoice from draft to paid with a credit note on the way, one for a till bill that posts
@@ -59,6 +59,8 @@ test('issue a typed invoice, give part of it back, take the payment, then invoic
     await page.getByLabel('Password').fill(OWNER.password);
     await page.getByRole('button', { name: 'Sign in' }).click();
     await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+    // The list of invoices opens on this month, by the day of the location HQ is on.
+    await switchTo(page, venue);
     const main = page.getByRole('main');
 
     // The settings: how to pay, and the first number while no invoice is issued yet.
