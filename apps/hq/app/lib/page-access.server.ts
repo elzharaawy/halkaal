@@ -37,7 +37,7 @@ const isSidebarPage = (pathname: string) => {
 };
 
 /** Their access now: a role may have changed since the token was made. The token's claims when the API does not say. */
-async function viewerNow(context: Ctx): Promise<PageViewer> {
+export async function viewerNow(context: Ctx): Promise<PageViewer> {
   const me = await api<{ membership: PageViewer }>(context, '/me');
   return me.ok ? me.data.membership : viewerOf(getAuth(context).accessToken);
 }

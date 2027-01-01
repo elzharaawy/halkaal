@@ -193,6 +193,9 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
 
 **HQ Settings** (`hq-settings-taxes-currency.png`)
 
+- Since 2027-01-02 one page for everything about tax and money, in this order: **Taxes** (rates, registration, price display), **Currency** (trading
+  currency, then the second currency with its rate, rounding, "How it looks" and "Every rate"), **Business** (names). Somebody who may only type the
+  rate sees the second currency alone.
 - Was two cards. Fixed: Settings tabs, Tax rates table with rate, ledger account and Default pill,
   Price display, Currency (USD · US dollar, read-only) and Tax registration (Tax ID (EIN)); "Save
   changes" at the top right.
@@ -659,10 +662,11 @@ waits, older versions, "They answered…" (by phone) and Withdraw on the quotati
 | `quotation-yes`    | 4b   | hq         | `/quotations/:id` after a yes                                |
 
 Slice 5, drawn and **built 2026-12-29** (§8 of the plan). Differences: the rounding is saved at once when it is chosen; an old rate and venues with an older Relay each have a line of their own, not drawn.
+Since 2027-01-02 it is a part of Settings › Taxes & currency, not a page of its own (`docs/repair-settings-kitchen-plan.md`).
 
 | Image                     | App             | Route / screen                                        |
 | ------------------------- | --------------- | ----------------------------------------------------- |
-| `second-currency`         | hq              | `/settings/second-currency`                           |
+| `second-currency`         | hq              | `/settings`, Currency: the card "Second currency"     |
 | `second-currency-jump`    | hq              | The same: a rate far from the last one is asked about |
 | `receipt-second-currency` | terminal, relay | The printed bill and the till's receipt screen        |
 

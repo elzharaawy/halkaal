@@ -107,7 +107,6 @@ const DATA: Record<HqPageKey, string[] | null> = {
     `/locations/${loc}/stock-reconciliation`,
   ],
   'inventory-dashboard': [`/locations/${loc}/inventory-dashboard`],
-  'second-currency': [`/businesses/${biz}/second-currency`],
   'invoice-settings': [`/businesses/${biz}/invoice-settings`],
   'inventory-method': [`/businesses/${biz}/inventory-method`],
   'inventory-closing': [`/locations/${loc}/closings`],
@@ -174,7 +173,8 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'relay-sync': ['/sync-quarantine', '/audit-log'],
   'relay-updates': ['/relay-rollout'],
   'relay-pair': ['/devices', `/locations/${loc}/relay`],
-  settings: null,
+  // The part that opens it for more people than the rest; taxes and the business: "each part of Taxes & currency" below.
+  settings: [`/businesses/${biz}/second-currency`],
   receipts: [`/locations/${loc}/receipt-settings`],
   locations: null,
   storefront: [`/locations/${loc}/storefront`],
@@ -241,11 +241,105 @@ describe('the pages of HQ: what the sidebar hides, the server refuses', () => {
           membership,
         );
       // An empty body: 400 once past the permission check, so nothing changes.
-      if (!page('settings'))
+      const manages = membership.permissions.includes('business:manage') && !membership.locationId;
+      if (!page('settings') || !manages)
         expect((await change('PATCH', `/businesses/${biz}`)).statusCode, name).toBe(403);
       expect(page('waiters-bills'), name).toBe(page('locations'));
       if (!page('locations'))
         expect((await change('PATCH', `/locations/${loc}`)).statusCode, name).toBe(403);
+    }
+  });
+});
+
+describe('each part of Taxes & currency', () => {
+  const change = (token: string, method: 'PATCH' | 'PUT', url: string, payload: object) =>
+    ctx.app.inject({ method, url: `/api/v1${url}`, headers: bearer(token), payload });
+  /** Somebody with a role that may do these things only. */
+  const person = async (name: string, permissions: string[], locationId: string | null) => {
+    const email = `${name}@alpha.test`;
+    const post = async (url: string, payload: object) => {
+      const res = await ctx.app.inject({
+        method: 'POST',
+        url: `/api/v1${url}`,
+        headers: bearer(owner),
+        payload,
+      });
+      expect(res.statusCode, res.body).toBe(201);
+      return res.json();
+    };
+    const role = await post('/roles', { name, permissions, copyOf: 'staff' });
+    await post('/staff', {
+      displayName: name,
+      roleKey: role.key,
+      email,
+      password: PASSWORD,
+      locationId,
+    });
+    return loginAs(ctx.app, email, PASSWORD);
+  };
+
+  it('is refused by the server to whoever may only change the other one', async () => {
+    const second = `/businesses/${biz}/second-currency`;
+    const details = `/businesses/${biz}`;
+    const cases = [
+      // The rate: also from one location. Never the business, nor on, off and the rounding.
+      {
+        who: 'rate',
+        permissions: ['currency:rate'],
+        at: null,
+        opens: true,
+        statuses: [200, 200, 403, 403],
+      },
+      {
+        who: 'rate-here',
+        permissions: ['currency:rate'],
+        at: loc,
+        opens: true,
+        statuses: [200, 200, 403, 403],
+      },
+      // The business: its details, and on, off and the rounding, as before. Not what the rate is.
+      {
+        who: 'business',
+        permissions: ['business:manage'],
+        at: null,
+        opens: true,
+        statuses: [403, 403, 200, 200],
+      },
+      // From one location nobody changes the business; the rate they still type.
+      {
+        who: 'business-here',
+        permissions: ['business:manage'],
+        at: loc,
+        opens: false,
+        statuses: [403, 403, 403, 403],
+      },
+      {
+        who: 'both-here',
+        permissions: ['business:manage', 'currency:rate'],
+        at: loc,
+        opens: true,
+        statuses: [200, 200, 403, 403],
+      },
+      {
+        who: 'neither',
+        permissions: ['menu:manage'],
+        at: null,
+        opens: false,
+        statuses: [403, 403, 403, 403],
+      },
+    ];
+    for (const c of cases) {
+      const token = await person(c.who, c.permissions, c.at);
+      const { membership } = (await get(token, '/me')).json();
+      const settings = HQ_PAGES.find((p) => p.key === 'settings')!;
+      expect(canOpenPage(settings, membership), c.who).toBe(c.opens);
+      const statuses = [
+        await get(token, second),
+        await change(token, 'PUT', `${second}/rate`, { rateMilli: 571_500, confirmJump: true }),
+        await change(token, 'PUT', second, { enabled: true, step: 100 }),
+        await change(token, 'PATCH', details, { fiscalYearStartMonth: 1 }),
+      ].map((r) => r.statusCode);
+      expect(statuses, c.who).toEqual(c.statuses);
     }
   });
 });

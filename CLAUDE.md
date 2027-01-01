@@ -160,7 +160,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - Loaders/actions call the API with `api()` / `apiOrThrow()`. The selected location is a plain cookie
   (`tably_location`) set by the `/switch` action.
 - **Sidebar and page access**: `HQ_PAGES` (`@tably/domain` `hq-pages.ts`: address, permissions (any of), `businessWide`, plan
-  `feature`) is the one list behind the sidebar, the page guard (`requirePageAccess`, `lib/page-access.server.ts`) and
+  `feature`, `partFor`: who may open it for a part only, also from one location) is the one list behind the sidebar, the page guard (`requirePageAccess`, `lib/page-access.server.ts`) and
   `apps/api/test/hq-shell.test.ts` (a hidden page's API must answer 403, a shown one 200, per role). **A new page**: add it
   there and to `NAV` in `lib/nav.ts` (one module open at a time, at most 3 levels, search `KEYWORDS`). A page outside the
   plan shows a lock; it opens with a banner when records are kept there from before, else as the upgrade page (`RouteError`,
@@ -1011,8 +1011,9 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - `@tably/ledger` has one starter chart, `US_HOSPITALITY_CHART` (2100 "Sales tax payable", 1020 / 6100 / 6200 for drawer cash). `saleEntry()` builds the paid-order
   journal entry (debit tenders; credit sales per revenue account and sales tax payable); it balances to the cent, which
   property tests check.
-- HQ **Settings** edits the business name, legal name and tax ID (`PATCH /businesses/:id`, `business:manage`); the
-  currency is read-only. Tax rates are under Menu > Categories & tax.
+- HQ **Settings > Taxes & currency** (`/settings`; Taxes, Currency with the second currency, Business): `PATCH /businesses/:id` needs `business:manage`; whoever has
+  `currency:rate` alone sees the second currency only, and **the loader asks for nothing else** (`settingsParts`). One form, `business-settings`, whose fields name it (`form=`): the
+  second currency's forms stand between them. Saving one part never resets what is typed in another. The currency is read-only. Tax rates are under Menu > Categories & tax.
 - Migrations 0008-0012 moved existing data to USD / 8.875% / US chart; `seedDemoMenu` upgrades an untouched demo menu
   to dollar prices in place (it never overwrites prices edited in HQ).
 
@@ -1139,7 +1140,7 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
 - **Receipt settings** (HQ `/settings/receipts`, `GET|PUT /locations/:id/receipt-settings`, `PUT|DELETE .../receipt-logo`): logo, footer and
   what to show are the business's, the address the location's. They go down in the snapshot, logo included as a 1-bit raster
   (`escpos.ts` `image()`), so they print offline; `receiptOf` applies them. Screens show a receipt with `ReceiptPaper` (`@tably/ui`).
-- **Second currency** (`docs/phase-9-plan.md` §8; `@tably/domain` `second-currency.ts`, `routes/second-currency.ts`, `receipts/second-currency.ts`, HQ `/settings/second-currency`): one line under the total of a **printed bill**, Somali shillings
+- **Second currency** (`docs/phase-9-plan.md` §8; `@tably/domain` `second-currency.ts`, `routes/second-currency.ts`, `receipts/second-currency.ts`, HQ `/settings`, component `second-currency.tsx`): one line under the total of a **printed bill**, Somali shillings
   (SOS), off by default. Never money: nothing is paid, reported or posted in it. The rate (`currency_rates`, insert-only, the highest `seq` counts) is typed by hand (`currency:rate`, any scope); on / off and the rounding are `business:manage`. **A bill
   keeps the rate of its first print** (`receipt_rates`, one per order, no FK): `POST /orders/:id/receipt/printing` before the browser prints, `live_receipt_rates` and event `receipt.rate_kept` on a Relay (0.1.11, `SECOND_CURRENCY_RELAY_VERSION`). Reading a
   receipt keeps nothing. A new way to print a bill must keep the rate first.

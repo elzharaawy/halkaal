@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import process from 'node:process';
 import pg from 'pg';
@@ -210,6 +211,31 @@ export async function purgeMethodChanges(createdByName: string, since: Date) {
         where created_by_name = $1 and created_at >= $2 and status in ('scheduled', 'cancelled')`,
       [createdByName, since],
     );
+  });
+}
+
+/** A business beside another one of the same organisation (nothing in HQ adds one): a test removes it with `purgeBusiness`. */
+export async function insertBusiness(besideId: string, name: string) {
+  const id = randomUUID();
+  await inOwnerTransaction(async (q) => {
+    const res = await q(
+      'insert into businesses (id, org_id, name) select $1, org_id, $2 from businesses where id = $3',
+      [id, name, besideId],
+    );
+    if (res.rowCount !== 1) throw new Error(`no business ${besideId}`);
+  });
+  return id;
+}
+
+/** Remove a business a test added, with its locations and everything else of it. */
+export async function purgeBusiness(businessId: string, name: string) {
+  await inOwnerTransaction(async (q) => {
+    const { rows } = await q<{ id: string }>(
+      'select l.id from locations l join businesses b on b.id = l.business_id where b.id = $1 and b.name = $2',
+      [businessId, name],
+    );
+    for (const { id } of rows) await deleteLocation(q, id);
+    await q('delete from businesses where id = $1 and name = $2', [businessId, name]);
   });
 }
 

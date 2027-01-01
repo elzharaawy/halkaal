@@ -28,7 +28,7 @@ const common = {
 };
 
 /**
- * The second currency on printed bills (HQ > Settings > Second currency). Whoever may type the rate does so for the whole
+ * The second currency on printed bills (HQ > Settings > Taxes & currency). Whoever may type the rate does so for the whole
  * business, also from one venue: somebody has to each day. On, off and the rounding are the business's: `business:manage`.
  */
 export const secondCurrencyRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {

@@ -713,11 +713,11 @@ None. `test/money-agrees.test.ts` prints bills with the second currency on, and 
 
 Mockups in `docs/design/12 phase 9/`.
 
-| Screen                                  | Mockup                    |
-| --------------------------------------- | ------------------------- |
-| Settings > Second currency              | `second-currency`         |
-| The same, a rate far from the last one  | `second-currency-jump`    |
-| The paper and the till's receipt screen | `receipt-second-currency` |
+| Screen                                         | Mockup                    |
+| ---------------------------------------------- | ------------------------- |
+| Settings > Taxes & currency (since 2027-01-02) | `second-currency`         |
+| The same, a rate far from the last one         | `second-currency-jump`    |
+| The paper and the till's receipt screen        | `receipt-second-currency` |
 
 ### 8.7 Tests, written first
 

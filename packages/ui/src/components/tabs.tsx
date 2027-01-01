@@ -2,7 +2,7 @@ import { Slot } from 'radix-ui';
 import * as React from 'react';
 import { cn } from '../lib/cn';
 
-/** Underline tabs for page sections (design: "Tabs"). Items are usually router links. They scroll sideways on a phone. */
+/** Underline tabs for page sections (design: "Tabs"). Items are usually router links. They scroll sideways where they do not fit. */
 export function TabNav({
   className,
   label,
@@ -12,7 +12,7 @@ export function TabNav({
     <nav
       aria-label={label}
       className={cn(
-        'flex gap-3 border-b max-lg:overflow-x-auto max-lg:overflow-y-hidden max-lg:[&>*]:mb-0',
+        'flex gap-3 border-b max-xl:overflow-x-auto max-xl:overflow-y-hidden max-xl:[&>*]:mb-0',
         className,
       )}
       {...props}

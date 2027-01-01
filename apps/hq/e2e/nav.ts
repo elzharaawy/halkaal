@@ -28,3 +28,10 @@ export async function openPage(page: Page, module: string, label: string, group?
   }
   await within.getByRole('link', { name: label }).first().click();
 }
+
+/** HQ's dark look as the Template Customizer keeps it: the person's own choice, not the browser's. */
+export const darkLook = (page: Page) => ({
+  name: 'tably_look',
+  value: encodeURIComponent('mode=dark'),
+  url: new URL(page.url()).origin,
+});

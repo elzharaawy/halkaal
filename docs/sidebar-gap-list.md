@@ -193,7 +193,7 @@ built because of this list; it is for choosing what comes next.
 | SMS Credit        | `settings/sms`             | Not needed   | —                                         | Guests get e-mail                                                        |
 | Debt Write-Off    | `settings/debt-writeoff`   | Built        | `/customers/:id`, `/reports/write-offs`   | Asked for by a manager, agreed to by an owner                            |
 | Tax Settings      | `settings/tax`             | Built        | `/menu/setup`                             |                                                                          |
-| Currency          | `settings/currency`        | Partly built | `/settings/second-currency`               | Money is in US dollars only; printed bills can show Somali shillings too |
+| Currency          | `settings/currency`        | Partly built | `/settings`                               | Money is in US dollars only; printed bills can show Somali shillings too |
 | Time Zone         | `settings/timezone`        | Built        | `/locations`                              | Per location                                                             |
 | Reference Numbers | `settings/references`      | Not needed   | —                                         | Orders, purchase orders and journal entries number themselves            |
 | Devices           | `settings/devices`         | Built        | `/devices`                                |                                                                          |

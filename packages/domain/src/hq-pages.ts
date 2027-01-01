@@ -19,6 +19,11 @@ export interface HqPage {
   permissions: readonly Permission[];
   /** Also needs access to the whole business: someone limited to one location is refused. */
   businessWide?: boolean;
+  /**
+   * Any one of these opens it too, also for someone limited to one location, for a part of the page. Its loader asks only for
+   * that part.
+   */
+  partFor?: readonly Permission[];
   /** What the plan must include to use it; without it the sidebar shows a lock that leads to the plan page. */
   feature?: Feature;
 }
@@ -574,6 +579,8 @@ export const HQ_PAGES = [
     path: '/settings',
     permissions: ['business:manage'],
     businessWide: true,
+    // Its second currency: whoever types the day's rate, also from one venue.
+    partFor: ['currency:rate'],
   },
   {
     key: 'receipts',
@@ -581,12 +588,6 @@ export const HQ_PAGES = [
     path: '/settings/receipts',
     permissions: ['business:manage'],
     businessWide: true,
-  },
-  {
-    key: 'second-currency',
-    label: 'Second currency',
-    path: '/settings/second-currency',
-    permissions: ['currency:rate'],
   },
   {
     key: 'invoice-settings',
@@ -639,9 +640,11 @@ export interface PageViewer {
   locationId: string | null;
 }
 
-export const canOpenPage = (page: HqPage, who: PageViewer): boolean =>
-  (page.permissions.length === 0 || page.permissions.some((p) => who.permissions.includes(p))) &&
-  !(page.businessWide && who.locationId !== null);
+export const canOpenPage = (page: HqPage, who: PageViewer): boolean => {
+  const mayAny = (list: readonly Permission[]) => list.some((p) => who.permissions.includes(p));
+  const whole = page.permissions.length === 0 || mayAny(page.permissions);
+  return (whole && !(page.businessWide && who.locationId !== null)) || mayAny(page.partFor ?? []);
+};
 
 /** Whether a report on the hub opens for someone: a card must never lead to a page that refuses them. */
 export const canOpenReport = (key: ReportKey, who: PageViewer): boolean => {

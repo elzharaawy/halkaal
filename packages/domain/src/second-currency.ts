@@ -91,7 +91,7 @@ export const isOldRate = (setAt: string | Date | null, now: number): boolean =>
 export const keptRateSchema = printRateSchema.extend({ id: uuidSchema, orderId: uuidSchema });
 export type KeptRate = z.infer<typeof keptRateSchema>;
 
-// ─── Settings > Second currency ──────────────────────────────────────────────
+// ─── Settings > Taxes & currency ─────────────────────────────────────────────
 
 export const secondCurrencyRateInputSchema = z.object({
   rateMilli: printRateSchema.shape.rateMilli,

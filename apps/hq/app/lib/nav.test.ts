@@ -62,6 +62,13 @@ describe('the sidebar', () => {
     for (const k of ['menu-items', 'journal', 'payroll', 'storefront'])
       expect(local).not.toContain(k);
     expect(page('storefront', { venueId: null })).toBeUndefined();
+    // Typing the second currency's rate opens Taxes & currency for its part, also from one location; the rest of Settings stays shut.
+    const rate = labels({ permissions: ['currency:rate'], locationId: 'v1' });
+    expect(rate).toContain('settings');
+    for (const k of ['receipts', 'invoice-settings', 'locations']) expect(rate).not.toContain(k);
+    expect(labels({ permissions: ['business:manage'], locationId: 'v1' })).not.toContain(
+      'settings',
+    );
   });
 
   it('locks what the plan leaves out; the page itself shows how to upgrade', () => {
@@ -100,9 +107,10 @@ describe('the sidebar', () => {
       writeOffsWaiting: 2,
       transfersWaiting: 1,
       quotationsToInvoice: 3,
-      oldRates: 0,
+      oldRates: 1,
       notifications: 0,
     };
+    expect(page('settings', { counts })?.count).toMatchObject({ n: 1, unit: 'old rate' });
     expect(page('stock-items', { counts })?.count).toEqual({ n: 3, unit: 'low', show: true });
     expect(page('devices', { counts })?.count?.n).toBe(2);
     expect(page('online-orders', { counts })?.count).toBeNull();
@@ -136,6 +144,9 @@ describe('the sidebar', () => {
       ['/customers/segments/019b2a00', 'customer-segments'],
       ['/locations', 'locations'],
       ['/locations/019b2a00/storefront', 'storefront'],
+      ['/settings', 'settings'],
+      // Its own page once: old links lead to the part of the page.
+      ['/settings/second-currency', 'settings'],
       ['/settings/plan', 'plan'],
       ['/settings/profile', 'profile'],
       ['/menu/availability', 'item-availability'],
@@ -151,6 +162,8 @@ describe('the sidebar', () => {
     expect(find('sold out')).toEqual(['item-availability', 'kitchen-stations']);
     expect(find('kds')).toEqual(['kitchen-display']);
     expect(find('password')).toEqual(['profile']);
+    for (const q of ['somali', 'exchange rate', 'second currency', 'tax id', 'company'])
+      expect(find(q), q).toEqual(['settings']);
     expect(find('sales')[0]).toBe('report-sales');
     expect(find('finance tax')).toEqual(['sales-tax', 'bank', 'bank-match', 'tips']);
     expect(find('zzz')).toEqual([]);

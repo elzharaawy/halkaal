@@ -138,27 +138,23 @@ export function MenuTabs() {
   return tabs.length > 1 ? <Tabs label="Menu sections" tabs={tabs} /> : null;
 }
 
-/** Settings sections (design: Taxes & currency, Roles & permissions, Locations, Payments, Receipts). */
+/** Settings sections (design: Taxes & currency, Roles & permissions, Locations, Payments, Receipts); everyone signed in may see the plan. */
 export function SettingsTabs() {
-  const layout = useRouteLoaderData<{ me: { membership: { permissions: string[] } } }>(
-    'routes/app-layout',
-  );
-  const permissions = layout?.me.membership.permissions ?? [];
-  const tabs = [
-    { to: '/settings', label: 'Taxes & currency', permission: 'business:manage', end: true },
-    { to: '/settings/receipts', label: 'Receipts', permission: 'business:manage' },
-    { to: '/settings/second-currency', label: 'Second currency', permission: 'currency:rate' },
-    { to: '/settings/invoices', label: 'Invoices', permission: 'business:manage' },
-    { to: '/locations', label: 'Locations', permission: 'location:manage' },
-    {
-      to: '/settings/inventory-method',
-      label: 'Inventory method',
-      permission: 'inventory:method',
-    },
-    // Everyone signed in to HQ may see the plan (phase 7 §8); only owners will change it.
-    { to: '/settings/plan', label: 'Plan & billing', permission: null },
-    { to: '/settings/profile', label: 'Your profile', permission: null },
-  ].filter((t) => t.permission === null || permissions.includes(t.permission));
+  const viewer = useViewer();
+  const tabs = (
+    [
+      { page: 'settings', end: true },
+      { page: 'receipts' },
+      { page: 'invoice-settings' },
+      { page: 'locations' },
+      { page: 'inventory-method' },
+      { page: 'plan' },
+      { page: 'profile' },
+    ] as const
+  )
+    .map((t) => ({ ...t, ...hqPage(t.page) }))
+    .filter((t) => canOpenPage(t, viewer))
+    .map((t) => ({ to: t.path, label: t.label, end: 'end' in t }));
   return <Tabs label="Settings sections" tabs={tabs} />;
 }
 

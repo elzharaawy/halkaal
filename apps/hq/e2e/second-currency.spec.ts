@@ -4,7 +4,7 @@ import { e2eMenu } from './menu';
 import { openPage } from './nav';
 import { purgeRates } from './purge';
 
-// Settings > Second currency: typed and turned on in HQ, on the paper at the till, and the paper keeps its first rate.
+// Settings > Taxes & currency, its second currency: typed and turned on in HQ, on the paper at the till, and the paper keeps its first rate.
 
 const API = `${process.env.API_URL ?? `http://localhost:${process.env.E2E_API_PORT ?? 4000}`}/api/v1`;
 const TERMINAL = `http://localhost:${process.env.E2E_TERMINAL_PORT ?? 5175}/terminal/`;
@@ -64,8 +64,8 @@ test('a rate typed in HQ is on the printed bill, and the bill keeps it', async (
     await page.getByLabel('Password').fill(OWNER.password);
     await page.getByRole('button', { name: 'Sign in' }).click();
     await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
-    const main = page.getByRole('main');
-    await openPage(page, 'Settings', 'Second currency');
+    const main = page.getByRole('main').getByRole('region', { name: 'Second currency' });
+    await openPage(page, 'Settings', 'Taxes & currency');
     await expect(main.getByRole('button', { name: 'Turn on' })).toBeDisabled();
     const rate = main.getByLabel('Somali shillings (SOS) for $1.00');
     await rate.fill('571.5');
@@ -102,7 +102,7 @@ test('a rate typed in HQ is on the printed bill, and the bill keeps it', async (
     await shot(page, 'terminal-second-currency');
 
     // A slip of the finger is asked about; the right rate is saved. The bill already printed keeps its own.
-    await page.goto('/settings/second-currency');
+    await page.goto('/settings#second-currency');
     await rate.fill('5800');
     await main.getByRole('button', { name: 'Save rate' }).click();
     const jump = page.getByRole('dialog', { name: 'Is 5,800 right?' });
