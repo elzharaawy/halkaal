@@ -1,6 +1,8 @@
 import {
   ACCOUNT_TYPES,
   HQ_CLOSE_STATUSES,
+  HQ_KITCHEN_ACTIONS,
+  HQ_KITCHEN_STATUSES,
   PAYMENT_CHECK_OUTCOMES,
   PO_STATUSES,
   PRINTER_COMMAND_KINDS,
@@ -18,6 +20,7 @@ import {
   STORAGE_PLACE_CHANGES,
   STORAGE_PLACE_KINDS,
   WASTE_REASONS,
+  type HqKitchenStep,
   type DayRollup,
   ORDER_MOVE_KINDS,
   type CarriedDiscounts,
@@ -1683,6 +1686,8 @@ export const relayStreams = pgTable(
     /** Its printers as of its last batch (null: a Relay too old to report them). The Relay keeps the list. */
     printers: jsonb('printers').$type<RelayPrinter[]>(),
     printersAt: timestamp('printers_at', { withTimezone: true }),
+    /** When somebody last looked at one of HQ's kitchen pages: the Relay then syncs more often. */
+    kitchenWatchedAt: timestamp('kitchen_watched_at', { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1692,6 +1697,61 @@ export const relayStreams = pgTable(
       foreignColumns: [locations.id, locations.orgId],
     }),
     check('relay_streams_last_seq_check', sql`${t.lastSeq} >= 0`),
+  ],
+);
+
+/**
+ * Taps in HQ's kitchen pages at a location with a Relay, which alone changes its tickets: handed over with the answer to its
+ * next batch and done there once, by id. The ticket here changes with the Relay's event, not with this row. A note between
+ * the two, not a record: rows that ended are deleted after a day.
+ */
+export const hqKitchenCommands = pgTable(
+  'hq_kitchen_commands',
+  {
+    id: uuid('id').primaryKey(),
+    orgId: orgId(),
+    businessId: uuid('business_id').notNull(),
+    locationId: uuid('location_id').notNull(),
+    action: text('action', { enum: HQ_KITCHEN_ACTIONS }).notNull(),
+    /** Null for a recall. */
+    ticketId: uuid('ticket_id'),
+    steps: jsonb('steps').$type<HqKitchenStep[]>(),
+    status: text('status', { enum: HQ_KITCHEN_STATUSES }).notNull().default('waiting'),
+    /** Why the Relay did not do it. */
+    detail: text('detail'),
+    requestedByMembershipId: uuid('requested_by_membership_id').notNull(),
+    requestedByName: text('requested_by_name').notNull(),
+    createdAt: createdAt(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => [
+    businessFk('hq_kitchen_commands_business_fk', t),
+    foreignKey({
+      name: 'hq_kitchen_commands_location_fk',
+      columns: [t.locationId, t.orgId],
+      foreignColumns: [locations.id, locations.orgId],
+    }),
+    foreignKey({
+      name: 'hq_kitchen_commands_by_fk',
+      columns: [t.requestedByMembershipId, t.orgId],
+      foreignColumns: [memberships.id, memberships.orgId],
+    }),
+    check(
+      'hq_kitchen_commands_status_check',
+      sql`${t.status} in ('waiting', 'done', 'refused', 'expired')`,
+    ),
+    check(
+      'hq_kitchen_commands_action_check',
+      sql`case ${t.action} when 'recall' then ${t.ticketId} is null when 'steps' then ${t.ticketId} is not null and ${t.steps} is not null when 'bump' then ${t.ticketId} is not null when 'served' then ${t.ticketId} is not null else false end`,
+    ),
+    index('hq_kitchen_commands_location_idx').on(t.locationId, t.createdAt),
+    // One tap at a time on a ticket, and one recall at a location.
+    uniqueIndex('hq_kitchen_commands_ticket_waiting_unique')
+      .on(t.ticketId)
+      .where(sql`${t.status} = 'waiting'`),
+    uniqueIndex('hq_kitchen_commands_recall_waiting_unique')
+      .on(t.locationId)
+      .where(sql`${t.status} = 'waiting' and ${t.action} = 'recall'`),
   ],
 );
 
@@ -6204,6 +6264,7 @@ export const notificationReads = pgTable(
 );
 
 export const TENANT_TABLES = [
+  'hq_kitchen_commands',
   'payment_checks',
   'hq_shift_closes',
   'notification_events',

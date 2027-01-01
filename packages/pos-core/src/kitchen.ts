@@ -3,6 +3,8 @@ import {
   kitchenStateOf,
   openAskOf,
   type CantMake,
+  type HqKitchenCommand,
+  type HqKitchenStep,
   type KitchenAlertBill,
   type KitchenAsk,
   type KitchenState,
@@ -276,6 +278,44 @@ export function serveItems(
   );
 }
 
+// ─── HQ's kitchen pages ─────────────────────────────────────────────────────
+
+/** The steps of one button on a ticket, all of them or none. An item that is no longer as the page showed it stays as it is. */
+export function stepItems(
+  lines: readonly KitchenLineRecord[],
+  steps: readonly HqKitchenStep[],
+  now: string,
+): KitchenChanges {
+  const changes: KitchenChanges = new Map();
+  for (const { lineId, from, to } of steps) {
+    const line = lines.find((l) => l.id === lineId);
+    if (!line) throw conflict('ITEM_MOVED', 'This item moved to another ticket');
+    // From sent straight to ready is what a bump does: undone, the item is sent again.
+    const next = stepItem(line, from === 'sent' ? { from, to: 'preparing' } : { from, to }, now);
+    if (!next) continue;
+    changes.set(
+      line.id,
+      from === 'sent' && to === 'ready' ? { ...kitchenOf(line), readyAt: now } : next,
+    );
+  }
+  return changes;
+}
+
+/** What a tap in HQ does to one ticket's items, in the cloud and on the Relay. A recall finds its ticket first. */
+export function hqItems(
+  command: { action: Exclude<HqKitchenCommand['action'], 'recall'> } & Pick<
+    HqKitchenCommand,
+    'steps'
+  >,
+  lines: readonly KitchenLineRecord[],
+  by: string,
+  now: string,
+): KitchenChanges {
+  if (command.action === 'steps') return stepItems(lines, command.steps ?? [], now);
+  if (command.action === 'bump') return bumpItems(lines, now);
+  return serveItems(lines, { served: true }, by, now);
+}
+
 // ─── what the till is told ──────────────────────────────────────────────────
 
 /** A bill as the alerts read it. */
@@ -288,6 +328,14 @@ export type AlertOrder = Pick<
   lines: readonly (KitchenLineRecord & Pick<LineRecord, 'name' | 'quantity'>)[];
 };
 
+/** Whether food ready at this time still waits to be served. A paid bill's food was eaten, unless it was paid first. */
+export const stillWaits = (
+  order: { status: string; closedAt: string | null },
+  readyAt: string,
+): boolean =>
+  order.status === 'open' ||
+  (order.status === 'paid' && order.closedAt !== null && readyAt > order.closedAt);
+
 /** The bills with food nobody served yet, or a question of the kitchen. Oldest first. */
 export function kitchenAlertsOf(orders: readonly AlertOrder[]): KitchenAlertBill[] {
   const bills = orders.flatMap((o): KitchenAlertBill[] => {
@@ -296,8 +344,7 @@ export function kitchenAlertsOf(orders: readonly AlertOrder[]): KitchenAlertBill
     const ready = lines.flatMap((l) => {
       const { state, at } = kitchenStateOf(l);
       if (state !== 'ready') return [];
-      // A paid bill's food was eaten, unless it was paid first.
-      if (o.status === 'paid' && !(o.closedAt && at! > o.closedAt)) return [];
+      if (!stillWaits(o, at!)) return [];
       return [{ lineId: l.id, name: l.name, quantity: l.quantity, readyAt: at! }];
     });
     const asks = lines.flatMap((l) => {

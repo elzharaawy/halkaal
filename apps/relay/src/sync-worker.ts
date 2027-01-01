@@ -4,6 +4,8 @@ import {
   RELAY_BATCH_MAX_EVENTS,
   type HqCloseCommand,
   type HqCloseResult,
+  type HqKitchenCommand,
+  type HqKitchenResult,
   type RelayEventAck,
   type PrinterCommand,
   type PrinterCommandResult,
@@ -64,7 +66,7 @@ export interface SyncWorkerOptions {
 /** Sent events are kept this long for support, then deleted (plan §6). */
 const KEEP_SENT_MS = 30 * 24 * 60 * 60_000;
 
-/** Between batches while HQ waits for a printer's answer. */
+/** Between batches while HQ waits for a printer's answer, or looks at the kitchen. */
 const HURRY_MS = 2_000;
 
 /**
@@ -125,6 +127,21 @@ export class SyncWorker {
     readonly hurry: boolean;
   } | null = null;
 
+  /** Taps in HQ's kitchen pages (`hq-kitchen.ts`): how they ended goes up, new ones come back. */
+  kitchen: {
+    report(): { kitchenResults: HqKitchenResult[] };
+    /** True when there is an answer, and its events, to send at once. */
+    answered(
+      sent: readonly HqKitchenResult[],
+      wanted: readonly HqKitchenCommand[],
+      watched: boolean,
+    ): Promise<boolean>;
+    readonly watched: boolean;
+  } | null = null;
+
+  /** When `probe` last went well: the HQ copy is not asked for with every quick batch while HQ looks at the kitchen. */
+  private probedAt = 0;
+
   constructor(private readonly opts: SyncWorkerOptions) {
     this.status.nextAttemptInMs = opts.intervalMs;
   }
@@ -146,6 +163,7 @@ export class SyncWorker {
   /** "Retry sync now": run a tick at once and start the schedule again from it. */
   async now(): Promise<SyncStatus> {
     clearTimeout(this.timer);
+    this.probedAt = 0;
     const status = await this.tick();
     if (!this.stopped) this.timer = setTimeout(() => void this.loop(), this.nextDelayMs());
     return status;
@@ -154,8 +172,11 @@ export class SyncWorker {
   /** Delay before the next run: the interval, doubled per consecutive failure, capped. */
   nextDelayMs(): number {
     const max = this.opts.maxBackoffMs ?? 5 * 60_000;
-    // Someone in HQ is watching a printer change, a test page or a drawer being closed.
-    if ((this.printers?.hurry || this.closes?.hurry) && this.status.consecutiveFailures === 0)
+    // Someone in HQ is watching a printer change, a test page, a drawer being closed or the kitchen.
+    if (
+      (this.printers?.hurry || this.closes?.hurry || this.kitchen?.watched) &&
+      this.status.consecutiveFailures === 0
+    )
       return Math.min(this.opts.intervalMs, HURRY_MS);
     return Math.min(this.opts.intervalMs * 2 ** this.status.consecutiveFailures, max);
   }
@@ -175,8 +196,13 @@ export class SyncWorker {
     const now = new Date();
     this.status.lastAttemptAt = now.toISOString();
     try {
-      if (this.probe) await this.probe();
-      else {
+      if (this.probe) {
+        const due = Date.now() - this.probedAt >= this.opts.intervalMs;
+        if (due || !this.kitchen?.watched || this.status.consecutiveFailures > 0) {
+          await this.probe();
+          this.probedAt = Date.now();
+        }
+      } else {
         const res = await (this.opts.fetch ?? fetch)(`${this.opts.apiUrl}/api/v1/health`, {
           headers: this.opts.headers,
           redirect: 'manual',
@@ -260,6 +286,16 @@ export class SyncWorker {
         this.opts.log.warn({ err }, 'closing the drawer from HQ failed');
         return false;
       });
+      const cooked = await (
+        this.kitchen?.answered(
+          batch.kitchenResults ?? [],
+          ack.kitchenCommands ?? [],
+          ack.kitchenWatched ?? false,
+        ) ?? Promise.resolve(false)
+      ).catch((err: unknown) => {
+        this.opts.log.warn({ err }, 'a kitchen tap from HQ failed');
+        return false;
+      });
       const confirmed = ack.lastSeq;
       if (confirmed > 0)
         await this.alone(() =>
@@ -275,7 +311,7 @@ export class SyncWorker {
       if (batch.events.length) this.status.lastUploadAt = new Date().toISOString();
       const last = batch.events.at(-1)?.seq ?? 0;
       // The cloud stopped short of the batch: try again next tick rather than loop.
-      if (closed && confirmed >= last) continue;
+      if ((closed || cooked) && confirmed >= last) continue;
       if (batch.events.length === 0 || confirmed < last || batch.queue.pending === 0) break;
     }
     await this.alone(() =>
@@ -337,6 +373,7 @@ export class SyncWorker {
       ...(this.opts.software ? { software: this.opts.software() } : {}),
       ...(await this.printers?.report(this.opts.db)),
       ...(await this.closes?.report(this.opts.db)),
+      ...this.kitchen?.report(),
     };
   }
 

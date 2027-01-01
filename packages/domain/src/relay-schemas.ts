@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { relayCustomersSchema } from './customers';
 import { hqCloseCommandSchema, hqCloseResultSchema } from './hq-close';
+import { hqKitchenCommandSchema, hqKitchenResultSchema } from './hq-kitchen';
 import { posMenuSchema } from './menu-schemas';
 import { myShiftSchema } from './labour';
 import { orderMoveSchema } from './order-moves';
@@ -591,6 +592,8 @@ export const relayEventBatchSchema = z.object({
   printerResults: z.array(printerCommandResultSchema).max(200).optional(),
   /** Drawers HQ asked it to close, and how that ended. */
   closeResults: z.array(hqCloseResultSchema).max(50).optional(),
+  /** Taps in HQ's kitchen pages, and how they ended. */
+  kitchenResults: z.array(hqKitchenResultSchema).max(200).optional(),
 });
 export type RelayEventBatch = z.infer<typeof relayEventBatchSchema>;
 
@@ -609,6 +612,10 @@ export const relayEventAckSchema = z.object({
   printerCommands: z.array(printerCommandSchema).optional(),
   /** Drawers to close, asked for in HQ in the last minutes (each is done once, by id). */
   closeCommands: z.array(hqCloseCommandSchema).optional(),
+  /** Taps in HQ's kitchen pages for this Relay to make (each is done once, by id). */
+  kitchenCommands: z.array(hqKitchenCommandSchema).optional(),
+  /** Somebody has one of those pages open: sync often. */
+  kitchenWatched: z.boolean().optional(),
 });
 export type RelayEventAck = z.infer<typeof relayEventAckSchema>;
 

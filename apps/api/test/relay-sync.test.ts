@@ -12,6 +12,7 @@ import {
   type Floor,
   type FailedPrint,
   type HqPrinters,
+  type HqKitchenBoard,
   type KitchenAlerts,
   type KitchenBoard,
   type KitchenReprintsReport,
@@ -7106,6 +7107,225 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
     expect((await next.board()).tickets).toEqual([]);
     await synced(next.r);
     expect(await inCloud(a)).toEqual(await next.read(a));
+  });
+
+  // ─── HQ's kitchen pages ───────────────────────────────────────────────────
+
+  describe('taps in HQ (docs/design/kitchen)', () => {
+    const hqBoard = () => ok<HqKitchenBoard>(cloud('GET', `/locations/${loc}/kitchen-board`));
+    const tap = (o: Order, name: string, what: string, body: object = {}) =>
+      cloud('POST', `/locations/${loc}/kitchen-tickets/${lineOf(o, name).ticketId}/${what}`, body);
+    const step = (o: Order, from: string, to: string, ...names: string[]) =>
+      tap(o, names[0]!, 'steps', {
+        steps: names.map((n) => ({ lineId: lineOf(o, n).id, from, to })),
+      });
+    const recall = () => cloud('POST', `/locations/${loc}/kitchen-recall`);
+    const commands = () =>
+      owners.db
+        .select()
+        .from(schema.hqKitchenCommands)
+        .orderBy(asc(schema.hqKitchenCommands.createdAt));
+    const events = async (r: Relay, o: Order) =>
+      (await outbox(r)).filter((e) => e.aggregateId === o.lines[0]!.ticketId).map((e) => e.kind);
+    const showTicket = (b: HqKitchenBoard, o: Order, name: string) =>
+      [...b.tickets, ...b.readyTickets].find((t) => t.id === lineOf(o, name).ticketId)!;
+
+    it('are done by the Relay, on its own ticket, and come back in one sync, with who served it', async () => {
+      const s = await on(await pairedRelay(net()));
+      const a = await s.bill(1, [
+        [steak, 1],
+        [soup, 2],
+        [beer, 1],
+      ]);
+      await synced(s.r);
+      const before = await books();
+      const asSent = billOnly(await s.read(a));
+
+      await ok(step(a, 'sent', 'preparing', 'Steak', 'Soup'), 202);
+      expect((await hqBoard()).asked).toMatchObject([{ status: 'waiting', action: 'steps' }]);
+      // The cloud's own ticket waits for the Relay's event.
+      expect(showTicket(await hqBoard(), a, 'Steak').lines[0]!.kitchen?.preparingAt ?? null).toBe(
+        null,
+      );
+      await s.r.sync.tick();
+      let now = await hqBoard();
+      expect(now.asked).toEqual([]);
+      expect(showTicket(now, a, 'Steak').lines.map((l) => l.kitchen!.preparingAt !== null)).toEqual(
+        [true, true],
+      );
+
+      // One is put back on the kitchen's own screen; HQ marks both ready from what it shows.
+      await ok(s.step(a, 'Soup', 'preparing', 'sent'));
+      await synced(s.r);
+      await ok(
+        tap(a, 'Steak', 'steps', {
+          steps: [
+            { lineId: lineOf(a, 'Steak').id, from: 'preparing', to: 'ready' },
+            { lineId: lineOf(a, 'Soup').id, from: 'sent', to: 'ready' },
+          ],
+        }),
+        202,
+      );
+      await ok(tap(a, 'Beer', 'bump'), 202);
+      await s.r.sync.tick();
+      now = await hqBoard();
+      expect(now.tickets).toEqual([]);
+      expect(now.readyTickets).toHaveLength(2);
+      expect((await s.alerts()).bills[0]!.ready).toHaveLength(3);
+
+      // The beer was finished last or the food was: the Relay knows which, and brings back one of them.
+      await ok(recall(), 202);
+      await s.r.sync.tick();
+      now = await hqBoard();
+      expect(now.tickets).toHaveLength(1);
+      const [back] = now.tickets;
+      await ok(cloud('POST', `/locations/${loc}/kitchen-tickets/${back!.id}/bump`), 202);
+      await s.r.sync.tick();
+
+      await ok(tap(a, 'Steak', 'served'), 202);
+      await s.r.sync.tick();
+      const here = await s.read(a);
+      expect(lineOf(here, 'Steak').kitchen!.servedByName).toBe(ORG_A.ownerName);
+      expect(lineOf(here, 'Soup').kitchen!.servedByName).toBe(ORG_A.ownerName);
+      expect(lineOf(here, 'Beer').kitchen!.servedAt).toBeNull();
+      expect((await hqBoard()).readyTickets.map((t) => t.lines[0]!.name)).toEqual(['Beer']);
+
+      // The same on both sides, and nothing but the kitchen's side of the bill changed.
+      await synced(s.r);
+      expect(await inCloud(a)).toEqual(here);
+      await sameTickets(s.r);
+      expect(billOnly(here)).toEqual(asSent);
+      expect(await books()).toEqual(before);
+      expect((await commands()).every((c) => c.status === 'done' && c.endedAt)).toBe(true);
+    });
+
+    it('take effect once: the line cut after the Relay did it, a lost answer, a restart', async () => {
+      const line = net();
+      let s = await on(await pairedRelay(line));
+      const a = await s.bill(1, [[steak, 1]]);
+      const b = await s.bill(2, [[steak, 1]]);
+      await synced(s.r);
+      // The Relay bumps the ticket, and the line is gone before the cloud hears it.
+      await ok(tap(a, 'Steak', 'bump'), 202);
+      const { kitchen } = s.r.sync;
+      const answered = kitchen!.answered.bind(kitchen);
+      kitchen!.answered = async (...x) => {
+        const did = await answered(...x);
+        line.down = did || line.down;
+        return did;
+      };
+      await s.r.sync.tick();
+      expect((await s.board()).tickets.map((t) => t.orderId)).toEqual([b.id]);
+      expect((await hqBoard()).asked).toMatchObject([{ status: 'waiting' }]);
+      // Brought back on the kitchen screen meanwhile: the same request again must not bump it a second time.
+      await ok(s.kds('POST', '/kds/recall'));
+      s = await on(await restart(s.r, line));
+      line.down = false;
+      line.loseAnswerOf = line.batches + 1;
+      await synced(s.r);
+      expect((await s.board()).tickets).toHaveLength(2);
+      expect(await events(s.r, a)).toEqual(['ticket.bumped', 'ticket.recalled']);
+      expect((await hqBoard()).asked).toEqual([]);
+      expect((await commands()).map((c) => c.status)).toEqual(['done']);
+      await sameTickets(s.r);
+
+      // The answer that carries the request is lost: it is handed over again.
+      await ok(tap(b, 'Steak', 'bump'), 202);
+      line.loseAnswerOf = line.batches + 1;
+      await s.r.sync.tick();
+      expect((await s.board()).tickets).toHaveLength(2);
+      await synced(s.r);
+      expect((await hqBoard()).readyTickets.map((t) => t.orderId)).toEqual([b.id]);
+      expect(await events(s.r, b)).toEqual(['ticket.bumped']);
+      await sameTickets(s.r);
+    });
+
+    it('do nothing when the ticket changed meanwhile, and HQ is told why; too late is not done at all', async () => {
+      const line = net();
+      const s = await on(await pairedRelay(line));
+      const a = await s.bill(1, [
+        [steak, 1],
+        [soup, 1],
+      ]);
+      await synced(s.r);
+      // The kitchen asks about the soup while HQ still shows it as new.
+      await ok(s.ask(a, 'Soup'));
+      await ok(step(a, 'sent', 'preparing', 'Steak', 'Soup'), 202);
+      await s.r.sync.tick();
+      expect((await hqBoard()).asked).toMatchObject([
+        { status: 'refused', detail: expect.stringMatching(/waiter/i) as string },
+      ]);
+      expect(lineOf(await s.read(a), 'Steak').kitchen?.preparingAt ?? null).toBeNull();
+      // Nothing was ever bumped.
+      await ok(recall(), 202);
+      await s.r.sync.tick();
+      expect((await hqBoard()).asked.find((x) => x.ticketId === null)).toMatchObject({
+        status: 'refused',
+        detail: 'No bumped ticket to bring back',
+      });
+      // Ready already, on the kitchen's screen: nothing to do is not a problem.
+      await ok(s.step(a, 'Steak', 'sent', 'preparing'));
+      const first = lineOf(await s.read(a), 'Steak').kitchen!.preparingAt;
+      await ok(step(a, 'sent', 'preparing', 'Steak'), 202);
+      await s.r.sync.tick();
+      expect((await hqBoard()).asked.filter((x) => x.ticketId)).toEqual([]);
+      expect(lineOf(await s.read(a), 'Steak').kitchen!.preparingAt).toBe(first);
+
+      // Out of reach for more than a minute: the kitchen does not want that tap any more.
+      line.down = true;
+      await ok(step(a, 'preparing', 'ready', 'Steak'), 202);
+      await owners.db
+        .update(schema.hqKitchenCommands)
+        .set({ createdAt: new Date(Date.now() - 61_000) })
+        .where(eq(schema.hqKitchenCommands.status, 'waiting'));
+      line.down = false;
+      await synced(s.r);
+      expect(lineOf(await s.read(a), 'Steak').kitchen!.readyAt).toBeNull();
+      expect((await commands()).filter((c) => c.status === 'expired')).toHaveLength(1);
+      expect((await commands()).filter((c) => c.status === 'waiting')).toEqual([]);
+      await sameTickets(s.r);
+    });
+
+    it('are asked for every other second while somebody looks, without the HQ copy each time', async () => {
+      const s = await on(await pairedRelay(net()));
+      const every = s.r.sync.nextDelayMs();
+      expect(every).toBeGreaterThan(2_000);
+      await hqBoard();
+      await s.r.sync.tick();
+      expect(s.r.sync.nextDelayMs()).toBe(2_000);
+      const probe = vi.fn(s.r.sync.probe!);
+      s.r.sync.probe = probe;
+      await s.r.sync.tick();
+      await s.r.sync.tick();
+      expect(probe).not.toHaveBeenCalled();
+      // "Retry sync now" asks for everything.
+      await s.r.sync.now();
+      expect(probe).toHaveBeenCalledTimes(1);
+      // Nobody looks any more: back to the usual pace within half a minute.
+      const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 21_000);
+      expect(s.r.sync.nextDelayMs()).toBe(every);
+      later.mockRestore();
+    });
+
+    it('stop when the Relay is replaced: the old one is not asked, the new one does it', async () => {
+      const s = await on(await pairedRelay(net()));
+      const a = await s.bill(1, [[steak, 1]]);
+      await synced(s.r);
+      const { r, code } = await unpairedRelay(net());
+      await ok(
+        cloud('POST', `/locations/${loc}/relays`, { code, name: 'New PC', replace: true }),
+        201,
+      );
+      expect((await r.pairing.tick()).status).toBe('paired');
+      await vi.waitFor(() => expect(r.sync.upload).not.toBeNull());
+      expect((await r.sync.tick()).cloud).toBe('ok');
+      await ok(tap(a, 'Steak', 'bump'), 202);
+      await s.r.sync.tick();
+      expect((await commands()).map((c) => c.status)).toEqual(['waiting']);
+      await synced(r);
+      expect((await hqBoard()).readyTickets.map((t) => t.orderId)).toEqual([a.id]);
+      await sameTickets(r);
+    });
   });
 
   // ─── failed prints ────────────────────────────────────────────────────────

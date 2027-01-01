@@ -21,6 +21,8 @@ export function clockOf(timeZone: string) {
     timeZone,
     /** "9:05 PM" */
     time,
+    /** "9:05:22 PM" */
+    timeWithSeconds: format({ hour: 'numeric', minute: '2-digit', second: '2-digit' }),
     /** "Dec 25" */
     day,
     /** "Dec 25, 2026" */

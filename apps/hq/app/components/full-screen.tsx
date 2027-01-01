@@ -8,8 +8,8 @@ const watch = (changed: () => void) => {
 };
 const never = () => () => undefined;
 
-/** Full screen, on and off. It shows what the browser says, so Esc changes it too; gone where the browser has none. */
-export function FullScreenButton() {
+/** Full screen as the browser says it is, so Esc changes it too. */
+export function useFullScreen() {
   const on = useSyncExternalStore(
     watch,
     () => document.fullscreenElement !== null,
@@ -21,16 +21,25 @@ export function FullScreenButton() {
     () => document.fullscreenEnabled === true,
     () => true,
   );
-  if (!supported) return null;
-  const label = on ? 'Exit full screen' : 'Enter full screen';
-  const toggle = () =>
-    (on ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(
+  /** On for one part of the page, or for all of it; off when it is on. */
+  const toggle = (part?: HTMLElement | null) =>
+    void (
+      on ? document.exitFullscreen() : (part ?? document.documentElement).requestFullscreen()
+    ).catch(
       // The browser said no (it asks for a click, or the window is closing): the button still shows how things are.
       () => undefined,
     );
+  return { on, supported, toggle };
+}
+
+/** Full screen, on and off; gone where the browser has none. */
+export function FullScreenButton() {
+  const { on, supported, toggle } = useFullScreen();
+  if (!supported) return null;
+  const label = on ? 'Exit full screen' : 'Enter full screen';
   return (
     <Tooltip label={label}>
-      <Button variant="outline" size="icon" aria-label={label} onClick={() => void toggle()}>
+      <Button variant="outline" size="icon" aria-label={label} onClick={() => toggle()}>
         {on ? <Minimize aria-hidden /> : <Maximize aria-hidden />}
       </Button>
     </Tooltip>

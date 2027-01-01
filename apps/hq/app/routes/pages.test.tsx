@@ -107,6 +107,66 @@ describe('times', () => {
     expect(counts).toContain('Dec 23, 2026');
   });
 
+  it('are the location’s on the kitchen pages too', async () => {
+    const item = {
+      id: 'k1',
+      name: 'Diavola',
+      quantity: 2,
+      course: 1,
+      seat: null,
+      note: null,
+      modifiers: [],
+      status: 'sent',
+      kitchen: null,
+    };
+    const loaderData = {
+      board: {
+        now: '2026-12-24T18:00:00Z', // 10 AM in Los Angeles
+        location: { id: 'l1', name: 'Los Angeles', timezone: 'America/Los_Angeles' },
+        link: 'cloud',
+        relayTooOld: false,
+        stations: [{ id: 's1', name: 'Pizza oven' }],
+        tickets: [
+          {
+            id: 't1',
+            orderId: 'o1',
+            orderNumber: 44,
+            orderType: 'takeaway',
+            tableName: null,
+            serverName: null,
+            stationId: 's1',
+            status: 'new',
+            sentAt: '2026-12-24T17:51:40Z',
+            doneAt: null,
+            lines: [item],
+            online: { guestName: 'Lucia', pickupAt: '2026-12-24T18:30:00Z', pickupLabel: '10:30' },
+          },
+        ],
+        olderTicketIds: [],
+        readyTickets: [],
+        doneToday: 0,
+        averageTicketSeconds: null,
+        stationPace: [],
+        soldOutItems: [
+          {
+            id: 'i1',
+            name: 'Burrata',
+            categoryName: 'Starters',
+            stationName: 'Cold',
+            since: '2026-12-24T17:20:00Z',
+          },
+        ],
+        asked: [],
+      },
+    };
+    const orders = await read(() => import('./kitchen-orders'), loaderData);
+    expect(orders).toMatch(/#44 .*8 min .*Online · Pickup 10:30 AM · Lucia .*Start cooking/);
+    const display = await read(() => import('./kitchen-display'), loaderData);
+    expect(display).toMatch(/10:00:00 AM .*1 active ticket .*#44 8:20 .*Bump/);
+    const stations = await read(() => import('./kitchen'), loaderData);
+    expect(stations).toMatch(/updated 10:00:00 AM .*Burrata Cold · since 9:20 AM/);
+  });
+
   it('are never formatted without saying in which time zone', () => {
     const root = join(import.meta.dirname, '..');
     const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter(

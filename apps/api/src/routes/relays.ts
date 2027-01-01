@@ -101,6 +101,7 @@ import { loadPosMenu } from './menu';
 import { notePrinters } from '../notifications/events';
 import { finishCommands, waitingCommands } from './printers';
 import { finishCloses, waitingCloses } from '../cash/hq-close';
+import { finishedByRelay, isWatched, waitingForRelay } from '../kitchen/hq-commands';
 
 const {
   devices,
@@ -1242,6 +1243,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     async (req) => {
       const relay = req.relay!;
       const { events, sentAt, queue, software, printers, printerResults, closeResults } = req.body;
+      const { kitchenResults } = req.body;
       const receivedAt = new Date();
       for (const [i, e] of events.entries())
         if (e.seq !== events[0]!.seq + i)
@@ -1323,6 +1325,10 @@ export const relayRoutes: FastifyPluginAsyncZod<{
         const closes = closeResults !== undefined && !relay.revokedAt;
         if (closes) await finishCloses(tx, relay.locationId, closeResults);
         const toClose = closes ? await waitingCloses(tx, relay.locationId) : undefined;
+        // Taps in HQ's kitchen pages, the same way.
+        const cooks = kitchenResults !== undefined && !relay.revokedAt;
+        if (cooks) await finishedByRelay(tx, relay.locationId, kitchenResults);
+        const taps = cooks ? await waitingForRelay(tx, relay.locationId) : undefined;
         return {
           lastSeq: last,
           applied,
@@ -1332,6 +1338,9 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           receivedAt: receivedAt.toISOString(),
           ...(wanted ? { printerCommands: wanted } : {}),
           ...(toClose ? { closeCommands: toClose } : {}),
+          ...(taps
+            ? { kitchenCommands: taps, kitchenWatched: isWatched(stream!.kitchenWatchedAt) }
+            : {}),
         };
       });
     },

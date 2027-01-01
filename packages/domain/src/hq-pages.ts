@@ -143,6 +143,25 @@ export const HQ_PAGES = [
     permissions: ['inventory:view'],
     feature: 'inventory',
   },
+  // Kitchen
+  {
+    key: 'kitchen-orders',
+    label: 'Kitchen orders',
+    path: '/kitchen/orders',
+    permissions: ['pos:use'],
+  },
+  {
+    key: 'kitchen-display',
+    label: 'Kitchen display',
+    path: '/kitchen/display',
+    permissions: ['pos:use'],
+  },
+  {
+    key: 'kitchen-stations',
+    label: 'Kitchen stations',
+    path: '/kitchen',
+    permissions: ['pos:use'],
+  },
   // Inventory
   {
     key: 'inventory-dashboard',

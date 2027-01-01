@@ -56,6 +56,38 @@ async function ordersOf(db: RelayDb, ids: string[]): Promise<Map<string, OrderSt
   return new Map(rows.map((r) => [r.id, r.data as OrderState]));
 }
 
+export async function ticketAndOrder(db: RelayDb, id: string) {
+  const [ticket] = await db.select().from(liveTickets).where(eq(liveTickets.id, id));
+  const order = ticket && (await ordersOf(db, [ticket.orderId])).get(ticket.orderId);
+  if (!ticket || !order) throw notFound('Ticket not found');
+  return { ticket, order };
+}
+
+/** Bring back the ticket finished last: on the kitchen screen, or asked for in HQ. */
+export async function recallLast(w: Writer, by: EventActor, now: Date) {
+  const done = await w.db
+    .select()
+    .from(liveTickets)
+    .where(eq(liveTickets.status, 'done'))
+    .orderBy(desc(liveTickets.doneAt), desc(liveTickets.id));
+  const orders = await ordersOf(
+    w.db,
+    done.map((t) => t.orderId),
+  );
+  for (const t of done) {
+    const order = orders.get(t.orderId);
+    if (!t.doneAt || !order || order.status === 'void') continue;
+    const back = recallItems(
+      { doneAt: t.doneAt.toISOString() },
+      order.lines.filter((l) => l.ticketId === t.id),
+    );
+    // Served already: the one before it.
+    if (!back) continue;
+    return { id: t.id, order: await saveItems(w, order, back, by, now, 'ticket.recalled') };
+  }
+  throw new RelayError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
+}
+
 /** Kitchen display routes on the Relay: the same as the cloud's, from the Relay's live data. */
 export function registerKitchenRoutes(
   app: FastifyInstance,
@@ -176,13 +208,6 @@ export function registerKitchenRoutes(
     });
   });
 
-  async function ticketAndOrder(db: RelayDb, id: string) {
-    const [ticket] = await db.select().from(liveTickets).where(eq(liveTickets.id, id));
-    const order = ticket && (await ordersOf(db, [ticket.orderId])).get(ticket.orderId);
-    if (!ticket || !order) throw notFound('Ticket not found');
-    return { ticket, order };
-  }
-
   async function show(w: Writer, ticketId: string, order: OrderState): Promise<KitchenTicket> {
     const [row] = await w.db.select().from(liveTickets).where(eq(liveTickets.id, ticketId));
     return ticketDto(row!, order, (await onlineOf(w.db, [order.id])).get(order.id));
@@ -251,28 +276,8 @@ export function registerKitchenRoutes(
     const d = await kds(req);
     const { identity } = auth.venue();
     return store.write(identity, async (w) => {
-      const done = await w.db
-        .select()
-        .from(liveTickets)
-        .where(eq(liveTickets.status, 'done'))
-        .orderBy(desc(liveTickets.doneAt), desc(liveTickets.id));
-      const orders = await ordersOf(
-        w.db,
-        done.map((t) => t.orderId),
-      );
-      for (const t of done) {
-        const order = orders.get(t.orderId);
-        if (!t.doneAt || !order || order.status === 'void') continue;
-        const back = recallItems(
-          { doneAt: t.doneAt.toISOString() },
-          order.lines.filter((l) => l.ticketId === t.id),
-        );
-        // Served already: the one before it.
-        if (!back) continue;
-        const next = await saveItems(w, order, back, actorOf(d), new Date(), 'ticket.recalled');
-        return show(w, t.id, next);
-      }
-      throw new RelayError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
+      const { id, order } = await recallLast(w, actorOf(d), new Date());
+      return show(w, id, order);
     });
   });
 

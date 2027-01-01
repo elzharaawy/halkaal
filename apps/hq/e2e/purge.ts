@@ -303,6 +303,28 @@ export async function backdateDrawer(shiftId: string, since: Date) {
   });
 }
 
+/** Make a kitchen ticket a test sent some minutes older than it is. Only one made since it started, not finished yet. */
+export async function backdateTicket(ticketId: string, minutes: number, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(
+      `update kitchen_tickets set sent_at = sent_at - make_interval(mins => $2)
+        where id = $1 and sent_at >= $3 and status = 'new'`,
+      [ticketId, minutes, since],
+    );
+  });
+}
+
+/** The Relay of a location a test made was last heard from some minutes ago (nobody waits for that in a test). */
+export async function backdateRelay(locationId: string, minutes: number, since: Date) {
+  await inOwnerTransaction(async (q) => {
+    await q(
+      `update devices set last_seen_at = now() - make_interval(mins => $2)
+        where location_id = $1 and kind = 'relay' and created_at >= $3`,
+      [locationId, minutes, since],
+    );
+  });
+}
+
 /** Rota shifts a test planned at a location (only ones made since it started). */
 export async function purgeRota(locationId: string, since: Date) {
   await inOwnerTransaction(async (q) => {

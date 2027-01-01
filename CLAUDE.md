@@ -481,6 +481,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   `PUT /kds/items/:id/availability` (86 an item: a location override, so the POS menu drops it at once).
 - Timer colours: warning from `KITCHEN_WARN_MINUTES` (10), danger from `KITCHEN_LATE_MINUTES` (15); tickets under 3 min
   are blue. The screen keeps its station (`localStorage`; none yet = the start page, `start-page.tsx`) and says when tickets without a station wait. Board helpers (filters, column packing, labels) live in `apps/kds/src/board.ts` with unit tests.
+- **HQ Kitchen** (`docs/design/kitchen/`; HQ `/kitchen/orders`, `/kitchen/display`, `/kitchen` = stations, all `pos:use`, one location; API `routes/hq-kitchen.ts` + `kitchen/board.ts`, which the kitchen screen uses too; `@tably/domain`
+  `hq-kitchen.ts`): the same tickets, `from` and rules (pos-core `hqItems`) as the kitchen screen, done by somebody signed in to HQ. What the pages show is worked out in `apps/hq/app/lib/kitchen.ts` only; they read `/kitchen/board` every 5 s while in view
+  and count time by the server's clock. Tickets of an earlier trading day (`olderTicketIds`) are shown apart and are in none of today's numbers.
+  - **At a Relay location the cloud only asks** (202, `hq_kitchen_commands`, `kitchen/hq-commands.ts`): handed over in the batch answer for 60 s, done once by id on the Relay (`apps/relay/src/hq-kitchen.ts`), whose own event changes the ticket here.
+    One waiting tap per ticket (409 `ASKED`), `RELAY_OFFLINE`, `RELAY_TOO_OLD` (before 0.1.11, `HQ_KITCHEN_RELAY_VERSION`). While a page is open (`relay_streams.kitchen_watched_at`) the Relay syncs every 2 s.
 
 ## Inventory and purchasing (phase 4)
 

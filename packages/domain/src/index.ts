@@ -10,6 +10,7 @@ export * from './menu-bulk';
 export * from './pricing';
 export * from './kitchen-states';
 export * from './order-schemas';
+export * from './hq-kitchen';
 export * from './floor-state';
 export * from './live-floor';
 export * from './courses';

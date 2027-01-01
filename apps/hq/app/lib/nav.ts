@@ -10,6 +10,7 @@ import {
 import {
   BookUser,
   ChartColumn,
+  Flame,
   Landmark,
   LayoutDashboard,
   Package,
@@ -64,6 +65,12 @@ export const NAV: readonly Module[] = [
       'menu-setup',
       'discounts',
     ],
+  },
+  {
+    key: 'kitchen',
+    label: 'Kitchen',
+    icon: Flame,
+    items: ['kitchen-orders', 'kitchen-display', 'kitchen-stations'],
   },
   {
     key: 'customers',
@@ -207,6 +214,9 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   tables: 'floor plan areas seats',
   'qr-codes': 'print code scan online menu table',
   'item-availability': 'sold out 86 out of stock',
+  'kitchen-orders': 'tickets pass start cooking mark ready mark served preparing',
+  'kitchen-display': 'kds screen bump recall timers full screen',
+  'kitchen-stations': 'stations grill pasta pizza bar cold sold out 86 needs attention',
   'menu-items': 'dishes prices recipes',
   'menu-bulk': 'prices many items price increase percent tax station',
   'menu-setup': 'stations courses kitchen alcohol',

@@ -2,62 +2,31 @@ import { schema } from '@tably/db/pg';
 import {
   cantMakeSchema,
   errorResponseSchema,
-  minuteLabel,
   kitchenBoardSchema,
   kitchenItemAvailabilitySchema,
   kitchenItemSchema,
   kitchenStepSchema,
   kitchenTicketSchema,
-  tradingDay,
   uuidSchema,
   withdrawAskSchema,
   type KitchenTicket,
   type LineKitchen,
 } from '@tably/domain';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { askItem, bumpItems, stepItem, withdrawAsk, type KitchenLineRecord } from '@tably/pos-core';
+import { and, asc, eq } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import {
-  askItem,
-  bumpItems,
-  localTime,
-  recallItems,
-  stationNumbers,
-  stepItem,
-  withdrawAsk,
-  type CountedTicket,
-  type KitchenLineRecord,
-} from '@tably/pos-core';
 import { assertNotRelayOwned } from '../relay/owned';
 import { setAvailability } from '../availability';
 import { withTenant, type Db, type Tx } from '../db';
-import { AppError, forbidden, notFound } from '../errors';
+import { forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER, type DeviceContext } from '../plugins/auth';
 import { type GuestMail } from '../online/guest-mail';
-import {
-  changeItems,
-  kitchenLine,
-  linesOfTickets,
-  lockTicket,
-  saveKitchen,
-  type TicketRow,
-} from '../kitchen/states';
+import { loadKitchenBoardCore, loadTickets, recallLatestTicket } from '../kitchen/board';
+import { changeItems, kitchenLine, linesOfTickets, lockTicket } from '../kitchen/states';
 
-const {
-  businesses,
-  devices,
-  diningTables,
-  itemLocationOverrides,
-  kitchenStations,
-  kitchenTickets,
-  locations,
-  menuCategories,
-  menuItems,
-  onlineOrders,
-  orderLines,
-  orders,
-} = schema;
+const { devices, itemLocationOverrides, menuCategories, menuItems } = schema;
 
 const errors = {
   401: errorResponseSchema,
@@ -68,96 +37,6 @@ const errors = {
 const deviceHeaders = z.object({ [DEVICE_TOKEN_HEADER]: z.string() });
 const idParam = z.object({ id: uuidSchema });
 const itemParam = z.object({ id: uuidSchema, lineId: uuidSchema });
-const iso = (d: Date | null) => (d ? d.toISOString() : null);
-/** Recall looks this many finished tickets back for one that was not served yet. */
-const RECALL_REACH = 50;
-
-/** The API shape of tickets, with their order context and lines, in two queries. */
-async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTicket[]> {
-  if (rows.length === 0) return [];
-  const orderRows = await tx
-    .select({
-      id: orders.id,
-      orderNumber: orders.orderNumber,
-      type: orders.type,
-      serverName: sql<string>`coalesce(${orders.serverName}, ${orders.openedByName})`,
-      tableName: diningTables.name,
-    })
-    .from(orders)
-    .leftJoin(diningTables, eq(diningTables.id, orders.tableId))
-    .where(
-      inArray(
-        orders.id,
-        rows.map((r) => r.orderId),
-      ),
-    );
-  const order = new Map(orderRows.map((o) => [o.id, o]));
-  // Online orders (pay at pickup): the guest's first name and the pickup time at the location.
-  const onlineRows = await tx
-    .select({
-      orderId: onlineOrders.orderId,
-      guestName: onlineOrders.guestName,
-      pickupAt: onlineOrders.pickupAt,
-      timezone: locations.timezone,
-    })
-    .from(onlineOrders)
-    .innerJoin(locations, eq(locations.id, onlineOrders.locationId))
-    .where(
-      inArray(
-        onlineOrders.orderId,
-        rows.map((r) => r.orderId),
-      ),
-    );
-  const online = new Map(
-    onlineRows.map((r) => [
-      r.orderId,
-      {
-        guestName: r.guestName.trim().split(/\s+/)[0] ?? r.guestName,
-        pickupAt: r.pickupAt.toISOString(),
-        pickupLabel: minuteLabel(localTime(r.pickupAt, r.timezone).minute),
-      },
-    ]),
-  );
-  const lineRows = await tx
-    .select()
-    .from(orderLines)
-    .where(
-      inArray(
-        orderLines.ticketId,
-        rows.map((r) => r.id),
-      ),
-    )
-    .orderBy(asc(orderLines.course), asc(orderLines.createdAt), asc(orderLines.id));
-  return rows.map((t) => {
-    const o = order.get(t.orderId);
-    return {
-      id: t.id,
-      orderId: t.orderId,
-      orderNumber: o?.orderNumber ?? 0,
-      orderType: o?.type === 'takeaway' ? 'takeaway' : 'dine_in',
-      tableName: o?.tableName ?? null,
-      serverName: o?.serverName ?? null,
-      stationId: t.stationId,
-      status: t.status === 'done' ? 'done' : 'new',
-      sentAt: t.sentAt.toISOString(),
-      doneAt: iso(t.doneAt),
-      online: online.get(t.orderId) ?? null,
-      lines: lineRows
-        .filter((l) => l.ticketId === t.id)
-        .map((l) => ({
-          id: l.id,
-          name: l.name,
-          quantity: l.quantity,
-          course: l.course,
-          seat: l.seat,
-          note: l.note,
-          modifiers: l.modifiers.map((m) => m.name),
-          status: l.status as KitchenTicket['lines'][number]['status'],
-          kitchen: l.kitchen,
-        })),
-    };
-  });
-}
 
 /**
  * Kitchen display routes. A paired kitchen display (device kind `kds`) authenticates with its
@@ -217,110 +96,19 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
     async (req) => {
       const d = req.device!;
       return withTenant(db, d.orgId, async (tx) => {
-        const [loc] = await tx
-          .select({
-            id: locations.id,
-            name: locations.name,
-            businessName: businesses.name,
-            courseNames: businesses.courseNames,
-            timezone: locations.timezone,
-            dayRolloverHour: locations.dayRolloverHour,
-          })
-          .from(locations)
-          .innerJoin(businesses, eq(businesses.id, locations.businessId))
-          .where(eq(locations.id, d.locationId));
-        if (!loc) throw notFound('Location not found');
-
-        const stations = await tx
-          .select({ id: kitchenStations.id, name: kitchenStations.name })
-          .from(kitchenStations)
-          .where(
-            and(eq(kitchenStations.businessId, d.businessId), eq(kitchenStations.isActive, true)),
-          )
-          .orderBy(asc(kitchenStations.sortOrder), asc(kitchenStations.name));
-
-        // Tickets of cancelled orders leave the board; paid orders still need cooking.
-        const open = await tx
-          .select({
-            ticket: kitchenTickets,
-            order: { status: orders.status, tradingDay: orders.tradingDay },
-          })
-          .from(kitchenTickets)
-          .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
-          .where(
-            and(
-              eq(kitchenTickets.locationId, d.locationId),
-              eq(kitchenTickets.status, 'new'),
-              ne(orders.status, 'void'),
-            ),
-          )
-          .orderBy(asc(kitchenTickets.sentAt), asc(kitchenTickets.id));
-
-        const day = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
-        const [pace] = await tx
-          .select({
-            // One whose items were all cancelled has no time: the kitchen made nothing.
-            done: sql<number>`count(${kitchenTickets.doneAt})::int`,
-            avg: sql<
-              number | null
-            >`round(avg(extract(epoch from ${kitchenTickets.doneAt} - ${kitchenTickets.sentAt})))::int`,
-          })
-          .from(kitchenTickets)
-          .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
-          .where(
-            and(
-              eq(kitchenTickets.locationId, d.locationId),
-              eq(kitchenTickets.status, 'done'),
-              // Part of a ticket that moved to another bill was sent, and is counted, once.
-              isNull(kitchenTickets.splitFromId),
-              eq(orders.tradingDay, day),
-            ),
-          );
-
-        const tickets = await loadTickets(
-          tx,
-          open.map((r) => r.ticket),
-        );
-        // Finished today on bills still open: what waits to be served.
-        const finished = await tx
-          .select({
-            ticket: kitchenTickets,
-            order: { status: orders.status, tradingDay: orders.tradingDay },
-          })
-          .from(orders)
-          .innerJoin(kitchenTickets, eq(kitchenTickets.orderId, orders.id))
-          .where(
-            and(
-              eq(orders.locationId, d.locationId),
-              eq(orders.tradingDay, day),
-              eq(orders.status, 'open'),
-              eq(kitchenTickets.status, 'done'),
-            ),
-          );
-        const lines = await linesOfTickets(
-          tx,
-          [...open, ...finished].map((r) => r.ticket.id),
-        );
+        const core = await loadKitchenBoardCore(tx, d.locationId, new Date());
         return {
-          location: { id: loc.id, name: loc.name, businessName: loc.businessName },
-          courseNames: loc.courseNames,
-          stations,
-          tickets,
-          doneToday: pace?.done ?? 0,
-          averageTicketSeconds: pace?.avg ?? null,
-          numbers: stationNumbers(
-            stations,
-            [...open, ...finished].map(({ ticket: t, order }): CountedTicket => ({
-              stationId: t.stationId,
-              status: t.status as CountedTicket['status'],
-              sentAt: t.sentAt.toISOString(),
-              doneAt: iso(t.doneAt),
-              order,
-              lines: lines.filter((l) => l.ticketId === t.id).map(kitchenLine),
-            })),
-            day,
-            new Date(),
-          ),
+          location: {
+            id: core.location.id,
+            name: core.location.name,
+            businessName: core.location.businessName,
+          },
+          courseNames: core.courseNames,
+          stations: core.stations,
+          tickets: core.tickets,
+          doneToday: core.doneToday,
+          averageTicketSeconds: core.averageTicketSeconds,
+          numbers: core.numbers,
         };
       });
     },
@@ -375,46 +163,8 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
         response: { 200: kitchenTicketSchema, ...errors },
       },
     },
-    async (req) => {
-      const d = req.device!;
-      return withTenant(db, d.orgId, async (tx) => {
-        await assertNotRelayOwned(tx, d.locationId);
-        const last = await tx
-          .select({ id: kitchenTickets.id })
-          .from(kitchenTickets)
-          .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
-          .where(
-            and(
-              eq(kitchenTickets.locationId, d.locationId),
-              eq(kitchenTickets.status, 'done'),
-              isNotNull(kitchenTickets.doneAt),
-              ne(orders.status, 'void'),
-            ),
-          )
-          .orderBy(desc(kitchenTickets.doneAt), desc(kitchenTickets.id))
-          .limit(RECALL_REACH);
-        for (const { id } of last) {
-          const lines = (await linesOfTickets(tx, [id])).map(kitchenLine);
-          // Served already: the one before it.
-          if (!recallItems({ doneAt: null }, lines)) continue;
-          const ticket = await lockTicket(tx, d.locationId, id);
-          if (ticket.status !== 'done') continue;
-          const back = recallItems(
-            { doneAt: iso(ticket.doneAt) },
-            (await linesOfTickets(tx, [id])).map(kitchenLine),
-          );
-          if (!back) continue;
-          await saveKitchen(tx, back);
-          const [updated] = await tx
-            .update(kitchenTickets)
-            .set({ status: 'new', doneAt: null })
-            .where(eq(kitchenTickets.id, id))
-            .returning();
-          return (await loadTickets(tx, [updated!]))[0]!;
-        }
-        throw new AppError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
-      });
-    },
+    async (req) =>
+      withTenant(db, req.device!.orgId, (tx) => recallLatestTicket(tx, req.device!.locationId)),
   );
 
   // ─── one item ───────────────────────────────────────────────────────────────

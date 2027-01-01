@@ -749,6 +749,24 @@ Part 4, kitchen and waiter, has no mockups either: it keeps the design of the ki
 | `till-failed-prints`                 | terminal | Floor > Failed prints, at a Relay location                                          |
 | `hq-voids-kitchen`                   | hq       | `/reports/operations/voids`: asked by the kitchen                                   |
 
+## HQ kitchen (`docs/design/kitchen/`)
+
+HTML source in `source/`. All three are in the sidebar module Kitchen, after Menus, and show one location: the selected one.
+
+| Image              | App | Route / screen                                                                     | Status |
+| ------------------ | --- | ---------------------------------------------------------------------------------- | ------ |
+| `kitchen-orders`   | hq  | `/kitchen/orders`: New, Preparing, Ready to serve; one button moves a ticket on    | built  |
+| `kitchen-display`  | hq  | `/kitchen/display`: large tickets with timers, Bump, Recall last bumped            | built  |
+| `kitchen-stations` | hq  | `/kitchen`: four figures, a card per station, what needs attention, sold out items | built  |
+
+- Matches: layout, sizes, colours, texts and the order of the tickets, compared with the images' own data at 1440px, light.
+- Beyond the images: **tickets of earlier days** stand under "From earlier days" and are in none of today's figures; a tap that did not work says why
+  under its button; a line on top says when the page is out of date or the Relay is out of reach; a ticket with only an open question of the kitchen
+  left shows "Waiting for the waiter"; with "All locations" selected the page names the location it shows.
+- **At a location with a Relay** a tap shows "Sending to the kitchen…" until the Relay made the change: a few seconds, up to 15 for the first one. The Relay
+  must be 0.1.11 or newer; with an older one the pages only show.
+- Without a picture: dark, the phone (one column, the station chips scroll sideways), 768 to 1280px, full screen, empty columns.
+
 ## HQ top bar, template customizer and notifications (`docs/design/14 update design/`)
 
 The Figma pictures and their measurements are in `docs/update-design.md`; `built-*.png` (light, and `-dark`) are pictures of what was built, taken by

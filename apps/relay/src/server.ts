@@ -20,6 +20,7 @@ import { registerClockRoutes } from './clock-routes';
 import { registerCashControlRoutes } from './cash-control';
 import { registerDrawerRoutes } from './drawer-routes';
 import { HqCloses } from './hq-closes';
+import { HqKitchen } from './hq-kitchen';
 import { registerFailedPrintRoutes } from './failed-prints';
 import { registerKitchenRoutes } from './kitchen-routes';
 import { registerKitchenWaiterRoutes } from './kitchen-waiter';
@@ -321,6 +322,10 @@ export async function buildRelay(
   );
   // The drawer closed from HQ.
   sync.closes = new HqCloses(store, app.log, () =>
+    pairing.state.status === 'paired' ? pairing.state.identity : null,
+  );
+  // Taps in HQ's kitchen pages.
+  sync.kitchen = new HqKitchen(store, app.log, () =>
     pairing.state.status === 'paired' ? pairing.state.identity : null,
   );
   registerPosRoutes(app, { auth, store, printing, approvalKey: approvalKey.publicKey });

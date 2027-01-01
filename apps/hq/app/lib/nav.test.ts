@@ -47,6 +47,9 @@ describe('the sidebar', () => {
       'notifications',
       'live-floor',
       'online-orders',
+      'kitchen-orders',
+      'kitchen-display',
+      'kitchen-stations',
       'leave',
       'plan',
       'profile',
@@ -145,7 +148,8 @@ describe('the sidebar', () => {
     const find = (q: string) => searchPages(nav(), q).map((p) => p.key);
     expect(find('jour')).toEqual(['journal']);
     expect(find('schedule')).toEqual(['rota']);
-    expect(find('sold out')).toEqual(['item-availability']);
+    expect(find('sold out')).toEqual(['item-availability', 'kitchen-stations']);
+    expect(find('kds')).toEqual(['kitchen-display']);
     expect(find('password')).toEqual(['profile']);
     expect(find('sales')[0]).toBe('report-sales');
     expect(find('finance tax')).toEqual(['sales-tax', 'bank', 'bank-match', 'tips']);

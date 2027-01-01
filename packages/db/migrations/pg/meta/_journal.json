@@ -1212,6 +1212,20 @@
       "when": 1798721806121,
       "tag": "0172_kitchen_states_before",
       "breakpoints": true
+    },
+    {
+      "idx": 173,
+      "version": "7",
+      "when": 1798771976514,
+      "tag": "0173_hq_kitchen",
+      "breakpoints": true
+    },
+    {
+      "idx": 174,
+      "version": "7",
+      "when": 1798771981749,
+      "tag": "0174_hq_kitchen_rules",
+      "breakpoints": true
     }
   ]
 }

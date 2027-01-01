@@ -7,6 +7,7 @@ import {
   askItem,
   bumpItems,
   fillBumped,
+  hqItems,
   keepItem,
   kitchenAlertsOf,
   kitchenOf,
@@ -16,6 +17,8 @@ import {
   settleTicket,
   stationNumbers,
   stepItem,
+  stepItems,
+  stillWaits,
   voidedKitchen,
   withdrawAsk,
   withKitchen,
@@ -236,6 +239,57 @@ describe('served', () => {
     const back = serveItems(lines, { served: false, lineIds: ['a', 'b', 'c'] }, 'Nora', at(6));
     expect([...back.keys()]).toEqual(['b']);
     expect(back.get('b')).toMatchObject({ readyAt: at(4), servedAt: null, servedByName: null });
+  });
+});
+
+describe('a button on a ticket in HQ', () => {
+  const ready = { from: 'preparing', to: 'ready' } as const;
+
+  it('takes every item its step, and leaves one that another screen changed as it is', () => {
+    const lines = [line('a'), line('b', { preparingAt: at(1) }), line('c', { readyAt: at(2) })];
+    const out = stepItems(
+      lines,
+      [
+        { lineId: 'a', from: 'sent', to: 'ready' },
+        { lineId: 'b', ...ready },
+        { lineId: 'c', ...ready },
+      ],
+      at(5),
+    );
+    expect([...out.keys()]).toEqual(['a', 'b']);
+    // Like a bump: brought back, it is sent again, not half made.
+    expect(out.get('a')).toMatchObject({ preparingAt: null, readyAt: at(5) });
+    expect(out.get('b')).toMatchObject({ preparingAt: at(1), readyAt: at(5) });
+  });
+
+  it('does all of it or nothing', () => {
+    const start = { from: 'sent', to: 'preparing' } as const;
+    const steps = (id: string) => [
+      { lineId: 'a', ...start },
+      { lineId: id, ...start },
+    ];
+    expect(code(() => stepItems([line('a'), asked('b')], steps('b'), at(5)))).toBe('ASK_OPEN');
+    expect(code(() => stepItems([line('a'), voided(line('b'))], steps('b'), at(5)))).toBe(
+      'LINE_VOID',
+    );
+    expect(code(() => stepItems([line('a')], steps('gone'), at(5)))).toBe('ITEM_MOVED');
+  });
+
+  it('bumps and serves by the same rules as the kitchen screen and the till', () => {
+    const lines = [line('a'), asked('b'), line('c', { readyAt: at(2) })];
+    expect(hqItems({ action: 'bump', steps: null }, lines, 'Olivia', at(5))).toEqual(
+      bumpItems(lines, at(5)),
+    );
+    expect([...hqItems({ action: 'served', steps: null }, lines, 'Olivia', at(5))]).toEqual([
+      ['c', expect.objectContaining({ servedAt: at(5), servedByName: 'Olivia' })],
+    ]);
+  });
+
+  it('knows food that waits from food that was eaten before its bill was paid', () => {
+    expect(stillWaits({ status: 'open', closedAt: null }, at(5))).toBe(true);
+    expect(stillWaits({ status: 'paid', closedAt: at(4) }, at(5))).toBe(true);
+    expect(stillWaits({ status: 'paid', closedAt: at(6) }, at(5))).toBe(false);
+    expect(stillWaits({ status: 'void', closedAt: at(4) }, at(5))).toBe(false);
   });
 });
 

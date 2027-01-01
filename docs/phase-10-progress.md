@@ -142,7 +142,7 @@ Details and every choice: `docs/phase-10-plan.md`, part 4.
 
 **Permissions.** None new. A kitchen screen needs no sign-in; its own name is kept with what it asks.
 
-**Migrations.** Postgres `0171_kitchen_states` (columns `order_lines.kitchen` and `order_lines.void_asked_by_name`, an index on `kitchen_tickets`) and `0172_kitchen_states_before` (items on open bills whose ticket was bumped before count as ready and served then; closed bills are not touched). Relay SQLite `0016_kitchen_states`, the same for its own bills. No new table. They only add.
+**Migrations.** Postgres `0171_kitchen_states` (columns `order_lines.kitchen` and `order_lines.void_asked_by_name`, an index on `kitchen_tickets`) and `0172_kitchen_states_before` (items on open bills whose ticket was bumped before count as ready and served then; closed bills are not touched). Relay SQLite `0016_kitchen_states`, the same for its own bills. `0017_kitchen_states_list` repairs what 0016 writes with the SQLite of Node 24: an order's items as text instead of a list; no other order is touched. No new table. They only add.
 
 **Relay.** In 0.1.11, prepared and not released. The API must be published before that Relay: an older API does not know the event `ticket.items_changed`. An older Relay goes on: its bump marks the ticket's items ready in the cloud.
 
@@ -156,3 +156,22 @@ Details and every choice: `docs/phase-10-plan.md`, part 4.
 - "Take it off the bill" asks nothing more. The item can be ordered again.
 - An item stays sold out when the kitchen takes its question back or the waiter keeps it; the "86" list brings it back.
 - Failed prints of earlier days are not on the till, only on the venue PC.
+
+## HQ kitchen pages (designs of 2026-12-31, `docs/design/kitchen/`)
+
+Not a part of the phase's plan; asked for on 2027-01-01. Three pages in a new sidebar module, Kitchen, after Menus. Everybody who may use the till (`pos:use`) has them, for one location at a time.
+
+- **Kitchen orders** (`/kitchen/orders`). New, Preparing, Ready to serve. One button moves a ticket on: Start cooking, Mark ready, Mark served. Filter by station.
+- **Kitchen display** (`/kitchen/display`). Large tickets, oldest first, with a running timer: green, amber from 10 minutes, red from 15. Bump, Recall last bumped, full screen.
+- **Kitchen stations** (`/kitchen`). Active, ready, late and average time; a card per station; what needs attention, with the order; what is sold out, with "Back on".
+
+**What does not change.** HQ's buttons are the kitchen screen's own taps by another person: no bill version, entry or stock changes. Served items carry the name of whoever is signed in to HQ.
+
+**With a Relay.** Only the Relay changes its tickets, so HQ asks it: the button says "Sending to the kitchen…" until the change is back, a few seconds, up to 15 for the first tap. No answer within a minute = nothing changed, and the ticket says so.
+It needs Relay 0.1.11 (prepared, not released); at a location with an older Relay, or one that cannot be reached, the pages only show, and say why.
+
+**Tickets of earlier days** that nobody finished stand apart, under "From earlier days", and are in none of today's figures.
+
+**Migrations.** Postgres `0173_hq_kitchen` (table `hq_kitchen_commands`, column `relay_streams.kitchen_watched_at`) and `0174_hq_kitchen_rules` (row-level security and rights). They only add. The Relay needs none.
+
+**Tests.** 834 unit tests in 14 packages (Node 24). API: 1,049 tests; five of them (`cash-control.test.ts`, `relay-sync.test.ts`, parts 3 and 4) go by the calendar day or a clock set ahead and can fail between 00:00 and 04:00 UTC; the same files pass after it. Browser: 114 tests, all in one run on one fresh database, done twice. The first time 113 passed at once; the other was the new width check, which waited too short and then found a station card that was too wide (both put right). The second time 109 passed at once, 2 on a second try (`fast-till.spec.ts`, `storefront.spec.ts` table orders), and 3 failed (`fixed-assets`, `invoices`, `money-lists`): they make a venue in New York, and on the first day of a month, from 04:00 to 09:00 UTC, it is still last month there while HQ goes by London. New: `hq-kitchen.test.ts`, "taps in HQ" in `relay-sync.test.ts` with a real Relay (a lost answer, a restart, an old Relay, no answer), `lib/kitchen.test.ts` with the designs' own data, and `e2e/kitchen-pages.spec.ts` (every button, with and without a real Relay, and the width of each page from 390 to 1280px).
