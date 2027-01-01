@@ -78,3 +78,21 @@ Built. The rows are in `docs/design-map.md`, "HQ kitchen".
 ## Order
 
 Part 2, 3, 4, one commit each with its tests; then the local data (backup first), pictures, the full run on Node 24, documents, restart.
+
+## What was done on the local copy (2027-01-02)
+
+The old "Bar 1" ticket (paid on Dec 30, never cooked) stood in HQ only: the local Relay had been paired before a takeover brought such bills along.
+After a backup of both, the Relay was revoked in HQ and paired again with its new code. Nothing was waiting on it, so nothing was set aside; both
+screens show the same two tickets of Dec 30 since. Bills, payments, journal entries, stock movements and drawers have the same number of rows as in the backup. No ticket was
+edited by hand.
+
+## Checks (2027-01-02, Node 24)
+
+Lint, typecheck and build of every package; 905 unit tests in 14 packages; 1,120 API tests in 88 files; `pnpm test:e2e:fresh` whole: 125 browser tests, all on the
+first try.
+
+## Seen on the way, not changed
+
+- **A tablet or kitchen screen that was paired on a Relay keeps working there after HQ revoked it.** HQ's copy no longer names it, but the Relay also accepts
+  its own record (`tablets`, `findDevice` in `apps/relay/src/auth.ts`). `docs/relay-plan.md` §6 says that a revoked tablet simply disappears. Older than this work.
+- HQ cannot take a revocation back: the device is paired again instead.

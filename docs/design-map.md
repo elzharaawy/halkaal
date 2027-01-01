@@ -771,11 +771,11 @@ HTML source in `source/`. All three are in the sidebar module Kitchen, after Men
 **Since 2027-01-02 these pages are the kitchen screen's board** (`15 kitchen and terminal`, built once in `packages/ui/src/kitchen/` for both apps), in
 HQ's frame. That replaces the older look of the first two images; `built/` has pictures of what is there now, taken by `e2e/kitchen-pages.spec.ts`.
 
-| Image              | App | Route / screen                                                                                              | Status                                             |
-| ------------------ | --- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `kitchen-display`  | hq  | `/kitchen/display`: the kitchen screen's board (`built/beside-display`, `-full-screen`, `-sending`)         | replaced by the kitchen screen's design            |
-| `kitchen-orders`   | hq  | `/kitchen/orders`: the same tickets and steps as a compact list (`built/orders`)                            | replaced by the kitchen screen's design            |
-| `kitchen-stations` | hq  | `/kitchen`: the start page's station cards, four figures, what needs attention, sold out (`built/stations`) | figures and lists as drawn, station cards replaced |
+| Image              | App | Route / screen                                                                                                | Status                                             |
+| ------------------ | --- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `kitchen-display`  | hq  | `/kitchen/display`: the kitchen screen's board (`built/beside-display`, `built/full-screen`, `built/sending`) | replaced by the kitchen screen's design            |
+| `kitchen-orders`   | hq  | `/kitchen/orders`: the same tickets and steps as a compact list (`built/orders`)                              | replaced by the kitchen screen's design            |
+| `kitchen-stations` | hq  | `/kitchen`: the start page's station cards, four figures, what needs attention, sold out (`built/stations`)   | figures and lists as drawn, station cards replaced |
 
 - **The same on both**: lanes, cards, words, buttons, timers and their colours, the order of the tickets, tickets of earlier days at the end of each lane
   ("From earlier days", with the day instead of a timer), station names and numbers, the line at the foot, every dialog.

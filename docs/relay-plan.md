@@ -356,6 +356,8 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   database, then the new API and HQ, then Relay 0.1.11 (not released): with an older cloud the old bills stay shut, which is safe. A PC that was paired again
   with an older Relay version took its old bills up as live ones before the update; they are not looked through again. No venue runs one; such a PC is
   paired once more, or started with an empty data folder.
+- **Revoked tablets** (open, found 2027-01-02): a tablet or kitchen screen paired on the Relay keeps working there after HQ revoked it. It is gone from the next
+  copy of HQ (§6), but `findDevice` (`apps/relay/src/auth.ts`) also accepts the Relay's own `tablets` row, which nothing removes.
 - ~~Auto-start~~ (done): the Relay runs as the Windows service `TablyRelay` (`apps/relay/service/`: a small C#
   wrapper compiled at install time by the `csc.exe` that ships with Windows, so nothing is downloaded). It starts on
   boot, runs as the virtual account `NT SERVICE\TablyRelay` with its data in `C:\ProgramData\Tably\Relay` (only the
