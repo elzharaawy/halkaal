@@ -1247,6 +1247,20 @@
       "when": 1798806645940,
       "tag": "0177_floor_rooms_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1798811427424,
+      "tag": "0178_order_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1798811461330,
+      "tag": "0179_order_delivery_rules",
+      "breakpoints": true
     }
   ]
 }

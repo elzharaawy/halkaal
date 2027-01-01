@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maybeOrderType } from './order-types';
 import { uuidSchema } from './schemas';
 
 /*
@@ -168,8 +169,9 @@ export const kitchenAlertBillSchema = z.object({
   status: z.enum(['open', 'paid']),
   tableId: uuidSchema.nullable(),
   tableName: z.string().nullable(),
+  orderType: maybeOrderType,
   online: z.boolean(),
-  /** Whose table it is: they get the alert. Takeaway and online orders alert everybody. */
+  /** Whose table it is: they get the alert. Takeaway, delivery and online orders alert everybody. */
   serverMembershipId: uuidSchema.nullable(),
   ready: z.array(
     z.object({

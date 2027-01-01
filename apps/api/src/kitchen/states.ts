@@ -172,6 +172,7 @@ export async function alertOrders(tx: Tx, locationId: string, day: string): Prom
     byOrder.set(order.id, {
       id: order.id,
       orderNumber: order.orderNumber,
+      type: order.type as AlertOrder['type'],
       status: order.status as AlertOrder['status'],
       tableId: order.tableId,
       tableName,

@@ -8,6 +8,7 @@ import {
   type OrderDetails,
   type Payment,
   type TimelineEvent,
+  orderPlace,
 } from '@tably/domain';
 import {
   Badge,
@@ -103,7 +104,7 @@ export function OrderPanel() {
           order
             ? [
                 order.locationName,
-                order.tableName ? `Table ${order.tableName}` : 'Takeaway',
+                orderPlace(order),
                 `${order.covers} ${order.covers === 1 ? 'cover' : 'covers'}`,
                 order.openedByName,
                 order.serverName && order.serverName !== order.openedByName

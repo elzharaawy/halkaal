@@ -2,8 +2,10 @@ import {
   formatMinor,
   formatRate,
   METHOD_LABEL,
+  orderPlace,
   secondLine,
   settledLine,
+  typedPhoneLabel,
   unpaidMark,
   type Payment,
   type Receipt,
@@ -74,11 +76,18 @@ export function ReceiptPaper({
       <div className={cn('border-t border-dashed pt-1', muted)}>
         <div>
           Order #{receipt.orderNumber}
-          {receipt.tableName ? ` · Table ${receipt.tableName}` : ' · Takeaway'}
+          {` · ${orderPlace({ type: receipt.orderType, tableName: receipt.tableName })}`}
         </div>
         <div>{when}</div>
         {receipt.serverName ? <div>Served by {receipt.serverName}</div> : null}
       </div>
+      {receipt.delivery ? (
+        <div className="border-t border-dashed pt-1">
+          <div className="font-semibold">Deliver to {receipt.delivery.name}</div>
+          <div>{typedPhoneLabel(receipt.delivery.phone)}</div>
+          <div className="break-words whitespace-pre-line">{receipt.delivery.address}</div>
+        </div>
+      ) : null}
       <div className="grid gap-0.5 border-t border-dashed pt-1">
         {receipt.lines.map((l, i) => (
           <div key={i}>

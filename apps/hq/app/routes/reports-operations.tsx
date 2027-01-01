@@ -55,7 +55,7 @@ export default function CoversPage({ loaderData }: Route.ComponentProps) {
         <StatTile
           label="Bills with a table"
           value={r.tableOrders.toLocaleString('en-US')}
-          detail={`${r.orders - r.tableOrders} without (takeaway, bar)`}
+          detail={`${r.orders - r.tableOrders} without (takeaway, delivery, bar)`}
         />
         <StatTile
           label="Average time at table"

@@ -23,6 +23,7 @@ import {
   ticketsOf,
   toneOf,
   whereOf,
+  shortWhere,
 } from './kitchen';
 
 // The kitchen of the designs (docs/design/kitchen), at 6:47:22 PM.
@@ -267,6 +268,10 @@ describe('what a card says', () => {
     expect(say(48)).toBe('Takeaway · Priya S.');
     expect(say(49)).toBe('Dine-in · Bar 2 · Leo K.');
     expect(say(44)).toBe('Online · Pickup 7:05 PM · Lucia');
+    const delivery = { ...one(48), orderType: 'delivery' as const, deliveryName: 'Lucia' };
+    expect(whereOf(delivery, clock)).toBe('Delivery · Lucia');
+    expect(personOf(delivery)).toBe('Priya S.');
+    expect(shortWhere(delivery)).toBe('Delivery');
     expect(['4', 'T1', '12b', 'Bar 2', 'Table 9', 'Patio'].map(tableLabel)).toEqual([
       'Table 4',
       'Table T1',

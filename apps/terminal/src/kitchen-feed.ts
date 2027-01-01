@@ -4,6 +4,7 @@ import {
   type KitchenAlertBill,
   type KitchenAlerts,
   type Order,
+  orderPlace,
 } from '@tably/domain';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
@@ -55,7 +56,7 @@ export interface FloorMark {
 const placeOf = (b: KitchenAlertBill) =>
   b.tableName
     ? `Table ${b.tableName}`
-    : `${b.online ? 'Online order' : 'Takeaway'} #${b.orderNumber}`;
+    : `${b.online ? 'Online order' : orderPlace({ type: b.orderType, tableName: null })} #${b.orderNumber}`;
 
 const count = (items: readonly { quantity: number }[]) => items.reduce((n, i) => n + i.quantity, 0);
 

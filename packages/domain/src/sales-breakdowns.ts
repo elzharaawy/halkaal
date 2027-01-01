@@ -13,12 +13,20 @@ const header = {
   to: z.string(),
 };
 
-export const SECTION_KINDS = ['area', 'no_table', 'takeaway', 'online', 'invoice'] as const;
+export const SECTION_KINDS = [
+  'area',
+  'no_table',
+  'takeaway',
+  'delivery',
+  'online',
+  'invoice',
+] as const;
 export type SectionKind = (typeof SECTION_KINDS)[number];
 /** Bills that were not at a table are sections of their own, so the report adds up to all sales. */
 export const SECTION_LABEL: Record<Exclude<SectionKind, 'area'>, string> = {
   no_table: 'No table',
   takeaway: 'Takeaway',
+  delivery: 'Delivery',
   online: 'Online orders',
   invoice: 'Invoices',
 };

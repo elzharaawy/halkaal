@@ -1,5 +1,5 @@
 import { schema } from '@tably/db/pg';
-import { tradingDay, type GivenDiscount, type Order } from '@tably/domain';
+import { tradingDay, type Delivery, type GivenDiscount, type Order } from '@tably/domain';
 import { ticketsToSend } from '@tably/pos-core';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Tx } from '../db';
@@ -45,6 +45,7 @@ export async function openOrder(
     covers: number;
     note?: string | null | undefined;
     customerId?: string | null | undefined;
+    delivery?: Delivery | null | undefined;
     discount?: GivenDiscount | null;
   },
   now: Date,
@@ -82,6 +83,7 @@ export async function openOrder(
       covers: order.covers,
       note: order.note ?? null,
       customerId: order.customerId ?? null,
+      delivery: order.delivery ?? null,
       discount: order.discount ?? null,
       currency: biz!.currency,
       openedAt: now,

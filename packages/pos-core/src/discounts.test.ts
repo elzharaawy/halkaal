@@ -144,6 +144,8 @@ describe('discounts', () => {
       address: [],
       timezone: 'America/New_York',
     });
+    // Only a delivery says where it goes.
+    expect(receipt.delivery).toBeNull();
     expect(receipt).toMatchObject({
       subtotalMinor: 2_500,
       discounts: [{ label: 'Regular guest 10%', amountMinor: 250 }],

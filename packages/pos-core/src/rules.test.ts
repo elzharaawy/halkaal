@@ -28,6 +28,16 @@ describe('order rules', () => {
     expect(code(() => checkNewOrder({ type: 'dine_in', tableId: 'x' }))).toBe('ok');
   });
 
+  it('a delivery has no table and needs to know where it goes; no other order does', () => {
+    const delivery = { name: 'Lucia Rossi', phone: '212 555 0100', address: '5 Bank Street' };
+    const say = (o: Parameters<typeof checkNewOrder>[0]) => code(() => checkNewOrder(o));
+    expect(say({ type: 'delivery', delivery })).toBe('ok');
+    expect(say({ type: 'delivery', delivery, tableId: 'x' })).toBe('400 INVALID_ORDER');
+    expect(say({ type: 'delivery' })).toBe('400 DELIVERY_DETAILS_REQUIRED');
+    expect(say({ type: 'takeaway', delivery })).toBe('400 NOT_A_DELIVERY');
+    expect(say({ type: 'dine_in', tableId: 'x', delivery })).toBe('400 NOT_A_DELIVERY');
+  });
+
   it('changes only open orders at the version the client saw', () => {
     expect(code(() => checkChange({ status: 'paid', version: 3 }, 3))).toBe('409 ORDER_CLOSED');
     expect(code(() => checkChange({ status: 'open', version: 3 }, 2))).toBe('409 VERSION_CONFLICT');

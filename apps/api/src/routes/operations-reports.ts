@@ -28,6 +28,7 @@ import {
   type DiscountsReport,
   type KitchenReport,
   type KitchenReprintsReport,
+  type OrderType,
   type ReportTicket,
   type TableOrdersReport,
   type VoidsRefundsReport,
@@ -649,7 +650,7 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
         const locs = await scopeOf(tx, req.user, req.params.businessId, req.query);
         const ids = locs.map((l) => l.id);
         const found = await tx
-          .select({ r: kitchenReprints, order: orders.id })
+          .select({ r: kitchenReprints, order: orders.id, orderType: orders.type })
           .from(kitchenReprints)
           .leftJoin(orders, eq(orders.id, kitchenReprints.orderId))
           .where(
@@ -659,7 +660,7 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
             ),
           )
           .orderBy(desc(kitchenReprints.printedAt), desc(kitchenReprints.id));
-        const rows = found.map(({ r, order }): KitchenReprintsReport['rows'][number] => {
+        const rows = found.map(({ r, order, orderType }): KitchenReprintsReport['rows'][number] => {
           const loc = locs.find((l) => l.id === r.locationId)!;
           return {
             id: r.id,
@@ -676,6 +677,7 @@ export const operationsReportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (
             reason: r.reason,
             tabletName: r.tabletName,
             byName: r.byName,
+            orderType: orderType as OrderType | null,
             orderMissing: order === null,
           };
         });

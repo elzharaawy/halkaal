@@ -93,7 +93,7 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   rollup job, `report_schedule_targets()`, ids of the schedules due, `public_storefront_by_slug()`, the ids of a
   published storefront, for the public API, `public_online_order_by_token()`, an online order's ids from its status token's
   hash, `online_order_expiry_targets(now)`, org ids, for the expiry job, and `online_guest_retention_targets(before)`, org ids, for the
-  guest data retention job, and `online_guest_mail_targets(since)`, org ids, for guests' e-mails, and
+  guest data retention job, `delivery_guest_retention_targets(before)`, the same for deliveries, and `online_guest_mail_targets(since)`, org ids, for guests' e-mails, and
   `stock_method_change_targets()`, ids of the inventory method changes that are due, and `device_notice_targets(silent_since)`, org ids, for the devices job).
 - **Ledger:** build a `JournalEntryDraft`, validate with `post()` from `@tably/ledger`, persist with
   `LedgerService`. The database re-checks balance (deferred constraint trigger) and forbids UPDATE/DELETE of
@@ -269,6 +269,9 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
   know: reading takes any word. Renaming an area keeps its row; whatever can take the last table of an area calls `dropEmptyRooms`. They go to the Relay with the tables (`snapshot.rooms`, missing in older copies).
 - **Live floor** (HQ `/floor`, `routes/live-floor.ts`, `GET /locations/:id/live-floor`, `pos:use`): tables, orders and how far the
   kitchen is. `POST /orders/:id/move` moves an order to a free table (cloud locations only: 409 `RELAY_OWNED`).
+- **Order types** (`@tably/domain` `order-types.ts`, `delivery.ts`): `dine_in`, `takeaway`, `delivery`. **Never write `tableName ? … : 'Takeaway'`**: `orderPlace(order)` names it. A delivery is a takeaway with
+  `orders.delivery` (`{ name, phone, address }`), placed only through `POST /orders/place` (pos-core `checkNewOrder`), corrected with `PATCH /orders/:id { delivery }` (`checkDelivery`). Phone and address are on the open order and its
+  receipt **only**: lists on the till take `withoutContact`, the kitchen and its paper `guestFirstName`, HQ nothing. It counts as a `venue` sale and a section of its own.
 - `orders.version` bumps on every change; clients send it back and get 409 `VERSION_CONFLICT` when stale.
 - Pending lines are freely editable/removable; sent lines can only be voided (`orders:void` + reason) and stay on record.
 - **Fast entry** (`apps/terminal/src/quick-add.tsx`): `findItems` searches all categories of the menu the tablet holds, and the quantity pad (`pressQuantity`, 1 to 99) applies to the next item tapped,
@@ -978,6 +981,8 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   `anonymised_at` set (trigger: exactly that, once); the POS order's note becomes "Online order" and its line notes null
   (`scrubPosOrders`, also on a late Relay order event). Never amounts, payments, stock or the journal. The Relay clears its
   copy itself (`online.forgetGuests()`, at start and hourly).
+  **Deliveries** follow the same days (`anonymiseDeliveries`): `orders.delivery`, the note and the line notes become null, in held events too (`order` and `other`); `withoutOldGuest` keeps a late Relay event from
+  bringing them back; the Relay also drops print jobs that old. Tablets forget cached orders after 7 days (`sweepOrders`). **A new copy of an order kept anywhere must be emptied too.**
   Quarantined Relay events of the order lose them too (`scrubQuarantine`, also for one held later: `scrubHeldEvent`).
 - **Status links are secrets** (slice 9): never log one. The API's logger uses `logSerializers` and the storefront runs on
   its own server (`apps/storefront/server/main.mjs`, `pnpm start`) whose request log and `handleError` pass everything through

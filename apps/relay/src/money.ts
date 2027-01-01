@@ -137,6 +137,7 @@ export function orderOf(
       ...record,
       billRequestedAt: record.billRequestedAt ?? null,
       discount: record.discount ?? null,
+      delivery: record.delivery ?? null,
       customerId: record.customerId ?? null,
       serverMembershipId: record.serverMembershipId ?? openedByMembershipId,
       serverName: record.serverName ?? record.openedByName,

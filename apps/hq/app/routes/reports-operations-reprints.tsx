@@ -1,4 +1,4 @@
-import { reprintKind, reprintPlace, type KitchenReprintsReport } from '@tably/domain';
+import { orderPlace, reprintKind, reprintPlace, type KitchenReprintsReport } from '@tably/domain';
 import {
   Card,
   CardHeader,
@@ -141,7 +141,7 @@ export default function KitchenReprintsPage({ loaderData }: Route.ComponentProps
                       <OrderLink id={x.orderId}>#{x.orderNumber}</OrderLink>
                     )}
                     <span className="block text-body-sm text-muted-foreground">
-                      {x.tableName ? `Table ${x.tableName}` : 'Takeaway'}
+                      {orderPlace({ type: x.orderType, tableName: x.tableName })}
                       {x.orderMissing ? ', not synced yet' : ''}
                     </span>
                   </TableCell>

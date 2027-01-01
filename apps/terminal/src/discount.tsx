@@ -12,6 +12,7 @@ import {
   type DiscountKind,
   type Order,
   type PosMenu,
+  orderPlace,
 } from '@tably/domain';
 import { discountRows, PosError } from '@tably/pos-core';
 import { Button, cn, Input, Modal, ModalContent } from '@tably/ui';
@@ -106,7 +107,7 @@ export function DiscountDialog({
   const line = items.find((l) => l.id === lineId);
   const on = line ? line.name : 'the whole bill';
   const off = formatMoney(row?.amountMinor ?? 0);
-  const table = order.tableName ? `Table ${order.tableName}` : 'Takeaway';
+  const table = orderPlace(order);
 
   const give = (approval: GivenAway['approval'], why: string | null, id: string) =>
     onGive(

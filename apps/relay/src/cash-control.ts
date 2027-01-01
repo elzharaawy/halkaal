@@ -169,6 +169,7 @@ export function registerCashControlRoutes(
               orderId: order.id,
               orderNumber: order.orderNumber,
               tableName: tableName(order.tableId),
+              orderType: order.type,
               method: p.method,
               amountMinor: p.amountMinor,
               tipMinor: p.tipMinor,

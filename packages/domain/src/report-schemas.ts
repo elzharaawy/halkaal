@@ -37,7 +37,7 @@ export const REPORTS = [
     key: 'sales-sections',
     section: 'sales',
     name: 'Revenue by section',
-    sub: 'Floor areas, takeaway and online',
+    sub: 'Floor areas, takeaway, delivery, online',
     path: '/reports/sales/sections',
     built: true,
   },

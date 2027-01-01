@@ -503,7 +503,7 @@ export type RelaySnapshotResponse = z.infer<typeof relaySnapshotResponseSchema>;
  * What a Relay can do that one from before could not. The till turns what is missing off and says that the Relay needs an
  * update, for a tablet that kept a newer app than its Relay. The cloud can always do all of it.
  */
-export const VENUE_FEATURES = ['place'] as const;
+export const VENUE_FEATURES = ['place', 'delivery'] as const;
 export type VenueFeature = (typeof VENUE_FEATURES)[number];
 
 /** Where the POS / kitchen app is talking to: the cloud API (404 there) or a venue Relay. */

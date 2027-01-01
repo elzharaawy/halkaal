@@ -1,4 +1,4 @@
-import { formatMinor, type Order } from '@tably/domain';
+import { formatMinor, type Delivery, type Order } from '@tably/domain';
 import { badRequest, conflict } from './errors';
 
 /*
@@ -6,12 +6,31 @@ import { badRequest, conflict } from './errors';
  * callers, which know who is signed in; these only look at the order and its lines.
  */
 
-/** A new order: dine-in needs a table, a takeaway has none. */
-export function checkNewOrder(input: { type: Order['type']; tableId?: string | null }): void {
+/** A new order: dine-in needs a table, a takeaway and a delivery have none, and only a delivery goes somewhere. */
+export function checkNewOrder(input: {
+  type: Order['type'];
+  tableId?: string | null;
+  delivery?: Delivery | null | undefined;
+}): void {
   if (input.type === 'dine_in' && !input.tableId)
     throw badRequest('TABLE_REQUIRED', 'Choose a table');
-  if (input.type === 'takeaway' && input.tableId)
-    throw badRequest('INVALID_ORDER', 'Takeaway has no table');
+  if (input.type !== 'dine_in' && input.tableId)
+    throw badRequest(
+      'INVALID_ORDER',
+      `${input.type === 'delivery' ? 'A delivery' : 'Takeaway'} has no table`,
+    );
+  checkDelivery(input.type, input.delivery);
+  if (input.type === 'delivery' && !input.delivery)
+    throw badRequest(
+      'DELIVERY_DETAILS_REQUIRED',
+      'A delivery needs a name, a phone number and an address',
+    );
+}
+
+/** Who it goes to is a delivery's, and no other order's. */
+export function checkDelivery(type: Order['type'], delivery: Delivery | null | undefined): void {
+  if (delivery && type !== 'delivery')
+    throw badRequest('NOT_A_DELIVERY', 'Only a delivery has an address');
 }
 
 /** Changes need an open order, and the version the client last saw (when it sends one). */

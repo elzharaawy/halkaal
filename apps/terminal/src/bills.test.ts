@@ -130,6 +130,7 @@ describe('where a bill or its items can go', () => {
         id: order.id,
         name: '1 · #4',
         label: 'Table 1, #4',
+        atTable: true,
         covers: 2,
         waiter: 'Marco Rossi',
         totalMinor: 990,

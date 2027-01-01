@@ -335,7 +335,7 @@ export async function salesTaxLines(tx: Tx, scope: SalesScope) {
 
 /**
  * Net and tax by the part of the venue: the floor area saved on a bill when it was made (`orders.table_area`), or takeaway,
- * online orders, bills without a table and typed invoices. Moving or renaming a table later changes no past sale. A refund comes off the
+ * deliveries, online orders, bills without a table and typed invoices. Moving or renaming a table later changes no past sale. A refund comes off the
  * section its bill was made in, so the sections add up to the sales summary.
  */
 export async function sectionSales(
@@ -359,6 +359,7 @@ export async function sectionSales(
     const area = bill?.area ?? null;
     if (channel === 'online') return row(locationId, 'online');
     if (area !== null) return row(locationId, 'area', area);
+    if (bill?.type === 'delivery') return row(locationId, 'delivery');
     return row(locationId, bill?.type === 'dine_in' ? 'no_table' : 'takeaway');
   };
   const row = (locationId: string, kind: SectionKind, area?: string) => {

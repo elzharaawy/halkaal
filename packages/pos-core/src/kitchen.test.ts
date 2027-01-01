@@ -321,6 +321,7 @@ describe('what the till is told', () => {
   const order = (over: Partial<AlertOrder>): AlertOrder => ({
     id: 'o1',
     orderNumber: 1,
+    type: 'dine_in',
     status: 'open',
     tableId: 'tab',
     tableName: '4',

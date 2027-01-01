@@ -156,6 +156,15 @@ describe('labels', () => {
     expect(ticketSubtitle(ticket({ serverName: null, orderType: 'takeaway' }))).toBe('Takeaway');
   });
 
+  it('says Delivery, with the guest’s first name while it is kept', () => {
+    const delivery = { tableName: null, orderType: 'delivery', orderNumber: 70 } as const;
+    expect(ticketTitle(ticket(delivery))).toBe('Delivery #70');
+    expect(ticketSubtitle(ticket({ ...delivery, deliveryName: 'Lucia' }))).toBe(
+      'For Lucia · Marco R.',
+    );
+    expect(ticketSubtitle(ticket(delivery))).toBe('Marco R. · Delivery');
+  });
+
   it('marks online orders with the guest and the pickup time', () => {
     const online = ticket({
       tableName: null,

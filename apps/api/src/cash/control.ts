@@ -87,6 +87,7 @@ export async function listToCheck(
       p: payments,
       orderNumber: orders.orderNumber,
       tableName: diningTables.name,
+      orderType: orders.type,
       userId: memberships.userId,
     })
     .from(payments)
@@ -100,11 +101,12 @@ export async function listToCheck(
     tx,
     rows.map((r) => r.p.id),
   );
-  return rows.map(({ p, orderNumber, tableName, userId }) => ({
+  return rows.map(({ p, orderNumber, tableName, orderType, userId }) => ({
     id: p.id,
     orderId: p.orderId,
     orderNumber,
     tableName,
+    orderType: orderType as PaymentToCheck['orderType'],
     method: p.method as PaymentMethod,
     amountMinor: p.amountMinor,
     tipMinor: p.tipMinor,

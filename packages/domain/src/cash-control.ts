@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maybeOrderType, ORDER_TYPES } from './order-types';
 import { PAYMENT_CHECK_OUTCOMES, paymentCheckStateSchema } from './payment-checks';
 import { PAYMENT_METHODS } from './payments';
 import { uuidSchema } from './schemas';
@@ -73,6 +74,7 @@ export const paymentToCheckSchema = z.object({
   orderId: uuidSchema,
   orderNumber: z.number().int(),
   tableName: z.string().nullable(),
+  orderType: maybeOrderType,
   method: z.enum(PAYMENT_METHODS),
   amountMinor: cents,
   tipMinor: cents,
@@ -107,7 +109,7 @@ const hiddenCents = cents.nullable();
 export const cashierBillSchema = z.object({
   orderId: uuidSchema,
   orderNumber: z.number().int(),
-  type: z.enum(['dine_in', 'takeaway']),
+  type: z.enum(ORDER_TYPES),
   tableName: z.string().nullable(),
   waiterName: z.string().nullable(),
   covers: z.number().int(),

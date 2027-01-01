@@ -2,6 +2,7 @@ import {
   DEFAULT_DISCOUNT_LIMIT,
   newId,
   OTHER_DISCOUNT,
+  type Delivery,
   type DiscountKind,
   type Order,
   type OrderType,
@@ -66,6 +67,8 @@ export interface Draft {
   tableId: string | null;
   covers: number;
   customer: { id: string; name: string } | null;
+  /** Where it goes. Kept while another type is chosen for a moment, and only ever sent with a delivery. */
+  delivery?: Delivery | null;
   lines: DraftLine[];
   discount: DraftDiscount | null;
   updatedAt: number;
@@ -86,6 +89,7 @@ export const emptyDraft = (key: string, now = Date.now()): Draft => ({
   tableId: null,
   covers: 2,
   customer: null,
+  delivery: null,
   lines: [],
   discount: null,
   updatedAt: now,
@@ -100,7 +104,12 @@ const changed = (draft: Draft, patch: Partial<Draft>): Draft => ({
 });
 
 /** Is there anything on it somebody would miss? */
-export const isEmpty = (d: Draft) => d.lines.length === 0 && !d.customer && !d.discount;
+export const isEmpty = (d: Draft) =>
+  d.lines.length === 0 && !d.customer && !d.discount && !d.delivery;
+
+/** Who a delivery goes to, once somebody typed it. */
+export const deliveryOf = (d: Draft): Delivery | null =>
+  d.type === 'delivery' ? (d.delivery ?? null) : null;
 
 // ─── changing it ────────────────────────────────────────────────────────────
 
@@ -116,7 +125,7 @@ export const setType = (d: Draft, type: OrderType): Draft =>
       });
 export const setDetails = (
   d: Draft,
-  patch: Partial<Pick<Draft, 'tableId' | 'covers' | 'customer' | 'discount'>>,
+  patch: Partial<Pick<Draft, 'tableId' | 'covers' | 'customer' | 'delivery' | 'discount'>>,
 ): Draft => changed(d, patch);
 
 const same = (a: DraftLine, b: DraftLine) =>
@@ -272,6 +281,7 @@ export function previewOf(
         openedByName: about.staffName,
         closedAt: null,
         customerId: d.customer?.id ?? null,
+        delivery: deliveryOf(d),
         discount: given,
       },
       lines,
@@ -309,6 +319,7 @@ export const placementOf = (
   tableId: d.type === 'dine_in' ? d.tableId : null,
   covers: d.type === 'dine_in' ? d.covers : 1,
   customerId: d.customer?.id ?? null,
+  delivery: deliveryOf(d),
   lines: d.lines.map(wanted),
   discount: d.discount
     ? {

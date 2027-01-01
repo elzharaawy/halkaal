@@ -108,7 +108,7 @@ function record(w: Writer, venue: Venue, t: KitchenTicket, who: Who, hadNotPrint
       ticketId: t.id,
       orderId: t.orderId,
       orderNumber: t.orderNumber,
-      tableName: t.orderType === 'takeaway' ? null : t.tableName,
+      tableName: t.orderType === 'dine_in' ? t.tableName : null,
       stationName: stationName(venue, t),
       items: t.lines.map((l) => ({ name: l.name, quantity: l.quantity })),
       hadNotPrinted,

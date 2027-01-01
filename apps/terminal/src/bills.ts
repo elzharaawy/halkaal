@@ -5,6 +5,7 @@ import {
   type Order,
   type OrderLine,
   type PosMenu,
+  orderPlace,
 } from '@tably/domain';
 import { checkTakesItems, checkWaiter, PosError, UNLOCK_MINUTES, waiterOf } from '@tably/pos-core';
 import { useSyncExternalStore } from 'react';
@@ -111,6 +112,7 @@ export interface OpenBill {
   /** "7 · #1038" on a tile, "Table 7, #1038" in a sentence. */
   name: string;
   label: string;
+  atTable: boolean;
   covers: number;
   waiter: string | null;
   totalMinor: number;
@@ -121,17 +123,20 @@ export function openBills(floor: Floor, notThis: string): OpenBill[] {
   const of = (
     o: Pick<Order, 'id' | 'orderNumber' | 'covers' | 'totalMinor' | 'serverName' | 'openedByName'>,
     table: string | null,
+    /** "Takeaway" or "Delivery", for one without a table. */
+    place = '',
   ): OpenBill => ({
     id: o.id,
-    name: table ? `${table} · #${o.orderNumber}` : `Takeaway #${o.orderNumber}`,
-    label: table ? `Table ${table}, #${o.orderNumber}` : `Takeaway #${o.orderNumber}`,
+    name: table ? `${table} · #${o.orderNumber}` : `${place} #${o.orderNumber}`,
+    label: table ? `Table ${table}, #${o.orderNumber}` : `${place} #${o.orderNumber}`,
+    atTable: table !== null,
     covers: o.covers,
     waiter: o.serverName ?? o.openedByName,
     totalMinor: o.totalMinor,
   });
   return [
     ...floor.tables.flatMap((t) => (t.order ? [of(t.order, t.name)] : [])),
-    ...floor.takeaways.map((o) => of(o, null)),
+    ...floor.takeaways.map((o) => of(o, null, orderPlace(o))),
   ].filter((b) => b.id !== notThis);
 }
 

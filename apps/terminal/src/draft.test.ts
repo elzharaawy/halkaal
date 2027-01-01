@@ -5,6 +5,7 @@ vi.hoisted(() => localStorage.setItem('tably.onRelay', '1'));
 import type { PosMenu } from '@tably/domain';
 import {
   addItem,
+  deliveryOf,
   draftAgain,
   draftKey,
   drafts,
@@ -145,6 +146,31 @@ describe('a new order before it is placed', () => {
       covers: 1,
       lines: [{ seat: null }],
     });
+  });
+
+  it('goes somewhere only while it is a delivery, and keeps what was typed through a wrong tap', () => {
+    const { f, water, draft } = start();
+    const to = { name: 'Lucia Rossi', phone: '212 555 0100', address: '5 Bank Street' };
+    const table = setDetails(addItem(draft, f.menu, water, [], { ...one, seat: 2 }), {
+      tableId: f.tables.one,
+    });
+    const d = setDetails(setType(table, 'delivery'), { delivery: to });
+    expect(placementOf(d, f.locationId, 330)).toMatchObject({
+      type: 'delivery',
+      tableId: null,
+      covers: 1,
+      delivery: to,
+      lines: [{ seat: null }],
+    });
+    const taken = previewOf(setType(d, 'takeaway'), f.menu, about).order;
+    const brought = previewOf(d, f.menu, about).order;
+    // The same prices and tax either way.
+    expect(brought).toMatchObject({ type: 'delivery', delivery: to, totalMinor: taken.totalMinor });
+    expect(taken.delivery).toBeNull();
+    expect(placementOf(setType(d, 'takeaway'), f.locationId, 330).delivery).toBeNull();
+    expect(deliveryOf(setType(setType(d, 'takeaway'), 'delivery'))).toEqual(to);
+    // Nothing chosen yet, but somebody would miss the address.
+    expect(isEmpty(setDetails(draft, { delivery: to }))).toBe(false);
   });
 
   it('stays on the tablet for the person who made it, for a day, and is shown to nobody else', async () => {

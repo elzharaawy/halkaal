@@ -17,9 +17,18 @@ import {
   pos,
   setActor,
   dismissFailed,
+  sweepOrders,
 } from './offline';
 import type { PosItem } from './selection';
-import { addItem, draftKey, drafts, emptyDraft, setDetails, type DraftDiscount } from './draft';
+import {
+  addItem,
+  draftKey,
+  drafts,
+  emptyDraft,
+  setDetails,
+  setType,
+  type DraftDiscount,
+} from './draft';
 import { findItems, pressQuantity, quantityOf } from './quick-add';
 
 /**
@@ -87,6 +96,7 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
             id: body.id,
             status: 'open',
             orderNumber: orders.size + 1,
+            openedAt: headers.get('x-occurred-at') ?? new Date().toISOString(),
             version: 1,
             discount: body.discount ?? null,
             lines: ((body.lines ?? []) as { id: string }[]).map((l) => ({ ...l })),
@@ -103,6 +113,9 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
           applied.push(`line ${String(body.lineId)}`);
           answer = { status: 201, body: order };
         }
+      } else if (method === 'PATCH' && orders.has(path.split('/')[2] ?? '')) {
+        const order = Object.assign(orders.get(path.split('/')[2]!)!, body);
+        answer = { status: 200, body: order };
       } else answer = { status: 404, body: { error: { code: 'NOT_FOUND', message: 'x' } } };
       if (commandId) answers.set(commandId, answer);
       if (relay.mode === 'lost-answer') throw new TypeError('Failed to fetch');
@@ -644,6 +657,35 @@ describe('the terminal’s offline queue', () => {
       expect(relay.orders.get(draft.orderId)?.lines.map((l) => l.id)).toEqual(
         draft.lines.map((l) => l.id),
       );
+    });
+
+    it('takes a delivery without the Relay, and forgets it a week after it was sent', async () => {
+      const f = fixtures();
+      const relay = fakeRelay(f);
+      await pos.menu(f.locationId);
+      await pos.floor(f.locationId);
+      relay.mode = 'down';
+      const delivery = { name: 'Lucia Rossi', phone: '212 555 0100', address: '5 Bank Street' };
+      const draft = setDetails(setType(take(f), 'delivery'), { delivery });
+      const order = await pos.place(draft, f.locationId, plain);
+      expect(order).toMatchObject({ type: 'delivery', tableName: null, delivery });
+      const moved = { ...delivery, address: '7 Bank Street' };
+      await pos.updateOrder(order.id, { delivery: moved });
+      const kept = (await localDb.outbox.toArray()).map((i) => i.payload as { label: string });
+      expect(kept.map((c) => c.label)).toEqual(['Delivery order', 'Delivery details']);
+      expect(kept).toMatchObject([{ body: { delivery } }, { body: { delivery: moved } }]);
+
+      // A week on it still waits to be sent: it stays. Once it was sent, it goes.
+      const later = Date.now() + 8 * 86_400_000;
+      await sweepOrders(later);
+      expect((await localDb.orders.get(order.id))?.order.delivery).toEqual(moved);
+      relay.mode = 'up';
+      await flush();
+      expect(queue.get()).toMatchObject({ pending: 0, failed: [] });
+      await sweepOrders();
+      expect(await localDb.orders.get(order.id)).toBeDefined();
+      await sweepOrders(later);
+      expect(await localDb.orders.get(order.id)).toBeUndefined();
     });
 
     it('asks for the PIN of its discount before it keeps anything, and sends the discount after it', async () => {

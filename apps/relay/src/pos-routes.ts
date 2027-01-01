@@ -25,6 +25,9 @@ import {
   takePaymentSchema,
   tillCustomerInputSchema,
   tradingDay,
+  withoutContact,
+  type Delivery,
+  type OrderType,
   uncompLineSchema,
   unpaidMark,
   updateLineSchema,
@@ -50,6 +53,7 @@ import {
   checkCredit,
   checkCloseFree,
   checkEditable,
+  checkDelivery,
   checkNewOrder,
   checkNotBelowPaid,
   checkPayment,
@@ -396,7 +400,7 @@ export function registerPosRoutes(
               : null,
           };
         }),
-      takeaways: open.filter((o) => !o.tableId),
+      takeaways: open.filter((o) => !o.tableId).map(withoutContact),
       ...(await store.read(async (db) => ({
         drawer: floorDrawer(await openDrawerOf(db, snapshot.location), new Date()),
         paymentsToCheck: claims.perms.includes('payments:confirm') ? await countToCheck(db) : null,
@@ -418,8 +422,10 @@ export function registerPosRoutes(
   async function openOrder(
     w: Writer,
     claims: StaffClaims,
-    b: Pick<z.infer<typeof createOrderSchema>, 'id' | 'type' | 'tableId' | 'covers' | 'note'> & {
+    b: Pick<z.infer<typeof createOrderSchema>, 'id' | 'tableId' | 'covers' | 'note'> & {
       customerId?: string | null;
+      delivery?: Delivery | null | undefined;
+      type: OrderType;
     },
     { at: now, receivedAt }: { at: Date; receivedAt: Date },
   ): Promise<OrderState> {
@@ -464,6 +470,7 @@ export function registerPosRoutes(
       openedByMembershipId: claims.mid,
       closedAt: null,
       ...(b.customerId ? { customerId: b.customerId } : {}),
+      ...(b.delivery ? { delivery: b.delivery } : {}),
       lines: [],
     };
     await w.db.insert(liveOrders).values({
@@ -638,6 +645,10 @@ export function registerPosRoutes(
         state.billRequestedAt = b.billRequested
           ? (state.billRequestedAt ?? time.at.toISOString())
           : null;
+      if (b.delivery) {
+        checkDelivery(state.type, b.delivery);
+        state.delivery = b.delivery;
+      }
     };
     return mutate(
       req,
@@ -924,6 +935,7 @@ export function registerPosRoutes(
       orderId: id,
       orderNumber: state?.orderNumber ?? null,
       tableName: state?.tableId ? tableName(state.tableId) : null,
+      orderType: state?.type ?? null,
       amountMinor,
       what: b.lines
         ? b.lines
@@ -1034,6 +1046,7 @@ export function registerPosRoutes(
       orderId: id,
       orderNumber: state?.orderNumber ?? null,
       tableName: state?.tableId ? tableName(state.tableId) : null,
+      orderType: state?.type ?? null,
       amountMinor,
       what: `${name} off ${b.lineId ? (line?.name ?? 'an item') : 'the whole bill'}`.slice(0, 500),
       reason: b.reason ?? '',
@@ -1131,7 +1144,7 @@ export function registerPosRoutes(
       );
       return {
         day,
-        orders: rows.map((r) => orderFor(r.data as OrderState, money.get(r.id))),
+        orders: rows.map((r) => withoutContact(orderFor(r.data as OrderState, money.get(r.id)))),
       };
     });
   });

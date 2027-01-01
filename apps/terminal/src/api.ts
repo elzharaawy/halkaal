@@ -2,6 +2,7 @@ import type {
   ApprovalAlert,
   CashierScreen,
   CheckPayment,
+  Delivery,
   FailedPrint,
   Floor,
   GiveDiscount,
@@ -217,6 +218,7 @@ export const api = {
       note?: string | null;
       billRequested?: boolean;
       customerId?: string | null;
+      delivery?: Delivery;
       /** Being split on this tablet: nothing is moved off or onto the bill meanwhile. */
       split?: boolean;
     },

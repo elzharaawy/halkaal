@@ -43,6 +43,7 @@ describe('what it finds', () => {
           orderNumber: 12,
           tradingDay: '2026-12-17',
           locationName: 'Camden',
+          type: 'dine_in',
           tableName: '7',
           status: 'paid',
           joined: false,
@@ -52,6 +53,7 @@ describe('what it finds', () => {
           orderNumber: 12,
           tradingDay: '2026-12-16',
           locationName: 'Camden',
+          type: 'takeaway',
           tableName: null,
           status: 'void',
           joined: true,
@@ -86,6 +88,13 @@ describe('what it finds', () => {
       'Thu, Dec 17 · Camden · Table 7 · Paid',
       'Wed, Dec 16 · Camden · Takeaway · Joined into another bill',
     ]);
+    const [, takeaway] = found.orders!.rows;
+    const delivery = {
+      rows: [{ ...takeaway!, type: 'delivery' as const, joined: false }],
+      total: 1,
+    };
+    const [only] = searchGroups({ modules, q: '12', found: { ...found, orders: delivery }, here });
+    expect(only!.hits[0]!.detail).toBe('Wed, Dec 16 · Camden · Delivery · Cancelled');
     expect(menu!.hits[0]).toMatchObject({ to: '/menu?item=m1', detail: 'Starters · archived' });
     expect(people!.hits[0]).toMatchObject({
       to: '/customers/c1',

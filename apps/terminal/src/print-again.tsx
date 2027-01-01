@@ -4,6 +4,7 @@ import {
   type Order,
   type OrderLine,
   type ReprintResult,
+  orderPlace,
 } from '@tably/domain';
 import { Button, cn, Input, Modal, ModalContent, ModalFooter } from '@tably/ui';
 import { Printer } from 'lucide-react';
@@ -57,7 +58,7 @@ export function PrintAgainDialog({
       <ModalContent
         title="Print the ticket again"
         description={[
-          order.tableName ? `Table ${order.tableName}` : 'Takeaway',
+          orderPlace(order),
           `#${order.orderNumber}`,
           `${stationName ? `${stationName}, sent` : 'Sent'} at ${sentAt}`,
         ].join(' · ')}

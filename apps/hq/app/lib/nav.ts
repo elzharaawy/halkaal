@@ -238,7 +238,7 @@ const KEYWORDS: Partial<Record<HqPageKey, string>> = {
   'report-inventory': 'stock value usage theoretical actual waste price changes',
   'report-purchasing': 'suppliers bought deliveries spend',
   'report-no-cost': 'missing cost health margin recipe',
-  'report-sales-sections': 'area patio bar takeaway',
+  'report-sales-sections': 'area patio bar takeaway delivery',
   'report-sales-modifiers': 'extras options add-ons',
   'report-labour': 'labor hours cost',
   'report-complimentary': 'comps free on the house gift discount',

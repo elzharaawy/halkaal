@@ -24,6 +24,7 @@ import {
   type DayRollup,
   ORDER_MOVE_KINDS,
   type CarriedDiscounts,
+  type Delivery,
   type GivenDiscount,
   type InvoicePrinted,
   type LineKitchen,
@@ -1186,6 +1187,8 @@ export const orders = pgTable(
     discount: jsonb('discount').$type<GivenDiscount>(),
     /** The customer whose bill it is, when staff said so or it went on their account. */
     customerId: uuid('customer_id'),
+    /** Who a delivery goes to. A guest's details: emptied after `GUEST_DATA_RETENTION_DAYS` (`online/retention.ts`). */
+    delivery: jsonb('delivery').$type<Delivery>(),
     closedAt: timestamp('closed_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1222,10 +1225,14 @@ export const orders = pgTable(
       columns: [t.serverMembershipId, t.orgId],
       foreignColumns: [memberships.id, memberships.orgId],
     }),
-    check('orders_type_check', sql`${t.type} in ('dine_in', 'takeaway')`),
+    check('orders_type_check', sql`${t.type} in ('dine_in', 'takeaway', 'delivery')`),
+    check('orders_delivery_check', sql`${t.delivery} is null or ${t.type} = 'delivery'`),
     check('orders_status_check', sql`${t.status} in ('open', 'paid', 'void')`),
     index('orders_location_status_idx').on(t.locationId, t.status),
     index('orders_location_day_idx').on(t.locationId, t.tradingDay),
+    index('orders_delivery_idx')
+      .on(t.openedAt)
+      .where(sql`${t.delivery} is not null`),
   ],
 );
 

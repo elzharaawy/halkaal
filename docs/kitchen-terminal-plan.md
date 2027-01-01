@@ -69,13 +69,27 @@ Choices:
 
 ## Part 4. Delivery
 
-- `ORDER_TYPES` gets `delivery`; the check `orders_type_check` is replaced (the only rule that changes). Guest details are `orders.delivery`
-  (`{ name, phone, address }`), a trigger allows them on delivery orders only.
-- Treated as a takeaway everywhere but where the type is named: its own label on the kitchen screen ("Delivery · name"), tickets, lists,
-  filters, exports and its own section in the sales reports.
-- Address and phone: on the open order and the receipt only. Emptied after 90 days by the job that does it for online orders, in the cloud,
-  on the Relay, and in held Relay events. Never in a log, a journal entry or a kitchen answer.
-- The button is off with "The Relay needs an update" when `GET /venue` does not say it can.
+- `ORDER_TYPES` gets `delivery` (migration 0178; `orders_type_check` is the one rule that changes). Who it goes to is `orders.delivery`
+  (`{ name, phone, address }`); a check allows it on deliveries only.
+- Works like a takeaway: no table, the same prices, tax, kitchen, payment and books. Placed in one go from Order taking, with its details
+  (`POST /orders/place`; `POST /orders` takes no delivery). A mistake is corrected on the open order (`PATCH /orders/:id { delivery }`), offline too.
+- Named where the type is named: kitchen screen, kitchen ticket, receipt, My tables (a group of its own), HQ's lists, filters and search, reprints,
+  notices. In "Sales by section" it is a section of its own. It is sold by the venue, so it counts as `venue`, not `online`.
+- **Who sees what**: the kitchen (screen, paper, HQ's kitchen pages) the first name only. Lists on the till the name. Phone and address are on the open order
+  and on the receipt. HQ says "Delivery" and nothing of the guest. Never in a journal entry or an address of a page.
+- **Forgotten after 90 days**, like the guest of an online order: details and notes, by the same hourly job (`delivery_guest_retention_targets`, migration 0179),
+  also on Relay events that were set aside, on the Relay itself and in what it never printed. An event that arrives later than that
+  brings the sale without the guest. A tablet drops the orders it keeps for offline work 7 days after they were opened.
+- The button is off with "The Relay needs an update" when `GET /venue` does not say it can (`features`).
+
+Choices:
+
+- The phone number is kept as typed (7 digits or more), so that one from abroad fits too. The address is one text of up to 200 characters.
+- The details stay in the draft when somebody taps another type and comes back; they are only sent with a delivery.
+- When a customer is chosen first, their name is filled in. Their number is not: the till only knows its last 4 digits.
+- Deleting a customer does not empty the details of their deliveries earlier than after 90 days, as with online orders.
+- Delivery starts from Order taking only. The floor plan keeps its Takeaway button.
+- Not now: fees, drivers, zones, delivery from the online shop.
 
 ## Order of work
 

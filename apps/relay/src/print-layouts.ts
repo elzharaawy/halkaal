@@ -3,7 +3,9 @@ import {
   DEFAULT_RECEIPT_FOOTER,
   formatMinor,
   METHOD_LABEL,
+  orderPlace,
   settledLine,
+  typedPhoneLabel,
   unpaidMark,
   type KitchenTicket,
   type Payment,
@@ -57,8 +59,10 @@ export function kitchenTicket(
   p.align('center').bold(true);
   if (opts.stationName) p.text(opts.stationName.toUpperCase());
   p.large(true).text(
-    `#${t.orderNumber} ${t.orderType === 'takeaway' ? 'Takeaway' : t.tableName ? `Table ${t.tableName}` : 'Dine in'}`,
+    `#${t.orderNumber} ${t.orderType === 'dine_in' && !t.tableName ? 'Dine in' : orderPlace({ type: t.orderType, tableName: t.tableName })}`,
   );
+  // Who it is for, by first name: where it goes is on the receipt only.
+  if (t.deliveryName) p.text(t.deliveryName);
   p.large(false).bold(false);
   p.text([t.serverName, `Sent ${time(t.sentAt, opts.timezone)}`].filter(Boolean).join(' - '));
   p.align('left').rule();
@@ -101,9 +105,14 @@ export function receipt(r: Receipt, columns: number, logo?: ReceiptLogo | null):
   const mark = unpaidMark(r) ?? (r.copy ? 'COPY' : null);
   if (mark) p.feed(1).bold(true).large(true).text(mark).large(false).bold(false);
   p.align('left').rule();
-  p.text(`Order #${r.orderNumber} - ${r.tableName ? `Table ${r.tableName}` : 'Takeaway'}`);
+  p.text(`Order #${r.orderNumber} - ${orderPlace({ type: r.orderType, tableName: r.tableName })}`);
   p.text(dateTime(r.closedAt ?? r.openedAt, r.timezone));
   if (r.serverName) p.text(`Served by ${r.serverName}`);
+  if (r.delivery) {
+    p.rule().bold(true).text(`Deliver to ${r.delivery.name}`).bold(false);
+    p.text(typedPhoneLabel(r.delivery.phone));
+    for (const line of r.delivery.address.split('\n')) p.text(line);
+  }
   p.rule();
   for (const l of r.lines) {
     p.row(`${l.quantity} x ${l.name}`, formatMinor(l.netMinor));

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { allocate, money, multiply } from './money';
+import { deliverySchema } from './delivery';
 import type { OrderLine } from './order-schemas';
 import { paymentCheckStateSchema } from './payment-checks';
 import { uuidSchema } from './schemas';
@@ -187,6 +188,8 @@ export const receiptSchema = z.object({
   orderNumber: z.number().int(),
   tableName: z.string().nullable(),
   orderType: z.string(),
+  /** Where a delivery goes: on paper too. Gone with the guest's details. */
+  delivery: deliverySchema.nullish(),
   serverName: z.string().nullable(),
   openedAt: z.string(),
   closedAt: z.string().nullable(),

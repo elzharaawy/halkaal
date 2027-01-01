@@ -259,7 +259,7 @@ describe('relay terminal API', () => {
       locationId: L,
       locationName: identity.locationName,
       approvalKey: expect.any(String),
-      features: ['place'],
+      features: ['place', 'delivery'],
     });
     expect((await call('GET', '/api/v1/terminal/staff')).statusCode).toBe(401);
     const staff = (await call('GET', '/api/v1/terminal/staff', { device: TABLET })).json().staff;
@@ -871,6 +871,104 @@ describe('relay terminal API', () => {
       message: 'Sold out: Lemonade.',
     });
     expect((await r.db.select().from(schema.liveOrders)).length).toBe(1);
+    await r.app.close();
+  });
+
+  it('takes a delivery: the kitchen sees the first name, the open order all of it, nobody else', async () => {
+    const { r, call, signIn, events } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const to = { name: 'Lucia Bianchi', phone: '212 555 0100', address: '5 Bank Street' };
+    const body = {
+      id: newId(),
+      locationId: L,
+      type: 'delivery',
+      covers: 1,
+      delivery: to,
+      lines: [
+        {
+          id: newId(),
+          menuItemId: BURGER,
+          unitPriceMinor: 1_200,
+          quantity: 1,
+          modifierOptionIds: [WELL],
+        },
+      ],
+      totalMinor: 1_306,
+    };
+    const place = (over: object = {}) =>
+      call('POST', '/api/v1/orders/place', {
+        token,
+        command: randomUUID(),
+        body: { ...body, ...over },
+      });
+    const refusals: [object, string][] = [
+      [{ delivery: null }, 'DELIVERY_DETAILS_REQUIRED'],
+      [{ delivery: { ...to, address: ' ' } }, 'VALIDATION_ERROR'],
+      [{ tableId: T1 }, 'INVALID_ORDER'],
+      [{ type: 'takeaway' }, 'NOT_A_DELIVERY'],
+    ];
+    for (const [over, code] of refusals)
+      expect((await place(over)).json().error?.code, code).toBe(code);
+    expect(await events()).toEqual([]);
+
+    const res = await place();
+    expect(res.statusCode, res.body).toBe(201);
+    const order = res.json();
+    expect(order).toMatchObject({
+      type: 'delivery',
+      tableId: null,
+      totalMinor: 1_306,
+      delivery: to,
+    });
+    expect((await place()).json()).toEqual(order);
+    expect((await place({ delivery: { ...to, name: 'Marco' } })).json().error.code).toBe(
+      'ORDER_EXISTS',
+    );
+    const url = `/api/v1/orders/${order.id}`;
+    const moved = { ...to, address: '7 Bank Street' };
+    const changed = await call('PATCH', url, {
+      token,
+      body: { version: order.version, delivery: moved },
+    });
+    expect(changed.json()).toMatchObject({ delivery: moved, version: order.version + 1 });
+    const [sent] = (await r.db.select().from(schema.outbox).orderBy(asc(schema.outbox.seq))).slice(
+      -1,
+    );
+    expect(sent!.payload).toMatchObject({ order: { type: 'delivery', delivery: moved } });
+
+    const named = { name: 'Lucia Bianchi', phone: '', address: '' };
+    const floor = (await call('GET', `/api/v1/locations/${L}/floor`, { token })).json();
+    expect(floor.takeaways.map((o: { delivery: unknown }) => o.delivery)).toEqual([named]);
+    const board = await call('GET', '/api/v1/kds/board', { device: KDS });
+    expect(board.json().tickets).toMatchObject([
+      { orderType: 'delivery', tableName: null, deliveryName: 'Lucia' },
+    ]);
+    expect(board.body).not.toMatch(/Bianchi|Bank Street|212 555/);
+
+    const paid = await call('POST', `${url}/payments`, {
+      token,
+      body: { method: 'card', amountMinor: 1_306, reference: 'A1' },
+    });
+    expect(paid.statusCode, paid.body).toBe(201);
+    const closed = (await call('GET', `/api/v1/locations/${L}/orders`, { token })).json();
+    expect(closed.orders.map((o: { delivery: unknown }) => o.delivery)).toEqual([named]);
+    expect((await call('GET', `${url}/receipt`, { token })).json()).toMatchObject({
+      orderType: 'delivery',
+      delivery: moved,
+    });
+
+    // After 90 days the details go here too, and what they were printed on that never came out; the sale stays.
+    const DAY = 86_400_000;
+    expect(await r.online.forgetGuests(new Date(Date.now() + 89 * DAY))).toBe(0);
+    expect((await call('GET', url, { token })).json().delivery).toEqual(moved);
+    expect(await r.online.forgetGuests(new Date(Date.now() + 91 * DAY))).toBe(1);
+    expect(await r.online.forgetGuests(new Date(Date.now() + 91 * DAY))).toBe(0);
+    expect((await call('GET', url, { token })).json()).toMatchObject({
+      type: 'delivery',
+      delivery: null,
+      status: 'paid',
+      totalMinor: 1_306,
+    });
     await r.app.close();
   });
 
@@ -1914,6 +2012,78 @@ describe('printing to network printers (ESC/POS on the LAN)', () => {
       401,
     );
     await front.off();
+    await r.app.close();
+  });
+
+  it('a delivery: the kitchen’s paper says Delivery and a first name, the bill where it goes', async () => {
+    const { r, call, signIn, addPrinter, printed, later } = await printingRelay();
+    const token = await signIn(MARCO, '1234');
+    const [kitchen, front] = [await fakePrinter(), await fakePrinter()];
+    await kitchen.on();
+    await front.on();
+    const at = { host: '127.0.0.1' };
+    await addPrinter({ ...at, name: 'Kitchen', port: kitchen.port, stationIds: [KITCHEN] });
+    await addPrinter({ ...at, name: 'Front', port: front.port, receipts: true });
+    const order = (
+      await call('POST', '/api/v1/orders/place', {
+        token,
+        command: randomUUID(),
+        body: {
+          id: newId(),
+          locationId: L,
+          type: 'delivery',
+          covers: 1,
+          delivery: {
+            name: 'Lucia Bianchi',
+            phone: '212 555 0100',
+            address: '5 Bank Street\n2nd floor',
+          },
+          lines: [
+            {
+              id: newId(),
+              menuItemId: BURGER,
+              unitPriceMinor: 1_200,
+              quantity: 1,
+              modifierOptionIds: [WELL],
+            },
+          ],
+          totalMinor: 1_306,
+        },
+      })
+    ).json();
+    await printed();
+    expect(kitchen.printed).toHaveLength(1);
+    expect(kitchen.printed[0]).toContain(`#${order.orderNumber} Delivery`);
+    expect(kitchen.printed[0]).toContain('Lucia');
+    expect(kitchen.printed[0]).not.toMatch(/Bianchi|212|Bank Street|2nd floor/);
+
+    const print = () =>
+      call('POST', `/api/v1/orders/${order.id}/receipt/print`, { token, command: randomUUID() });
+    expect((await print()).statusCode).toBe(200);
+    await printed();
+    expect(front.printed).toHaveLength(1);
+    for (const part of [
+      `Order #${order.orderNumber} - Delivery`,
+      'Deliver to Lucia Bianchi',
+      '(212) 555-0100',
+      '5 Bank Street',
+      '2nd floor',
+      'NOT PAID',
+    ])
+      expect(front.printed[0]).toContain(part);
+
+    // One that never came out holds the address: after 90 days it is gone.
+    await front.off();
+    await print();
+    await printed();
+    later(20 * 60_000);
+    await printed();
+    const jobs = () => r.db.select().from(schema.printJobs);
+    const [lost] = (await jobs()).filter((j) => j.status !== 'printed');
+    expect(Buffer.from(lost!.data, 'base64').toString('latin1')).toContain('Bank Street');
+    await r.online.forgetGuests(new Date(Date.now() + 91 * 86_400_000));
+    expect(await jobs()).toEqual([]);
+    await kitchen.off();
     await r.app.close();
   });
 

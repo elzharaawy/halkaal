@@ -1,9 +1,15 @@
 import { schema } from '@tably/db/pg';
-import { ANONYMOUS_GUEST, ANONYMOUS_GUEST_NOTE, GUEST_DATA_RETENTION_DAYS } from '@tably/domain';
+import {
+  ANONYMOUS_GUEST,
+  ANONYMOUS_GUEST_NOTE,
+  GUEST_DATA_RETENTION_DAYS,
+  withoutGuest,
+  type Delivery,
+} from '@tably/domain';
 import { and, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { withTenant, type Db, type Tx } from '../db';
 
-const { onlineOrders, orders, orderLines } = schema;
+const { onlineOrders, orders, orderLines, syncQuarantine } = schema;
 
 /** At most this many online orders are anonymised in one transaction (the job loops until none are left). */
 const BATCH = 500;
@@ -106,8 +112,84 @@ export async function scrubQuarantine(tx: Tx, orderIds: string[]): Promise<numbe
   return res.rowCount ?? 0;
 }
 
-/** A Relay event just set aside: when its order's online order is already anonymised, it keeps no guest details. */
+/** A Relay's delivery that arrives after its guest's details were due: they never come in. */
+export const withoutOldGuest = <
+  T extends {
+    type: string;
+    openedAt: string;
+    note: string | null;
+    lines: { note: string | null }[];
+    delivery?: Delivery | null | undefined;
+  },
+>(
+  order: T,
+  now = new Date(),
+): T =>
+  order.type === 'delivery' && new Date(order.openedAt) < retentionCutoff(now)
+    ? withoutGuest(order)
+    : order;
+
+/**
+ * Empty the details of deliveries opened before `before`, and their notes, which may name the guest: on the orders and on
+ * Relay events set aside (`order`, and `other` of a move). Amounts, lines, payments, stock and journal entries stay.
+ */
+export async function anonymiseDeliveries(tx: Tx, before: Date): Promise<number> {
+  const due = await tx
+    .select({ id: orders.id })
+    .from(orders)
+    .where(and(isNotNull(orders.delivery), lt(orders.openedAt, before)))
+    .orderBy(orders.openedAt)
+    .limit(BATCH)
+    .for('update');
+  if (due.length) {
+    const ids = due.map((o) => o.id);
+    await tx.update(orders).set({ delivery: null, note: null }).where(inArray(orders.id, ids));
+    await tx
+      .update(orderLines)
+      .set({ note: null })
+      .where(and(inArray(orderLines.orderId, ids), isNotNull(orderLines.note)));
+  }
+  await scrubHeldDeliveries(tx, before);
+  return due.length;
+}
+
+async function scrubHeldDeliveries(tx: Tx, before: Date): Promise<void> {
+  const held = await tx
+    .select({ id: syncQuarantine.id, payload: syncQuarantine.payload })
+    .from(syncQuarantine)
+    .where(
+      or(
+        sql`jsonb_typeof(${syncQuarantine.payload}->'order'->'delivery') = 'object'`,
+        sql`jsonb_typeof(${syncQuarantine.payload}->'other'->'delivery') = 'object'`,
+      ),
+    );
+  type Held = Parameters<typeof withoutGuest>[0] & { openedAt?: unknown };
+  const due = (o: unknown): o is Held =>
+    !!(o as Held | undefined)?.delivery &&
+    Array.isArray((o as Held).lines) &&
+    !(new Date(String((o as Held).openedAt)) >= before);
+  for (const { id, payload } of held) {
+    const { order, other } = payload as { order?: unknown; other?: unknown };
+    if (!due(order) && !due(other)) continue;
+    await tx
+      .update(syncQuarantine)
+      .set({
+        payload: {
+          ...payload,
+          ...(due(order) ? { order: withoutGuest(order) } : {}),
+          ...(due(other) ? { other: withoutGuest(other) } : {}),
+        },
+      })
+      .where(eq(syncQuarantine.id, id));
+  }
+}
+
+/** A Relay event just set aside: it keeps no details of a guest whose details are due or already gone. */
 export async function scrubHeldEvent(tx: Tx, payload: Record<string, unknown>): Promise<void> {
+  if (
+    [payload.order, payload.other].some((o) => (o as { delivery?: unknown } | undefined)?.delivery)
+  )
+    await scrubHeldDeliveries(tx, retentionCutoff(new Date()));
   const order = payload.order as { id?: unknown } | undefined;
   if (typeof order?.id !== 'string') return;
   const [row] = await tx
@@ -133,6 +215,16 @@ export async function anonymiseEveryOrg(db: Db, now = new Date()): Promise<{ ano
   for (const { org_id } of targets.rows) {
     for (;;) {
       const n = await withTenant(db, org_id, (tx) => anonymiseGuests(tx, before, now));
+      anonymised += n;
+      if (n < BATCH) break;
+    }
+  }
+  const deliveries = await db.execute<{ org_id: string }>(
+    sql`select org_id from delivery_guest_retention_targets(${before.toISOString()}::timestamptz)`,
+  );
+  for (const { org_id } of deliveries.rows) {
+    for (;;) {
+      const n = await withTenant(db, org_id, (tx) => anonymiseDeliveries(tx, before));
       anonymised += n;
       if (n < BATCH) break;
     }

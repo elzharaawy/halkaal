@@ -2,6 +2,7 @@ import { schema } from '@tably/db/sqlite';
 import {
   ANONYMOUS_GUEST_NOTE,
   GUEST_DATA_RETENTION_DAYS,
+  guestFirstName,
   minuteLabel,
   newId,
   notCollectedSchema,
@@ -9,6 +10,7 @@ import {
   phoneLabel,
   rejectOnlineOrderSchema,
   tradingDay,
+  withoutGuest,
   type NotCollectedResult,
   type OnlineOrder,
   type OnlineOrdersList,
@@ -24,7 +26,7 @@ import {
   type OrderState,
   type RelayLine,
 } from '@tably/pos-core';
-import { eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, type RelayAuth, type StaffClaims } from './auth';
@@ -38,7 +40,7 @@ import { queueKitchenTickets, type PrintService } from './printing';
 import type { Store, Writer } from './store';
 import { kitchenTicketOf } from './tickets';
 
-const { liveOnlineOrders, liveOrders, liveTickets, orderCounters } = schema;
+const { liveOnlineOrders, liveOrders, liveTickets, orderCounters, printJobs } = schema;
 
 type ClaimRow = typeof liveOnlineOrders.$inferSelect;
 
@@ -277,7 +279,7 @@ export function registerOnlineRoutes(
       order: state,
       tickets,
     });
-    const online = { guestName: firstName(o.guestName), pickupAt: o.pickupAt };
+    const online = { guestName: guestFirstName(o.guestName), pickupAt: o.pickupAt };
     await queueKitchenTickets(
       w.db,
       tickets.map((t) => kitchenTicketOf(t, state, () => null, online, location.timezone)),
@@ -550,14 +552,27 @@ export function registerOnlineRoutes(
           }
           await db.delete(liveOnlineOrders).where(eq(liveOnlineOrders.id, row.id));
         }
-        return old.length;
+        // Deliveries: the same days, the same rule. A receipt that never came out holds the address too.
+        const deliveries = await db
+          .select()
+          .from(liveOrders)
+          .where(
+            and(
+              lt(liveOrders.openedAt, before),
+              sql`json_type(${liveOrders.data}, '$.delivery') = 'object'`,
+            ),
+          );
+        for (const row of deliveries)
+          await db
+            .update(liveOrders)
+            .set({ data: withoutGuest(row.data as OrderState) })
+            .where(eq(liveOrders.id, row.id));
+        await db.delete(printJobs).where(lt(printJobs.createdAt, before));
+        return old.length + deliveries.length;
       });
     },
   };
 }
-
-/** "Lucia Rossi" → "Lucia" (kitchen tickets). */
-export const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
 
 /** The guest and pickup time of the online orders among `orderIds` (kitchen display). */
 export async function onlineOf(
@@ -578,7 +593,7 @@ export async function onlineOf(
       .filter((r) => r.guestName && r.pickupAt)
       .map((r) => [
         r.orderId,
-        { guestName: firstName(r.guestName!), pickupAt: r.pickupAt!.toISOString() },
+        { guestName: guestFirstName(r.guestName!), pickupAt: r.pickupAt!.toISOString() },
       ]),
   );
 }

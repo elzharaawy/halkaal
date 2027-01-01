@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { reportHeader } from './operations-reports';
+import { maybeOrderType, orderPlace } from './order-types';
 import { numberCell, rowOf, timeCell, type ReportTable } from './report-table';
 import { uuidSchema } from './schemas';
 
@@ -37,7 +38,7 @@ export const kitchenReprintSchema = z.object({
   ticketId: uuidSchema,
   orderId: uuidSchema,
   orderNumber: z.number().int(),
-  /** Null: takeaway. */
+  /** Null: takeaway or delivery. */
   tableName: z.string().nullable(),
   stationName: z.string().nullable(),
   items: z.array(z.object({ name: z.string(), quantity: z.number().int().positive() })).min(1),
@@ -67,6 +68,8 @@ export const kitchenReprintsReportSchema = z.object({
       /** "2 × Margherita, 1 × Diavola". */
       items: z.string(),
       byName: z.string(),
+      /** Null while the order has not reached the cloud. */
+      orderType: maybeOrderType,
       /** The order has not reached the cloud. */
       orderMissing: z.boolean(),
     }),
@@ -124,7 +127,7 @@ export const kitchenReprintTables = (r: KitchenReprintsReport): ReportTable[] =>
         timeCell(x.at, x.timezone),
         x.locationName,
         numberCell(x.orderNumber),
-        x.tableName ?? 'Takeaway',
+        x.tableName ?? orderPlace({ type: x.orderType, tableName: null }),
         x.stationName ?? '',
         x.items,
         x.reason,

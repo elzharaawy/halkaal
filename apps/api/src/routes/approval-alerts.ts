@@ -1,5 +1,10 @@
 import { schema } from '@tably/db/pg';
-import { errorResponseSchema, hqApprovalAlertsSchema, uuidSchema } from '@tably/domain';
+import {
+  errorResponseSchema,
+  hqApprovalAlertsSchema,
+  uuidSchema,
+  type OrderType,
+} from '@tably/domain';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -7,7 +12,7 @@ import { and2, assertLocationAccess, locationScope } from '../authz';
 import { withTenant, type Db } from '../db';
 import { notFound } from '../errors';
 
-const { approvalAlerts, locations, memberships, users } = schema;
+const { approvalAlerts, locations, memberships, orders, users } = schema;
 const errors = {
   400: errorResponseSchema,
   401: errorResponseSchema,
@@ -35,19 +40,27 @@ export const approvalAlertRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app
     async (req) =>
       withTenant(db, req.user.org, async (tx) => {
         const rows = await tx
-          .select({ a: approvalAlerts, name: locations.name, timezone: locations.timezone })
+          .select({
+            a: approvalAlerts,
+            orderType: orders.type,
+            name: locations.name,
+            timezone: locations.timezone,
+          })
           .from(approvalAlerts)
           .innerJoin(locations, eq(locations.id, approvalAlerts.locationId))
+          // Not there while the order is set aside.
+          .leftJoin(orders, eq(orders.id, approvalAlerts.orderId))
           .where(and2(locationScope(req.user), isNull(approvalAlerts.seenAt)))
           .orderBy(asc(approvalAlerts.refusedAt))
           .limit(50);
         return {
-          alerts: rows.map(({ a, name, timezone }) => ({
+          alerts: rows.map(({ a, orderType, name, timezone }) => ({
             id: a.id,
             kind: a.kind,
             orderId: a.orderId,
             orderNumber: a.orderNumber,
             tableName: a.tableName,
+            orderType: orderType as OrderType | null,
             amountMinor: a.amountMinor,
             what: a.what,
             reason: a.reason,

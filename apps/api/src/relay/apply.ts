@@ -23,7 +23,7 @@ import { postDrawerExpense } from '../drawer-expense';
 import { postCashMovement, postDrawerClose, postRefund } from '../ledger/postings';
 import { settleBill } from '../ledger/settle';
 import { wasteOrderSafely } from '../stock/waste';
-import { scrubPosOrders } from '../online/retention';
+import { scrubPosOrders, withoutOldGuest } from '../online/retention';
 import { linkRelayBill } from '../online/table-requests';
 import { loadOrders } from '../routes/orders';
 import {
@@ -156,7 +156,8 @@ async function keptCustomer(tx: Tx, relay: RelayScope, id: string): Promise<stri
 }
 
 /** The order's own row, as the event says it now is. */
-async function applyOrderRow(tx: Tx, relay: RelayScope, s: OrderStatePayload) {
+async function applyOrderRow(tx: Tx, relay: RelayScope, sent: OrderStatePayload) {
+  const s = withoutOldGuest(sent);
   sameLocation(relay, s);
   if (s.orgId !== relay.orgId || s.businessId !== relay.businessId)
     throw new ApplyError('WRONG_LOCATION', 'The order belongs to another business');
@@ -181,6 +182,7 @@ async function applyOrderRow(tx: Tx, relay: RelayScope, s: OrderStatePayload) {
     mergedInto: s.mergedInto,
     receiptPrintedAt: s.receiptPrintedAt === undefined ? undefined : at(s.receiptPrintedAt),
     receiptPrintId: s.receiptPrintId,
+    delivery: s.delivery,
   };
   let tableArea = s.tableArea ?? null;
   if (s.tableArea === undefined && s.tableId) {
@@ -238,9 +240,10 @@ async function applyOrderRow(tx: Tx, relay: RelayScope, s: OrderStatePayload) {
 async function applyOrderState(
   tx: Tx,
   relay: RelayScope,
-  s: OrderStatePayload,
+  sent: OrderStatePayload,
   tickets: TicketStatePayload[] = [],
 ) {
+  const s = withoutOldGuest(sent);
   await applyOrderRow(tx, relay, s);
   // Tickets before lines: sent lines point at their ticket.
   for (const t of tickets) await applyTicket(tx, relay, t);

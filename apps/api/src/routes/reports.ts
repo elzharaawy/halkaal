@@ -270,7 +270,7 @@ export const reportRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
       preHandler: read,
       schema: {
         tags: ['reports'],
-        summary: 'Net sales by floor area, takeaway and online orders over a range',
+        summary: 'Net sales by floor area, takeaway, delivery and online orders over a range',
         security: bearer,
         params: z.object({ businessId: uuidSchema }),
         querystring: operationsQuerySchema,

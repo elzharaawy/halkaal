@@ -1,15 +1,15 @@
 import { z } from 'zod';
 import { floorDrawerSchema } from './cash-control';
+import { deliveryInputSchema, deliverySchema } from './delivery';
 import { carriedDiscountsSchema, givenDiscountSchema } from './discounts';
 import { lineKitchenSchema, stationNumbersSchema } from './kitchen-states';
+import { ORDER_TYPES } from './order-types';
 import { approvalSchema, paymentSchema, reasonSchema } from './payments';
 import { uuidSchema } from './schemas';
 
-export const ORDER_TYPES = ['dine_in', 'takeaway'] as const;
 export const ORDER_STATUSES = ['open', 'paid', 'void'] as const;
 export const LINE_STATUSES = ['pending', 'sent', 'void'] as const;
 export const TICKET_STATUSES = ['new', 'done'] as const;
-export type OrderType = (typeof ORDER_TYPES)[number];
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const MAX_COURSE = 6;
@@ -285,6 +285,8 @@ export const orderSchema = z.object({
   /** The customer whose bill it is, when staff said so. */
   customerId: uuidSchema.nullish(),
   customerName: z.string().nullish(),
+  /** Who a delivery goes to; null once their details were deleted. In lists without phone and address. */
+  delivery: deliverySchema.nullish(),
   lines: z.array(orderLineSchema),
   /** Everything off, items' and the bill's, before tax. `subtotalMinor` is after it: see `menuSubtotal`. */
   discountMinor: minorSchema.optional(),
@@ -313,7 +315,8 @@ export const createOrderSchema = z.object({
   /** Made by a tablet that opens the order while its Relay is out of reach (UUIDv7); the Relay keeps it. */
   id: uuidSchema.optional(),
   locationId: uuidSchema,
-  type: z.enum(ORDER_TYPES).default('dine_in'),
+  /** A delivery needs its details first: it is placed in one go (`placeOrderSchema`). */
+  type: z.enum(['dine_in', 'takeaway']).default('dine_in'),
   tableId: uuidSchema.nullish(),
   covers: z.number().int().min(1).max(100).default(1),
   note: z.string().trim().max(200).nullish(),
@@ -329,6 +332,8 @@ export const updateOrderSchema = z.object({
   split: z.boolean().optional(),
   /** Whose bill it is; null takes the name off. */
   customerId: uuidSchema.nullable().optional(),
+  /** Another address, phone number or name for an open delivery. */
+  delivery: deliveryInputSchema.optional(),
 });
 
 export const addLineSchema = z.object({
@@ -385,7 +390,7 @@ export const floorSchema = z.object({
   tables: z.array(floorTableSchema),
   /** How the areas are drawn (missing from an older Relay: all plain). */
   rooms: z.array(floorRoomSchema).optional(),
-  /** Open orders that are not at a table (takeaway). */
+  /** Open orders that are not at a table: takeaways, and deliveries without their phone number and address. */
   takeaways: z.array(orderSchema),
   /** The open cash drawer: one from an earlier trading day stops new orders. Missing from an older Relay. */
   drawer: floorDrawerSchema.nullish(),
@@ -428,6 +433,8 @@ export const kitchenTicketSchema = z.object({
   /** When the kitchen took it off its screen (missing from an older Relay). */
   bumpedAt: z.string().nullable().optional(),
   lines: z.array(kitchenLineSchema),
+  /** A delivery: the guest's first name. Never their phone number or address. */
+  deliveryName: z.string().nullish(),
   /** An online order (pay at pickup): the guest's first name and the pickup time at the location ("18:45"). */
   online: z
     .object({ guestName: z.string(), pickupAt: z.string(), pickupLabel: z.string() })

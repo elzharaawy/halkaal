@@ -19,6 +19,7 @@ import {
   type PosCustomer,
   type TakePayment,
   type Receipt,
+  orderPlace,
 } from '@tably/domain';
 import {
   AmountPad,
@@ -72,8 +73,8 @@ export const timeOf = (iso: string) =>
     hourCycle: 'h23',
   });
 
-export const orderTitle = (order: Pick<Order, 'tableName' | 'orderNumber'>) =>
-  order.tableName ? `Table ${order.tableName}` : `Takeaway #${order.orderNumber}`;
+export const orderTitle = (order: Pick<Order, 'type' | 'tableName' | 'orderNumber'>) =>
+  order.tableName ? orderPlace(order) : `${orderPlace(order)} #${order.orderNumber}`;
 
 const taxLabelOf = (order: Order) => {
   const rates = [

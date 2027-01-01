@@ -15,7 +15,7 @@ const { refusedApprovals } = schema;
 /** What the change was about, for the manager who reads the alert. */
 export type AlertFacts = Pick<
   ApprovalAlert,
-  'kind' | 'orderId' | 'orderNumber' | 'tableName' | 'amountMinor' | 'what' | 'reason'
+  'kind' | 'orderId' | 'orderNumber' | 'tableName' | 'orderType' | 'amountMinor' | 'what' | 'reason'
 >;
 
 /** The answers that mean "this PIN does not approve it". Anything else is about the change itself. */

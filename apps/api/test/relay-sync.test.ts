@@ -4256,6 +4256,138 @@ describe('online orders at a Relay location (phase 7 slice 7)', () => {
   });
 });
 
+describe('deliveries at a Relay location (docs/kitchen-terminal-plan.md, part 4)', () => {
+  const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  const to = { name: 'Lucia Bianchi', phone: '212 555 0100', address: '5 Bank Street' };
+  const delivery = (over: object = {}) => ({
+    id: newId(),
+    locationId: loc,
+    type: 'delivery',
+    covers: 1,
+    delivery: to,
+    lines: [
+      { id: newId(), menuItemId: burger, unitPriceMinor: 1_200, quantity: 1, note: 'For Lucia' },
+    ],
+    totalMinor: 1_306,
+    ...over,
+  });
+  const inCloud = (id: string) => ok<Order>(cloud('GET', `/orders/${id}`));
+  const card = { method: 'card', amountMinor: 1_306, reference: 'A1' };
+  type Event = typeof sqlite.outbox.$inferSelect & { payload: { order: Record<string, unknown> } };
+  /** The Relay's events that wait, each as `change` makes it. */
+  async function rewrite(r: Relay, change: (order: Record<string, unknown>) => void) {
+    const waiting = (await r.db
+      .select()
+      .from(sqlite.outbox)
+      .where(eq(sqlite.outbox.status, 'pending'))) as Event[];
+    for (const e of waiting) {
+      if (!e.payload.order) continue;
+      change(e.payload.order);
+      await r.db
+        .update(sqlite.outbox)
+        .set({ payload: e.payload })
+        .where(eq(sqlite.outbox.id, e.id));
+    }
+    return waiting.length;
+  }
+
+  it('is taken, corrected and paid without the internet, and is one delivery in the cloud', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const pos = await staffOn(r);
+    line.down = true;
+    const body = delivery();
+    const order = await ok<Order>(pos('POST', '/orders/place', body), 201);
+    const moved = { ...to, address: '7 Bank Street' };
+    await ok(pos('PATCH', `/orders/${body.id}`, { version: order.version, delivery: moved }));
+    await ok(pos('POST', `/orders/${body.id}/payments`, card), 201);
+    line.down = false;
+    line.loseAnswerOf = line.batches + 1;
+    expect((await r.sync.tick()).cloud).toBe('down');
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    expect(await inCloud(body.id)).toMatchObject({
+      type: 'delivery',
+      tableId: null,
+      status: 'paid',
+      delivery: moved,
+      totalMinor: 1_306,
+    });
+    const day = (await cloudState()).orders[0]!.tradingDay;
+    const report = await ok<{ sections: { kind: string; netMinor: number }[] }>(
+      cloud('GET', `/businesses/${biz}/sales-sections?from=${day}&to=${day}`),
+    );
+    expect(report.sections).toMatchObject([{ kind: 'delivery', netMinor: 1_200 }]);
+  });
+
+  it('an event that says nothing about where it goes leaves it, and an open one is taken over', async () => {
+    const terminal = await cloudTerminal();
+    const body = delivery();
+    await ok(terminal('POST', '/orders/place', body), 201);
+    const r = await pairedRelay(net());
+    const pos = await staffOn(r);
+    const there = await ok<Order>(pos('GET', `/orders/${body.id}`));
+    expect(there).toMatchObject({ type: 'delivery', delivery: to, status: 'open' });
+    await ok(pos('POST', `/orders/${body.id}/payments`, card), 201);
+    // What a Relay from before would send: it does not know the field.
+    expect(await rewrite(r, (o) => delete o.delivery)).toBeGreaterThan(0);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', held: 0 });
+    expect(await inCloud(body.id)).toMatchObject({ status: 'paid', delivery: to });
+  });
+
+  it('a Relay that was away for 90 days brings the sale, and no longer who it was for', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const pos = await staffOn(r);
+    line.down = true;
+    const body = delivery();
+    await ok(pos('POST', '/orders/place', body), 201);
+    await ok(pos('POST', `/orders/${body.id}/payments`, card), 201);
+    const openedAt = new Date(Date.now() - 91 * 86_400_000).toISOString();
+    await rewrite(r, (o) => Object.assign(o, { openedAt }));
+    line.down = false;
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', held: 0 });
+    expect(await inCloud(body.id)).toMatchObject({
+      type: 'delivery',
+      status: 'paid',
+      totalMinor: 1_306,
+      delivery: null,
+      note: null,
+      lines: [{ quantity: 1, note: null }],
+    });
+  });
+
+  it('one set aside keeps no details past their time, and replays with the same amounts', async () => {
+    const r = await pairedRelay(net());
+    const pos = await staffOn(r);
+    const body = delivery();
+    await ok(pos('POST', '/orders/place', body), 201);
+    await r.sync.tick();
+    const [tips] = await owners.db
+      .delete(schema.accounts)
+      .where(eq(schema.accounts.code, '2200'))
+      .returning();
+    await ok(pos('POST', `/orders/${body.id}/payments`, { ...card, tipMinor: 300 }), 201);
+    expect(await r.sync.tick()).toMatchObject({ cloud: 'ok', held: 1 });
+    const held = async () => (await owners.db.select().from(schema.syncQuarantine))[0]!;
+    expect(JSON.stringify((await held()).payload)).toMatch(/Lucia.*Bank Street|Bank Street.*Lucia/);
+    const later = new Date(Date.now() + 91 * 86_400_000);
+    expect(await anonymiseEveryOrg(owners.db, later)).toEqual({ anonymised: 1 });
+    const { id, payload } = await held();
+    expect(JSON.stringify(payload)).not.toMatch(/Lucia|Bank Street|212 555/);
+    await owners.db.insert(schema.accounts).values(tips!);
+    expect(await ok(cloud('POST', `/sync-quarantine/${id}/replay`))).toEqual({
+      replayed: 1,
+      stillHeld: 0,
+      error: null,
+    });
+    expect(await inCloud(body.id)).toMatchObject({
+      status: 'paid',
+      delivery: null,
+      payments: [{ amountMinor: 1_306, tipMinor: 300 }],
+    });
+  });
+});
+
 describe('tables and availability changed in HQ at a Relay location', () => {
   const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
   type Floor = { tables: { id: string; name: string; order: { id: string } | null }[] };

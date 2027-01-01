@@ -824,7 +824,7 @@ designer's notes: neither is on a screen. The plan and its choices: `docs/kitche
 | `kitchen-display`                                                                                           | kds      | The board: Start cooking, Cooking, Finish (`built/kitchen-display`, `-start`) | built  |
 | `floor-bar`, `floor-dining-room`, `floor-e2e-room`, `floor-offline-room`, `floor-qa-patio`, `floor-terrace` | terminal | Floor plan, one picture per room background (`built/floor-*`)                 | built  |
 | `order-open-takeaway`                                                                                       | terminal | An open order (`built/order-open-takeaway`)                                   | built  |
-| `order-taking-new`                                                                                          | terminal | Order taking: a new order (`built/order-taking-new`)                          | built  |
+| `order-taking-new`                                                                                          | terminal | Order taking: a new order (`built/order-taking-new`, `-delivery`)             | built  |
 
 **Kitchen screen**
 
@@ -872,3 +872,10 @@ designer's notes: neither is on a screen. The plan and its choices: `docs/kitche
 - Without a picture: an item that is sold out or costs something else now (said under the line, with "Use $12.00" and "Take it off"), a table that was taken, the manager's PIN, clearing,
   why the order cannot be placed yet, the old drawer, no connection.
 - Below 860px height the title is left out (the tab says it) and the captions over the fields too.
+
+**Delivery** (only its button is drawn)
+
+- The window that asks for name, phone and address (`built/order-taking-delivery-window`); "Deliver to" stands where a dine-in order has its table, with the phone number and address under
+  it (`built/order-taking-delivery`). On an open order they are a row under Customer with "Change" (`built/order-open-delivery`). My tables has a group "Delivery".
+- Kitchen: "Delivery #99" and "For Lucia · Marco R." (`built/kitchen-delivery`). Receipt: "Deliver to", phone and address (`built/receipt-delivery`).
+- With a Relay that is too old the button is off and a line under it says so (`built/order-taking-delivery-off`).

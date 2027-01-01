@@ -1,6 +1,7 @@
 import {
   approvalAlertSchema,
   carriedDiscountsSchema,
+  deliverySchema,
   givenDiscountSchema,
   keptRateSchema,
   kitchenReprintSchema,
@@ -125,6 +126,7 @@ export const orderStateSchema = z.object({
   mergedInto: z.object({ orderId: uuidSchema, orderNumber: z.number().int() }).nullish(),
   receiptPrintedAt: iso.nullish(),
   receiptPrintId: uuidSchema.nullish(),
+  delivery: deliverySchema.nullish(),
   lines: z.array(relayLineSchema),
 });
 export type OrderStatePayload = z.infer<typeof orderStateSchema>;

@@ -345,3 +345,124 @@ test('sold out, a new price, a table taken and a discount that is refused: nothi
     });
   }
 });
+
+test('a delivery: its address is asked for, the kitchen sees the first name, and the receipt says where it goes', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(150_000);
+  const login = await (await request.post(`${API}/auth/login`, { data: OWNER })).json();
+  const owner = { authorization: `Bearer ${login.accessToken}` };
+  const read = async (url: string) =>
+    (await request.get(`${API}${url}`, { headers: owner })).json();
+  const { locationId } = await (
+    await request.get(`${API}/terminal/device`, { headers: DEVICE })
+  ).json();
+  const items = await e2eMenu(request, API, owner, locationId);
+  await closeOpenDrawer(request, API, owner, locationId);
+  const guest = `Lucia${Date.now().toString(36).slice(-4)} Bianchi`;
+  const first = guest.split(' ')[0]!;
+  let orderId = '';
+
+  try {
+    await page.goto(TERMINAL);
+    await signIn(page, 'Marco Rossi', '1234');
+    await page.getByRole('tab', { name: 'Order taking' }).click();
+    const menu = page.getByRole('region', { name: 'Menu' });
+    const draft = page.getByRole('complementary', { name: 'Current order' });
+    const place = draft.getByRole('button', { name: 'Place order' });
+    await menu.getByRole('searchbox').fill('e2e');
+    await menu.getByRole('button', { name: new RegExp(`^${items.bruschetta.name}`) }).click();
+
+    // ── Choosing Delivery asks where it goes; without it nothing is placed ──
+    await draft.getByRole('radio', { name: 'Delivery' }).click();
+    const where = page.getByRole('dialog', { name: 'Where does it go?' });
+    await where.getByRole('button', { name: 'Cancel' }).click();
+    await expect(draft).toContainText('Add the name, phone number and address.');
+    await expect(place).toBeDisabled();
+    await expect(draft.getByRole('combobox', { name: 'Table' })).toHaveCount(0);
+    await draft.getByRole('button', { name: 'Deliver to: nobody yet' }).click();
+    await where.getByLabel('Name').fill(guest);
+    await where.getByRole('button', { name: 'Save' }).click();
+    await expect(where).toContainText('Type a phone number');
+    await expect(where).toContainText('Type an address');
+    await where.getByLabel('Phone').fill('212 555 0100');
+    await where.getByLabel('Address').fill('5 Bank Street');
+    await shot(page, 'order-taking-delivery-window');
+    await where.getByRole('button', { name: 'Save' }).click();
+    await expect(draft.getByRole('button', { name: `Deliver to: ${guest}` })).toBeVisible();
+    await expect(draft).toContainText('(212) 555-0100 · 5 Bank Street');
+    await expect(draft).toContainText('Total$9.80');
+    await shot(page, 'order-taking-delivery');
+
+    // ── Placed: the open order shows it, and a mistake is corrected there ───
+    await place.click();
+    const order = page.getByRole('complementary', { name: 'Order', exact: true });
+    await expect(order.getByRole('heading', { name: 'Delivery' })).toBeVisible();
+    const to = order.getByRole('group', { name: 'Deliver to' });
+    await expect(to).toContainText('5 Bank Street');
+    orderId = (await read(`/locations/${locationId}/floor`)).takeaways.find(
+      (o: { delivery: { name: string } | null }) => o.delivery?.name === guest,
+    ).id;
+    await to.getByRole('button', { name: 'Change where it goes' }).click();
+    await where.getByLabel('Address').fill('7 Bank Street');
+    await where.getByRole('button', { name: 'Save' }).click();
+    await expect(to).toContainText('7 Bank Street');
+    await shot(page, 'order-open-delivery');
+    const placed = await read(`/orders/${orderId}`);
+    expect(placed).toMatchObject({ type: 'delivery', tableId: null, pendingCount: 0 });
+    const title = `Delivery #${placed.orderNumber}`;
+
+    // ── The kitchen: Delivery and the first name, and nothing more of them ──
+    const kitchen = await page.context().newPage();
+    await kitchen.setViewportSize({ width: 1440, height: 1004 });
+    await kitchen.goto(KDS_APP);
+    await kitchen.getByRole('button', { name: /^All stations: \d+ new/ }).click();
+    const ticket = kitchen.getByRole('article', { name: `Ticket ${title}` });
+    await expect(ticket).toContainText(`For ${first}`);
+    await expect(kitchen.locator('body')).not.toContainText('Bianchi');
+    await expect(kitchen.locator('body')).not.toContainText('Bank Street');
+    await ticket.scrollIntoViewIfNeeded();
+    await shot(kitchen, 'kitchen-delivery');
+    await ticket.getByRole('button', { name: `Start cooking: ${title}` }).click();
+    await ticket.getByRole('button', { name: `Finish cooking: ${title}` }).click();
+    await ticket.getByRole('button', { name: `Bump ticket: ${title}` }).click();
+    await expect(ticket).toHaveCount(0);
+    await kitchen.close();
+
+    // ── My tables has a group for it ────────────────────────────────────────
+    await page.getByRole('tab', { name: 'Floor plan' }).click();
+    const mine = page.getByRole('complementary', { name: 'My tables' });
+    const group = mine.getByRole('region', { name: 'Delivery' });
+    await expect(group).toContainText(guest);
+    await expect(mine).not.toContainText('Bank Street');
+    await group.scrollIntoViewIfNeeded();
+    await shot(page, 'floor-delivery');
+    await group.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+
+    // ── Paid on the till; the receipt says where it goes ────────────────────
+    await order.getByRole('button', { name: 'Pay $9.80' }).click();
+    await page.getByRole('button', { name: /^Card/ }).click();
+    await page.getByRole('button', { name: /^(Complete|Card approved)/ }).click();
+    await page.getByRole('button', { name: 'Receipt' }).click();
+    const receipt = page.getByRole('article', { name: 'Receipt' });
+    for (const part of ['Delivery', guest, '(212) 555-0100', '7 Bank Street', '$9.80'])
+      await expect(receipt).toContainText(part);
+    await shot(page, 'receipt-delivery');
+    expect((await read(`/orders/${orderId}`)).status).toBe('paid');
+
+    // ── A Relay from before deliveries: the button is off, and says why ─────
+    await page.route('**/api/v1/venue', (route) =>
+      route.fulfill({ json: { mode: 'relay', features: ['place'] } }),
+    );
+    await page.reload();
+    await signIn(page, 'Marco Rossi', '1234');
+    await page.getByRole('tab', { name: 'Order taking' }).click();
+    await expect(draft.getByRole('radio', { name: 'Takeaway' })).toBeEnabled();
+    await expect(draft.getByRole('radio', { name: 'Delivery' })).toBeDisabled();
+    await expect(draft).toContainText('Delivery is off: the Relay needs an update.');
+    await shot(page, 'order-taking-delivery-off');
+  } finally {
+    if (orderId) await putAway(request, owner, orderId);
+  }
+});

@@ -80,6 +80,10 @@ export function phoneLabel(phone: string): string {
   return us ? `(${us[1]}) ${us[2]}-${us[3]}` : phone;
 }
 
+/** The same for a number kept as staff typed it (a delivery's). */
+export const typedPhoneLabel = (phone: string): string =>
+  phoneLabel(normalizePhone(phone) ?? phone);
+
 export const onlineCheckoutSchema = z.strictObject({
   /** Made by the browser once per checkout: a retry or a double click with it gives back the same order. */
   idempotencyKey: uuidSchema,

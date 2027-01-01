@@ -11,6 +11,8 @@ import {
   type OrderLine,
   type PairedDevice,
   type PosMenu,
+  orderPlace,
+  typedPhoneLabel,
 } from '@tably/domain';
 import { Button, cn, kitchenStateTone, StatusPill } from '@tably/ui';
 import { Check, ChevronLeft, RotateCcw } from 'lucide-react';
@@ -18,6 +20,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { api, ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
 import { lockedBy, unlocks, useUnlocks } from './bills';
+import { DeliveryDialog } from './delivery';
 import { AppliedDiscounts, DiscountDialog } from './discount';
 import { CustomerDialog } from './guest-credit';
 import { clock } from './floor';
@@ -295,6 +298,7 @@ export function OrderScreen({
   const [reprinting, setReprinting] = useState<string | null>(null);
   const [discounting, setDiscounting] = useState(false);
   const [naming, setNaming] = useState(false);
+  const [addressing, setAddressing] = useState(false);
   const [moving, setMoving] = useState(false);
   /** Asking for a manager's PIN to change another waiter's bill. */
   const [unlocking, setUnlocking] = useState(false);
@@ -525,7 +529,7 @@ export function OrderScreen({
   const compLine = order.lines.find((l) => l.id === comping) ?? null;
   const billable = order.lines.some((l) => l.status === 'sent');
   const covers = order.covers;
-  const title = order.tableName ? `Table ${order.tableName}` : 'Takeaway';
+  const title = orderPlace(order);
   const hasSent = order.lines.some((l) => l.status === 'sent');
 
   const readyLines = order.lines.filter(
@@ -624,6 +628,46 @@ export function OrderScreen({
               </div>
             ) : null}
           </div>
+          {order.type === 'delivery' ? (
+            <div
+              role="group"
+              aria-label="Deliver to"
+              className="flex shrink-0 items-start gap-1 border-b px-2 py-1"
+            >
+              <p className="min-w-0 flex-1 overflow-y-auto text-body max-h-17">
+                <span aria-hidden className="block text-caption text-muted-foreground">
+                  Deliver to
+                </span>
+                {order.delivery ? (
+                  <>
+                    <span className="block font-semibold break-words">{order.delivery.name}</span>
+                    <span className="block">{typedPhoneLabel(order.delivery.phone)}</span>
+                    <span className="block break-words whitespace-pre-line text-muted-foreground">
+                      {order.delivery.address}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">
+                    The guest&rsquo;s details were deleted.
+                  </span>
+                )}
+              </p>
+              {order.delivery ? (
+                <Button
+                  variant="secondary"
+                  className={cn(
+                    FINGER,
+                    'h-5 shrink-0 rounded-lg bg-primary-soft px-1.5 text-primary hover:bg-primary-soft/70',
+                  )}
+                  aria-label="Change where it goes"
+                  disabled={off || !online}
+                  onClick={() => setAddressing(true)}
+                >
+                  Change
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
 
           {readyLines.length > 1 ? (
             <div className="flex shrink-0 items-center justify-between gap-1 border-b bg-success-soft px-2 py-1 text-body">
@@ -986,6 +1030,19 @@ export function OrderScreen({
             }
             setOrder(updated);
             setInfo(`Gave ${what} free`);
+          }}
+        />
+      ) : null}
+      {addressing ? (
+        <DeliveryDialog
+          delivery={order.delivery ?? null}
+          onClose={() => setAddressing(false)}
+          onSave={(delivery) => {
+            setAddressing(false);
+            return run(
+              (v) => pos.updateOrder(order.id, { version: v, delivery }),
+              'Changed where it goes',
+            );
           }}
         />
       ) : null}

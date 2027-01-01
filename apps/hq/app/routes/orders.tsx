@@ -90,7 +90,7 @@ export default function OrdersPage({ loaderData }: Route.ComponentProps) {
           label="Type"
           value={filters.type ?? ''}
           options={[
-            { value: '', label: 'Dine in and takeaway' },
+            { value: '', label: 'All types' },
             ...Object.entries(ORDER_TYPE_LABEL).map(([value, label]) => ({ value, label })),
           ]}
         />

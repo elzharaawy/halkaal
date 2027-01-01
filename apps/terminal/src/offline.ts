@@ -1,19 +1,22 @@
 import {
   cashExpenseReason,
   newId,
+  orderPlace,
   type Approval,
   type CashMovementInput,
   type ClockState,
+  type Delivery,
   type DrawerExpenseCategory,
   type Floor,
   type Order,
+  type OrderType,
   type PosMenu,
   type Shift,
 } from '@tably/domain';
 import { PosError } from '@tably/pos-core';
 import { useSyncExternalStore } from 'react';
 import { api, ApiError, relayLink, request, session } from './api';
-import { draftAgain, drafts, isEmpty, placementOf, type Draft } from './draft';
+import { deliveryOf, draftAgain, drafts, isEmpty, placementOf, type Draft } from './draft';
 import { localDb, type OutboxItem } from './local-db';
 import { applyClock, clockAt, ClockRefused, type ClockStep, type LocalClock } from './local-clock';
 import * as local from './local-order';
@@ -147,6 +150,16 @@ const ready = () => (loaded ??= refreshQueue().then(() => undefined));
 
 const cacheOrder = (order: Order) => localDb.orders.put({ id: order.id, order });
 const cachedOrder = async (id: string) => (await localDb.orders.get(id))?.order ?? null;
+
+/** What a tablet saw a week ago is no use to it any more, and may name a guest. What still waits to be sent stays. */
+const KEEP_ORDERS_MS = 7 * 86_400_000;
+export async function sweepOrders(now = Date.now()): Promise<void> {
+  await ready();
+  const before = new Date(now - KEEP_ORDERS_MS).toISOString();
+  await localDb.orders
+    .filter((o) => o.order.openedAt < before && !state.orderIds.includes(o.id))
+    .delete();
+}
 
 async function remember(key: string, value: unknown) {
   await localDb.meta.put({ key, value: JSON.stringify(value) });
@@ -396,7 +409,7 @@ export const pos = {
         method: 'POST' as const,
         path: '/orders/place',
         body,
-        label: next.tableName ? `Order for table ${next.tableName}` : 'Takeaway order',
+        label: next.tableName ? `Order for table ${next.tableName}` : `${orderPlace(next)} order`,
         draft,
       }),
     };
@@ -427,6 +440,7 @@ export const pos = {
       note?: string | null;
       billRequested?: boolean;
       customerId?: string | null;
+      delivery?: Delivery;
     },
     /** The chosen customer's name, to show while the change waits to be sent. */
     customerName: string | null = null,
@@ -449,7 +463,9 @@ export const pos = {
                 : 'Bill no longer requested'
               : body.customerId !== undefined
                 ? 'Customer'
-                : 'Order note',
+                : body.delivery
+                  ? 'Delivery details'
+                  : 'Order note',
       }),
     }),
 
@@ -855,9 +871,10 @@ async function openOffline(
   id: string,
   body: {
     locationId: string;
-    type: 'dine_in' | 'takeaway';
+    type: OrderType;
     tableId?: string | null;
     covers: number;
+    delivery?: Delivery | null;
   },
 ): Promise<Order> {
   const [menu, floor, known] = await Promise.all([
@@ -887,7 +904,13 @@ async function openOffline(
 /** A whole order from a draft, by the floor and menu this tablet saved: opened, its items on it and sent. */
 async function placeOffline(draft: Draft, locationId: string): Promise<Order> {
   const { type, tableId, covers, customer } = draft;
-  const opened = await openOffline(draft.orderId, { locationId, type, tableId, covers });
+  const opened = await openOffline(draft.orderId, {
+    locationId,
+    type,
+    tableId,
+    covers,
+    delivery: deliveryOf(draft),
+  });
   const menu = await recall<PosMenu>(`menu:${locationId}`);
   if (!menu) throw noCopy();
   const named = customer

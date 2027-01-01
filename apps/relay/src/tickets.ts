@@ -1,4 +1,4 @@
-import { minuteLabel, type KitchenTicket } from '@tably/domain';
+import { guestFirstName, minuteLabel, type KitchenTicket } from '@tably/domain';
 import type { schema } from '@tably/db/sqlite';
 import { localTime, waiterOf, type KitchenTicketState, type OrderState } from '@tably/pos-core';
 
@@ -34,7 +34,7 @@ export function kitchenTicketOf(
     id: t.id,
     orderId: t.orderId,
     orderNumber: order?.orderNumber ?? 0,
-    orderType: order?.type === 'takeaway' ? 'takeaway' : 'dine_in',
+    orderType: order?.type ?? 'dine_in',
     tableName: tableName(order?.tableId ?? null),
     serverName: order ? waiterOf(order).name : null,
     stationId: t.stationId,
@@ -42,6 +42,7 @@ export function kitchenTicketOf(
     sentAt: t.sentAt,
     doneAt: t.doneAt,
     bumpedAt: t.bumpedAt ?? null,
+    deliveryName: order?.delivery ? guestFirstName(order.delivery.name) : null,
     online:
       online && timezone
         ? {

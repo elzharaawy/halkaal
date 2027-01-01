@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { deliveryInputSchema } from './delivery';
 import { DISCOUNT_KINDS, type DiscountKind } from './discounts';
-import { MAX_COURSE, MAX_SEAT, ORDER_TYPES } from './order-schemas';
+import { MAX_COURSE, MAX_SEAT } from './order-schemas';
+import { ORDER_TYPES } from './order-types';
 import { approvalSchema, reasonSchema } from './payments';
 import { uuidSchema } from './schemas';
 
@@ -49,6 +51,8 @@ export const placeOrderSchema = z.object({
   tableId: uuidSchema.nullish(),
   covers: z.number().int().min(1).max(100).default(1),
   customerId: uuidSchema.nullish(),
+  /** Who a delivery goes to: needed for one, refused for anything else. */
+  delivery: deliveryInputSchema.nullish(),
   lines: z
     .array(placedLineSchema)
     .min(1)

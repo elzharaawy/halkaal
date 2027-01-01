@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ORDER_LIST_STATUSES } from './order-list';
+import { ORDER_TYPES } from './order-types';
 import { uuidSchema } from './schemas';
 
 /**
@@ -29,7 +30,7 @@ export const hqSearchSchema = z.object({
       orderNumber: z.number().int(),
       tradingDay: z.string(),
       locationName: z.string(),
-      /** Null = takeaway. */
+      type: z.enum(ORDER_TYPES),
       tableName: z.string().nullable(),
       status: z.enum(ORDER_LIST_STATUSES),
       /** Its items went onto another bill: closed (`void`), but nobody cancelled it. */

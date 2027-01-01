@@ -20,14 +20,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@tably/ui';
-import { ChevronDown, Delete, Package, Utensils, WifiOff, X } from 'lucide-react';
+import { ChevronDown, Delete, Package, Truck, Utensils, WifiOff, X } from 'lucide-react';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
 import { OldDrawerNotice } from './cashier';
+import { DeliveryDialog, deliveryText } from './delivery';
 import { DiscountDialog } from './discount';
 import {
   addItem,
+  deliveryOf,
   draftKey,
   drafts,
   editLine,
@@ -66,6 +68,7 @@ const FLOOR_POLL_MS = 8_000;
 const TYPES = [
   { type: 'dine_in', label: 'Dine-in', Icon: Utensils },
   { type: 'takeaway', label: 'Takeaway', Icon: Package },
+  { type: 'delivery', label: 'Delivery', Icon: Truck },
 ] as const satisfies readonly { type: OrderType; label: string; Icon: typeof Utensils }[];
 
 const CAPTION = 'mb-0.5 block text-body font-medium [@media(max-height:859px)]:sr-only';
@@ -104,6 +107,7 @@ export function NewOrderScreen({
   const placing = useRef(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [naming, setNaming] = useState(false);
+  const [addressing, setAddressing] = useState(false);
   const [discounting, setDiscounting] = useState(false);
   const [asking, setAsking] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -198,6 +202,9 @@ export function NewOrderScreen({
 
   const { order, changes, needsApproval, discountProblem } = view;
   const dineIn = draft.type === 'dine_in';
+  const delivery = deliveryOf(draft);
+  // A Relay that kept its old software takes no deliveries.
+  const noDelivery = !relayLink.can('delivery');
   // Taken on another tablet since it was chosen here.
   const taken = dineIn && table?.order ? table.order.id : null;
   const areas = [...new Set((floor?.tables ?? []).map((t) => t.area))]
@@ -229,7 +236,13 @@ export function NewOrderScreen({
               ? `The discount can’t be given any more. ${discountProblem}`
               : dineIn && !draft.tableId
                 ? 'Choose a table.'
-                : null;
+                : draft.type !== 'delivery'
+                  ? null
+                  : noDelivery
+                    ? 'The Relay needs an update before it can take deliveries.'
+                    : !delivery
+                      ? 'Add the name, phone number and address.'
+                      : null;
 
   const clear = async () => {
     await drafts.clear(key);
@@ -312,7 +325,7 @@ export function NewOrderScreen({
         <div className="shrink-0 [@media(max-height:859px)]:sr-only">
           <h1 className="text-[32px] leading-5 font-bold">Order taking</h1>
           <p className="mt-0.5 text-body text-muted-foreground">
-            Create orders for dine-in and takeaway.
+            Create orders for dine-in, takeaway, and delivery.
           </p>
         </div>
         <div className="flex min-h-0 flex-1 gap-3 max-xl:gap-2">
@@ -348,12 +361,19 @@ export function NewOrderScreen({
                   type="button"
                   role="radio"
                   aria-checked={draft.type === type}
-                  disabled={busy}
-                  onClick={() => change(setType(draft, type))}
+                  disabled={busy || (type === 'delivery' && noDelivery)}
+                  aria-describedby={
+                    type === 'delivery' && noDelivery ? 'new-order-no-delivery' : undefined
+                  }
+                  onClick={() => {
+                    change(setType(draft, type));
+                    if (type === 'delivery' && !draft.delivery) setAddressing(true);
+                  }}
                   className={cn(
                     'flex h-6 min-w-0 flex-1 items-center justify-center gap-0.5 rounded-lg border border-transparent px-0.5 text-body font-medium transition-colors hover:bg-surface/60',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
                     'aria-checked:border-border aria-checked:bg-surface aria-checked:text-primary aria-checked:shadow-sm',
+                    'disabled:cursor-not-allowed disabled:opacity-50',
                   )}
                 >
                   <Icon className="size-3 shrink-0 max-xl:hidden" aria-hidden />
@@ -361,6 +381,11 @@ export function NewOrderScreen({
                 </button>
               ))}
             </div>
+            {noDelivery ? (
+              <p id="new-order-no-delivery" className="-mt-1 text-caption text-muted-foreground">
+                Delivery is off: the Relay needs an update.
+              </p>
+            ) : null}
 
             <div className="grid shrink-0 grid-cols-2 gap-1.5">
               {dineIn ? (
@@ -402,7 +427,25 @@ export function NewOrderScreen({
                   </Select>
                 </div>
               ) : null}
-              <div className={cn('min-w-0', !dineIn && 'col-span-2')}>
+              {draft.type === 'delivery' ? (
+                <div className="min-w-0">
+                  <span className={CAPTION} aria-hidden>
+                    Deliver to
+                  </span>
+                  <Button
+                    variant="outline"
+                    className={cn(FIELD, 'justify-start font-normal')}
+                    aria-label={`Deliver to: ${delivery?.name ?? 'nobody yet'}`}
+                    disabled={busy}
+                    onClick={() => setAddressing(true)}
+                  >
+                    <span className={cn('truncate', !delivery && 'text-muted-foreground')}>
+                      {delivery?.name ?? 'Add the address'}
+                    </span>
+                  </Button>
+                </div>
+              ) : null}
+              <div className={cn('min-w-0', draft.type === 'takeaway' && 'col-span-2')}>
                 <span className={CAPTION} aria-hidden>
                   Customer
                 </span>
@@ -431,6 +474,11 @@ export function NewOrderScreen({
                     onChange={(covers) => change(setDetails(draft, { covers }))}
                   />
                 </div>
+              ) : null}
+              {delivery ? (
+                <p className="col-span-2 -mt-0.5 line-clamp-2 text-caption break-words text-muted-foreground">
+                  {deliveryText(delivery)}
+                </p>
               ) : null}
             </div>
 
@@ -622,6 +670,18 @@ export function NewOrderScreen({
           onRemove={() => {
             setEditing(null);
             change(removeLine(draft, line.id));
+          }}
+        />
+      ) : null}
+
+      {addressing ? (
+        <DeliveryDialog
+          delivery={draft.delivery ?? null}
+          name={draft.customer?.name ?? ''}
+          onClose={() => setAddressing(false)}
+          onSave={(to) => {
+            setAddressing(false);
+            change(setDetails(draft, { delivery: to }));
           }}
         />
       ) : null}

@@ -204,6 +204,25 @@ describe('an order placed in one go', () => {
       expect(samePlacement(order, asked(other)), JSON.stringify(other)).toBe(false);
   });
 
+  it('a delivery to another address is another order', () => {
+    const delivery = { name: 'Lucia Rossi', phone: '212 555 0100', address: '5 Bank Street' };
+    const first = asked({ type: 'delivery', delivery });
+    const order = {
+      ...orderOf(placedLines(menu, first.lines)),
+      type: 'delivery' as const,
+      delivery,
+    };
+    expect(samePlacement(order, first)).toBe(true);
+    for (const change of [
+      { name: 'Lucia' },
+      { phone: '212 555 0101' },
+      { address: '6 Bank Street' },
+    ])
+      expect(
+        samePlacement(order, asked({ type: 'delivery', delivery: { ...delivery, ...change } })),
+      ).toBe(false);
+  });
+
   it('comes to the same cent on the tablet and on the server (property)', () => {
     const arb = fc.record({
       items: fc.array(

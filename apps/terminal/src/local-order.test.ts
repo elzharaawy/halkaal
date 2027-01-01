@@ -152,6 +152,33 @@ describe('orders taken on the tablet without the Relay', () => {
     });
   });
 
+  it('opens a delivery without a table, and corrects where it goes on a delivery only', () => {
+    const { f, order } = open();
+    const to = { name: 'Lucia Rossi', phone: '212 555 0100', address: '5 Bank Street' };
+    const made = (over: object) =>
+      openLocal({
+        id: newId(),
+        locationId: f.locationId,
+        type: 'delivery',
+        covers: 1,
+        delivery: to,
+        menu: f.menu,
+        floor: f.floor,
+        known: [],
+        staffName: 'Marco Rossi',
+        now: new Date(),
+        ...over,
+      });
+    const delivery = made({});
+    expect(delivery).toMatchObject({ type: 'delivery', tableName: null, delivery: to });
+    expect(() => made({ tableId: f.tables.two })).toThrow('Only a dine-in order has a table');
+    const moved = { ...to, address: '7 Bank Street' };
+    const now = new Date();
+    expect(updateOrderLocal(delivery, { delivery: moved }, now).delivery).toEqual(moved);
+    expect(() => updateOrderLocal(order, { delivery: moved }, now)).toThrow('Only a delivery');
+    expect(mergeLocalFloor(f.floor, [delivery]).takeaways).toHaveLength(1);
+  });
+
   it('refuses a table that is taken, here or on the Relay', () => {
     const { f, order } = open();
     const again = () =>

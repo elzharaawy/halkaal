@@ -10,6 +10,7 @@ import {
   type TicketStep,
   type KitchenLine,
   type KitchenTicket,
+  ORDER_TYPE_LABEL,
 } from '@tably/domain';
 import type { Clock } from './clock';
 
@@ -166,10 +167,11 @@ export function shortName(name: string | null): string | null {
   return last ? `${first} ${last[0]!.toUpperCase()}.` : first;
 }
 
-/** "Dine-in · Table 4", "Takeaway", "Online · Pickup 7:05 PM" */
+/** "Dine-in · Table 4", "Takeaway", "Delivery · Lucia", "Online · Pickup 7:05 PM" */
 export function whereOf(t: KitchenTicket, clock: Clock): string {
   if (t.online) return `Online · Pickup ${clock.time(t.online.pickupAt)}`;
-  if (t.orderType === 'takeaway') return 'Takeaway';
+  if (t.orderType !== 'dine_in')
+    return [ORDER_TYPE_LABEL[t.orderType], t.deliveryName].filter(Boolean).join(' · ');
   return t.tableName ? `Dine-in · ${tableLabel(t.tableName)}` : 'Dine-in';
 }
 
@@ -177,15 +179,15 @@ export function whereOf(t: KitchenTicket, clock: Clock): string {
 export const personOf = (t: KitchenTicket): string | null =>
   t.online ? t.online.guestName : shortName(t.serverName);
 
-/** In a sentence: "Table 5", "Takeaway", "Online" */
+/** In a sentence: "Table 5", "Takeaway", "Delivery", "Online" */
 export const shortWhere = (t: KitchenTicket): string =>
   t.online
     ? 'Online'
     : t.tableName
       ? tableLabel(t.tableName)
-      : t.orderType === 'takeaway'
-        ? 'Takeaway'
-        : 'Dine-in';
+      : t.orderType === 'dine_in'
+        ? 'Dine-in'
+        : ORDER_TYPE_LABEL[t.orderType];
 
 /** A note about an allergy must not be missed. */
 export const isAlert = (note: string): boolean => /allerg|coeliac|celiac|anaphyla/i.test(note);

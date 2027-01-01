@@ -12,6 +12,7 @@ import {
   uuidSchema,
   type HqSearch,
   type OrderListStatus,
+  type OrderType,
 } from '@tably/domain';
 import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -53,6 +54,7 @@ async function findOrders(
       orderNumber: orders.orderNumber,
       tradingDay: orders.tradingDay,
       locationName: locations.name,
+      type: sql<OrderType>`${orders.type}`,
       tableName: diningTables.name,
       // The orders list's rule: paid, and something of it given back since.
       status: sql<OrderListStatus>`case when ${orders.status} = 'paid' and exists (

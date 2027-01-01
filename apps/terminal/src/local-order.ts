@@ -6,7 +6,9 @@ import {
   type Floor,
   type FloorTable,
   type LineComp,
+  type Delivery,
   type Order,
+  type OrderType,
   type PosMenu,
 } from '@tably/domain';
 import {
@@ -16,6 +18,7 @@ import {
   checkCloseFree,
   checkEditable,
   checkCancel,
+  checkDelivery,
   checkRemoveDiscount,
   checkUncomp,
   conflict,
@@ -61,9 +64,11 @@ export class TableTaken extends Error {
 export function openLocal(input: {
   id: string;
   locationId: string;
-  type: 'dine_in' | 'takeaway';
+  type: OrderType;
   tableId?: string | null;
   covers: number;
+  /** Who a delivery goes to. */
+  delivery?: Delivery | null;
   note?: string | null;
   menu: PosMenu | null;
   floor: Floor | null;
@@ -76,8 +81,9 @@ export function openLocal(input: {
 }): Order {
   if (input.type === 'dine_in' && !input.tableId)
     throw badRequest('TABLE_REQUIRED', 'Choose a table for a dine-in order');
-  if (input.type === 'takeaway' && input.tableId)
-    throw badRequest('TABLE_NOT_ALLOWED', 'A takeaway order has no table');
+  if (input.type !== 'dine_in' && input.tableId)
+    throw badRequest('TABLE_NOT_ALLOWED', 'Only a dine-in order has a table');
+  checkDelivery(input.type, input.delivery);
   let tableName: string | null = null;
   if (input.tableId) {
     const table = input.floor?.tables.find((t) => t.id === input.tableId);
@@ -96,6 +102,7 @@ export function openLocal(input: {
       status: 'open',
       tableId: input.tableId ?? null,
       covers: input.covers,
+      delivery: input.delivery ?? null,
       note: input.note ?? null,
       version: 1,
       currency: input.menu?.currency ?? 'USD',
@@ -195,10 +202,12 @@ export function updateOrderLocal(
     billRequested?: boolean;
     customerId?: string | null;
     customerName?: string | null;
+    delivery?: Delivery;
   },
   now: Date,
 ): Order {
   checkChange(order);
+  checkDelivery(order.type, fields.delivery);
   return rebuild(order, order.lines, {
     ...(fields.covers !== undefined ? { covers: fields.covers } : {}),
     ...(fields.note !== undefined ? { note: fields.note } : {}),
@@ -208,6 +217,7 @@ export function updateOrderLocal(
     ...(fields.customerId !== undefined
       ? { customerId: fields.customerId, customerName: fields.customerName ?? null }
       : {}),
+    ...(fields.delivery ? { delivery: fields.delivery } : {}),
   });
 }
 

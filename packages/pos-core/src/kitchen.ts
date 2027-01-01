@@ -352,7 +352,7 @@ export function hqItems(
 /** A bill as the alerts read it. */
 export type AlertOrder = Pick<
   OrderRecord,
-  'id' | 'orderNumber' | 'status' | 'tableId' | 'closedAt' | 'serverMembershipId'
+  'id' | 'orderNumber' | 'type' | 'status' | 'tableId' | 'closedAt' | 'serverMembershipId'
 > & {
   tableName: string | null;
   online: boolean;
@@ -390,6 +390,7 @@ export function kitchenAlertsOf(orders: readonly AlertOrder[]): KitchenAlertBill
         status: o.status,
         tableId: o.tableId,
         tableName: o.tableName,
+        orderType: o.type,
         online: o.online,
         serverMembershipId: o.serverMembershipId ?? null,
         ready: ready.sort((a, b) => a.readyAt.localeCompare(b.readyAt)),

@@ -1,5 +1,6 @@
 import {
   formatMinor,
+  type Delivery,
   type Order,
   type PlaceChange,
   type PlaceOrder,
@@ -136,6 +137,9 @@ export function checkPlacedTotal(order: Pick<Order, 'totalMinor'>, totalMinor: n
     );
 }
 
+const sameDelivery = (a: Delivery | null | undefined, b: Delivery | null | undefined) =>
+  a?.name === b?.name && a?.phone === b?.phone && a?.address === b?.address;
+
 /**
  * Is this order the one that was asked for? The same request sent again (a second tap, a lost answer) is answered with the
  * order it made. Whatever was done on the bill since does not matter, but what was asked for must be what was placed: a
@@ -151,6 +155,7 @@ export function samePlacement(order: Order, asked: PlaceOrder): boolean {
     order.tableId === (asked.tableId ?? null) &&
     order.covers === asked.covers &&
     (order.customerId ?? null) === (asked.customerId ?? null) &&
+    sameDelivery(order.delivery, asked.delivery) &&
     (d?.discountId ?? null) === (given?.discountId ?? null) &&
     d?.kind === given?.kind &&
     d?.value === given?.value &&

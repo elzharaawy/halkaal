@@ -1,6 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
   BUMP_WAIT_HOURS,
+  guestFirstName,
   kitchenStateOf,
   minuteLabel,
   tradingDay,
@@ -47,6 +48,7 @@ export async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTic
       id: orders.id,
       orderNumber: orders.orderNumber,
       type: orders.type,
+      delivery: orders.delivery,
       serverName: sql<string>`coalesce(${orders.serverName}, ${orders.openedByName})`,
       tableName: diningTables.name,
     })
@@ -79,7 +81,7 @@ export async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTic
     onlineRows.map((r) => [
       r.orderId,
       {
-        guestName: r.guestName.trim().split(/\s+/)[0] ?? r.guestName,
+        guestName: guestFirstName(r.guestName),
         pickupAt: r.pickupAt.toISOString(),
         pickupLabel: minuteLabel(localTime(r.pickupAt, r.timezone).minute),
       },
@@ -101,7 +103,7 @@ export async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTic
       id: t.id,
       orderId: t.orderId,
       orderNumber: o?.orderNumber ?? 0,
-      orderType: o?.type === 'takeaway' ? 'takeaway' : 'dine_in',
+      orderType: (o?.type ?? 'dine_in') as KitchenTicket['orderType'],
       tableName: o?.tableName ?? null,
       serverName: o?.serverName ?? null,
       stationId: t.stationId,
@@ -109,6 +111,7 @@ export async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTic
       sentAt: t.sentAt.toISOString(),
       doneAt: iso(t.doneAt),
       bumpedAt: iso(t.bumpedAt),
+      deliveryName: o?.delivery ? guestFirstName(o.delivery.name) : null,
       online: online.get(t.orderId) ?? null,
       lines: lineRows
         .filter((l) => l.ticketId === t.id)

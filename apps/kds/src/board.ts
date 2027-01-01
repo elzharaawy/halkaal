@@ -3,6 +3,7 @@ import {
   KITCHEN_WARN_MINUTES,
   kitchenStateOf,
   openAskOf,
+  ORDER_TYPE_LABEL,
   type KitchenBoard,
   type KitchenLine,
   type KitchenState,
@@ -286,9 +287,11 @@ export const ticketTitle = (t: KitchenTicket) =>
   t.online
     ? `#${t.orderNumber} · ${t.online.guestName}`
     : (t.tableName ??
-      (t.orderType === 'takeaway' ? `Takeaway #${t.orderNumber}` : `#${t.orderNumber}`));
+      (t.orderType === 'dine_in'
+        ? `#${t.orderNumber}`
+        : `${ORDER_TYPE_LABEL[t.orderType]} #${t.orderNumber}`));
 
-/** "Marco R. · Dine-in"; an online order: "Online · pickup 18:45". */
+/** "Marco R. · Dine-in"; a delivery: "For Lucia · Marco R."; an online order: "Online · pickup 18:45". */
 export function ticketSubtitle(t: KitchenTicket): string {
   if (t.online) return `Online · pickup ${t.online.pickupLabel}`;
   const server = t.serverName
@@ -298,7 +301,10 @@ export function ticketSubtitle(t: KitchenTicket): string {
         return last ? `${first} ${last[0]!.toUpperCase()}.` : first;
       })()
     : null;
-  return [server, t.orderType === 'takeaway' ? 'Takeaway' : 'Dine-in'].filter(Boolean).join(' · ');
+  if (t.deliveryName) return [`For ${t.deliveryName}`, server].filter(Boolean).join(' · ');
+  return [server, t.orderType === 'dine_in' ? 'Dine-in' : ORDER_TYPE_LABEL[t.orderType]]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** Notes the kitchen must not miss (allergies) are shown in red capitals. */

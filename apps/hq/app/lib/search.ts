@@ -1,4 +1,4 @@
-import { ORDER_LIST_STATUS_LABEL, orderNumberOf, type HqSearch } from '@tably/domain';
+import { ORDER_LIST_STATUS_LABEL, orderNumberOf, orderPlace, type HqSearch } from '@tably/domain';
 import { BookUser, Package, Receipt, Utensils, type LucideIcon } from 'lucide-react';
 import { shortDay } from './dashboard';
 import { searchPages, type NavModule } from './nav';
@@ -100,7 +100,7 @@ export function searchGroups({
       detail: [
         shortDay(o.tradingDay),
         o.locationName,
-        o.tableName ? `Table ${o.tableName}` : 'Takeaway',
+        orderPlace(o),
         o.joined ? 'Joined into another bill' : ORDER_LIST_STATUS_LABEL[o.status],
       ].join(' · '),
       icon: Receipt,

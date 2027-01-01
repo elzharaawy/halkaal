@@ -260,6 +260,7 @@ export async function statesOf(
       serverName: o.serverName,
       splitAt: iso(o.splitAt),
       mergedInto: o.mergedInto,
+      delivery: o.delivery,
       receiptPrintedAt: iso(o.receiptPrintedAt),
       receiptPrintId: o.receiptPrintId,
       discount: o.discount,

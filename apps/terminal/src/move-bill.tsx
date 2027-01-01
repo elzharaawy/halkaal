@@ -1,4 +1,4 @@
-import { newId, type Floor, type Order, type StaffListItem } from '@tably/domain';
+import { newId, orderPlace, type Floor, type Order, type StaffListItem } from '@tably/domain';
 import { Button, cn, Modal, ModalContent, ModalFooter } from '@tably/ui';
 import { Minus, Plus } from 'lucide-react';
 import { useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
@@ -22,11 +22,9 @@ import { orderRef, shortName, ShellContext, type Staff } from './shell';
  * hand-over). All of it needs the server; the order screen opens this only while it answers and nothing waits to be sent.
  */
 
-const titleOf = (o: Pick<Order, 'tableName'>) =>
-  o.tableName ? `Table ${o.tableName}` : 'Takeaway';
-/** The same inside a sentence. */
-const inText = (o: Pick<Order, 'tableName'>) =>
-  o.tableName ? `table ${o.tableName}` : 'the takeaway';
+/** Inside a sentence: "table 7", "the takeaway". */
+const inText = (o: Pick<Order, 'type' | 'tableName'>) =>
+  o.tableName ? `table ${o.tableName}` : `the ${orderPlace(o).toLowerCase()}`;
 const guests = (n: number) => `${n} guest${n === 1 ? '' : 's'}`;
 
 /** A manager's PIN opens another waiter's bill for a while (design: protected-pin). */
@@ -336,7 +334,7 @@ function useIsOnline() {
 
 const billDetail = (b: OpenBill) =>
   [
-    b.name.startsWith('Takeaway') ? null : guests(b.covers),
+    b.atTable ? guests(b.covers) : null,
     b.waiter ? shortName(b.waiter) : null,
     formatMoney(b.totalMinor),
   ]
@@ -405,7 +403,7 @@ function JoinBills({ order, me, floor, refresh, onBack, onOpen, onClose }: Step 
               <h3 className="text-title-sm font-semibold">After joining</h3>
               <dl className="grid grid-cols-[1fr_auto] gap-y-1 text-body-lg tabular-nums">
                 <dt>
-                  {titleOf(order)}, {orderRef(order.orderNumber)}
+                  {orderPlace(order)}, {orderRef(order.orderNumber)}
                 </dt>
                 <dd className="text-right">{formatMoney(order.totalMinor)}</dd>
                 <dt>{chosen.label}</dt>
@@ -475,7 +473,7 @@ function MoveItemsStep({ order, me, floor, refresh, onBack, onDone, onClose }: S
             covers: Math.min(covers, order.covers),
             ...(table ? { tableId: table.id } : { toOrderId: onto!.id, toVersion: onto!.version }),
           });
-          const there = moved.to.tableName ? `table ${moved.to.tableName}` : 'the takeaway';
+          const there = inText(moved.to);
           onDone(moved.from, `Moved ${what} to ${there}, ${orderRef(moved.to.orderNumber)}`);
         })
       }
@@ -695,14 +693,18 @@ export function MoveBillDialog({
   return (
     <Modal open onOpenChange={(o) => !o && onClose()}>
       <ModalContent
-        title={`${titleOf(order)}, bill ${orderRef(order.orderNumber)}`}
+        title={`${orderPlace(order)}, bill ${orderRef(order.orderNumber)}`}
         description="What do you want to do?"
         className="max-w-90"
       >
         <div className="grid grid-cols-2 gap-1.5">
           <Tile
             title="Move to another table"
-            detail={order.tableId ? 'The whole order, to a free table' : 'A takeaway has no table'}
+            detail={
+              order.tableId
+                ? 'The whole order, to a free table'
+                : `A ${orderPlace(order).toLowerCase()} has no table`
+            }
             disabled={!floor || !order.tableId}
             onClick={() => setStep('table')}
           />

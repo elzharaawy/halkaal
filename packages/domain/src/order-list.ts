@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ORDER_TYPES } from './order-schemas';
+import { ORDER_TYPES } from './order-types';
 import { ORDER_CHANNELS } from './report-schemas';
 import { uuidSchema } from './schemas';
 
@@ -19,7 +19,6 @@ export const ORDER_LIST_STATUS_LABEL: Record<OrderListStatus, string> = {
   refunded: 'Refunded',
   void: 'Cancelled',
 };
-export const ORDER_TYPE_LABEL = { dine_in: 'Dine in', takeaway: 'Takeaway' } as const;
 
 export const orderListQuerySchema = z.object({
   from: day,

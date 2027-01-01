@@ -10,6 +10,7 @@ import {
   type PaymentCheckState,
   type PaymentsToCheck,
   type PaymentToCheck,
+  orderPlace,
 } from '@tably/domain';
 import { Button, Card, cn, StatusPill } from '@tably/ui';
 import { AlertTriangle, Check, Eye, EyeOff, Flag, Wallet } from 'lucide-react';
@@ -291,7 +292,7 @@ export function CashierScreen({
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block text-title-sm font-semibold">
-                          {o.tableName ? `Table ${o.tableName}` : 'Takeaway'}
+                          {orderPlace(o)}
                           {o.orderNumber > 0 ? ` · ${orderRef(o.orderNumber)}` : ''}
                         </span>
                         <span className="block text-body text-muted-foreground">
@@ -322,7 +323,7 @@ export function CashierScreen({
   );
 }
 
-const placeOf = (p: PaymentToCheck) => `${p.tableName ? `Table ${p.tableName}` : 'Takeaway'}`;
+const placeOf = (p: PaymentToCheck) => orderPlace({ type: p.orderType, tableName: p.tableName });
 
 /**
  * Payments waiters took, for somebody who may confirm them: is the money in the drawer, is it on the card machine? It is a

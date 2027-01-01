@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maybeOrderType, orderPlace } from './order-types';
 import { uuidSchema } from './schemas';
 
 /*
@@ -15,8 +16,9 @@ const facts = {
   kind: z.enum(APPROVAL_ALERT_KINDS),
   orderId: uuidSchema.nullable(),
   orderNumber: z.number().int().nullable(),
-  /** Null: takeaway, or cash from the drawer. */
+  /** Null: no table, or cash from the drawer. */
   tableName: z.string().nullable(),
+  orderType: maybeOrderType,
   /** What the guest still owes for it, with tax; or the cash taken out. Null when it could not be worked out. */
   amountMinor: z.number().int().nullable(),
   /** "the whole bill", "2 × Lasagne", the cash's reason. */
@@ -48,12 +50,14 @@ export type HqApprovalAlert = z.infer<typeof hqApprovalAlertSchema>;
 export const hqApprovalAlertsSchema = z.object({ alerts: z.array(hqApprovalAlertSchema) });
 
 /** Where it was: "table 5", "takeaway #12", "the cash drawer". */
-export const alertPlace = (a: Pick<ApprovalAlert, 'kind' | 'tableName' | 'orderNumber'>): string =>
+export const alertPlace = (
+  a: Pick<ApprovalAlert, 'kind' | 'tableName' | 'orderNumber' | 'orderType'>,
+): string =>
   a.kind === 'cash_out'
     ? 'the cash drawer'
     : a.tableName
       ? `table ${a.tableName}`
-      : `takeaway${a.orderNumber ? ` #${a.orderNumber}` : ''}`;
+      : `${orderPlace({ type: a.orderType, tableName: null }).toLowerCase()}${a.orderNumber ? ` #${a.orderNumber}` : ''}`;
 
 /** What the manager should know now. */
 export const alertOutcome = (a: Pick<ApprovalAlert, 'kind'>): string =>

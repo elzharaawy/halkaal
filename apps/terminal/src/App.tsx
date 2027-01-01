@@ -17,7 +17,7 @@ import { FloorScreen } from './floor';
 import { KitchenScreen } from './kitchen-alerts';
 import { KitchenContext, useKitchenFeed, type BillAlert } from './kitchen-feed';
 import { NewOrderScreen } from './new-order';
-import { drawer, setActor, startReplay, useQueue } from './offline';
+import { drawer, setActor, startReplay, sweepOrders, useQueue } from './offline';
 import { AlertsContext, useApprovalAlerts } from './approval-alerts';
 import { OnlineOrdersScreen } from './online';
 import { OnlineContext, TableContext, useOnlineFeed, useTableFeed } from './online-feed';
@@ -255,7 +255,12 @@ export function App() {
 
   // Changes made while the Relay was out of reach go out when it answers (also after a reload).
   useEffect(() => startReplay(), []);
-  useEffect(() => void drafts.sweep().catch(() => undefined), []);
+  useEffect(() => {
+    const sweep = () => void Promise.all([drafts.sweep(), sweepOrders()]).catch(() => undefined);
+    sweep();
+    const timer = setInterval(sweep, 3_600_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // The drawer's copy on this tablet: cash out is recorded from it while the Relay is out of reach.
   const drawerAt = me && device ? device.locationId : null;

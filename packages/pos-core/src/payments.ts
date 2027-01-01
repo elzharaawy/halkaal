@@ -410,6 +410,7 @@ export function receiptOf(order: Order, place: ReceiptPlace): Receipt {
     orderNumber: order.orderNumber,
     tableName: order.tableName,
     orderType: order.type,
+    delivery: order.delivery ?? null,
     serverName: order.serverName ?? order.openedByName,
     openedAt: order.openedAt,
     closedAt: order.closedAt,

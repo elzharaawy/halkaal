@@ -6,6 +6,7 @@ import {
   type FloorTable,
   type Order,
   type PairedDevice,
+  orderPlace,
 } from '@tably/domain';
 import { Button, cn, Modal, ModalContent } from '@tably/ui';
 import {
@@ -165,6 +166,23 @@ export function FloorScreen({
   const noNewOrders = !!oldDrawer && !relayDown;
   const toCheck = me.canCheckPayments ? (floor?.paymentsToCheck ?? 0) : 0;
 
+  const withoutTable = (type: Order['type']) =>
+    (floor?.takeaways ?? [])
+      .filter((o) => o.type === type)
+      .map((o) => ({
+        id: o.id,
+        title: `${orderPlace(o)} ${orderRef(o.orderNumber)}`,
+        detail: [
+          o.delivery?.name,
+          o.pendingCount > 0 ? `${o.pendingCount} unsent` : null,
+          `${minutesSince(o.openedAt, now)} min`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        totalMinor: o.totalMinor,
+        state: o.billRequestedAt ? ('bill' as const) : null,
+        mark: kitchen.marks.get(o.id),
+      }));
   const mine: OpenGroup[] = [
     {
       title: 'Dine-in',
@@ -185,15 +203,9 @@ export function FloorScreen({
     {
       // They have no place on the plan, so every open one is listed here.
       title: 'Takeaway',
-      entries: (floor?.takeaways ?? []).map((o: Order) => ({
-        id: o.id,
-        title: `Takeaway ${orderRef(o.orderNumber)}`,
-        detail: `${o.pendingCount > 0 ? `${o.pendingCount} unsent · ` : ''}${minutesSince(o.openedAt, now)} min`,
-        totalMinor: o.totalMinor,
-        state: o.billRequestedAt ? 'bill' : null,
-        mark: kitchen.marks.get(o.id),
-      })),
+      entries: withoutTable('takeaway'),
     },
+    { title: 'Delivery', entries: withoutTable('delivery') },
   ];
 
   const start = async (covers: number) => {

@@ -24,6 +24,7 @@ import {
   sendOrderSchema,
   sendResultSchema,
   tradingDay,
+  withoutContact,
   uncompLineSchema,
   updateLineSchema,
   updateOrderSchema,
@@ -74,6 +75,7 @@ import {
   checkCancel,
   checkChange,
   checkCloseFree,
+  checkDelivery,
   checkEditable,
   checkNewOrder,
   checkNotBelowPaid,
@@ -263,6 +265,7 @@ export async function loadOrders(tx: Tx, rows: OrderRow[]): Promise<Order[]> {
         closedAt: iso(o.closedAt),
         discount: o.discount,
         customerId: o.customerId ? (whose.get(o.customerId)?.id ?? null) : null,
+        delivery: o.delivery,
       },
       lines: lineRows.filter((l) => l.orderId === o.id).map(lineRecord),
       payments: paymentRows
@@ -391,7 +394,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       preHandler: usePos,
       schema: {
         tags: ['floor'],
-        summary: 'Tables with their open orders, plus open takeaway orders',
+        summary: 'Tables with their open orders, plus open takeaways and deliveries',
         security: bearer,
         params: locationParam,
         response: { 200: floorSchema, ...errors },
@@ -437,7 +440,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
                   : null,
               };
             }),
-          takeaways: open.filter((o) => !o.tableId),
+          takeaways: open.filter((o) => !o.tableId).map(withoutContact),
           drawer: floorDrawer(await openDrawerOf(tx, req.params.locationId), new Date()),
           paymentsToCheck: req.user.perms.includes('payments:confirm')
             ? await countToCheck(tx, req.params.locationId)
@@ -590,6 +593,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
               tableId: b.tableId,
               covers: b.covers,
               customerId: b.customerId,
+              delivery: b.delivery,
               discount,
             },
             now,
@@ -659,7 +663,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       schema: {
         tags: ['orders'],
         summary:
-          'Change covers, the order note or the customer, or say that the guests asked for the bill',
+          'Change covers, the order note, the customer or where a delivery goes, or say that the guests asked for the bill',
         security: bearer,
         params: idParam,
         body: updateOrderSchema,
@@ -685,6 +689,10 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           if (req.body.customerId !== undefined) {
             if (req.body.customerId) await customerIn(tx, order.businessId, req.body.customerId);
             set.customerId = req.body.customerId;
+          }
+          if (req.body.delivery) {
+            checkDelivery(order.type as Order['type'], req.body.delivery);
+            set.delivery = req.body.delivery;
           }
           if (Object.keys(set).length > 0)
             await tx.update(orders).set(set).where(eq(orders.id, order.id));
@@ -1540,7 +1548,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           )
           .orderBy(sql`${orders.closedAt} desc nulls last`)
           .limit(100);
-        return { day, orders: await loadOrders(tx, rows) };
+        return { day, orders: (await loadOrders(tx, rows)).map(withoutContact) };
       }),
   );
 };
