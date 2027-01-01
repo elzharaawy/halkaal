@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/pg';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, withTenant } from '../src/db';
 import { bearer, createTestApp, expectPgError, loginAs, ORG_A, resetDatabase } from './helpers';
 
@@ -8,10 +8,13 @@ let ctx: Awaited<ReturnType<typeof createTestApp>>;
 let owner: string;
 const owners = createDb(process.env.DATABASE_OWNER_URL!);
 const app = createDb(process.env.DATABASE_URL!);
+// The days below are written for December 2026, and a balance counts per calendar year: today is a day among them.
 beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-20T12:00:00Z') });
   ctx = await createTestApp();
 });
 afterAll(async () => {
+  vi.useRealTimers();
   await ctx.app.close();
   await owners.pool.end();
   await app.pool.end();
