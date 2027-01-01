@@ -8,7 +8,18 @@ import type { Shift } from '@tably/domain';
 import { fixtures } from './fixtures';
 import { relayLink, session } from './api';
 import { localDb } from './local-db';
-import { drawer, flush, queue, refreshQueue, pos, setActor, dismissFailed } from './offline';
+import {
+  drawer,
+  flush,
+  queue,
+  refreshQueue,
+  openAgain,
+  pos,
+  setActor,
+  dismissFailed,
+} from './offline';
+import type { PosItem } from './selection';
+import { addItem, draftKey, drafts, emptyDraft, setDetails, type DraftDiscount } from './draft';
 import { findItems, pressQuantity, quantityOf } from './quick-add';
 
 /**
@@ -63,7 +74,7 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
       }
       const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
       let answer: { status: number; body: unknown };
-      if (path === '/orders') {
+      if (path === '/orders' || path === '/orders/place') {
         if (relay.mode === 'table-taken')
           answer = {
             status: 409,
@@ -72,7 +83,14 @@ function fakeRelay(f: ReturnType<typeof fixtures>) {
             },
           };
         else {
-          const order = { id: body.id, status: 'open', orderNumber: orders.size + 1, lines: [] };
+          const order = {
+            id: body.id,
+            status: 'open',
+            orderNumber: orders.size + 1,
+            version: 1,
+            discount: body.discount ?? null,
+            lines: ((body.lines ?? []) as { id: string }[]).map((l) => ({ ...l })),
+          };
           orders.set(String(body.id), order);
           applied.push(`open ${String(body.id)}`);
           answer = { status: 201, body: order };
@@ -553,5 +571,139 @@ describe('the terminal’s offline queue', () => {
       commandId: newId(),
     });
     await expect(pos.closeFree(order.id, 1)).rejects.toMatchObject({ code: 'WAITING_FOR_PIN' });
+  });
+
+  describe('a whole order from the Order taking screen', () => {
+    const key = (f: ReturnType<typeof fixtures>) => draftKey(f.locationId, 'marco');
+    /** Two waters and a large pizza for table 1. */
+    const take = (f: ReturnType<typeof fixtures>, discount: DraftDiscount | null = null) => {
+      const [pizza, water] = f.menu.categories[0]!.items as [PosItem, PosItem];
+      const how = { quantity: 2, seat: null, course: 1, note: null };
+      const d = addItem(emptyDraft(key(f)), f.menu, water, [], how);
+      return setDetails(
+        addItem(d, f.menu, pizza, [f.size.id], { ...how, quantity: 1, note: 'No basil' }),
+        { tableId: f.tables.one, discount },
+      );
+    };
+    const plain = { totalMinor: 1_980, reason: null, approval: undefined, discountLabel: '' };
+    const half: DraftDiscount = { discountId: null, kind: 'percent', value: 500_000, reason: null };
+
+    beforeEach(() => localDb.drafts.clear());
+
+    it('is one request while the Relay answers, and one order after a lost answer', async () => {
+      const f = fixtures();
+      const relay = fakeRelay(f);
+      await pos.menu(f.locationId);
+      await pos.floor(f.locationId);
+      const first = take(f);
+      await pos.place(first, f.locationId, plain);
+      expect(relay.calls.filter((c) => c.method === 'POST')).toMatchObject([
+        { path: '/orders/place', commandId: first.commandId, occurredAt: null },
+      ]);
+
+      // The Relay makes the order, its answer never arrives: the tablet keeps the same command and sends it again.
+      const second = setDetails(take(f), { tableId: f.tables.two });
+      relay.mode = 'lost-answer';
+      const order = await pos.place(second, f.locationId, plain);
+      expect(order).toMatchObject({ id: second.orderId, totalMinor: 1_980 });
+      relay.mode = 'up';
+      await flush();
+      expect(queue.get()).toMatchObject({ pending: 0, failed: [] });
+      expect(relay.applied).toEqual([`open ${first.orderId}`, `open ${second.orderId}`]);
+    });
+
+    it('is taken without the Relay as one change, and goes out with the time it was taken', async () => {
+      const f = fixtures();
+      const relay = fakeRelay(f);
+      await pos.menu(f.locationId);
+      await pos.floor(f.locationId);
+      relay.mode = 'down';
+      const draft = take(f);
+      const order = await pos.place(draft, f.locationId, plain);
+      expect(order).toMatchObject({ orderNumber: 0, subtotalMinor: 1_800, totalMinor: 1_980 });
+      expect(order.lines.map((l) => [l.name, l.quantity, l.status, l.note])).toEqual([
+        ['Water', 2, 'sent', null],
+        ['Margherita', 1, 'sent', 'No basil'],
+      ]);
+      expect(queue.get().pending).toBe(1);
+      const floor = await pos.floor(f.locationId);
+      expect(floor.tables.find((t) => t.id === f.tables.one)?.order?.id).toBe(draft.orderId);
+      // Its table is taken here too; and the same draft again is the same order.
+      await expect(pos.place(take(f), f.locationId, plain)).rejects.toMatchObject({
+        code: 'TABLE_OCCUPIED',
+      });
+      expect((await pos.place(draft, f.locationId, plain)).id).toBe(draft.orderId);
+      expect(queue.get().pending).toBe(1);
+
+      relay.mode = 'up';
+      relay.calls.length = 0;
+      await flush();
+      const sent = relay.calls.filter((c) => c.method === 'POST');
+      expect(sent).toMatchObject([{ path: '/orders/place', commandId: draft.commandId }]);
+      expect(Date.parse(sent[0]!.occurredAt ?? '')).toBeLessThanOrEqual(Date.now());
+      expect(relay.orders.get(draft.orderId)?.lines.map((l) => l.id)).toEqual(
+        draft.lines.map((l) => l.id),
+      );
+    });
+
+    it('asks for the PIN of its discount before it keeps anything, and sends the discount after it', async () => {
+      const { f, relay } = await withDrawer();
+      await pos.menu(f.locationId);
+      await pos.floor(f.locationId);
+      relay.mode = 'down';
+      const draft = take(f, half);
+      const given = { totalMinor: 990, reason: 'Long wait', discountLabel: 'Half price' };
+      for (const approval of [undefined, null])
+        await expect(pos.place(draft, f.locationId, { ...given, approval })).rejects.toMatchObject({
+          code: 'APPROVAL_REQUIRED',
+        });
+      expect(await localDb.outbox.count()).toBe(0);
+
+      const order = await pos.place(draft, f.locationId, { ...given, approval: mia });
+      expect(order).toMatchObject({ subtotalMinor: 900, discountMinor: 900, totalMinor: 990 });
+      const kept = (await localDb.outbox.toArray()).map((i) => i.payload as { path: string });
+      expect(kept.map((p) => p.path)).toEqual([
+        '/orders/place',
+        `/orders/${draft.orderId}/discount`,
+      ]);
+      // The PIN is nowhere to be read, and the order goes without the discount.
+      expect(JSON.stringify(kept)).not.toContain('4321');
+      expect(JSON.stringify(kept[1])).toContain('sealed');
+      expect(kept[0]).not.toHaveProperty('body.discount');
+    });
+
+    it('can be opened again as a new order when the Relay refuses it', async () => {
+      const f = fixtures();
+      const relay = fakeRelay(f);
+      await pos.menu(f.locationId);
+      await pos.floor(f.locationId);
+      relay.mode = 'down';
+      const draft = take(f);
+      await pos.place(draft, f.locationId, plain);
+      await pos.addLine(draft.orderId, lineBody(f.water.id));
+      relay.mode = 'table-taken';
+      await flush();
+      const [refused, later] = queue.get().failed;
+      expect(refused).toMatchObject({ label: 'Order for table 1', again: true });
+      expect(later).toMatchObject({ again: false });
+
+      // Not while they are taking another order.
+      const other = setDetails(take(f), { tableId: f.tables.two });
+      await drafts.save(other);
+      expect(await openAgain(refused!.id, key(f))).toBe(false);
+      expect(await drafts.load(key(f))).toEqual(other);
+      await drafts.clear(key(f));
+
+      expect(await openAgain(refused!.id, key(f))).toBe(true);
+      const again = await drafts.load(key(f));
+      expect(again.orderId).not.toBe(draft.orderId);
+      expect(again.lines.map((l) => [l.name, l.quantity, l.note])).toEqual([
+        ['Water', 2, null],
+        ['Margherita', 1, 'No basil'],
+      ]);
+      // What was added to it later is still listed as not saved.
+      expect(queue.get().failed.map((x) => x.id)).toEqual([later!.id]);
+      await dismissFailed(later!.id);
+    });
   });
 });

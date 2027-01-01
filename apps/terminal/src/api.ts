@@ -16,6 +16,7 @@ import type {
   Payment,
   PaymentCheckState,
   PaymentsToCheck,
+  PlaceOrderInput,
   PosCustomers,
   PosMenu,
   Receipt,
@@ -204,6 +205,9 @@ export const api = {
     },
     commandId?: string,
   ) => request<Order>('/orders', { method: 'POST', body, commandId }),
+  /** A whole new order in one go; sent twice it is placed once. */
+  placeOrder: (body: PlaceOrderInput, commandId?: string) =>
+    request<Order>('/orders/place', { method: 'POST', body, commandId }),
   order: (id: string) => request<Order>(`/orders/${id}`),
   updateOrder: (
     id: string,

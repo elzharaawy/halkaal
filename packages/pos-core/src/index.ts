@@ -12,3 +12,4 @@ export * from './kitchen';
 export * from './events';
 export * from './sales';
 export * from './quote';
+export * from './place';

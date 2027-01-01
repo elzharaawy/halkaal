@@ -1,5 +1,6 @@
 import { newId, type Order, type OutboxStatus } from '@tably/domain';
 import Dexie, { type EntityTable } from 'dexie';
+import type { Draft } from './draft';
 
 /** A change made on this terminal, waiting to be sent to the Relay (and from there to the cloud). */
 export interface OutboxItem {
@@ -44,6 +45,8 @@ export class TerminalDb extends Dexie {
   meta!: EntityTable<MetaItem, 'key'>;
   orders!: EntityTable<CachedOrder, 'id'>;
   photos!: EntityTable<KeptPhoto, 'id'>;
+  /** New orders that were not placed yet, one per person and location (`draft.ts`). */
+  drafts!: EntityTable<Draft, 'key'>;
 
   constructor(name = 'tably-terminal') {
     super(name);
@@ -57,6 +60,7 @@ export class TerminalDb extends Dexie {
       orders: 'id',
     });
     this.version(3).stores({ photos: 'id, kind' });
+    this.version(4).stores({ drafts: 'key' });
   }
 
   /** `id` is the change's command id when it is one: the Relay answers a repeat of it with the first result. */

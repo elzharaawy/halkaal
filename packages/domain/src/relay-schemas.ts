@@ -499,6 +499,13 @@ export type RelaySnapshotResponse = z.infer<typeof relaySnapshotResponseSchema>;
 
 // ─── tablets on the Relay (slice 4) ──────────────────────────────────────────
 
+/**
+ * What a Relay can do that one from before could not. The till turns what is missing off and says that the Relay needs an
+ * update, for a tablet that kept a newer app than its Relay. The cloud can always do all of it.
+ */
+export const VENUE_FEATURES = ['place'] as const;
+export type VenueFeature = (typeof VENUE_FEATURES)[number];
+
 /** Where the POS / kitchen app is talking to: the cloud API (404 there) or a venue Relay. */
 export const venueInfoSchema = z.object({
   mode: z.literal('relay'),
@@ -510,6 +517,8 @@ export const venueInfoSchema = z.object({
    * keeps only what the Relay can open (`sealApproval` on the terminal, `approval-key.ts` on the Relay).
    */
   approvalKey: z.string().optional(),
+  /** Missing from a Relay older than 0.1.11. */
+  features: z.array(z.string()).optional(),
 });
 export type VenueInfo = z.infer<typeof venueInfoSchema>;
 

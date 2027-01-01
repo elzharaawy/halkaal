@@ -267,7 +267,8 @@ export function CustomerDialog({
   onChoose,
   onClose,
 }: {
-  order: Order;
+  /** An open order, or one that is not placed yet. */
+  order: Pick<Order, 'locationId' | 'customerId'>;
   onChoose: (c: Pick<PosCustomer, 'id' | 'name'> | null) => void;
   onClose: () => void;
 }) {

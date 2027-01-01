@@ -4419,6 +4419,72 @@ describe('tables and availability changed in HQ at a Relay location', () => {
     expect(await rooms()).toEqual([bar]);
   });
 
+  it('a whole order placed on the Relay without internet is one order, one set of tickets and one sale', async () => {
+    const list = `/businesses/${biz}/discounts`;
+    const discount = await ok<{ id: string }>(
+      cloud('POST', list, { name: 'Regular guest', kind: 'percent', value: 100_000 }),
+      201,
+    );
+    const v = await setup();
+    const pos = await staffOn(v.r);
+    const menu = await ok<PosMenu>(pos('GET', `/locations/${loc}/menu`));
+    const item = menu.categories.flatMap((c) => c.items).find((i) => i.id === burger)!;
+    v.line.down = true;
+    const body = {
+      id: newId(),
+      locationId: loc,
+      type: 'dine_in',
+      tableId: v.table.id,
+      covers: 2,
+      lines: [
+        {
+          id: newId(),
+          menuItemId: burger,
+          unitPriceMinor: item.priceMinor,
+          quantity: 3,
+          note: 'No onions',
+        },
+      ],
+      discount: { discountId: discount.id, kind: 'percent', value: 100_000 },
+    };
+    // The tablet's total, by the shared rules; a cent beside it and nothing is placed.
+    expect(item.priceMinor).toBe(1_200);
+    const totalMinor = 3_240 + 288; // 3 x $12.00 less 10%, and 8.875% of $32.40 is $2.8755
+    const no = await pos('POST', '/orders/place', { ...body, totalMinor: totalMinor + 1 });
+    expect([no.statusCode, no.json().error.code]).toEqual([409, 'MENU_CHANGED']);
+    const order = await ok<Order>(pos('POST', '/orders/place', { ...body, totalMinor }), 201);
+    expect(order.totalMinor).toBe(totalMinor);
+    expect(await ok<Order>(pos('POST', '/orders/place', { ...body, totalMinor }))).toEqual(order);
+    await ok(
+      pos('POST', `/orders/${body.id}/payments`, { method: 'card', amountMinor: totalMinor }),
+      201,
+    );
+
+    v.line.down = false;
+    v.line.loseAnswerOf = v.line.batches + 1;
+    expect((await v.r.sync.tick()).cloud).toBe('down');
+    expect(await v.r.sync.tick()).toMatchObject({ cloud: 'ok', pending: 0, held: 0 });
+    const there = await ok<Order>(cloud('GET', `/orders/${body.id}`));
+    expect(there).toMatchObject({
+      status: 'paid',
+      orderNumber: order.orderNumber,
+      openedAt: order.openedAt,
+      covers: 2,
+      tableId: v.table.id,
+      discountMinor: order.discountMinor,
+      totalMinor,
+      lines: [{ id: body.lines[0]!.id, quantity: 3, note: 'No onions', sentAt: order.openedAt }],
+    });
+    const { orders, tickets } = await cloudState();
+    expect(orders).toHaveLength(1);
+    expect(tickets).toHaveLength(1);
+    const entries = await owners.db
+      .select({ source: schema.journalEntries.sourceType })
+      .from(schema.journalEntries)
+      .where(eq(schema.journalEntries.sourceId, body.id));
+    expect(entries).toEqual([{ source: 'order' }]);
+  });
+
   it('a requested bill reaches HQ at the time the guests asked; HQ only looks at the floor', async () => {
     const v = await setup();
     const seat = { locationId: loc, type: 'dine_in', tableId: v.table.id, covers: 2 };

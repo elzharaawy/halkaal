@@ -1,10 +1,11 @@
 import type { PairedDevice, StaffListItem } from '@tably/domain';
 import { Avatar, BrandMark, Button, cn, ConnectionStatus, type ConnectionState } from '@tably/ui';
 import { BellRing, LayoutGrid, Lock, ReceiptText, ServerOff } from 'lucide-react';
-import { createContext, useContext, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, useContext, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { RefusedApprovals } from './approval-alerts';
 import { KitchenBars } from './kitchen-alerts';
-import { dismissFailed, useQueue } from './offline';
+import { draftKey } from './draft';
+import { dismissFailed, openAgain, useQueue } from './offline';
 import { useOnlineOrders, useTableOrders, waiting } from './online-feed';
 import { formatMoney } from './selection';
 
@@ -69,8 +70,9 @@ export const shortName = (name: string) => {
  * changes on their way, and changes the Relay refused (each stays until it is read and dismissed).
  */
 function OfflineNotice() {
-  const { relayDown, me } = useContext(ShellContext);
+  const { relayDown, me, go, device } = useContext(ShellContext);
   const { pending, failed } = useQueue();
+  const [blocked, setBlocked] = useState<string | null>(null);
   if (!me) return null;
   return (
     <>
@@ -100,8 +102,22 @@ function OfflineNotice() {
         >
           <span className="min-w-0 flex-1">
             <strong>Not saved:</strong> {f.label}. {f.error}
+            {blocked === f.id ? ' Place or clear the order you are taking first.' : ''}
           </span>
-          <Button size="sm" variant="outline" onClick={() => void dismissFailed(f.id)}>
+          {f.again && device ? (
+            <Button
+              size="touch"
+              variant="outline"
+              onClick={() =>
+                void openAgain(f.id, draftKey(device.locationId, me.membershipId)).then((done) =>
+                  done ? go('order') : setBlocked(f.id),
+                )
+              }
+            >
+              Open again
+            </Button>
+          ) : null}
+          <Button size="touch" variant="outline" onClick={() => void dismissFailed(f.id)}>
             Dismiss
           </Button>
         </div>
@@ -187,7 +203,7 @@ function Tabs({ tab }: { tab: TerminalTab }) {
   const key = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
-    if (tab === 'order') go('floor');
+    go(tab === 'order' ? 'floor' : 'order');
   };
   return (
     <div
@@ -203,7 +219,6 @@ function Tabs({ tab }: { tab: TerminalTab }) {
           role="tab"
           aria-selected={t === tab}
           tabIndex={t === tab ? 0 : -1}
-          disabled={t === 'order' && tab === 'floor'}
           onClick={() => go(t)}
           className={cn(
             'flex h-6 items-center gap-1 rounded-lg border border-transparent px-2 text-body font-medium whitespace-nowrap transition-colors max-lg:px-1.5',

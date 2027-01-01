@@ -259,6 +259,7 @@ describe('relay terminal API', () => {
       locationId: L,
       locationName: identity.locationName,
       approvalKey: expect.any(String),
+      features: ['place'],
     });
     expect((await call('GET', '/api/v1/terminal/staff')).statusCode).toBe(401);
     const staff = (await call('GET', '/api/v1/terminal/staff', { device: TABLET })).json().staff;
@@ -721,6 +722,155 @@ describe('relay terminal API', () => {
       body: { lineId: LINE, menuItemId: LEMONADE, quantity: 1 },
     });
     expect([clashLine.statusCode, clashLine.json().error.code]).toEqual([409, 'LINE_EXISTS']);
+    await r.app.close();
+  });
+
+  it('places a whole order in one go, once: opened, sent, discounted, or nothing at all', async () => {
+    const { r, call, signIn, events } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const place = (body: object, headers: Record<string, string> = {}, command = randomUUID()) =>
+      call('POST', '/api/v1/orders/place', { token, command, headers, body });
+    const line = (over: object = {}) => ({
+      id: newId(),
+      menuItemId: LEMONADE,
+      unitPriceMinor: 400,
+      quantity: 5,
+      ...over,
+    });
+    const body = {
+      id: newId(),
+      locationId: L,
+      type: 'dine_in',
+      tableId: T1,
+      covers: 2,
+      lines: [
+        line({ note: 'No ice' }),
+        line({
+          menuItemId: BURGER,
+          unitPriceMinor: 1_200,
+          quantity: 1,
+          modifierOptionIds: [WELL],
+          seat: 2,
+          course: 2,
+        }),
+      ],
+      discount: { discountId: REGULAR, kind: 'percent', value: 100_000 },
+      // $32.00 less 10%, and its tax line by line.
+      totalMinor: 2_880 + 160 + 96,
+    };
+    const refusals: [object, string][] = [
+      [{ ...body, totalMinor: 3_000 }, 'MENU_CHANGED'],
+      [{ ...body, lines: [line({ unitPriceMinor: 350 })] }, 'MENU_CHANGED'],
+      [{ ...body, discount: { ...body.discount, value: 50_000 } }, 'DISCOUNT_CHANGED'],
+      [
+        {
+          ...body,
+          discount: { discountId: STAFF_MEAL, kind: 'percent', value: 500_000, reason: 'Late' },
+        },
+        'APPROVAL_REQUIRED',
+      ],
+      [
+        {
+          ...body,
+          discount: {
+            discountId: STAFF_MEAL,
+            kind: 'percent',
+            value: 500_000,
+            reason: 'Late',
+            approval: { membershipId: ANA, pin: '0000' },
+          },
+        },
+        'INVALID_PIN',
+      ],
+      [{ ...body, customerId: id(199) }, 'NOT_FOUND'],
+      [{ ...body, tableId: id(199) }, 'NOT_FOUND'],
+      [{ ...body, locationId: id(199) }, 'OUT_OF_SCOPE'],
+    ];
+    for (const [no, code] of refusals) expect((await place(no)).json().error?.code).toBe(code);
+    expect((await r.db.select().from(schema.liveOrders)).length).toBe(0);
+    expect((await r.db.select().from(schema.liveTickets)).length).toBe(0);
+    expect(await events()).toEqual([]);
+
+    const command = randomUUID();
+    const first = await place(body, {}, command);
+    expect(first.statusCode, first.body).toBe(201);
+    const order = first.json();
+    expect(order).toMatchObject({
+      id: body.id,
+      orderNumber: 1,
+      tableName: 'T1',
+      version: 3,
+      pendingCount: 0,
+      discountMinor: 320,
+      totalMinor: body.totalMinor,
+      lines: [
+        { id: body.lines[0]!.id, note: 'No ice', status: 'sent', sentAt: order.openedAt },
+        { id: body.lines[1]!.id, seat: 2, course: 2, modifiers: [{ name: 'Well done' }] },
+      ],
+    });
+    // Sent again with its command id, and by a tablet that forgot it: the same order.
+    expect((await place(body, {}, command)).headers['x-command-replayed']).toBe('true');
+    const again = await place(body);
+    expect([again.statusCode, again.json()]).toEqual([200, order]);
+    const other = await place({ ...body, covers: 4 });
+    expect(other.json().error).toMatchObject({
+      code: 'ORDER_EXISTS',
+      details: { orderId: body.id },
+    });
+    expect((await place({ ...body, id: newId() })).json().error).toMatchObject({
+      code: 'TABLE_OCCUPIED',
+      details: { orderId: body.id },
+    });
+    expect((await r.db.select().from(schema.liveOrders)).length).toBe(1);
+    expect((await r.db.select().from(schema.liveTickets)).length).toBe(2); // kitchen and bar
+    expect((await events()).map((e) => e.kind)).toEqual([
+      'order.opened',
+      'order.sent',
+      'order.discounted',
+    ]);
+    const board = (await call('GET', '/api/v1/kds/board', { device: KDS })).json();
+    expect(board.tickets).toHaveLength(2);
+    await r.app.close();
+  });
+
+  it('takes a whole order a tablet took offline: its own time, today’s price, never what is sold out', async () => {
+    const { r, call, signIn } = await pairedRelay();
+    const token = await signIn(MARCO, '1234');
+    const at = {
+      'x-occurred-at': new Date(Date.now() - 3_600_000).toISOString(),
+      'x-tablet-time': new Date().toISOString(),
+    };
+    const place = (over: object) =>
+      call('POST', '/api/v1/orders/place', {
+        token,
+        headers: at,
+        command: randomUUID(),
+        body: {
+          id: newId(),
+          locationId: L,
+          type: 'takeaway',
+          covers: 1,
+          lines: [{ id: newId(), menuItemId: LEMONADE, unitPriceMinor: 350, quantity: 1 }],
+          totalMinor: 381,
+          ...over,
+        },
+      });
+    const order = (await place({})).json();
+    expect(order).toMatchObject({ subtotalMinor: 400, totalMinor: 436 });
+    expect(Math.abs(Date.parse(order.openedAt) - Date.parse(at['x-occurred-at']))).toBeLessThan(
+      5_000,
+    );
+    expect(order.lines[0].sentAt).toBe(order.openedAt);
+
+    await call('PUT', `/api/v1/kds/items/${LEMONADE}/availability`, {
+      device: KDS,
+      body: { isAvailable: false },
+    });
+    expect((await place({})).json().error).toMatchObject({
+      code: 'MENU_CHANGED',
+      message: 'Sold out: Lemonade.',
+    });
+    expect((await r.db.select().from(schema.liveOrders)).length).toBe(1);
     await r.app.close();
   });
 

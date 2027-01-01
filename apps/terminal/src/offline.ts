@@ -13,6 +13,7 @@ import {
 import { PosError } from '@tably/pos-core';
 import { useSyncExternalStore } from 'react';
 import { api, ApiError, relayLink, request, session } from './api';
+import { draftAgain, drafts, isEmpty, placementOf, type Draft } from './draft';
 import { localDb, type OutboxItem } from './local-db';
 import { applyClock, clockAt, ClockRefused, type ClockStep, type LocalClock } from './local-clock';
 import * as local from './local-order';
@@ -42,6 +43,8 @@ export interface QueuedChange {
   at: string;
   /** Nothing made after it depends on it: when the Relay refuses it, later changes still go. */
   soft?: boolean;
+  /** A whole order placed offline: as it was taken, to open it again when the Relay refuses it. */
+  draft?: Draft;
 }
 
 /** A manager's approval, with their name for this tablet's copy. */
@@ -54,6 +57,8 @@ export interface FailedChange {
   orderId: string;
   label: string;
   error: string;
+  /** It can be put back on the Order taking screen (`openAgain`). */
+  again: boolean;
 }
 
 export interface QueueState {
@@ -118,6 +123,7 @@ export async function refreshQueue(): Promise<QueueState> {
         orderId: (i.payload as QueuedChange).orderId,
         label: (i.payload as QueuedChange).label,
         error: i.error ?? 'The Relay refused it',
+        again: (i.payload as QueuedChange).draft !== undefined,
       })),
     unchecked: [...new Set(comps.map((c) => c.orderId))],
     billsGiven: comps.filter((c) => !(c.body as { lines?: unknown }).lines).map((c) => c.orderId),
@@ -237,18 +243,20 @@ async function change(opts: {
   return next;
 }
 
+const pinNeeded = () =>
+  new ApiError(
+    0,
+    'APPROVAL_REQUIRED',
+    'The Relay can’t be reached. Enter a manager’s PIN to do this offline.',
+  );
+
 /**
  * `undefined`: no approval is needed for this change. `null`: one is, and nobody gave it (they were allowed to do it
  * themselves while the Relay answered; by the time it hears of this their sign-in will have ended).
  */
 async function sealFor(approval: GivenApproval | null | undefined, commandId: string) {
   if (approval === undefined) return undefined;
-  if (approval === null)
-    throw new ApiError(
-      0,
-      'APPROVAL_REQUIRED',
-      'The Relay can’t be reached. Enter a manager’s PIN to do this offline.',
-    );
+  if (approval === null) throw pinNeeded();
   return sealApproval(approval, commandId);
 }
 const pinOf = (a: GivenApproval | null | undefined): Approval | undefined =>
@@ -331,6 +339,82 @@ export const pos = {
         body: { ...body, id },
         label: next.tableName ? `Open table ${next.tableName}` : 'Open takeaway',
       }),
+    });
+  },
+
+  /**
+   * A whole new order in one go (Order taking): opened, sent to the kitchen, its discount given. Without the Relay it is
+   * made here and kept as one change; its discount goes after it as a change of its own, so a PIN that turns out to be
+   * wrong never loses the order. `approval` as for `discount`: null when whoever gives it may do so themselves.
+   */
+  place: async (
+    draft: Draft,
+    locationId: string,
+    given: {
+      totalMinor: number;
+      reason: string | null;
+      approval: GivenApproval | null | undefined;
+      discountLabel: string;
+    },
+  ): Promise<Order> => {
+    await ready();
+    const id = draft.orderId;
+    const { discount, ...body } = placementOf(draft, locationId, given.totalMinor, given.reason);
+    const place = {
+      orderId: id,
+      commandId: draft.commandId,
+      base: async () => null,
+      apply: async () => {
+        const made = await placeOffline(draft, locationId);
+        if (!discount) return made;
+        // Whatever can say no to the discount says it now, before anything is kept.
+        if (given.approval === null) throw pinNeeded();
+        const menu = (await recall<PosMenu>(`menu:${locationId}`))!;
+        local.discountLocal(
+          made,
+          menu,
+          { lineId: null, ...discount },
+          {
+            manager: given.approval !== undefined,
+            reason: given.reason,
+            byName: actor ?? 'This tablet',
+            approvedByName: given.approval?.name ?? null,
+            now: new Date(),
+          },
+        );
+        return made;
+      },
+      online: (commandId: string) =>
+        api.placeOrder(
+          {
+            ...body,
+            discount: discount ? { ...discount, approval: pinOf(given.approval) } : null,
+          },
+          commandId,
+        ),
+      queued: (next: Order) => ({
+        method: 'POST' as const,
+        path: '/orders/place',
+        body,
+        label: next.tableName ? `Order for table ${next.tableName}` : 'Takeaway order',
+        draft,
+      }),
+    };
+    // Kept already: this tablet was closed before its draft was cleared.
+    const order = state.orderIds.includes(id) ? need(await cachedOrder(id)) : await change(place);
+    if (!discount || order.discount) return order;
+    // It may have gone out meanwhile: then it has a version of the Relay's.
+    const { version } = state.orderIds.includes(id) ? order : await pos.order(id);
+    return pos.discount(id, {
+      version,
+      lineId: null,
+      discountId: discount.discountId,
+      kind: discount.kind,
+      value: discount.value,
+      reason: given.reason,
+      approval: given.approval,
+      label: given.discountLabel,
+      commandId: newId(),
     });
   },
 
@@ -800,6 +884,35 @@ async function openOffline(
   return order;
 }
 
+/** A whole order from a draft, by the floor and menu this tablet saved: opened, its items on it and sent. */
+async function placeOffline(draft: Draft, locationId: string): Promise<Order> {
+  const { type, tableId, covers, customer } = draft;
+  const opened = await openOffline(draft.orderId, { locationId, type, tableId, covers });
+  const menu = await recall<PosMenu>(`menu:${locationId}`);
+  if (!menu) throw noCopy();
+  const named = customer
+    ? local.updateOrderLocal(
+        opened,
+        { customerId: customer.id, customerName: customer.name },
+        new Date(),
+      )
+    : opened;
+  const full = draft.lines.reduce(
+    (order, l) =>
+      local.addLineLocal(order, menu, {
+        lineId: l.id,
+        menuItemId: l.menuItemId,
+        quantity: l.quantity,
+        modifierOptionIds: l.optionIds,
+        seat: l.seat,
+        course: l.course,
+        note: l.note,
+      }),
+    named,
+  );
+  return local.sendLocal(full, new Date());
+}
+
 // ─── sending what waited ────────────────────────────────────────────────────
 
 let flushing: Promise<void> | null = null;
@@ -893,6 +1006,26 @@ async function run() {
 export async function dismissFailed(id: string) {
   await localDb.outbox.delete(id);
   await refreshQueue();
+}
+
+/**
+ * An order the Relay refused, back on the Order taking screen as a draft of whoever asks. False: they are taking another
+ * order, which has to be placed or cleared first.
+ */
+export async function openAgain(id: string, key: string): Promise<boolean> {
+  const refused = (await localDb.outbox.get(id))?.payload as QueuedChange | undefined;
+  if (!refused?.draft) return false;
+  if (!isEmpty(await drafts.load(key))) return false;
+  await drafts.save(draftAgain(key, refused.draft));
+  await localDb.outbox.delete(id);
+  // Its discount was refused with it and is on the draft too. What was added later stays listed as not saved.
+  const after =
+    refused.draft.discount &&
+    state.failed.find((f) => f.orderId === refused.orderId && f.id !== id);
+  const next = after && ((await localDb.outbox.get(after.id))?.payload as QueuedChange | undefined);
+  if (after && next?.path.endsWith('/discount')) await localDb.outbox.delete(after.id);
+  await refreshQueue();
+  return true;
 }
 
 /** Watch the link: send what waited when the Relay answers, when someone signs in, and every few seconds. */

@@ -62,11 +62,14 @@ export function DiscountDialog({
   menu,
   canDiscount,
   offline,
+  draft = false,
   onClose,
   onGive,
 }: {
   order: Order;
   menu: PosMenu;
+  /** An order that is not placed yet: the manager's PIN is asked for when it is. */
+  draft?: boolean;
   /** May give any discount without a manager's PIN. */
   canDiscount: boolean;
   offline: boolean;
@@ -206,7 +209,7 @@ export function DiscountDialog({
       <ModalContent
         title="Discount"
         description={[
-          `${table} · ${orderRef(order.orderNumber)}.`,
+          draft ? 'On the whole order.' : `${table} · ${orderRef(order.orderNumber)}.`,
           canDiscount || !limit ? null : `You can give up to ${limitLabel(limit)}.`,
         ]
           .filter(Boolean)
@@ -275,7 +278,9 @@ export function DiscountDialog({
               </div>
             ) : null}
             <label className="grid gap-0.5">
-              <span className="text-body-lg font-medium">Reason{over ? '' : ' (optional)'}</span>
+              <span className="text-body-lg font-medium">
+                Reason{over && !draft ? '' : ' (optional)'}
+              </span>
               <Input
                 value={reason}
                 maxLength={200}
@@ -324,7 +329,7 @@ export function DiscountDialog({
           <Button
             size="lg"
             disabled={!row || busy}
-            onClick={() => (over ? setAsking(true) : void now())}
+            onClick={() => (over && !draft ? setAsking(true) : void now())}
           >
             {row ? `Give ${off} off` : 'Give discount'}
           </Button>

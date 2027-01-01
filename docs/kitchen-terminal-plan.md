@@ -50,16 +50,20 @@ Choices:
 ## Part 3. Order screens
 
 - Shared by both: `menu-panel.tsx` (categories, search, quantity, course, cards, options window) and the order lines.
-- **A, an open order**: the same screen and rules in the new style. Choice: row buttons are 48px high, 36px in the picture.
+- **A, an open order**: the same screen and rules in the new style. Choice: buttons are drawn 36 or 40px high as in the picture and
+  take a finger on 48px.
 - **B, a new order** (`new-order.tsx`): a draft per person and location in the tablet's own database, never on the server. It keeps what was
   chosen and the prices that were shown, and is worked out with pos-core, so its totals are the server's.
+  Thrown away after 24 hours.
 - **Place order** = `POST /orders/place`, one transaction in the cloud and one `Store.write` on the Relay: open, lines, send, discount. The draft makes
   the order's id. The same id with the same lines answers the order that is there; other lines are 409 `ORDER_EXISTS`.
   - 409 `TABLE_OCCUPIED` with the bill there: choose another table, or open that bill. Nothing is added to it.
   - 409 `MENU_CHANGED` names what is sold out and what has another price. The waiter takes it off, or accepts the new price, and places again.
   - Discount: chosen in the draft; above the staff limit a manager's PIN is asked for at "Place order" and never kept. Refused = nothing is placed.
   - Without the Relay the tablet makes the order itself and queues this one request, as for an order from the floor. Refused later: the notice in the
-    top bar says why and "Open again" puts it back as a draft.
+    top bar says why and "Open again" puts it back as a draft. Choice: its discount is a change of its own behind it, with the sealed PIN that
+    discounts given offline have today. The food is in the kitchen by then, so a PIN that turns out wrong takes the discount away, never the order.
+  - A Relay that is too old says so on the screen (`features` of `GET /venue`); the floor plan still opens orders there.
 - Choice: an order with no items cannot be placed. A table that only sits down is still opened from the floor plan.
 - Choice: the discount here is on the whole bill, as drawn. One on a single item is given on the open order.
 

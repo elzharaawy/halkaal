@@ -823,6 +823,8 @@ designer's notes: neither is on a screen. The plan and its choices: `docs/kitche
 | ----------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------- | ------ |
 | `kitchen-display`                                                                                           | kds      | The board: Start cooking, Cooking, Finish (`built/kitchen-display`, `-start`) | built  |
 | `floor-bar`, `floor-dining-room`, `floor-e2e-room`, `floor-offline-room`, `floor-qa-patio`, `floor-terrace` | terminal | Floor plan, one picture per room background (`built/floor-*`)                 | built  |
+| `order-open-takeaway`                                                                                       | terminal | An open order (`built/order-open-takeaway`)                                   | built  |
+| `order-taking-new`                                                                                          | terminal | Order taking: a new order (`built/order-taking-new`)                          | built  |
 
 **Kitchen screen**
 
@@ -852,3 +854,21 @@ designer's notes: neither is on a screen. The plan and its choices: `docs/kitche
 - The other screens that had the old bar have the new one with their own title in its middle; sign-in too.
 - HQ > Tables (no picture): the plan is the tablet's, smaller: same room, same shapes. "Background" opens the seven rooms as small pictures and the description.
   `08 sidebar/tables.png` is how it looked before.
+
+**An open order** (the order on the left, the menu on the right)
+
+- Matches: back button, title, number and waiter, state, Customer, lines with their state and time, unsent lines on the soft colour with "Not sent", totals, the two rows of
+  buttons, the hint; the menu with its number of items, categories, search, quantity 1 to 0 with a clear button, course, and cards with photo (or the fork), name, price, "Options" and a plus.
+- Differs on purpose: the tax line is "Tax 8.875%", the real rate. The smaller buttons are drawn 36 and 40px high as in the picture and take a finger on 48px. The search field is 48px high, the keys
+  of the quantity stand 8px apart for the same reason. The time the order was opened stands beside the waiter.
+- Kept, not in the picture: Covers, Seat, Bill asked for, Give the whole bill free, Close bill, Print again, discounts with who gave them, Paid and Left to pay, the notice on a protected
+  bill, the kitchen's question, "All served". Customer and Covers share one row below 860px height, so that the items keep their room.
+
+**Order taking** (a new order)
+
+- Matches: title and line, menu with "All" on the left, "Current order" on the right with the type, table, customer, lines with minus and plus, subtotal, discount, tax, total, the clear button and "Place order".
+- Differs on purpose: "Not placed" stands where the picture has an order number, as there is none before it is placed. A Guests row for dine-in. The quantity's buttons are 48px to the
+  finger. A tap on a line opens its seat, course and note. The discount's button opens today's window instead of a list, and is for the whole order only.
+- Without a picture: an item that is sold out or costs something else now (said under the line, with "Use $12.00" and "Take it off"), a table that was taken, the manager's PIN, clearing,
+  why the order cannot be placed yet, the old drawer, no connection.
+- Below 860px height the title is left out (the tab says it) and the captions over the fields too.

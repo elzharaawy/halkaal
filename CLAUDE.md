@@ -273,6 +273,11 @@ terminal device token `dev-terminal-token`, kitchen display token `dev-kds-token
 - Pending lines are freely editable/removable; sent lines can only be voided (`orders:void` + reason) and stay on record.
 - **Fast entry** (`apps/terminal/src/quick-add.tsx`): `findItems` searches all categories of the menu the tablet holds, and the quantity pad (`pressQuantity`, 1 to 99) applies to the next item tapped,
   then goes back to 1. Neither calls the server, so both work offline. On the floor a busy table shows total and minutes, guests in My tables and the spoken label; `textFor` (`table-label.ts`) picks the text size that fits.
+- **Order taking** (`docs/kitchen-terminal-plan.md` part 3; terminal `new-order.tsx` + `draft.ts`; `menu-panel.tsx` and `order-parts.tsx` are shared with the open order, `order-screen.tsx`): a draft per person and location in the tablet's
+  own Dexie table `drafts`, never on the server, gone after 24 hours. `POST /orders/place` (`@tably/domain` `place-order.ts`, pos-core `place.ts`, API `orders/open.ts`, Relay `pos-routes.ts`) opens, adds, discounts and sends in one
+  transaction. **The draft makes the order's id**: the same again answers the order that is there, other content is 409 `ORDER_EXISTS`. The tablet sends the prices it showed and the total: 409 `MENU_CHANGED` names what is sold out or costs
+  something else, `TABLE_OCCUPIED` the bill at the table; nothing is added or changed without the waiter. Offline it is one queued change; its discount is another behind it. **What an older Relay cannot do** is asked with
+  `relayLink.can(feature)` (`VENUE_FEATURES`, in `GET /venue`).
 - Tax: **added on top only** (there is no tax-inclusive/VAT mode, and the UI says "Tax", never "VAT"). Rates are stored in
   parts per million (`ratePpm`: 88_750 = 8.875%; demo business: one "Sales tax" rate). `computeTax()` (`@tably/domain`)
   works tax out per line, exact BigInt maths, half-even, so net + tax = gross to the cent; order totals sum the lines.

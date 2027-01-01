@@ -12,9 +12,11 @@ import { CashierScreen, PaymentChecksScreen } from './cashier';
 import { ClockScreen } from './clock';
 import { FailedPrintsScreen } from './failed-prints';
 import { LeaveScreen } from './leave';
+import { drafts } from './draft';
 import { FloorScreen } from './floor';
 import { KitchenScreen } from './kitchen-alerts';
 import { KitchenContext, useKitchenFeed, type BillAlert } from './kitchen-feed';
+import { NewOrderScreen } from './new-order';
 import { drawer, setActor, startReplay, useQueue } from './offline';
 import { AlertsContext, useApprovalAlerts } from './approval-alerts';
 import { OnlineOrdersScreen } from './online';
@@ -216,6 +218,8 @@ function SignIn({
 type View =
   | { name: 'floor' }
   | { name: 'order'; orderId: string }
+  /** Order taking: a new order, kept on this tablet. `n`: another one each time it is opened, so it reads the draft again. */
+  | { name: 'new-order'; n: number }
   | { name: 'split'; orderId: string }
   | { name: 'pay'; orderId: string; target?: BillTarget; from: 'order' | 'split' }
   | { name: 'receipt'; orderId: string; from?: 'closed' | 'order' }
@@ -251,6 +255,7 @@ export function App() {
 
   // Changes made while the Relay was out of reach go out when it answers (also after a reload).
   useEffect(() => startReplay(), []);
+  useEffect(() => void drafts.sweep().catch(() => undefined), []);
 
   // The drawer's copy on this tablet: cash out is recorded from it while the Relay is out of reach.
   const drawerAt = me && device ? device.locationId : null;
@@ -376,7 +381,7 @@ export function App() {
     staff: staffList,
     signOut: () => signOut(),
     go: (tab: TerminalTab) => {
-      if (tab === 'floor') setView({ name: 'floor' });
+      setView(tab === 'floor' ? { name: 'floor' } : { name: 'new-order', n: Date.now() });
     },
   };
 
@@ -485,6 +490,14 @@ export function App() {
                     onPrintBill={() =>
                       setView({ name: 'receipt', orderId: view.orderId, from: 'order' })
                     }
+                  />
+                ) : view.name === 'new-order' ? (
+                  <NewOrderScreen
+                    key={view.n}
+                    device={device}
+                    me={me}
+                    onOpen={(orderId) => setView({ name: 'order', orderId })}
+                    onDrawer={() => setView({ name: 'drawer' })}
                   />
                 ) : view.name === 'split' ? (
                   <SplitScreen

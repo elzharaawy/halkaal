@@ -4,45 +4,16 @@ import {
   compedQuantity,
   VOID_REASONS,
   courseName,
-  formatRate,
   KITCHEN_STATE_LABEL,
   kitchenStateOf,
-  menuSubtotal,
   openAskOf,
   type Order,
   type OrderLine,
   type PairedDevice,
   type PosMenu,
 } from '@tably/domain';
-import {
-  Badge,
-  Button,
-  cn,
-  Input,
-  kitchenStateTone,
-  Modal,
-  ModalContent,
-  ModalFooter,
-  StatusPill,
-} from '@tably/ui';
-import {
-  ArrowLeftRight,
-  Check,
-  Gift,
-  ChevronLeft,
-  Minus,
-  Plus,
-  ReceiptText,
-  Percent,
-  Printer,
-  Send,
-  Split,
-  Trash2,
-  Undo2,
-  Utensils,
-  Wallet,
-  X,
-} from 'lucide-react';
+import { Button, cn, kitchenStateTone, StatusPill } from '@tably/ui';
+import { Check, ChevronLeft, RotateCcw } from 'lucide-react';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, relayLink } from './api';
 import { ApprovalDialog } from './approval';
@@ -52,325 +23,36 @@ import { CustomerDialog } from './guest-credit';
 import { clock } from './floor';
 import { AskBox, useCutOff, waitTone } from './kitchen-alerts';
 import { approvalText, useKitchen, waitOf, withKitchen } from './kitchen-feed';
+import { MenuPanel, type Chosen } from './menu-panel';
 import { MoveBillDialog, UnlockDialog } from './move-bill';
 import { pos, useQueue } from './offline';
 import { ONLINE_POLL_MS, useOnlineOrders } from './online-feed';
-import { photos, usePhoto } from './photos';
+import {
+  FINGER,
+  LineDetails,
+  LineDialog,
+  OFF,
+  rowProps,
+  Stepper,
+  Tag,
+  TOOL,
+  Totals,
+  useShowNew,
+} from './order-parts';
+import { photos } from './photos';
 import { PrintAgainDialog } from './print-again';
-import { findItems, QuickAdd, quantityOf } from './quick-add';
+import { formatMoney } from './selection';
 import { orderRef, shortName, ShellContext, TopBar, type Staff } from './shell';
-import { firstProblem, formatMoney, toggleOption, unitPrice, type PosItem } from './selection';
 
-/** Course numbers to offer: every named course, plus the line's own if it has no name. */
 /** How often an open order looks for items sold out or back on sale. */
 const MENU_POLL_MS = 15_000;
 
-const courseOptions = (names: readonly string[], current?: number) => {
-  const n = Math.max(names.length, 1, current ?? 1);
-  return Array.from({ length: n }, (_, i) => i + 1);
-};
+/** Two in a row, one with longer words on its own. */
+const HALF = cn(TOOL, 'basis-[45%]');
+const HINT = 'rounded-lg bg-muted p-1.5 text-body text-muted-foreground';
 
-function Chips<T extends number | null>({
-  label,
-  value,
-  options,
-  onChange,
-  format = String,
-}: {
-  label: string;
-  value: T;
-  options: readonly T[];
-  onChange: (v: T) => void;
-  format?: (v: T) => string;
-}) {
-  return (
-    <div className="flex items-center gap-0.5" role="group" aria-label={label}>
-      <span className="mr-0.5 text-body-lg text-muted-foreground">{label}</span>
-      {options.map((o) => (
-        <Button
-          key={String(o)}
-          className="h-5 min-w-5 px-1.5 text-body-lg"
-          variant={o === value ? 'primary' : 'outline'}
-          aria-pressed={o === value}
-          onClick={() => onChange(o)}
-        >
-          {format(o)}
-        </Button>
-      ))}
-    </div>
-  );
-}
-
-function Stepper({
-  value,
-  onChange,
-  label,
-}: {
-  value: number;
-  onChange: (n: number) => void;
-  label: string;
-}) {
-  return (
-    <div
-      className="flex h-7 items-center rounded-lg border bg-surface"
-      role="group"
-      aria-label={label}
-    >
-      <Button
-        variant="ghost"
-        className="h-full w-7 rounded-r-none"
-        aria-label="Decrease"
-        disabled={value <= 1}
-        onClick={() => onChange(value - 1)}
-      >
-        <Minus aria-hidden className="size-2.5!" />
-      </Button>
-      <span className="w-5 text-center text-title font-semibold tabular-nums" aria-live="polite">
-        {value}
-      </span>
-      <Button
-        variant="ghost"
-        className="h-full w-7 rounded-l-none"
-        aria-label="Increase"
-        disabled={value >= 99}
-        onClick={() => onChange(value + 1)}
-      >
-        <Plus aria-hidden className="size-2.5!" />
-      </Button>
-    </div>
-  );
-}
-
-const delta = (minor: number) => (minor > 0 ? `+${formatMoney(minor)}` : formatMoney(minor));
-
-function ModifierDialog({
-  item,
-  startQuantity,
-  stationName,
-  onClose,
-  onAdd,
-}: {
-  item: PosItem;
-  /** What was typed on the quantity pad. */
-  startQuantity: number;
-  stationName: string | null;
-  onClose: () => void;
-  onAdd: (optionIds: string[], quantity: number, note: string) => void;
-}) {
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
-  const [quantity, setQuantity] = useState(startQuantity);
-  const [note, setNote] = useState('');
-  const problem = firstProblem(item, chosen);
-  const description = [
-    item.description,
-    formatMoney(item.priceMinor),
-    stationName ? `Station: ${stationName}` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  return (
-    <Modal open onOpenChange={(o) => !o && onClose()}>
-      <ModalContent title={item.name} description={description} className="max-w-86 gap-2.5">
-        {item.modifierGroups.map((g) => {
-          const required = g.minSelect > 0;
-          const rule = required
-            ? g.minSelect === g.maxSelect
-              ? `Required · pick ${g.minSelect}`
-              : `Required · ${g.minSelect} to ${g.maxSelect}`
-            : g.maxSelect > 1
-              ? `Optional · up to ${g.maxSelect}`
-              : 'Optional';
-          return (
-            <fieldset key={g.id} className="grid gap-1">
-              <legend className="mb-1 flex items-center gap-1">
-                <span className="text-title-sm font-semibold">{g.name}</span>
-                <StatusPill tone={required ? 'danger' : 'neutral'}>{rule}</StatusPill>
-              </legend>
-              <div className="grid grid-cols-3 gap-1">
-                {g.options.map((o) => {
-                  const on = chosen.has(o.id);
-                  return (
-                    <button
-                      key={o.id}
-                      type="button"
-                      aria-pressed={on}
-                      onClick={() => setChosen((c) => toggleOption(g, c, o.id))}
-                      className={cn(
-                        'flex h-7 items-center gap-1 rounded-lg border bg-surface px-2 text-left text-body-lg transition-colors',
-                        'hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-                        on && 'border-2 border-primary bg-primary-soft px-[15px]',
-                      )}
-                    >
-                      {on ? <Check className="size-2.5 shrink-0 text-primary" aria-hidden /> : null}
-                      <span className="min-w-0 flex-1 truncate">{o.name}</span>
-                      {o.priceDeltaMinor !== 0 ? (
-                        <span className="tabular-nums text-muted-foreground">
-                          {delta(o.priceDeltaMinor)}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            </fieldset>
-          );
-        })}
-        <label className="grid grid-cols-[auto_1fr] items-center gap-3">
-          <span className="text-title-sm font-semibold">Note to kitchen</span>
-          <Input
-            placeholder="e.g. cut in 8, well done"
-            value={note}
-            maxLength={200}
-            onChange={(e) => setNote(e.target.value)}
-            className="h-6 text-body-lg"
-          />
-        </label>
-        {problem ? <p className="text-body-lg text-muted-foreground">{problem}</p> : null}
-        <ModalFooter className="items-center justify-between">
-          <Stepper value={quantity} onChange={setQuantity} label="Quantity" />
-          <div className="flex gap-1">
-            <Button variant="ghost" size="lg" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button
-              size="lg"
-              disabled={problem !== null}
-              onClick={() => onAdd([...chosen], quantity, note.trim())}
-            >
-              Add to order · {formatMoney(unitPrice(item, chosen) * quantity)}
-            </Button>
-          </div>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
-  );
-}
-
-/** " · served at 18:20 by Marco Rossi". */
-const servedText = ({ kitchen }: OrderLine): string =>
-  kitchen?.servedAt
-    ? ` · served at ${clock(kitchen.servedAt)}${kitchen.servedByName ? ` by ${kitchen.servedByName}` : ''}`
-    : '';
-
-function LineDialog({
-  line,
-  courseNames,
-  covers,
-  onVoid,
-  onComp,
-  onUncomp,
-  onPrintAgain,
-  onClose,
-  onSave,
-  onRemove,
-}: {
-  line: OrderLine;
-  courseNames: readonly string[];
-  covers: number;
-  /** Sent lines: ask for a reason (and a manager when needed) to void it. */
-  onVoid: () => void;
-  /** Sent lines: give it (or some of it) free. */
-  onComp: () => void;
-  /** Charge for what was given free again. */
-  onUncomp: () => void;
-  /** Sent lines at a venue with a Relay: its kitchen ticket again. Null: nothing here prints for the kitchen. */
-  onPrintAgain: (() => void) | null;
-  onClose: () => void;
-  onSave: (patch: {
-    quantity: number;
-    seat: number | null;
-    course: number;
-    note: string | null;
-  }) => void;
-  onRemove: () => void;
-}) {
-  const [quantity, setQuantity] = useState(line.quantity);
-  const [seat, setSeat] = useState<number | null>(line.seat);
-  const [course, setCourse] = useState(line.course);
-  const [note, setNote] = useState(line.note ?? '');
-  const sent = line.status === 'sent';
-  return (
-    <Modal open onOpenChange={(o) => !o && onClose()}>
-      <ModalContent
-        title={line.name}
-        description={
-          sent
-            ? `Sent to the kitchen at ${clock(line.sentAt ?? new Date().toISOString())}${servedText(line)}`
-            : undefined
-        }
-      >
-        {sent ? (
-          <>
-            <p className="text-body-lg text-muted-foreground">
-              Already sent to the kitchen. Void it if the guest does not get it, or give it free if
-              they do. Both need a reason, and staff need a manager&rsquo;s PIN.
-            </p>
-            <ModalFooter className="flex-wrap">
-              {onPrintAgain && line.ticketId ? (
-                <Button variant="outline" size="lg" onClick={onPrintAgain}>
-                  <Printer aria-hidden /> Print again
-                </Button>
-              ) : null}
-              {compedQuantity(line) > 0 ? (
-                <Button variant="outline" size="lg" onClick={onUncomp}>
-                  Charge for it again
-                </Button>
-              ) : null}
-              {chargedQuantity(line) > 0 ? (
-                <Button variant="outline" size="lg" onClick={onComp}>
-                  <Gift aria-hidden /> Give free
-                </Button>
-              ) : null}
-              <Button variant="destructive" size="lg" onClick={onVoid}>
-                <Trash2 aria-hidden /> Void item
-              </Button>
-            </ModalFooter>
-          </>
-        ) : (
-          <>
-            <Stepper value={quantity} onChange={setQuantity} label="Quantity" />
-            <Chips
-              label="Seat"
-              value={seat}
-              options={
-                [null, ...Array.from({ length: Math.min(covers, 20) }, (_, i) => i + 1)] as (
-                  number | null
-                )[]
-              }
-              format={(v) => (v === null ? 'Shared' : String(v))}
-              onChange={setSeat}
-            />
-            <Chips
-              label="Course"
-              value={course}
-              options={courseOptions(courseNames, line.course)}
-              onChange={setCourse}
-              format={(c) => courseName(courseNames, c)}
-            />
-            <Input
-              aria-label="Note for the kitchen"
-              placeholder="Note for the kitchen"
-              value={note}
-              maxLength={200}
-              onChange={(e) => setNote(e.target.value)}
-            />
-            <ModalFooter className="justify-between">
-              <Button variant="outline" onClick={() => onRemove()}>
-                <Trash2 aria-hidden /> Remove
-              </Button>
-              <Button onClick={() => onSave({ quantity, seat, course, note: note.trim() || null })}>
-                Save
-              </Button>
-            </ModalFooter>
-          </>
-        )}
-      </ModalContent>
-    </Modal>
-  );
-}
-
-const LINE_PILL = {
-  pending: { tone: 'info', label: 'New' },
+const LINE_TAG = {
+  pending: { tone: 'plain', label: 'Not sent' },
   sent: { tone: 'primary', label: 'Sent' },
   void: { tone: 'danger', label: 'Void' },
 } as const;
@@ -400,7 +82,7 @@ function LineRow({
 }) {
   const void_ = line.status === 'void';
   const kitchen = line.status === 'sent' ? kitchenStateOf(line) : null;
-  const pill = kitchen
+  const tag = kitchen
     ? {
         tone:
           kitchen.state === 'ready' && kitchen.at
@@ -408,31 +90,30 @@ function LineRow({
             : kitchenStateTone[kitchen.state],
         label: KITCHEN_STATE_LABEL[kitchen.state],
       }
-    : LINE_PILL[line.status];
+    : LINE_TAG[line.status];
   const free = void_ ? 0 : compedQuantity(line);
+  const ready = kitchen?.state === 'ready';
+  const served = kitchen?.state === 'served';
   return (
-    <li className="border-b">
-      <div className="flex items-center">
+    <li className="border-b" {...rowProps(line.id)}>
+      {/* The button for the kitchen stands under the price, beside what opens the line. */}
+      <div className="relative">
         <button
           type="button"
           disabled={disabled}
           onClick={onClick}
           className={cn(
-            'flex min-w-0 flex-1 gap-1.5 px-2 py-1.5 text-left text-title-sm transition-colors enabled:hover:bg-muted',
+            'flex min-h-9 w-full gap-1 px-2 py-1.5 text-left text-body transition-colors enabled:hover:bg-muted',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary',
-            line.status === 'pending' && 'bg-primary-soft/60',
+            line.status === 'pending' && 'bg-primary-soft',
             void_ && 'opacity-60',
+            (ready || served) && 'min-h-10.5',
           )}
         >
-          <span className="w-4 shrink-0 tabular-nums">{line.quantity}×</span>
-          <span className="grid min-w-0 flex-1 justify-items-start gap-0.5">
-            <span className={cn(void_ && 'line-through')}>{line.name}</span>
-            {line.modifiers.length > 0 ? (
-              <span className="text-body-lg text-muted-foreground">
-                {line.modifiers.map((m) => m.name).join(', ')}
-              </span>
-            ) : null}
-            {line.note ? <span className="text-body-lg text-danger">{line.note}</span> : null}
+          <span className="min-w-2 shrink-0 text-muted-foreground tabular-nums">
+            {line.quantity}×
+          </span>
+          <LineDetails line={line}>
             {line.status === 'void' && line.voidReason ? (
               <span className="text-body text-muted-foreground">
                 Void: {line.voidReason}
@@ -451,25 +132,32 @@ function LineRow({
                 ))
               : null}
             <span className="flex flex-wrap items-center gap-0.5">
-              <StatusPill tone={pill.tone}>
-                {pill.label}
+              <Tag tone={tag.tone}>
+                {tag.label}
                 {kitchen?.at ? ` ${clock(kitchen.at)}` : ''}
-              </StatusPill>
+              </Tag>
               {free > 0 ? (
-                <StatusPill tone="success">
+                <Tag tone="success">
                   {free === line.quantity ? 'Complimentary' : `${free} complimentary`}
-                </StatusPill>
+                </Tag>
               ) : null}
-              {line.seat ? <Badge>Seat {line.seat}</Badge> : null}
+              {line.seat ? <Tag tone="neutral">Seat {line.seat}</Tag> : null}
             </span>
-          </span>
-          <span className={cn('shrink-0 tabular-nums', void_ && 'line-through')}>
+          </LineDetails>
+          <span
+            className={cn(
+              'shrink-0 text-right font-medium tabular-nums',
+              void_ && 'line-through',
+              served && 'min-w-5',
+              ready && 'min-w-9',
+            )}
+          >
             {formatMoney(line.netMinor + (line.discountMinor ?? 0))}
           </span>
         </button>
-        {kitchen?.state === 'ready' ? (
+        {ready ? (
           <Button
-            className="mr-1.5 h-6 shrink-0 px-1.5 text-body-lg"
+            className={cn(FINGER, 'absolute right-2 top-4 px-1.5')}
             disabled={quiet}
             onClick={() => onServe(true)}
             aria-label={`Served: ${line.name}`}
@@ -477,16 +165,16 @@ function LineRow({
             Served
           </Button>
         ) : null}
-        {kitchen?.state === 'served' ? (
+        {served ? (
           <Button
             variant="ghost"
-            className="mr-1 size-6 shrink-0 p-0 text-muted-foreground"
+            className="absolute right-1.25 top-3.25 size-6 px-0 [&_svg]:size-3"
             disabled={quiet}
             onClick={() => onServe(false)}
             aria-label={`Not served after all: ${line.name}`}
             title="Not served after all"
           >
-            <Undo2 aria-hidden />
+            <RotateCcw aria-hidden />
           </Button>
         ) : null}
       </div>
@@ -575,23 +263,6 @@ function CompDialog({
   );
 }
 
-/** The item's photo once the tablet has it; its place is the same size before that, so cards never jump. */
-function ItemPhoto({ id }: { id: string | null | undefined }) {
-  const url = usePhoto(id);
-  return (
-    <span
-      className="flex h-8 w-full items-center justify-center overflow-hidden rounded-md bg-muted"
-      aria-hidden
-    >
-      {url ? (
-        <img src={url} alt="" decoding="async" className="size-full object-cover" />
-      ) : (
-        <Utensils className="size-3 text-muted-foreground" />
-      )}
-    </span>
-  );
-}
-
 export function OrderScreen({
   orderId,
   device,
@@ -614,16 +285,9 @@ export function OrderScreen({
 }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [menu, setMenu] = useState<PosMenu | null>(null);
-  const [categoryId, setCategoryId] = useState<string | null>(null);
-  const [seat, setSeat] = useState<number | null>(null);
-  const [course, setCourse] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [picking, setPicking] = useState<{ item: PosItem; quantity: number } | null>(null);
-  const [search, setSearch] = useState('');
-  /** The digits on the quantity pad: how many the next tap adds. */
-  const [typed, setTyped] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [voiding, setVoiding] = useState<string | null>(null);
   /** The line being given free, or the whole bill. */
@@ -746,7 +410,8 @@ export function OrderScreen({
     [order, orderId, onBack, refreshMenu, me.membershipId],
   );
 
-  const category = menu?.categories.find((c) => c.id === categoryId) ?? menu?.categories[0];
+  const lineIds = useMemo(() => order?.lines.map((l) => l.id) ?? null, [order]);
+  useShowNew(lineIds);
   const byCourse = useMemo(() => {
     const groups = new Map<number, OrderLine[]>();
     for (const l of order?.lines ?? []) groups.set(l.course, [...(groups.get(l.course) ?? []), l]);
@@ -844,28 +509,15 @@ export function OrderScreen({
       }
     }, `Took ${line.name} off the bill`);
 
-  const addItem = (item: PosItem, optionIds: string[], quantity: number, note: string) =>
-    run((version) =>
+  const add = ({ item, optionIds, ...how }: Chosen) =>
+    void run((version) =>
       pos.addLine(order.id, {
         version,
         menuItemId: item.id,
-        quantity,
         modifierOptionIds: optionIds,
-        seat,
-        course,
-        note: note || null,
+        ...how,
       }),
     );
-
-  const found = findItems(menu, search);
-  const shown = found ?? category?.items ?? [];
-  /** The pad is for one tap: it goes back to 1 at once, also when that tap opens the item's options. */
-  const tapItem = (item: PosItem) => {
-    const quantity = quantityOf(typed);
-    setTyped('');
-    if (item.modifierGroups.length > 0) setPicking({ item, quantity });
-    else void addItem(item, [], quantity, '');
-  };
 
   const editLine = order.lines.find((l) => l.id === editing) ?? null;
   const voidLine = order.lines.find((l) => l.id === voiding) ?? null;
@@ -882,42 +534,35 @@ export function OrderScreen({
   const readyCount = readyLines.reduce((n, l) => n + l.quantity, 0);
   const quiet = busy || unsynced || cutOff !== null;
 
-  const rates = [
-    ...new Set(order.lines.filter((l) => l.status !== 'void').map((l) => l.taxRatePpm)),
-  ];
-  const taxLabel = rates.length === 1 ? `Tax ${formatRate(rates[0]!)}` : 'Tax';
+  const dineIn = order.type === 'dine_in';
   const stationName = (id: string | null | undefined) =>
     menu.stations.find((st) => st.id === id)?.name ?? null;
 
   return (
     <>
       <TopBar tab="order" />
-      <main className="flex min-h-0 flex-1">
+      <main className="flex min-h-0 flex-1 gap-3 px-4 py-3 max-xl:gap-2 max-xl:px-3 max-lg:p-2 [@media(max-height:859px)]:py-2">
         <aside
           aria-label="Order"
-          className="flex w-46 shrink-0 flex-col overflow-y-auto border-r bg-surface"
+          className="flex w-50 shrink-0 flex-col overflow-y-auto rounded-xl border bg-surface max-xl:w-44 max-lg:w-40"
         >
-          <div className="flex items-center gap-1.5 border-b p-2">
+          <div className="flex min-h-11 shrink-0 items-center gap-1.5 border-b px-2 py-1 [@media(max-height:859px)]:min-h-8">
             <Button
               variant="outline"
-              size="icon"
-              className="size-6"
+              className="size-6 bg-background px-0 [&_svg]:size-3"
               aria-label="Floor"
               onClick={onBack}
             >
-              <ChevronLeft className="size-2.5!" aria-hidden />
+              <ChevronLeft aria-hidden />
             </Button>
-            <div className="min-w-0 flex-1 leading-tight">
-              <h1 className="truncate text-title font-semibold">
-                {title}
-                {order.type === 'dine_in' ? ` · ${covers} cover${covers === 1 ? '' : 's'}` : ''}
-              </h1>
-              <p className="truncate text-body-lg text-muted-foreground">
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-[24px] leading-4 font-semibold">{title}</h1>
+              <p className="truncate text-body text-muted-foreground">
                 {orderRef(order.orderNumber)}
                 {order.serverName || order.openedByName
                   ? ` · ${shortName(order.serverName ?? order.openedByName!)}`
                   : ''}{' '}
-                · opened {clock(order.openedAt)}
+                · {clock(order.openedAt)}
               </p>
             </div>
             {order.billRequestedAt ? (
@@ -943,58 +588,48 @@ export function OrderScreen({
               </Button>
             </div>
           ) : null}
-          {order.type === 'dine_in' ? (
-            <div className="flex items-center justify-between border-b px-2 py-1 text-body-lg text-muted-foreground">
-              Covers
-              <span className="flex items-center gap-0.5">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Fewer guests"
-                  disabled={off || covers <= 1}
-                  onClick={() =>
-                    void run((v) => pos.updateOrder(order.id, { version: v, covers: covers - 1 }))
-                  }
-                >
-                  <Minus aria-hidden />
-                </Button>
-                <span className="w-3 text-center tabular-nums text-foreground">{covers}</span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="More guests"
-                  disabled={off || covers >= 100}
-                  onClick={() =>
-                    void run((v) => pos.updateOrder(order.id, { version: v, covers: covers + 1 }))
-                  }
-                >
-                  <Plus aria-hidden />
-                </Button>
-              </span>
+          {/* One row on a low screen: the items need the room. */}
+          <div className="shrink-0 divide-y border-b [@media(max-height:859px)]:flex [@media(max-height:859px)]:divide-x [@media(max-height:859px)]:divide-y-0">
+            <div className="flex min-h-9 min-w-0 flex-1 items-center justify-between gap-1 px-2 [@media(max-height:859px)]:min-h-7">
+              <span className="shrink-0 text-body font-medium">Customer</span>
+              <Button
+                variant="secondary"
+                className={cn(
+                  FINGER,
+                  'h-5 min-w-0 shrink rounded-lg bg-primary-soft px-1.5 text-primary hover:bg-primary-soft/70',
+                )}
+                disabled={off || !online}
+                aria-label={`Customer: ${order.customerName ?? (order.customerId ? 'Added' : 'Add')}`}
+                onClick={() => setNaming(true)}
+              >
+                <span className="truncate">
+                  {order.customerName ?? (order.customerId ? 'Added' : 'Add')}
+                </span>
+              </Button>
             </div>
-          ) : null}
-          <button
-            type="button"
-            disabled={off || !online}
-            onClick={() => setNaming(true)}
-            className="flex h-6 shrink-0 items-center justify-between gap-1 border-b px-2 text-body-lg text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary disabled:opacity-60"
-          >
-            Customer
-            <span
-              className={cn(
-                'truncate',
-                order.customerName ? 'font-medium text-foreground' : 'text-primary',
-              )}
-            >
-              {order.customerName ?? (order.customerId ? 'Added' : 'Add')}
-            </span>
-          </button>
+            {dineIn ? (
+              <div className="flex min-h-8 shrink-0 items-center justify-between gap-1 px-2">
+                <span className="text-body font-medium">Covers</span>
+                <Stepper
+                  small
+                  label="Covers"
+                  names={['Fewer guests', 'More guests']}
+                  value={covers}
+                  max={100}
+                  disabled={off}
+                  onChange={(n) =>
+                    void run((v) => pos.updateOrder(order.id, { version: v, covers: n }))
+                  }
+                />
+              </div>
+            ) : null}
+          </div>
 
           {readyLines.length > 1 ? (
-            <div className="flex items-center justify-between gap-1 border-b bg-success-soft px-2 py-1 text-body-lg">
+            <div className="flex shrink-0 items-center justify-between gap-1 border-b bg-success-soft px-2 py-1 text-body">
               <strong>{readyCount} ready to serve</strong>
               <Button
-                className="h-5 text-body-lg"
+                className={cn(FINGER, 'px-1.5')}
                 disabled={quiet}
                 onClick={() =>
                   void say(
@@ -1011,9 +646,9 @@ export function OrderScreen({
             <p className="border-b bg-warning-soft px-2 py-1 text-body">{cutOff} </p>
           ) : null}
 
-          <div className="min-h-20 flex-1 overflow-auto" aria-label="Order lines">
+          <div className="min-h-18 flex-1 overflow-auto" aria-label="Order lines">
             {order.lines.length === 0 ? (
-              <p className="p-2 text-center text-body-lg text-muted-foreground">
+              <p className="p-2 text-center text-body text-muted-foreground">
                 Tap an item to add it.
               </p>
             ) : null}
@@ -1054,35 +689,29 @@ export function OrderScreen({
             ))}
           </div>
 
-          <div className="grid gap-1.5 border-t p-2">
+          <div className="grid shrink-0 gap-1.5 border-t p-2">
             {error ? (
               <p role="alert" className="rounded-md bg-danger-soft px-1.5 py-1 text-danger">
                 {error}
               </p>
             ) : null}
             {info ? (
-              <p role="status" className="text-body-lg text-success">
+              <p role="status" className="text-body text-success">
                 {info}
               </p>
             ) : null}
-            <dl className="grid grid-cols-2 gap-x-1 gap-y-0.5 text-body-lg tabular-nums">
-              <dt className="text-muted-foreground">Subtotal</dt>
-              <dd className="text-right text-muted-foreground">
-                {formatMoney(menuSubtotal(order))}
-              </dd>
-              <AppliedDiscounts
-                order={order}
-                busy={off}
-                onRemove={(lineId, label) =>
-                  void run((v) => pos.undiscount(order.id, lineId, v), `Took ${label} off again`)
-                }
-              />
-              <dt className="text-muted-foreground">{taxLabel}</dt>
-              <dd className="text-right text-muted-foreground">{formatMoney(order.taxMinor)}</dd>
-              <dt className="mt-0.5 text-display font-bold">Total</dt>
-              <dd className="mt-0.5 text-right text-display font-bold">
-                {formatMoney(order.totalMinor)}
-              </dd>
+            <Totals
+              order={order}
+              discounts={
+                <AppliedDiscounts
+                  order={order}
+                  busy={off}
+                  onRemove={(lineId, label) =>
+                    void run((v) => pos.undiscount(order.id, lineId, v), `Took ${label} off again`)
+                  }
+                />
+              }
+            >
               {order.paidMinor > 0 ? (
                 <>
                   <dt className="text-success">Paid</dt>
@@ -1091,42 +720,42 @@ export function OrderScreen({
                   <dd className="text-right font-semibold">{formatMoney(order.balanceMinor)}</dd>
                 </>
               ) : null}
-            </dl>
+            </Totals>
             {order.balanceMinor > 0 ? (
-              <div className="grid grid-cols-[auto_auto_1fr] gap-1">
+              <div className="flex flex-wrap gap-x-1 gap-y-1.5">
                 <Button
                   variant="outline"
-                  size="lg"
-                  className="gap-0.5 px-1 text-body"
+                  className={TOOL}
                   disabled={off || !hasSent}
                   onClick={() => setDiscounting(true)}
                 >
-                  <Percent aria-hidden /> Discount
+                  Discount
                 </Button>
                 <Button
                   variant="outline"
-                  size="lg"
-                  className="gap-0.5 px-1 text-body"
+                  className={TOOL}
                   disabled={off || order.pendingCount > 0 || relayDown || unsynced}
                   onClick={onSplit}
                 >
-                  <Split aria-hidden /> Split bill
+                  Split bill
                 </Button>
                 <Button
                   variant="outline"
-                  size="lg"
-                  className="gap-0.5 px-1 text-body"
+                  className={TOOL}
                   disabled={busy || order.pendingCount > 0 || relayDown || unsynced}
                   onClick={onPrintBill}
                 >
-                  <Printer aria-hidden /> Print bill
+                  Print bill
                 </Button>
               </div>
             ) : null}
-            <div className={cn('grid gap-1', order.balanceMinor > 0 && 'grid-cols-2')}>
+            <div className="flex gap-1">
               <Button
                 size="lg"
-                className="gap-0.5 px-1 text-body"
+                className={cn(
+                  OFF,
+                  'min-w-0 flex-1 rounded-lg px-1 text-body-lg max-lg:text-body-sm',
+                )}
                 variant={order.pendingCount > 0 ? 'primary' : 'outline'}
                 disabled={off || order.pendingCount === 0}
                 onClick={() =>
@@ -1136,80 +765,30 @@ export function OrderScreen({
                   )
                 }
               >
-                <Send aria-hidden /> Send to kitchen
+                Send to kitchen
                 {order.pendingCount > 0 ? ` (${order.pendingCount})` : ''}
               </Button>
               {order.balanceMinor > 0 ? (
                 <Button
                   size="lg"
+                  className={cn(
+                    OFF,
+                    'min-w-0 flex-1 rounded-lg px-1 text-body-lg max-lg:text-body-sm',
+                  )}
                   disabled={
                     off || order.pendingCount > 0 || relayDown || unsynced || !me.canTakePayments
                   }
                   title={me.canTakePayments ? undefined : 'Your role does not take payments'}
                   onClick={onPay}
                 >
-                  <Wallet aria-hidden /> Pay {formatMoney(order.balanceMinor)}
-                </Button>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap justify-center empty:hidden">
-              {order.billRequestedAt || (order.balanceMinor > 0 && order.pendingCount === 0) ? (
-                <Button
-                  variant="ghost"
-                  className="px-1 aria-pressed:bg-warning-soft aria-pressed:text-warning"
-                  aria-pressed={Boolean(order.billRequestedAt)}
-                  disabled={busy}
-                  onClick={() =>
-                    void run((v) =>
-                      pos.updateOrder(order.id, {
-                        version: v,
-                        billRequested: !order.billRequestedAt,
-                      }),
-                    )
-                  }
-                >
-                  <ReceiptText aria-hidden /> Bill asked for
-                </Button>
-              ) : null}
-              <Button
-                variant="ghost"
-                className="px-1"
-                disabled={off || relayDown || unsynced || !online}
-                onClick={() => {
-                  setInfo(null);
-                  setError(null);
-                  setMoving(true);
-                }}
-              >
-                <ArrowLeftRight aria-hidden /> Move or hand over
-              </Button>
-              {order.balanceMinor > 0 && order.paidMinor === 0 && order.pendingCount === 0 ? (
-                <Button
-                  variant="ghost"
-                  className="px-1"
-                  disabled={off}
-                  onClick={() => setComping('bill')}
-                >
-                  <Gift aria-hidden /> Give the whole bill free
-                </Button>
-              ) : null}
-              {order.paidMinor === 0 && (order.lines.length === 0 || !hasSent || me.canVoid) ? (
-                <Button
-                  variant="ghost"
-                  className="px-1"
-                  disabled={off}
-                  onClick={() => {
-                    if (window.confirm('Cancel this order? Unsent items will be discarded.'))
-                      void run((v) => pos.cancel(order.id, v)).then(onBack);
-                  }}
-                >
-                  <X aria-hidden /> Cancel order
+                  Pay {formatMoney(order.balanceMinor)}
                 </Button>
               ) : null}
             </div>
             {order.balanceMinor === 0 && billable && order.pendingCount === 0 ? (
               <Button
                 size="lg"
+                className="rounded-lg"
                 disabled={off || unchecked}
                 onClick={() =>
                   void run(async (v) => {
@@ -1222,6 +801,64 @@ export function OrderScreen({
                 <Check aria-hidden /> Close bill · nothing to pay
               </Button>
             ) : null}
+            <div className="flex flex-wrap gap-x-1 gap-y-1.5">
+              {order.billRequestedAt || (order.balanceMinor > 0 && order.pendingCount === 0) ? (
+                <Button
+                  variant="outline"
+                  className={cn(
+                    HALF,
+                    'aria-pressed:border-warning aria-pressed:bg-warning-soft aria-pressed:text-warning',
+                  )}
+                  aria-pressed={Boolean(order.billRequestedAt)}
+                  disabled={busy}
+                  onClick={() =>
+                    void run((v) =>
+                      pos.updateOrder(order.id, {
+                        version: v,
+                        billRequested: !order.billRequestedAt,
+                      }),
+                    )
+                  }
+                >
+                  {order.billRequestedAt ? <Check aria-hidden /> : null} Bill asked for
+                </Button>
+              ) : null}
+              <Button
+                variant="outline"
+                className={HALF}
+                disabled={off || relayDown || unsynced || !online}
+                onClick={() => {
+                  setInfo(null);
+                  setError(null);
+                  setMoving(true);
+                }}
+              >
+                Move or hand over
+              </Button>
+              {order.balanceMinor > 0 && order.paidMinor === 0 && order.pendingCount === 0 ? (
+                <Button
+                  variant="outline"
+                  className={HALF}
+                  disabled={off}
+                  onClick={() => setComping('bill')}
+                >
+                  Give the whole bill free
+                </Button>
+              ) : null}
+              {order.paidMinor === 0 && (order.lines.length === 0 || !hasSent || me.canVoid) ? (
+                <Button
+                  variant="outline"
+                  className={HALF}
+                  disabled={off}
+                  onClick={() => {
+                    if (window.confirm('Cancel this order? Unsent items will be discarded.'))
+                      void run((v) => pos.cancel(order.id, v)).then(onBack);
+                  }}
+                >
+                  Cancel order
+                </Button>
+              ) : null}
+            </div>
             {unchecked ? (
               <p role="note" className="text-body text-warning">
                 Given free with a PIN that has not been checked yet. The bill stays open until the
@@ -1229,90 +866,19 @@ export function OrderScreen({
               </p>
             ) : null}
             {order.balanceMinor > 0 && (relayDown || unsynced) ? (
-              <p className="text-body text-muted-foreground">
+              <p className={HINT}>
                 {relayDown
                   ? 'Payments need the Relay. Keep taking the order; pay when it is back.'
                   : 'Sending this order to the Relay. You can pay in a moment.'}
               </p>
             ) : null}
             {order.pendingCount > 0 && order.totalMinor > 0 ? (
-              <p className="text-body text-muted-foreground">
-                Send new items to the kitchen before taking payment.
-              </p>
+              <p className={HINT}>Send new items to the kitchen before taking payment.</p>
             ) : null}
           </div>
         </aside>
 
-        <section className="flex min-w-0 flex-1 flex-col gap-2 p-2" aria-label="Menu">
-          <div
-            className="flex gap-1 overflow-x-auto pb-0.5"
-            role="tablist"
-            aria-label="Menu categories"
-          >
-            {menu.categories.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                role="tab"
-                aria-selected={found === null && c.id === category?.id}
-                onClick={() => {
-                  setSearch('');
-                  setCategoryId(c.id);
-                }}
-                className="h-6 shrink-0 rounded-full border bg-surface px-2.5 text-title-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-selected:border-primary aria-selected:bg-primary aria-selected:text-on-primary"
-              >
-                {c.name}
-              </button>
-            ))}
-          </div>
-          <QuickAdd search={search} onSearch={setSearch} typed={typed} onTyped={setTyped} />
-          <div className="flex flex-wrap items-center gap-2">
-            {order.type === 'dine_in' ? (
-              <Chips
-                label="Seat"
-                value={seat}
-                options={
-                  [null, ...Array.from({ length: Math.min(covers, 20) }, (_, i) => i + 1)] as (
-                    number | null
-                  )[]
-                }
-                format={(v) => (v === null ? 'Shared' : String(v))}
-                onChange={setSeat}
-              />
-            ) : null}
-            <Chips
-              label="Course"
-              value={course}
-              options={courseOptions(menu.courseNames)}
-              onChange={setCourse}
-              format={(c) => courseName(menu.courseNames, c)}
-            />
-          </div>
-
-          <div className="grid flex-1 auto-rows-min grid-cols-2 gap-1.5 overflow-auto sm:grid-cols-3 xl:grid-cols-4">
-            {shown.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                disabled={off}
-                onClick={() => tapItem(item)}
-                className="flex flex-col gap-1 rounded-lg border bg-surface p-1.5 text-left transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
-              >
-                <ItemPhoto id={item.photoId} />
-                <span className="font-semibold text-title-sm">{item.name}</span>
-                <span className="text-body-lg tabular-nums text-muted-foreground">
-                  {formatMoney(item.priceMinor)}
-                  {item.modifierGroups.length > 0 ? ' · options' : ''}
-                </span>
-              </button>
-            ))}
-            {category && shown.length === 0 ? (
-              <p className="col-span-full text-body-lg text-muted-foreground">
-                {found ? 'No item with that name.' : 'Nothing available in this category.'}
-              </p>
-            ) : null}
-          </div>
-        </section>
+        <MenuPanel menu={menu} covers={dineIn ? covers : null} disabled={off} onAdd={add} />
       </main>
 
       {unlocking && waiter ? (
@@ -1341,20 +907,6 @@ export function OrderScreen({
             setInfo(text);
           }}
           onClose={() => setMoving(false)}
-        />
-      ) : null}
-
-      {picking ? (
-        <ModifierDialog
-          item={picking.item}
-          startQuantity={picking.quantity}
-          stationName={stationName(picking.item.stationId)}
-          onClose={() => setPicking(null)}
-          onAdd={(ids, qty, note) => {
-            const { item } = picking;
-            setPicking(null);
-            void addItem(item, ids, qty, note);
-          }}
         />
       ) : null}
 

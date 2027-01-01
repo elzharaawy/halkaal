@@ -17,6 +17,7 @@ export * from './courses';
 export * from './payment-checks';
 export * from './payments';
 export * from './discounts';
+export * from './place-order';
 export * from './shifts';
 export * from './photos';
 export * from './relay-schemas';

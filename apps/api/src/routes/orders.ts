@@ -11,6 +11,7 @@ import {
   newId,
   orderSchema,
   pairedDeviceSchema,
+  placeOrderSchema,
   paymentCheckState,
   paymentSchema,
   receiptPrintingSchema,
@@ -28,18 +29,20 @@ import {
   updateOrderSchema,
   uuidSchema,
   type Floor,
+  type GivenDiscount,
   type Order,
   type OrderLine,
   OTHER_DISCOUNT,
   type Payment,
   type PaymentCheck,
+  type PlaceOrder,
   type Receipt,
 } from '@tably/domain';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { canAccessLocation, conflict, isUniqueViolation } from '../authz';
+import { canAccessLocation, conflict, violatedConstraint } from '../authz';
 import { assertNewOrders, checksOf, countToCheck, openDrawerOf } from '../cash/control';
 import { withTenant, type Db, type Tx } from '../db';
 import { nameOf } from '../finance/bank';
@@ -61,8 +64,9 @@ import { postRefund } from '../ledger/postings';
 import { settleBill } from '../ledger/settle';
 import { kitchenLine, saveKitchen, settleTickets } from '../kitchen/states';
 import { guardWaiter, memberName } from '../orders/moves';
+import { openOrder, sendPending, tableTaken } from '../orders/open';
 import { assertNotRelayOwned } from '../relay/owned';
-import { AppError, forbidden, notFound } from '../errors';
+import { forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER } from '../plugins/auth';
 import {
   askForVoid,
@@ -74,12 +78,12 @@ import {
   checkNewOrder,
   checkNotBelowPaid,
   checkPayment,
+  checkPlacedTotal,
   checkRemoveDiscount,
   checkUncomp,
   checkVoidable,
   removalOf,
   requireReason,
-  ticketsToSend,
   findDiscount,
   findMenuItem,
   isAlcohol,
@@ -87,9 +91,12 @@ import {
   planDiscount,
   planRefund,
   refundTenders,
+  placedAlready,
+  placedLines,
   priceLine,
   receiptOf,
   refundedAsks,
+  samePlacement,
   voidedKitchen,
   waitsForCheck,
   withoutCarried,
@@ -112,10 +119,8 @@ const {
   businesses,
   locations,
   diningTables,
-  orderCounters,
   orders,
   orderLines,
-  kitchenTickets,
   menuItems,
   menuCategories,
   taxCategories,
@@ -338,6 +343,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       if (row.status === 'open') await guardWaiter(tx, req.user, row);
     });
   const whoAmI = memberName;
+  const authorise = makeAuthorise(auth);
+  const approverOf = makeApprover(auth);
 
   app.get(
     '/terminal/device',
@@ -461,64 +468,164 @@ export const orderRoutes: FastifyPluginAsyncZod<{
           const loc = await requireLocation(tx, req, b.locationId);
           await assertNotRelayOwned(tx, loc.id);
           await assertVenue(tx, loc.id);
-          await assertNewOrders(tx, loc.id, new Date());
-          let tableArea: string | null = null;
-          if (b.tableId) {
-            const [table] = await tx
-              .select()
-              .from(diningTables)
-              .where(and(eq(diningTables.id, b.tableId), eq(diningTables.locationId, loc.id)))
-              // Against its removal in HQ at the same moment (`tables.ts`).
-              .for('share');
-            if (!table || !table.isActive) throw notFound('Table not found');
-            tableArea = table.area;
-            const [existing] = await tx
-              .select({ id: orders.id })
-              .from(orders)
-              .where(and(eq(orders.tableId, table.id), eq(orders.status, 'open')));
-            if (existing)
-              throw new AppError(409, 'TABLE_OCCUPIED', 'That table already has an open order', {
-                orderId: existing.id,
-              });
-          }
-          const [biz] = await tx
-            .select({ currency: businesses.currency })
-            .from(businesses)
-            .where(eq(businesses.id, loc.businessId));
-          const day = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
-          const [counter] = await tx
-            .insert(orderCounters)
-            .values({ orgId: req.user.org, locationId: loc.id, tradingDay: day, lastNumber: 1 })
-            .onConflictDoUpdate({
-              target: [orderCounters.locationId, orderCounters.tradingDay],
-              set: { lastNumber: sql`${orderCounters.lastNumber} + 1` },
-            })
-            .returning({ n: orderCounters.lastNumber });
-          const [row] = await tx
-            .insert(orders)
-            .values({
-              orgId: req.user.org,
-              businessId: loc.businessId,
-              locationId: loc.id,
-              orderNumber: counter!.n,
-              tradingDay: day,
-              type: b.type,
-              tableId: b.tableId ?? null,
-              tableArea,
-              covers: b.covers,
-              note: b.note ?? null,
-              currency: biz!.currency,
-              openedByMembershipId: req.user.mid,
-              openedByName: await whoAmI(tx, req.user.mid),
-            })
-            .returning();
-          return (await loadOrders(tx, [row!]))[0]!;
+          const now = new Date();
+          await assertNewOrders(tx, loc.id, now);
+          const row = await openOrder(
+            tx,
+            loc,
+            { membershipId: req.user.mid, name: await whoAmI(tx, req.user.mid) },
+            { type: b.type, tableId: b.tableId, covers: b.covers, note: b.note },
+            now,
+          );
+          return (await loadOrders(tx, [row]))[0]!;
         });
         return reply.code(201).send(order);
       } catch (err) {
-        if (isUniqueViolation(err))
-          throw new AppError(409, 'TABLE_OCCUPIED', 'That table already has an open order');
-        throw err;
+        if (violatedConstraint(err) === null) throw err;
+        throw await withTenant(db, req.user.org, (tx) => tableTaken(tx, b.tableId));
+      }
+    },
+  );
+
+  /** This very request made an order before (a second tap, a lost answer): that order. Another one has its id: 409. */
+  async function placedBefore(tx: Tx, asked: PlaceOrder): Promise<Order | null> {
+    const [row] = await tx.select().from(orders).where(eq(orders.id, asked.id));
+    if (!row) return null;
+    if (row.locationId !== asked.locationId)
+      throw conflict('An order with that id already exists', 'ORDER_EXISTS');
+    const order = (await loadOrders(tx, [row]))[0]!;
+    if (!samePlacement(order, asked)) throw placedAlready(order);
+    return order;
+  }
+
+  app.post(
+    '/orders/place',
+    {
+      preHandler: usePos,
+      schema: {
+        tags: ['orders'],
+        summary:
+          'A whole new order in one go: opened, its items sent to the kitchen, its discount given; all or nothing. Sent twice, it is placed once',
+        security: bearer,
+        body: placeOrderSchema,
+        response: { 200: orderSchema, 201: orderSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body;
+      checkNewOrder(b);
+      const before = await withTenant(db, req.user.org, async (tx) => {
+        await requireLocation(tx, req, b.locationId);
+        return placedBefore(tx, b);
+      });
+      if (before) return reply.code(200).send(before);
+      const approvedByName = b.discount?.approval
+        ? await authorise(req, 'orders:discount', b.discount.approval)
+        : null;
+      try {
+        const { order, again } = await withTenant(db, req.user.org, async (tx) => {
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`place:${b.id}`}, 0))`,
+          );
+          const loc = await requireLocation(tx, req, b.locationId);
+          const there = await placedBefore(tx, b);
+          if (there) return { order: there, again: true };
+          await assertNotRelayOwned(tx, loc.id);
+          await assertVenue(tx, loc.id);
+          const now = new Date();
+          await assertNewOrders(tx, loc.id, now);
+          if (b.customerId) await customerIn(tx, loc.businessId, b.customerId);
+
+          // Price and availability come from the menu as this location sells it; the tablet only says what it showed.
+          const menu = await loadPosMenu(tx, loc.id);
+          const known = await tx
+            .select({
+              id: menuItems.id,
+              name: menuItems.name,
+              revenueAccountId: menuCategories.revenueAccountId,
+            })
+            .from(menuItems)
+            .innerJoin(menuCategories, eq(menuCategories.id, menuItems.categoryId))
+            .where(
+              and(
+                eq(menuItems.businessId, loc.businessId),
+                inArray(
+                  menuItems.id,
+                  b.lines.map((l) => l.menuItemId),
+                ),
+              ),
+            );
+          const itemOf = new Map(known.map((i) => [i.id, i]));
+          const lines = placedLines(menu, b.lines, {
+            nameOf: (id) => itemOf.get(id)?.name ?? null,
+          });
+          const who = { membershipId: req.user.mid, name: await whoAmI(tx, req.user.mid) };
+          let discount: GivenDiscount | null = null;
+          if (b.discount) {
+            const pos = await posDiscounts(tx, loc.businessId);
+            discount = planDiscount(
+              { lines, hasPayments: false, billRequested: false },
+              null,
+              {
+                ...findDiscount({ discounts: pos }, b.discount, OTHER_DISCOUNT),
+                id: newId(),
+                reason: b.discount.reason ?? null,
+                at: now.toISOString(),
+                byName: who.name,
+                approvedByName,
+              },
+              {
+                manager: approvedByName !== null || req.user.perms.includes('orders:discount'),
+                limit: pos.limit,
+              },
+            ).given;
+          }
+          const row = await openOrder(
+            tx,
+            loc,
+            who,
+            {
+              id: b.id,
+              type: b.type,
+              tableId: b.tableId,
+              covers: b.covers,
+              customerId: b.customerId,
+              discount,
+            },
+            now,
+          );
+          await tx.insert(orderLines).values(
+            lines.map((l) => ({
+              id: l.id,
+              orgId: req.user.org,
+              orderId: row.id,
+              menuItemId: l.menuItemId,
+              name: l.name,
+              quantity: l.quantity,
+              unitPriceMinor: l.unitPriceMinor,
+              taxRatePpm: l.taxRatePpm,
+              revenueAccountId: itemOf.get(l.menuItemId!)?.revenueAccountId ?? null,
+              alcohol: l.alcohol ?? false,
+              seat: l.seat,
+              course: l.course,
+              note: l.note,
+              modifiers: l.modifiers,
+              stationId: l.stationId,
+            })),
+          );
+          await sendPending(tx, row, now);
+          const made = (await loadOrders(tx, [row]))[0]!;
+          checkPlacedTotal(made, b.totalMinor);
+          return { order: made, again: false };
+        });
+        return reply.code(again ? 200 : 201).send(order);
+      } catch (err) {
+        const broken = violatedConstraint(err);
+        if (broken === null) throw err;
+        if (broken === 'orders_open_table_unique')
+          throw await withTenant(db, req.user.org, (tx) => tableTaken(tx, b.tableId));
+        // An id that is taken, by an order or an item this person may not know of.
+        throw conflict('An order with that id already exists', 'ORDER_EXISTS');
       }
     },
   );
@@ -744,38 +851,9 @@ export const orderRoutes: FastifyPluginAsyncZod<{
       },
     },
     async (req) => {
-      const ticketIds: string[] = [];
+      let ticketIds: string[] = [];
       const order = await mutate(req, req.params.id, req.body.version, async (tx, order) => {
-        const pending = await tx
-          .select()
-          .from(orderLines)
-          .where(and(eq(orderLines.orderId, order.id), eq(orderLines.status, 'pending')));
-        const now = new Date();
-        for (const { stationId } of ticketsToSend(pending)) {
-          const [ticket] = await tx
-            .insert(kitchenTickets)
-            .values({
-              orgId: req.user.org,
-              locationId: order.locationId,
-              orderId: order.id,
-              stationId,
-              sentAt: now,
-            })
-            .returning({ id: kitchenTickets.id });
-          ticketIds.push(ticket!.id);
-          await tx
-            .update(orderLines)
-            .set({ status: 'sent', sentAt: now, ticketId: ticket!.id })
-            .where(
-              and(
-                eq(orderLines.orderId, order.id),
-                eq(orderLines.status, 'pending'),
-                stationId === null
-                  ? sql`${orderLines.stationId} is null`
-                  : eq(orderLines.stationId, stationId),
-              ),
-            );
-        }
+        ticketIds = await sendPending(tx, order, new Date());
       });
       return { order, ticketIds };
     },
@@ -823,9 +901,6 @@ export const orderRoutes: FastifyPluginAsyncZod<{
   );
 
   // ─── payments ──────────────────────────────────────────────────────────────
-
-  const authorise = makeAuthorise(auth);
-  const approverOf = makeApprover(auth);
 
   /**
    * The location's open drawer shift, locked for share so it cannot close while a payment joins it.

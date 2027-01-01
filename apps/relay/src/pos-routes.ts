@@ -11,6 +11,7 @@ import {
   OTHER_DISCOUNT,
   phoneEndOf,
   pinLoginRequestSchema,
+  placeOrderSchema,
   posCustomerQuerySchema,
   printReceiptSchema,
   receiptPrintingSchema,
@@ -28,6 +29,7 @@ import {
   unpaidMark,
   updateLineSchema,
   updateOrderSchema,
+  VENUE_FEATURES,
   voidLineSchema,
   type Floor,
   type GiveDiscount,
@@ -51,6 +53,7 @@ import {
   checkNewOrder,
   checkNotBelowPaid,
   checkPayment,
+  checkPlacedTotal,
   checkRemoveDiscount,
   checkUncomp,
   checkVoidable,
@@ -59,6 +62,8 @@ import {
   isAlcohol,
   planComp,
   planDiscount,
+  placedAlready,
+  placedLines,
   planRefund,
   refundTenders,
   priceLine,
@@ -66,6 +71,7 @@ import {
   refundedAsks,
   removalOf,
   requireReason,
+  samePlacement,
   ticketsToSend,
   voidedKitchen,
   waitsForCheck,
@@ -265,6 +271,7 @@ export function registerPosRoutes(
       locationId: identity.locationId,
       locationName: identity.locationName,
       approvalKey,
+      features: [...VENUE_FEATURES],
     };
   });
 
@@ -399,30 +406,100 @@ export function registerPosRoutes(
 
   // ─── orders ───────────────────────────────────────────────────────────────
 
+  /** The table a new order is for. One taken while the tablet was offline is kept, even if HQ removed its table since. */
+  function tableFor(tableId: string | null | undefined, queued: boolean) {
+    if (!tableId) return undefined;
+    const table = auth.venue().snapshot.tables.find((t) => t.id === tableId);
+    if (!table || !(table.isActive || queued)) throw notFound('Table not found');
+    return table;
+  }
+
+  /** A new order with the next number of its trading day, on a free table or on none; its `order.opened` is emitted. */
+  async function openOrder(
+    w: Writer,
+    claims: StaffClaims,
+    b: Pick<z.infer<typeof createOrderSchema>, 'id' | 'type' | 'tableId' | 'covers' | 'note'> & {
+      customerId?: string | null;
+    },
+    { at: now, receivedAt }: { at: Date; receivedAt: Date },
+  ): Promise<OrderState> {
+    const { identity, snapshot } = auth.venue();
+    const { location } = snapshot;
+    if (b.tableId) {
+      const [existing] = await w.db
+        .select({ id: liveOrders.id })
+        .from(liveOrders)
+        .where(and(eq(liveOrders.tableId, b.tableId), eq(liveOrders.status, 'open')));
+      if (existing)
+        throw new RelayError(409, 'TABLE_OCCUPIED', 'That table already has an open order', {
+          orderId: existing.id,
+        });
+    }
+    const day = tradingDay(now, location.timezone, location.dayRolloverHour);
+    const [counter] = await w.db
+      .insert(orderCounters)
+      .values({ locationId: location.id, tradingDay: day, lastNumber: 1 })
+      .onConflictDoUpdate({
+        target: [orderCounters.locationId, orderCounters.tradingDay],
+        set: { lastNumber: sql`${orderCounters.lastNumber} + 1` },
+      })
+      .returning({ n: orderCounters.lastNumber });
+    const state: OrderState = {
+      id: b.id ?? newId(),
+      orgId: identity.orgId,
+      businessId: identity.businessId,
+      locationId: location.id,
+      orderNumber: counter!.n,
+      tradingDay: day,
+      type: b.type,
+      status: 'open',
+      tableId: b.tableId ?? null,
+      tableArea: snapshot.tables.find((t) => t.id === b.tableId)?.area ?? null,
+      covers: b.covers,
+      note: b.note ?? null,
+      version: 1,
+      currency: snapshot.business.currency,
+      openedAt: now.toISOString(),
+      openedByName: nameOf(claims.mid),
+      openedByMembershipId: claims.mid,
+      closedAt: null,
+      ...(b.customerId ? { customerId: b.customerId } : {}),
+      lines: [],
+    };
+    await w.db.insert(liveOrders).values({
+      id: state.id,
+      locationId: state.locationId,
+      status: state.status,
+      tableId: state.tableId,
+      tradingDay: day,
+      orderNumber: state.orderNumber,
+      version: state.version,
+      data: state,
+      openedAt: now,
+      updatedAt: now,
+    });
+    w.emit({
+      type: 'order.opened',
+      occurredAt: state.openedAt,
+      receivedAt: receivedAt.toISOString(),
+      by: actor(claims),
+      orderId: state.id,
+      version: state.version,
+      order: structuredClone(state),
+    });
+    return state;
+  }
+
   app.post('/api/v1/orders', async (req, reply) => {
     const claims = await auth.pos(req);
     const b = parse(createOrderSchema, req.body);
     checkNewOrder(b);
     here(b.locationId);
     const { identity, snapshot } = auth.venue();
-    const table = b.tableId ? snapshot.tables.find((t) => t.id === b.tableId) : undefined;
-    // An order taken while the tablet was offline is kept, even if HQ removed its table since, or the day changed.
     const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
-    if (b.tableId) {
-      if (!table || !(table.isActive || queued)) throw notFound('Table not found');
-    }
+    tableFor(b.tableId, queued);
     const order = await store.write(identity, async (w) => {
       if (!queued) await assertNewOrders(w.db, snapshot.location, new Date());
-      if (b.tableId) {
-        const [existing] = await w.db
-          .select({ id: liveOrders.id })
-          .from(liveOrders)
-          .where(and(eq(liveOrders.tableId, b.tableId), eq(liveOrders.status, 'open')));
-        if (existing)
-          throw new RelayError(409, 'TABLE_OCCUPIED', 'That table already has an open order', {
-            orderId: existing.id,
-          });
-      }
       if (b.id) {
         const [same] = await w.db
           .select({ id: liveOrders.id })
@@ -430,62 +507,106 @@ export function registerPosRoutes(
           .where(eq(liveOrders.id, b.id));
         if (same) throw new RelayError(409, 'ORDER_EXISTS', 'An order with that id already exists');
       }
-      const { at: now, receivedAt } = eventTime(req);
-      const { location } = snapshot;
-      const day = tradingDay(now, location.timezone, location.dayRolloverHour);
-      const [counter] = await w.db
-        .insert(orderCounters)
-        .values({ locationId: location.id, tradingDay: day, lastNumber: 1 })
-        .onConflictDoUpdate({
-          target: [orderCounters.locationId, orderCounters.tradingDay],
-          set: { lastNumber: sql`${orderCounters.lastNumber} + 1` },
-        })
-        .returning({ n: orderCounters.lastNumber });
-      const state: OrderState = {
-        id: b.id ?? newId(),
-        orgId: identity.orgId,
-        businessId: identity.businessId,
-        locationId: location.id,
-        orderNumber: counter!.n,
-        tradingDay: day,
-        type: b.type,
-        status: 'open',
-        tableId: b.tableId ?? null,
-        tableArea: table?.area ?? null,
-        covers: b.covers,
-        note: b.note ?? null,
-        version: 1,
-        currency: snapshot.business.currency,
-        openedAt: now.toISOString(),
-        openedByName: nameOf(claims.mid),
-        openedByMembershipId: claims.mid,
-        closedAt: null,
-        lines: [],
-      };
-      await w.db.insert(liveOrders).values({
-        id: state.id,
-        locationId: state.locationId,
-        status: state.status,
-        tableId: state.tableId,
-        tradingDay: day,
-        orderNumber: state.orderNumber,
-        version: state.version,
-        data: state,
-        openedAt: now,
-        updatedAt: now,
-      });
-      w.emit({
-        type: 'order.opened',
-        occurredAt: state.openedAt,
-        receivedAt: receivedAt.toISOString(),
-        by: actor(claims),
-        orderId: state.id,
-        version: state.version,
-        order: state,
-      });
-      return orderFor(state);
+      return orderFor(await openOrder(w, claims, b, eventTime(req)));
     });
     return reply.code(201).send(order);
+  });
+
+  /**
+   * A whole new order in one go: opened, its items sent to the kitchen, its discount given; all or nothing, and once.
+   * One taken while the tablet was cut off comes without its discount (that follows by itself, like on any offline
+   * order), and keeps the day and the table it was taken for.
+   */
+  app.post('/api/v1/orders/place', async (req, reply) => {
+    const claims = await auth.pos(req);
+    const b = parse(placeOrderSchema, req.body);
+    checkNewOrder(b);
+    here(b.locationId);
+    const { identity, snapshot } = auth.venue();
+    const queued = req.headers[OCCURRED_AT_HEADER] !== undefined;
+    /** This very request made an order before (a second tap, a lost answer): that order. */
+    const before = async (db: RelayDb) => {
+      const state = await loadState(db, b.id);
+      if (!state) return null;
+      const order = orderFor(state, (await moneyOf(db, [state.id])).get(state.id));
+      if (!samePlacement(order, b)) throw placedAlready(order);
+      return order;
+    };
+    const there = await store.read(before);
+    if (there) return reply.code(200).send(there);
+    tableFor(b.tableId, queued);
+    const approver = b.discount?.approval
+      ? await auth.authorise(claims, 'orders:discount', b.discount.approval)
+      : null;
+    const { order, again } = await store.write(identity, async (w) => {
+      const same = await before(w.db);
+      if (same) return { order: same, again: true };
+      if (!queued) await assertNewOrders(w.db, snapshot.location, new Date());
+      const time = eventTime(req);
+      const menu = menuForSale(
+        snapshot.menu,
+        snapshot.unavailableItemIds,
+        await localAvailability(w.db),
+      );
+      const names = new Map(
+        snapshot.menu.categories.flatMap((c) => c.items.map((i) => [i.id, i.name])),
+      );
+      const lines = placedLines(menu, b.lines, {
+        nameOf: (id) => names.get(id) ?? null,
+        samePrices: !queued,
+      });
+      const state = await openOrder(
+        w,
+        claims,
+        {
+          ...b,
+          note: null,
+          customerId: b.customerId ? auth.hq.customers.customer(b.customerId).id : null,
+        },
+        time,
+      );
+      const emit = (type: OrderEventType, extra: object = {}) => {
+        state.version += 1;
+        w.emit({
+          ...extra,
+          type,
+          occurredAt: time.at.toISOString(),
+          receivedAt: time.receivedAt.toISOString(),
+          by: actor(claims),
+          orderId: state.id,
+          version: state.version,
+          order: structuredClone(state),
+        });
+      };
+      state.lines = lines.map((l) => ({
+        ...l,
+        revenueAccountId: snapshot.revenueAccounts[l.menuItemId!] ?? null,
+        createdAt: time.at.toISOString(),
+        voidedAt: null,
+      }));
+      emit('order.sent', { tickets: await sendPending(w.db, state, time.at) });
+      if (b.discount) {
+        const plan = discountPlan(state, false, b.discount, {
+          manager: approver !== null || claims.perms.includes('orders:discount'),
+          name: nameOf(claims.mid),
+          approvedByName: approver?.name ?? null,
+          at: time.at,
+        });
+        state.discount = plan.given;
+        emit('order.discounted', {
+          lineIds: [],
+          reason: b.discount.reason ?? undefined,
+          approvedByName: approver?.name ?? null,
+          approvedBy: approver,
+        });
+      }
+      await saveState(w.db, state);
+      const made = orderFor(state);
+      if (!queued) checkPlacedTotal(made, b.totalMinor);
+      return { order: made, again: false };
+    });
+    if (!again) printing?.kick();
+    return reply.code(again ? 200 : 201).send(order);
   });
 
   app.get('/api/v1/orders/:id', async (req) => {
@@ -648,11 +769,43 @@ export function registerPosRoutes(
     return settleTickets(db, state, [line.ticketId]);
   }
 
+  /** Everything on the order that is not sent yet becomes sent: one kitchen ticket per station, printed too. */
+  async function sendPending(db: RelayDb, state: OrderState, now: Date) {
+    const tickets: KitchenTicketState[] = [];
+    for (const { stationId, lineIds } of ticketsToSend(state.lines)) {
+      const ticket: KitchenTicketState = {
+        id: newId(),
+        orderId: state.id,
+        locationId: state.locationId,
+        stationId,
+        status: 'new',
+        sentAt: now.toISOString(),
+        doneAt: null,
+      };
+      await db.insert(liveTickets).values({ ...ticket, sentAt: now, doneAt: null, bumpedAt: null });
+      for (const line of state.lines.filter((l) => lineIds.includes(l.id)))
+        Object.assign(line, { status: 'sent', sentAt: ticket.sentAt, ticketId: ticket.id });
+      tickets.push(ticket);
+    }
+    // Printed tickets commit with the send: a printer that is off prints them when it is back (printing.ts).
+    const { snapshot } = auth.venue();
+    await queueKitchenTickets(
+      db,
+      tickets.map((t) => kitchenTicketOf(t, state, (tid) => (tid ? tableName(tid) : null))),
+      {
+        stations: snapshot.menu.stations,
+        courseNames: snapshot.menu.courseNames,
+        timezone: snapshot.location.timezone,
+      },
+    );
+    return tickets;
+  }
+
   app.post('/api/v1/orders/:id/send', async (req) => {
     const claims = await auth.pos(req);
     const { id } = parse(idParam, req.params);
     const b = parse(sendOrderSchema, req.body ?? {});
-    const tickets: KitchenTicketState[] = [];
+    let tickets: KitchenTicketState[] = [];
     const order = await mutate(
       req,
       claims,
@@ -660,35 +813,7 @@ export function registerPosRoutes(
       b.version,
       'order.sent',
       async (state, w, _money, time) => {
-        const now = time.at;
-        for (const { stationId, lineIds } of ticketsToSend(state.lines)) {
-          const ticket: KitchenTicketState = {
-            id: newId(),
-            orderId: state.id,
-            locationId: state.locationId,
-            stationId,
-            status: 'new',
-            sentAt: now.toISOString(),
-            doneAt: null,
-          };
-          await w.db
-            .insert(liveTickets)
-            .values({ ...ticket, sentAt: now, doneAt: null, bumpedAt: null });
-          for (const line of state.lines.filter((l) => lineIds.includes(l.id)))
-            Object.assign(line, { status: 'sent', sentAt: ticket.sentAt, ticketId: ticket.id });
-          tickets.push(ticket);
-        }
-        // Printed tickets commit with the send: a printer that is off prints them when it is back (printing.ts).
-        const { snapshot } = auth.venue();
-        await queueKitchenTickets(
-          w.db,
-          tickets.map((t) => kitchenTicketOf(t, state, (tid) => (tid ? tableName(tid) : null))),
-          {
-            stations: snapshot.menu.stations,
-            courseNames: snapshot.menu.courseNames,
-            timezone: snapshot.location.timezone,
-          },
-        );
+        tickets = await sendPending(w.db, state, time.at);
         return { tickets };
       },
     );
@@ -860,7 +985,7 @@ export function registerPosRoutes(
   function discountPlan(
     state: OrderState,
     hasPayments: boolean,
-    b: GiveDiscount,
+    b: Pick<GiveDiscount, 'lineId' | 'discountId' | 'kind' | 'value' | 'reason'>,
     by: { manager: boolean; name: string; approvedByName: string | null; at: Date },
   ) {
     const { menu } = auth.venue().snapshot;

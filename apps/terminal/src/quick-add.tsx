@@ -39,74 +39,95 @@ export function QuickAdd({
   onSearch,
   typed,
   onTyped,
+  placeholder = 'Find an item',
 }: {
   search: string;
   onSearch: (text: string) => void;
   /** The digits typed on the pad; '' is 1. */
   typed: string;
   onTyped: (typed: string) => void;
+  placeholder?: string;
 }) {
+  const quantity = quantityOf(typed);
+  // 40px with 8px between them: a finger has 48px for each.
+  const key =
+    "relative size-5 rounded-lg px-0 text-body after:absolute after:-inset-0.5 after:content-['']";
+  const caption = 'text-body [@media(max-height:859px)]:sr-only';
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <div className="relative min-w-23 flex-1" role="search">
-        <Search
-          aria-hidden
-          className="pointer-events-none absolute left-1.5 top-1/2 size-2.5 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          type="search"
-          aria-label="Find an item"
-          placeholder="Find an item"
-          autoComplete="off"
-          enterKeyHint="search"
-          value={search}
-          onChange={(e) => onSearch(e.target.value)}
-          // The next search replaces this one: the results stay after a tap, so nothing moves under a finger.
-          onFocus={(e) => e.currentTarget.select()}
-          // Puts the on-screen keyboard away.
-          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          className="h-6 px-5 text-body-lg [&::-webkit-search-cancel-button]:hidden"
-        />
-        {search ? (
+    <div className="flex shrink-0 flex-wrap items-end gap-x-2 gap-y-1">
+      <div className="grid min-w-23 flex-1 gap-0.5" role="search">
+        <span className={cn(caption, 'font-medium')} aria-hidden>
+          Search menu
+        </span>
+        <div className="relative">
+          <Search
+            aria-hidden
+            className="pointer-events-none absolute left-1.5 top-1/2 size-2.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            type="search"
+            aria-label="Search menu: find an item"
+            placeholder={placeholder}
+            autoComplete="off"
+            enterKeyHint="search"
+            value={search}
+            onChange={(e) => onSearch(e.target.value)}
+            // The next search replaces this one: the results stay after a tap, so nothing moves under a finger.
+            onFocus={(e) => e.currentTarget.select()}
+            // Puts the on-screen keyboard away.
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            className="h-6 rounded-lg px-4.5 text-body [&::-webkit-search-cancel-button]:hidden"
+          />
+          {search ? (
+            <Button
+              variant="ghost"
+              className="absolute right-0 top-0 size-6 px-0"
+              aria-label="Clear the search"
+              onClick={() => onSearch('')}
+            >
+              <X aria-hidden />
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      <div className="grid gap-0.5">
+        <span className={cn(caption, 'text-caption text-muted-foreground')} aria-hidden>
+          Quantity
+        </span>
+        <div
+          className="flex min-h-6 flex-wrap items-center gap-1"
+          role="group"
+          aria-label="Quantity pad"
+        >
+          <output
+            aria-label="Quantity to add"
+            className="min-w-3 text-body font-semibold text-primary tabular-nums"
+          >
+            {quantity}×
+          </output>
+          {DIGITS.map((d) => (
+            <Button
+              key={d}
+              variant="outline"
+              className={cn(
+                key,
+                d === String(quantity) && 'border-primary bg-primary-soft text-primary',
+              )}
+              onClick={() => onTyped(pressQuantity(typed, d))}
+            >
+              {d}
+            </Button>
+          ))}
           <Button
-            variant="ghost"
-            className="absolute right-0 top-0 size-6 px-0"
-            aria-label="Clear the search"
-            onClick={() => onSearch('')}
+            variant="outline"
+            className={key}
+            aria-label="Quantity back to 1"
+            disabled={typed === ''}
+            onClick={() => onTyped('')}
           >
             <X aria-hidden />
           </Button>
-        ) : null}
-      </div>
-      <div className="flex flex-wrap items-center gap-0.5" role="group" aria-label="Quantity pad">
-        <output
-          aria-label="Quantity to add"
-          className={cn(
-            'w-6 text-center text-title font-semibold tabular-nums',
-            typed === '' ? 'text-muted-foreground' : 'text-primary',
-          )}
-        >
-          {quantityOf(typed)}×
-        </output>
-        {DIGITS.map((d) => (
-          <Button
-            key={d}
-            variant="outline"
-            className="h-6 w-5.5 px-0 text-title-sm"
-            onClick={() => onTyped(pressQuantity(typed, d))}
-          >
-            {d}
-          </Button>
-        ))}
-        <Button
-          variant="ghost"
-          className="h-6 w-5.5 px-0"
-          aria-label="Quantity back to 1"
-          disabled={typed === ''}
-          onClick={() => onTyped('')}
-        >
-          <X aria-hidden />
-        </Button>
+        </div>
       </div>
     </div>
   );
