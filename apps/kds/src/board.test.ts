@@ -9,10 +9,15 @@ import { describe, expect, it } from 'vitest';
 import {
   arrived,
   byCourse,
+  byLane,
+  elapsedSeconds,
   filterTickets,
   formatElapsed,
+  laneOf,
+  laneSteps,
   leftToMake,
-  packColumns,
+  onScreen,
+  standsOut,
   stationCards,
   stationChips,
   summary,
@@ -21,7 +26,8 @@ import {
   ticketTone,
   unseenWithoutStation,
   waitsForWaiter,
-  withStep,
+  withoutTicket,
+  withSteps,
   withTicket,
 } from './board';
 import { chosenStation } from './api';
@@ -56,11 +62,18 @@ describe('timers', () => {
     expect(formatElapsed(75 * 60 + 3)).toBe('75:03');
   });
 
-  it('colours by age: fresh under 3 min, amber from 10, red from 15', () => {
-    expect(ticketTone(40)).toBe('fresh');
-    expect(ticketTone(3 * 60)).toBe('normal');
+  it('is neutral under 10 min, approaching from 10, over target from 15', () => {
+    expect(ticketTone(40)).toBe('normal');
+    expect(ticketTone(10 * 60 - 1)).toBe('normal');
     expect(ticketTone(10 * 60)).toBe('warn');
     expect(ticketTone(15 * 60)).toBe('late');
+  });
+
+  it('stands still once the ticket is finished', () => {
+    const t = ticket({ minutesAgo: 20 });
+    expect(elapsedSeconds(t, NOW)).toBe(20 * 60);
+    const doneAt = new Date(NOW - 12 * 60_000).toISOString();
+    expect(elapsedSeconds({ ...t, doneAt }, NOW)).toBe(8 * 60);
   });
 });
 
@@ -114,25 +127,6 @@ describe('a screen set to one kitchen', () => {
 });
 
 describe('layout', () => {
-  it('fills the top row oldest first, then the shortest column', () => {
-    const big = ticket({
-      lines: Array.from({ length: 6 }, (_, i) => ({
-        id: `l${i}`,
-        name: 'Item',
-        quantity: 1,
-        course: 1,
-        seat: null,
-        note: null,
-        modifiers: [],
-        status: 'sent' as const,
-      })),
-    });
-    const [a, b, c] = [ticket(), ticket(), ticket()];
-    const cols = packColumns([big, a, b, c], 3);
-    expect(cols.map((col) => col.map((t) => t.id))).toEqual([[big.id], [a.id, c.id], [b.id]]);
-    expect(packColumns([], 4)).toEqual([[], [], [], []]);
-  });
-
   it('groups lines by course', () => {
     const line = (course: number, name: string) => ({
       id: name,
@@ -173,14 +167,22 @@ describe('labels', () => {
     expect(ticketSubtitle(online)).toBe('Online · pickup 18:45');
   });
 
-  it('summarises the board', () => {
+  it('summarises the board, finished tickets that wait for the bump included', () => {
     const tickets = [ticket({ minutesAgo: 16 }), ticket({ minutesAgo: 2 })];
-    expect(summary({ tickets, averageTicketSeconds: 468 }, NOW)).toBe(
-      '2 open tickets · average ticket time 7:48 · 1 over target',
-    );
-    expect(summary({ tickets: [], averageTicketSeconds: null }, NOW)).toBe(
-      '0 open tickets · no tickets bumped yet today · 0 over target',
-    );
+    const took = (minutes: number) =>
+      ticket({ minutesAgo: 30, doneAt: new Date(NOW - (30 - minutes) * 60_000).toISOString() });
+    const toBump = [took(17), took(9)];
+    expect(summary({ tickets, toBump, doneToday: 12, averageTicketSeconds: 468 }, NOW)).toEqual({
+      open: '4 open tickets',
+      today: '12 finished today · average 7:48',
+      over: 2,
+    });
+    expect(
+      summary(
+        { tickets: tickets.slice(1), toBump: [], doneToday: 0, averageTicketSeconds: null },
+        NOW,
+      ),
+    ).toEqual({ open: '1 open ticket', today: 'No tickets bumped yet today', over: 0 });
   });
 });
 
@@ -229,16 +231,85 @@ describe('items on a ticket', () => {
     const t = ticket({ lines: [line('a'), line('b', { preparingAt: at })] });
     const now = (b: KitchenBoard, id: string) =>
       b.tickets[0]!.lines.find((l) => l.id === id)!.kitchen;
-    let b = withStep(board([t]), 'a', { from: 'sent', to: 'preparing' }, at);
+    let b = withSteps(board([t]), [{ lineId: 'a', from: 'sent', to: 'preparing' }], at);
     expect(now(b, 'a')).toMatchObject({ preparingAt: at, readyAt: null });
-    b = withStep(b, 'b', { from: 'preparing', to: 'ready' }, at);
+    b = withSteps(b, [{ lineId: 'b', from: 'preparing', to: 'ready' }], at);
     expect(now(b, 'b')).toMatchObject({ preparingAt: at, readyAt: at });
-    b = withStep(b, 'b', { from: 'ready', to: 'preparing' }, at);
+    b = withSteps(b, [{ lineId: 'b', from: 'ready', to: 'preparing' }], at);
     expect(now(b, 'b')!.readyAt).toBeNull();
-    expect(withStep(b, 'b', { from: 'ready', to: 'sent' }, at)).toEqual(b);
+    expect(withSteps(b, [{ lineId: 'b', from: 'ready', to: 'sent' }], at)).toEqual(b);
   });
 
-  it('knows what Bump makes ready, and what waits for the waiter', () => {
+  it('puts each ticket in the lane that fits', () => {
+    const made = { preparingAt: at, readyAt: at };
+    const lane = (...lines: KitchenLine[]) => laneOf({ status: 'new', lines });
+    expect(lane(line('a'), line('b'))).toBe('start');
+    expect(lane(line('a'), line('b', { preparingAt: at }))).toBe('cooking');
+    expect(lane(line('a'), line('b', made))).toBe('cooking');
+    expect(lane(line('a', made), line('b', { readyAt: at }))).toBe('finish');
+    // What was voided does not count, whatever it was.
+    expect(lane(line('a'), line('b', { preparingAt: at }, { status: 'void' }))).toBe('start');
+    expect(lane(line('a', made), line('b', null, { status: 'void' }))).toBe('finish');
+    // A question to the waiter keeps it in the middle, also when nothing else is left.
+    expect(lane(line('a', { ask: ask('open') }))).toBe('cooking');
+    expect(lane(line('a', made), line('b', { ask: ask('open') }))).toBe('cooking');
+    expect(lane(line('a'), line('b', { ask: ask('kept') }))).toBe('start');
+    // Served in part: the rest still waits to be bumped.
+    expect(lane(line('a', { ...made, servedAt: at }), line('b', made))).toBe('finish');
+    const tickets = [
+      ticket({ minutesAgo: 3, lines: [line('x')] }),
+      ticket({ minutesAgo: 9, lines: [line('y')] }),
+      ticket({ minutesAgo: 1, lines: [line('z', { preparingAt: at })] }),
+    ];
+    const lanes = byLane(onScreen(board(tickets)));
+    expect(lanes.start.map((t) => t.lines[0]!.id)).toEqual(['y', 'x']);
+    expect([lanes.cooking.length, lanes.finish.length]).toEqual([1, 0]);
+  });
+
+  it('moves a ticket on with one button: what each item was on the screen goes along', () => {
+    const t = ticket({
+      lines: [
+        line('new'),
+        line('busy', { preparingAt: at }),
+        line('made', { readyAt: at }),
+        line('asked', { ask: ask('open') }),
+        line('off', null, { status: 'void' }),
+      ],
+    });
+    expect(laneSteps(t, 'preparing')).toEqual([{ lineId: 'new', from: 'sent', to: 'preparing' }]);
+    expect(laneSteps(t, 'ready')).toEqual([
+      { lineId: 'new', from: 'sent', to: 'ready' },
+      { lineId: 'busy', from: 'preparing', to: 'ready' },
+    ]);
+    const plain = ticket({ lines: [line('a'), line('b')] });
+    let b = withSteps(board([plain]), laneSteps(plain, 'preparing'), at);
+    expect(laneOf(b.tickets[0]!)).toBe('cooking');
+    b = withSteps(b, laneSteps(b.tickets[0]!, 'ready'), at);
+    expect([b.tickets, b.toBump!.map((x) => [x.id, x.status, x.doneAt])]).toEqual([
+      [],
+      [[plain.id, 'done', at]],
+    ]);
+    // An undo sends it back; the bump takes it off.
+    const back = withSteps(b, [{ lineId: 'a', from: 'ready', to: 'preparing' }], at);
+    expect([laneOf(back.tickets[0]!), back.tickets[0]!.doneAt, back.toBump]).toEqual([
+      'cooking',
+      null,
+      [],
+    ]);
+    expect(onScreen(withoutTicket(b, plain.id))).toEqual([]);
+  });
+
+  it('says how far an item is where its card does not', () => {
+    const started = line('a', { preparingAt: at });
+    const ready = line('b', { readyAt: at });
+    expect([standsOut('cooking', started), standsOut('cooking', ready)]).toEqual([false, true]);
+    expect([standsOut('finish', ready), standsOut('start', line('c'))]).toEqual([false, false]);
+    expect(standsOut('cooking', line('d'))).toBe(true);
+    expect(standsOut('finish', line('e', { readyAt: at, servedAt: at }))).toBe(true);
+    expect(standsOut('cooking', line('f', null, { status: 'void' }))).toBe(false);
+  });
+
+  it('knows what is left to make, and what waits for the waiter', () => {
     const t = ticket({
       lines: [
         line('left'),
@@ -254,10 +325,19 @@ describe('items on a ticket', () => {
     expect(waitsForWaiter({ lines: [line('x', { ask: ask('kept') })] })).toBe(false);
   });
 
-  it('takes the server’s answer: a ticket that is done leaves the board', () => {
+  it('takes the server’s answer: finished waits for the bump, bumped leaves, recalled comes back', () => {
     const [a, b] = [ticket(), ticket()];
-    expect(withTicket(board([a, b]), { ...a, status: 'done' }).tickets).toEqual([b]);
-    expect(withTicket(board([a, b]), { ...b, tableName: 'New' }).tickets[1]!.tableName).toBe('New');
+    const done: KitchenTicket = { ...a, status: 'done', doneAt: at, bumpedAt: null };
+    const finished = withTicket(board([a, b]), done);
+    expect([finished.tickets, finished.toBump]).toEqual([[b], [done]]);
+    const bumped = withTicket(finished, { ...done, bumpedAt: at });
+    expect([bumped.tickets, bumped.toBump]).toEqual([[b], []]);
+    expect(withTicket(bumped, done).toBump).toEqual([done]);
+    // A server from before the bump was kept knows done only: off the screen, as it was.
+    expect(onScreen(withTicket(board([a, b]), { ...a, status: 'done' }))).toEqual([b]);
+    expect(
+      onScreen(withTicket(board([a, b]), { ...b, tableName: 'New' })).map((t) => t.tableName),
+    ).toEqual([a.tableName, 'New']);
   });
 
   it('has a card per station, one for tickets without, and one for all', () => {
@@ -285,8 +365,18 @@ describe('items on a ticket', () => {
   });
 
   it('finds the ticket of a station that was removed under "No station"', () => {
-    const b = arrived(board([ticket({ stationId: 'gone' }), ticket({ stationId: 'grill' })]));
+    const b = arrived(
+      board([ticket({ stationId: 'gone' }), ticket({ stationId: 'grill' })], {
+        toBump: [ticket({ stationId: 'gone', status: 'done' })],
+      }),
+    );
     expect(b.tickets.map((t) => t.stationId)).toEqual([null, 'grill']);
+    // Finished ones count too: somebody has to take them off the screen.
+    expect(stationChips(b).map((c) => `${c.label} ${c.count}`)).toEqual([
+      'All 3',
+      'Grill 1',
+      'No station 2',
+    ]);
     expect(stationChips(board([]), 'none').map((c) => c.label)).toEqual([
       'All',
       'Grill',

@@ -9,7 +9,7 @@ import {
   type KitchenTicket,
   type Order,
 } from '@tably/domain';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
 import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase, STAFF_PIN } from './helpers';
@@ -254,9 +254,15 @@ describe('HQ kitchen pages without a Relay', () => {
       'done',
     );
     const back = await ok<KitchenTicket>(api('POST', `/locations/${loc}/kitchen-recall`));
-    expect(back).toMatchObject({ status: 'new', lines: [{ name: 'Rigatoni' }] });
+    expect(back).toMatchObject({ status: 'done', bumpedAt: null, lines: [{ name: 'Rigatoni' }] });
+    // "Mark ready" is not a bump: the kitchen screen and HQ's display both show it until somebody bumps it.
+    const both = [ready.id, back.id].sort();
+    expect((await board()).toBump.map((t) => t.id).sort()).toEqual(both);
+    const screen = await ok<KitchenBoard>(kds('GET', '/kds/board'));
+    expect(screen.toBump!.map((t) => t.id).sort()).toEqual(both);
     await Promise.all([1, 2].map(() => ok(api('POST', `${ticketOf(a, 'Rigatoni')}/bump`))));
     expect((await board()).readyTickets).toHaveLength(2);
+    expect((await board()).toBump.map((t) => t.id)).toEqual([ready.id]);
 
     const chef = await member('Pat Chef', 'staff', loc);
     const served = await ok<KitchenTicket>(
@@ -371,7 +377,7 @@ describe('HQ kitchen pages without a Relay', () => {
     await ok(api('POST', `${ticketOf(done, 'Rigatoni')}/bump`));
     await owners.db
       .update(schema.kitchenTickets)
-      .set({ sentAt: new Date(Date.now() - 90_000) })
+      .set({ sentAt: sql`done_at - interval '90 seconds'` })
       .where(eq(schema.kitchenTickets.orderId, early.id));
     for (const o of [open, done])
       await owners.db

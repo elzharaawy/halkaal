@@ -116,15 +116,28 @@ test('preparing, ready, the alert, served, "Can’t make this" and the start pag
     await expect(ticket).not.toContainText(items.espresso.name); // the bar's
 
     // ── Preparing, a wrong tap undone, ready ────────────────────────────────
+    const inLane = (name: string) =>
+      kitchen
+        .getByRole('region', { name, exact: true })
+        .getByRole('article', { name: `Ticket ${table.name}` });
+    /** The item's own button says how far it is. */
+    const stands = (key: keyof typeof items, state: string) =>
+      expect(
+        ticket.getByRole('button', { name: new RegExp(`^1× ${items[key].name}: ${state}`) }),
+      ).toBeVisible();
+    await expect(inLane('Start cooking')).toBeVisible();
     await tap('bruschetta');
-    await expect(dish('bruschetta')).toContainText('Preparing');
+    // One item started: the ticket is being cooked, and what was not started says so.
+    await expect(inLane('Cooking')).toBeVisible();
+    await stands('bruschetta', 'Preparing');
+    await expect(dish('lasagne')).toContainText('Sent');
     await expect(line('bruschetta')).toContainText('Preparing', SOON);
     await tap('lasagne');
-    await expect(dish('lasagne')).toContainText('Preparing');
+    await stands('lasagne', 'Preparing');
     await ticket.getByRole('button', { name: `Undo preparing: ${items.lasagne.name}` }).click();
-    await expect(dish('lasagne')).not.toContainText('Preparing');
+    await stands('lasagne', 'Sent');
     await tap('lasagne');
-    await expect(dish('lasagne')).toContainText('Preparing');
+    await stands('lasagne', 'Preparing');
     const quietUntilNow = await chimes();
     await tap('bruschetta');
     await expect(dish('bruschetta')).toContainText('Ready');
@@ -211,9 +224,13 @@ test('preparing, ready, the alert, served, "Can’t make this" and the start pag
 
     // ── The last open item is ready: the ticket is done ─────────────────────
     await expect(dish('tiramisu').getByText('(void)')).toBeAttached(SOON);
-    await tap('lasagne');
-    await expect(ticket).toHaveCount(0, SOON);
+    await ticket.getByRole('button', { name: `Finish cooking: ${table.name}` }).click();
+    // The waiter hears it now, not at the bump.
+    await expect(inLane('Finish')).toBeVisible();
     await expect(ready).toContainText(items.lasagne.name, SOON);
+    await ticket.getByRole('button', { name: `Bump ticket: ${table.name}` }).click();
+    await expect(ticket).toHaveCount(0, SOON);
+    await expect(ready).toContainText(items.lasagne.name);
 
     // ── Nobody comes for it: amber, then red until it is silenced ───────────
     // The server's clock runs ahead; everything else is what it says.
@@ -240,8 +257,9 @@ test('preparing, ready, the alert, served, "Can’t make this" and the start pag
     await kitchen.getByRole('button', { name: 'Back to the start page' }).click();
     await expect.poll(async () => (await numbers('Kitchen'))[2], SOON).toBe(before[2]! + 1);
     await card('Bar').click();
-    await kitchen.getByRole('button', { name: `Bump ${table.name}` }).click();
-    await expect(ticket).toHaveCount(0);
+    await ticket.getByRole('button', { name: `Start cooking: ${table.name}` }).click();
+    await ticket.getByRole('button', { name: `Finish cooking: ${table.name}` }).click();
+    await expect(inLane('Finish')).toBeVisible();
     await expect(order.getByText('2 ready to serve')).toBeVisible(SOON);
     await ready.getByRole('button', { name: /^See all/ }).click();
     const list = page.getByRole('region', { name: 'Ready to serve' });
@@ -250,6 +268,8 @@ test('preparing, ready, the alert, served, "Can’t make this" and the start pag
     await shot(page, 'till-kitchen-list');
     await list.getByRole('button', { name: 'All served' }).click();
     await expect(list).toContainText('Nothing waits for you.');
+    // Served: nobody has to bump it.
+    await expect(ticket).toHaveCount(0, SOON);
     const states = (await bill()).lines
       .filter((l: { status: string }) => l.status === 'sent')
       .map((l: { kitchen: { servedByName: string } }) => l.kitchen.servedByName);

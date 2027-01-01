@@ -6,6 +6,9 @@ import {
   atStation,
   attentionOf,
   closedBecause,
+  cooked,
+  cookedTone,
+  displayTicketsOf,
   isAlert,
   minutes,
   pack,
@@ -342,6 +345,29 @@ describe('the buttons', () => {
 });
 
 describe('the display', () => {
+  it('shows what the kitchen screen shows: to make, and finished until it is bumped, at the time it took', () => {
+    const made = { readyAt: ago(2) };
+    const board = {
+      stations: STATIONS,
+      olderTicketIds: [],
+      tickets: [ticket(1, 'grill', '4', 'Marco Rossi', ago(5), [line(1, 'Steak')])],
+      toBump: [
+        ticket(2, 'grill', '5', 'Marco Rossi', ago(14), [line(1, 'Soup', made)], {
+          status: 'done',
+          doneAt: ago(2),
+        }),
+      ],
+    };
+    const cards = displayTicketsOf(board);
+    expect(cards.map((t) => [t.orderNumber, t.column])).toEqual([
+      [2, 'ready'],
+      [1, 'new'],
+    ]);
+    // 12 minutes, however long it waits to be bumped.
+    expect(cards.map((t) => cooked(t, NOW))).toEqual([12 * 60, 5 * 60]);
+    expect(cards.map((t) => cookedTone(t, NOW))).toEqual(['warning', 'none']);
+  });
+
   it('fills its columns from the oldest ticket on, as the design does', () => {
     const open = all().filter((t) => t.column !== 'ready');
     const packed = (n: number) => pack(open, n).map((c) => c.map((t) => t.orderNumber));

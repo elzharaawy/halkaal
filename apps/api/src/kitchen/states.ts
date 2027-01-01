@@ -1,5 +1,7 @@
 import { schema } from '@tably/db/pg';
 import {
+  bumpItems,
+  checkReady,
   settleTicket,
   type AlertOrder,
   type KitchenChanges,
@@ -80,7 +82,12 @@ export async function settleTickets(
     }
     const [saved] = await tx
       .update(kitchenTickets)
-      .set({ status: now.status, doneAt: now.doneAt ? new Date(now.doneAt) : null })
+      // Finished just now it waits for its bump; with something to make again the bump is undone.
+      .set({
+        status: now.status,
+        doneAt: now.doneAt ? new Date(now.doneAt) : null,
+        bumpedAt: null,
+      })
       .where(eq(kitchenTickets.id, t.id))
       .returning();
     out.push(saved!);
@@ -97,6 +104,34 @@ export async function changeItems(
   if (changes.size === 0) return ticket;
   await saveKitchen(tx, changes);
   return (await settleTickets(tx, [ticket.id]))[0]!;
+}
+
+/**
+ * Bump: the ticket leaves the kitchen screen. `onlyReady`: not before it is finished. Otherwise everything left becomes ready
+ * first, and it stays while the waiter has to answer about an item. Bumped twice, it was bumped the first time.
+ */
+export async function bumpTicket(
+  tx: Tx,
+  ticket: TicketRow,
+  { onlyReady = false } = {},
+): Promise<TicketRow> {
+  if (onlyReady) checkReady(ticket);
+  const now = new Date();
+  const done =
+    ticket.status === 'done'
+      ? ticket
+      : await changeItems(
+          tx,
+          ticket,
+          bumpItems((await linesOfTickets(tx, [ticket.id])).map(kitchenLine), now.toISOString()),
+        );
+  if (done.status !== 'done' || done.bumpedAt) return done;
+  const [bumped] = await tx
+    .update(kitchenTickets)
+    .set({ bumpedAt: now })
+    .where(eq(kitchenTickets.id, ticket.id))
+    .returning();
+  return bumped!;
 }
 
 /** Today's bills with something ready or asked, as the till's alerts read them. */

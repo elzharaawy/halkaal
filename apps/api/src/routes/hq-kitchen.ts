@@ -3,7 +3,7 @@ import {
   errorResponseSchema,
   hqKitchenAskedSchema,
   hqKitchenBoardSchema,
-  hqKitchenStepsSchema,
+  ticketStepsSchema,
   kitchenTicketSchema,
   uuidSchema,
   type HqKitchenCommand,
@@ -24,7 +24,13 @@ import {
   stationPace,
 } from '../kitchen/board';
 import { askRelay, latestAsked, noteWatching, relayTooOld } from '../kitchen/hq-commands';
-import { changeItems, kitchenLine, linesOfTickets, lockTicket } from '../kitchen/states';
+import {
+  bumpTicket,
+  changeItems,
+  kitchenLine,
+  linesOfTickets,
+  lockTicket,
+} from '../kitchen/states';
 import type { GuestMail } from '../online/guest-mail';
 import { memberName } from '../orders/moves';
 import { venueLink } from '../relay/link';
@@ -126,6 +132,7 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
           tickets: core.tickets,
           olderTicketIds: core.olderTicketIds,
           readyTickets: await loadTickets(tx, core.ready),
+          toBump: await loadTickets(tx, core.toBump),
           doneToday: core.doneToday,
           averageTicketSeconds: core.averageTicketSeconds,
           stationPace: await stationPace(tx, core),
@@ -158,8 +165,14 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
       }
       const ticket = await lockTicket(tx, loc.id, ticketId);
       const lines = (await linesOfTickets(tx, [ticket.id])).map(kitchenLine);
-      const changes = hqItems({ action, steps }, lines, by.name, new Date().toISOString());
-      const updated = await changeItems(tx, ticket, changes);
+      const updated =
+        action === 'bump'
+          ? await bumpTicket(tx, ticket)
+          : await changeItems(
+              tx,
+              ticket,
+              hqItems({ action, steps }, lines, by.name, new Date().toISOString()),
+            );
       return { ticket: (await loadTickets(tx, [updated]))[0]! };
     });
     if (out.asked) return reply.code(202).send(out.asked);
@@ -177,7 +190,7 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
         summary: 'Start cooking, or mark ready: every item’s step carries what the page showed',
         security: bearer,
         params: ticketParam,
-        body: hqKitchenStepsSchema,
+        body: ticketStepsSchema,
         response: answers,
       },
     },
@@ -191,7 +204,7 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
       schema: {
         tags: ['kitchen'],
         summary:
-          'Make everything left on a ticket ready; an item the waiter still has to answer about stays',
+          'Make everything left on a ticket ready and take it off the kitchen screen; an item the waiter still has to answer about stays',
         security: bearer,
         params: ticketParam,
         response: answers,
@@ -221,7 +234,7 @@ export const hqKitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestM
       preHandler: usePos,
       schema: {
         tags: ['kitchen'],
-        summary: 'Bring back the ticket finished last at this location',
+        summary: 'Bring back the ticket bumped last at this location, its items still ready',
         security: bearer,
         params: locationParam,
         response: answers,

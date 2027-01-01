@@ -5,24 +5,30 @@ import {
   openAskOf,
   type KitchenBoard,
   type KitchenLine,
-  type KitchenStep,
+  type KitchenState,
   type KitchenTicket,
   type LineKitchen,
   type StationNumbers,
+  type TicketStep,
 } from '@tably/domain';
 
-/** Tickets younger than this are highlighted as just in (design: blue cards). */
-export const FRESH_SECONDS = 3 * 60;
+export type TicketTone = 'normal' | 'warn' | 'late';
 
-export type TicketTone = 'fresh' | 'normal' | 'warn' | 'late';
-
-export const elapsedSeconds = (ticket: Pick<KitchenTicket, 'sentAt'>, now: number) =>
-  Math.max(0, Math.floor((now - new Date(ticket.sentAt).getTime()) / 1000));
+/** How long the kitchen has had it. A finished ticket stands still at the time it took. */
+export const elapsedSeconds = (
+  ticket: Pick<KitchenTicket, 'sentAt'> & { doneAt?: string | null },
+  now: number,
+) =>
+  Math.max(
+    0,
+    Math.floor(
+      ((ticket.doneAt ? Date.parse(ticket.doneAt) : now) - Date.parse(ticket.sentAt)) / 1000,
+    ),
+  );
 
 export function ticketTone(seconds: number): TicketTone {
   if (seconds >= KITCHEN_LATE_MINUTES * 60) return 'late';
   if (seconds >= KITCHEN_WARN_MINUTES * 60) return 'warn';
-  if (seconds < FRESH_SECONDS) return 'fresh';
   return 'normal';
 }
 
@@ -41,6 +47,12 @@ export function filterTickets(tickets: KitchenTicket[], filter: StationFilter): 
   return tickets.filter((t) => t.stationId === filter);
 }
 
+/** Every ticket on the screen: to make, and finished but not bumped. Oldest first. */
+export const onScreen = (board: Pick<KitchenBoard, 'tickets' | 'toBump'>): KitchenTicket[] =>
+  [...board.tickets, ...(board.toBump ?? [])].sort(
+    (a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt) || a.id.localeCompare(b.id),
+  );
+
 export interface StationChip {
   value: StationFilter;
   label: string;
@@ -50,28 +62,30 @@ export interface StationChip {
 /** A ticket of a station that was removed since is one without a station: nobody would find it otherwise. */
 export function arrived(board: KitchenBoard): KitchenBoard {
   const known = new Set(board.stations.map((s) => s.id));
+  const placed = (t: KitchenTicket) =>
+    t.stationId && !known.has(t.stationId) ? { ...t, stationId: null } : t;
   return {
     ...board,
-    tickets: board.tickets.map((t) =>
-      t.stationId && !known.has(t.stationId) ? { ...t, stationId: null } : t,
-    ),
+    tickets: board.tickets.map(placed),
+    toBump: (board.toBump ?? []).map(placed),
   };
 }
 
 /** "All 9", "Grill 4", ... and "No station" only when such tickets exist, or that board is open. */
 export function stationChips(
-  board: Pick<KitchenBoard, 'stations' | 'tickets'>,
+  board: Pick<KitchenBoard, 'stations' | 'tickets' | 'toBump'>,
   open: StationFilter = 'all',
 ): StationChip[] {
+  const shown = onScreen(board);
   const chips: StationChip[] = [
-    { value: 'all', label: 'All', count: board.tickets.length },
+    { value: 'all', label: 'All', count: shown.length },
     ...board.stations.map((s) => ({
       value: s.id,
       label: s.name,
-      count: board.tickets.filter((t) => t.stationId === s.id).length,
+      count: shown.filter((t) => t.stationId === s.id).length,
     })),
   ];
-  const unassigned = board.tickets.filter((t) => t.stationId === null).length;
+  const unassigned = shown.filter((t) => t.stationId === null).length;
   if (unassigned > 0 || open === 'none')
     chips.push({ value: 'none', label: 'No station', count: unassigned });
   return chips;
@@ -129,7 +143,7 @@ export function stationCards(board: KitchenBoard, now: number): StationCard[] {
 
 // ─── items ──────────────────────────────────────────────────────────────────
 
-/** What Bump would make ready: everything left, but for what the waiter still has to answer. */
+/** What is still to be made: everything left, but for what the waiter still has to answer. */
 export const leftToMake = (ticket: Pick<KitchenTicket, 'lines'>): KitchenLine[] =>
   ticket.lines.filter(
     (l) =>
@@ -139,9 +153,44 @@ export const leftToMake = (ticket: Pick<KitchenTicket, 'lines'>): KitchenLine[] 
       l.kitchen?.ask?.status !== 'refunded',
   );
 
-/** Whether something on it waits for the waiter: Bump leaves such a ticket on the board. */
+/** Whether something on it waits for the waiter: such a ticket is not finished. */
 export const waitsForWaiter = (ticket: Pick<KitchenTicket, 'lines'>): boolean =>
   ticket.lines.some((l) => l.status !== 'void' && openAskOf(l));
+
+// ─── the three lanes ────────────────────────────────────────────────────────
+
+export const LANES = ['start', 'cooking', 'finish'] as const;
+export type Lane = (typeof LANES)[number];
+
+/**
+ * Start: nothing on it was started. Finish: nothing is left to make. Cooking: everything between, and a ticket that waits
+ * for the waiter's answer.
+ */
+export function laneOf(ticket: Pick<KitchenTicket, 'status' | 'lines'>): Lane {
+  if (waitsForWaiter(ticket)) return 'cooking';
+  if (ticket.status === 'done' || leftToMake(ticket).length === 0) return 'finish';
+  return ticket.lines.some((l) => l.status !== 'void' && kitchenStateOf(l).state !== 'sent')
+    ? 'cooking'
+    : 'start';
+}
+
+export function byLane(tickets: KitchenTicket[]): Record<Lane, KitchenTicket[]> {
+  const lanes: Record<Lane, KitchenTicket[]> = { start: [], cooking: [], finish: [] };
+  for (const t of tickets) lanes[laneOf(t)].push(t);
+  return lanes;
+}
+
+/** What the big button of a lane does to each item, from what the screen shows now. */
+export const laneSteps = (ticket: Pick<KitchenTicket, 'lines'>, to: 'preparing' | 'ready') =>
+  leftToMake(ticket).flatMap((l): TicketStep[] => {
+    const from = kitchenStateOf(l).state;
+    return from === to ? [] : [{ lineId: l.id, from, to }];
+  });
+
+/** An item says how far it is where that is not what its card says already. */
+export const standsOut = (lane: Lane, line: KitchenLine): boolean =>
+  line.status !== 'void' &&
+  kitchenStateOf(line).state !== { start: 'sent', cooking: 'preparing', finish: 'ready' }[lane];
 
 const NOTHING: LineKitchen = {
   preparingAt: null,
@@ -151,39 +200,64 @@ const NOTHING: LineKitchen = {
   ask: null,
 };
 
+/** Each ticket in its own list: with the last item ready it is finished, and an undo makes it one to make again. */
+function sorted(board: KitchenBoard, tickets: KitchenTicket[], at: string): KitchenBoard {
+  const settled = tickets.map((t): KitchenTicket => {
+    const done = laneOf({ ...t, status: 'new' }) === 'finish';
+    if (done === (t.status === 'done')) return t;
+    return { ...t, status: done ? 'done' : 'new', doneAt: done ? at : null, bumpedAt: null };
+  });
+  return {
+    ...board,
+    tickets: settled.filter((t) => t.status !== 'done'),
+    toBump: settled.filter((t) => t.status === 'done'),
+  };
+}
+
 /** The board as it will be once the server took the tap: a cook does not wait for the network. */
-export const withStep = (
+export const withSteps = (
   board: KitchenBoard,
-  lineId: string,
-  step: KitchenStep,
+  steps: readonly { lineId: string; from: KitchenState; to: KitchenState }[],
   at: string,
-): KitchenBoard => ({
+): KitchenBoard =>
+  sorted(
+    board,
+    onScreen(board).map((t) => ({
+      ...t,
+      lines: t.lines.map((l) => {
+        const step = steps.find((s) => s.lineId === l.id);
+        if (!step || kitchenStateOf(l).state !== step.from) return l;
+        const k = l.kitchen ?? NOTHING;
+        const kitchen =
+          step.to === 'ready'
+            ? { ...k, readyAt: at }
+            : step.to === 'sent'
+              ? { ...k, preparingAt: null, readyAt: null }
+              : { ...k, preparingAt: k.preparingAt ?? at, readyAt: null };
+        return { ...l, kitchen };
+      }),
+    })),
+    at,
+  );
+
+/** Bumped: off the screen. */
+export const withoutTicket = (board: KitchenBoard, id: string): KitchenBoard => ({
   ...board,
-  tickets: board.tickets.map((t) => ({
-    ...t,
-    lines: t.lines.map((l) => {
-      if (l.id !== lineId || kitchenStateOf(l).state !== step.from) return l;
-      const k = l.kitchen ?? NOTHING;
-      const kitchen =
-        step.to === 'ready'
-          ? { ...k, readyAt: at }
-          : step.to === 'sent'
-            ? { ...k, preparingAt: null, readyAt: null }
-            : { ...k, preparingAt: k.preparingAt ?? at, readyAt: null };
-      return { ...l, kitchen };
-    }),
-  })),
+  tickets: board.tickets.filter((t) => t.id !== id),
+  toBump: (board.toBump ?? []).filter((t) => t.id !== id),
 });
 
-/** The server's answer in its place; a ticket that is done leaves the board. */
-export const withTicket = (board: KitchenBoard, ticket: KitchenTicket): KitchenBoard =>
-  arrived({
-    ...board,
-    tickets:
-      ticket.status === 'done'
-        ? board.tickets.filter((t) => t.id !== ticket.id)
-        : board.tickets.map((t) => (t.id === ticket.id ? ticket : t)),
-  });
+/** The server's answer in its place. A bumped ticket leaves, and one that was recalled comes back. */
+export function withTicket(board: KitchenBoard, ticket: KitchenTicket): KitchenBoard {
+  const rest = withoutTicket(board, ticket.id);
+  // One from before the bump was kept says only that it is done.
+  if (ticket.status === 'done' && ticket.bumpedAt !== null) return rest;
+  return arrived(
+    ticket.status === 'done'
+      ? { ...rest, toBump: [...rest.toBump!, ticket] }
+      : { ...rest, tickets: [...rest.tickets, ticket] },
+  );
+}
 
 /** Lines grouped by course, in course order. */
 export function byCourse(lines: KitchenLine[]): [number, KitchenLine[]][] {
@@ -192,46 +266,20 @@ export function byCourse(lines: KitchenLine[]): [number, KitchenLine[]][] {
   return [...groups.entries()].sort(([a], [b]) => a - b);
 }
 
-/** Rough card height in lines, to pack cards into columns. */
-const weight = (t: KitchenTicket) =>
-  3 +
-  byCourse(t.lines).length +
-  t.lines.reduce(
-    (n, l) => n + 1.5 + l.modifiers.length + (l.note ? 1 : 0) + (l.kitchen?.ask ? 1.5 : 0),
-    0,
-  );
-
-/**
- * Lay tickets out oldest first across `columns`, each into the currently shortest column, so the
- * oldest tickets sit along the top and the board reads left to right (design: kitchen-display).
- */
-export function packColumns(tickets: KitchenTicket[], columns: number): KitchenTicket[][] {
-  const cols = Array.from({ length: Math.max(1, columns) }, () => ({
-    height: 0,
-    items: [] as KitchenTicket[],
-  }));
-  for (const t of tickets) {
-    const shortest = cols.reduce((a, b) => (b.height < a.height ? b : a));
-    shortest.items.push(t);
-    shortest.height += weight(t);
-  }
-  return cols.map((c) => c.items);
-}
-
-/** Footer line: "9 open tickets · average ticket time 7:48 · 2 over target". */
+/** The bottom bar: "8 open tickets", "12 finished today · average 7:48", and how many took too long. */
 export function summary(
-  board: Pick<KitchenBoard, 'tickets' | 'averageTicketSeconds'>,
+  board: Pick<KitchenBoard, 'tickets' | 'toBump' | 'doneToday' | 'averageTicketSeconds'>,
   now: number,
-): string {
-  const open = board.tickets.length;
-  const over = board.tickets.filter((t) => ticketTone(elapsedSeconds(t, now)) === 'late').length;
-  return [
-    `${open} open ticket${open === 1 ? '' : 's'}`,
-    board.averageTicketSeconds === null
-      ? 'no tickets bumped yet today'
-      : `average ticket time ${formatElapsed(board.averageTicketSeconds)}`,
-    `${over} over target`,
-  ].join(' · ');
+) {
+  const shown = onScreen(board);
+  return {
+    open: `${shown.length} open ${shown.length === 1 ? 'ticket' : 'tickets'}`,
+    today:
+      board.averageTicketSeconds === null
+        ? 'No tickets bumped yet today'
+        : `${board.doneToday} finished today · average ${formatElapsed(board.averageTicketSeconds)}`,
+    over: shown.filter((t) => ticketTone(elapsedSeconds(t, now)) === 'late').length,
+  };
 }
 
 export const ticketTitle = (t: KitchenTicket) =>

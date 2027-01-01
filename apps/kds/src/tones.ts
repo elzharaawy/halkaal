@@ -1,31 +1,38 @@
-import type { TicketTone } from './board';
+import type { Lane, TicketTone } from './board';
 
-export const TONE: Record<
-  TicketTone,
-  { card: string; header: string; timer: string; bump: string }
+/** How long a ticket waits, as the heading of its card. Said in words too. */
+export const TONE: Record<TicketTone, { header: string; timer: string; word: string | null }> = {
+  late: { header: 'bg-danger-soft', timer: 'text-danger', word: 'Over target' },
+  warn: { header: 'bg-warning-soft', timer: 'text-warning', word: 'Approaching' },
+  normal: { header: 'border-b', timer: 'text-foreground', word: null },
+};
+
+export const LANE: Record<
+  Lane,
+  { no: string; title: string; text: string; button: string; mark: string; action: string }
 > = {
-  late: {
-    card: 'border-danger',
-    header: 'bg-danger-soft',
-    timer: 'text-danger',
-    bump: 'bg-danger hover:bg-danger/90',
+  start: {
+    no: '01',
+    title: 'Start cooking',
+    text: 'Waiting to be started',
+    button: 'Start cooking',
+    mark: 'bg-info-soft text-info',
+    action: 'border border-info bg-info-soft text-foreground hover:bg-info-soft/80',
   },
-  warn: {
-    card: 'border-warning',
-    header: 'bg-warning-soft',
-    timer: 'text-warning',
-    bump: 'bg-primary hover:bg-primary/90',
+  cooking: {
+    no: '02',
+    title: 'Cooking',
+    text: 'In progress',
+    button: 'Finish cooking',
+    mark: 'bg-primary-soft text-primary',
+    action: 'bg-primary text-on-primary hover:bg-primary-hover',
   },
-  fresh: {
-    card: 'border-info',
-    header: 'bg-info-soft',
-    timer: 'text-info',
-    bump: 'bg-primary hover:bg-primary/90',
-  },
-  normal: {
-    card: 'border-border',
-    header: 'bg-muted',
-    timer: 'text-foreground',
-    bump: 'bg-primary hover:bg-primary/90',
+  finish: {
+    no: '03',
+    title: 'Finish',
+    text: 'Ready to bump',
+    button: 'Bump ticket',
+    mark: 'bg-success-soft text-success',
+    action: 'border border-success bg-success-soft text-foreground hover:bg-success-soft/80',
   },
 };

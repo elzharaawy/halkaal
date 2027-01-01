@@ -16,13 +16,13 @@ function Station({ card, onOpen }: { card: StationCard; onOpen: () => void }) {
       onClick={onOpen}
       aria-label={`${card.label}: ${NUMBERS.map((n) => `${card[n.key]} ${n.label.toLowerCase()}`).join(', ')}`}
       className={cn(
-        'flex flex-col gap-2 rounded-lg border-2 bg-surface p-2.5 text-left transition-colors hover:bg-muted',
+        'flex flex-col gap-2 rounded-xl border bg-surface p-2 text-left transition-colors hover:bg-muted',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
         card.urgent > 0 ? 'border-danger' : 'border-border',
       )}
     >
       <span className="flex items-baseline justify-between gap-1">
-        <span className="truncate text-title font-bold">{card.label}</span>
+        <span className="truncate text-title-sm font-semibold">{card.label}</span>
         {card.older > 0 ? (
           <span className="shrink-0 text-body text-warning">{card.older} from an earlier day</span>
         ) : null}
@@ -32,7 +32,7 @@ function Station({ card, onOpen }: { card: StationCard; onOpen: () => void }) {
           <span key={n.key} className="flex min-w-0 flex-col">
             <span
               className={cn(
-                'text-display font-bold tabular-nums',
+                'text-[28px]/[32px] font-semibold tabular-nums',
                 card[n.key] > 0 ? n.tone : 'text-muted-foreground',
               )}
             >
@@ -57,11 +57,11 @@ export function StartPage({
   onOpen: (station: StationFilter) => void;
 }) {
   return (
-    <main className="min-h-0 flex-1 overflow-auto p-2">
-      <div className="mx-auto flex max-w-screen-xl flex-col gap-2">
-        <div>
-          <h2 className="text-title font-semibold">Choose a station</h2>
-          <p className="text-body-lg text-muted-foreground">
+    <main className="min-h-0 flex-1 overflow-auto px-2 py-3 lg:px-4">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-0.5">
+          <h1 className="text-[32px]/[40px] font-bold">Choose a station</h1>
+          <p className="text-body text-muted-foreground">
             Tickets of today. Ready: finished, and not served yet. Urgent: waiting{' '}
             {KITCHEN_LATE_MINUTES} minutes or longer.
           </p>

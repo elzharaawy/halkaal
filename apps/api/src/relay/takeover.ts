@@ -285,6 +285,7 @@ export async function statesOf(
           status: t.status as KitchenTicketState['status'],
           sentAt: t.sentAt.toISOString(),
           doneAt: iso(t.doneAt),
+          bumpedAt: iso(t.bumpedAt),
           splitFromId: t.splitFromId,
         })),
       payments: money

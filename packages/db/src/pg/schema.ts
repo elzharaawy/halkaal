@@ -20,7 +20,7 @@ import {
   STORAGE_PLACE_CHANGES,
   STORAGE_PLACE_KINDS,
   WASTE_REASONS,
-  type HqKitchenStep,
+  type TicketStep,
   type DayRollup,
   ORDER_MOVE_KINDS,
   type CarriedDiscounts,
@@ -1207,6 +1207,8 @@ export const kitchenTickets = pgTable(
     status: text('status').notNull().default('new'),
     sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
     doneAt: timestamp('done_at', { withTimezone: true }),
+    /** When the kitchen took the finished ticket off its screen; null while it waits there. Says nothing about the food. */
+    bumpedAt: timestamp('bumped_at', { withTimezone: true }),
     /** Cut off this ticket when part of it moved to another bill: the food was sent once, so it is counted there. */
     splitFromId: uuid('split_from_id'),
   },
@@ -1230,6 +1232,7 @@ export const kitchenTickets = pgTable(
     check('kitchen_tickets_status_check', sql`${t.status} in ('new', 'done')`),
     index('kitchen_tickets_open_idx').on(t.locationId, t.stationId, t.status),
     index('kitchen_tickets_order_idx').on(t.orderId),
+    index('kitchen_tickets_done_idx').on(t.locationId, t.doneAt),
   ],
 );
 
@@ -1715,7 +1718,7 @@ export const hqKitchenCommands = pgTable(
     action: text('action', { enum: HQ_KITCHEN_ACTIONS }).notNull(),
     /** Null for a recall. */
     ticketId: uuid('ticket_id'),
-    steps: jsonb('steps').$type<HqKitchenStep[]>(),
+    steps: jsonb('steps').$type<TicketStep[]>(),
     status: text('status', { enum: HQ_KITCHEN_STATUSES }).notNull().default('waiting'),
     /** Why the Relay did not do it. */
     detail: text('detail'),

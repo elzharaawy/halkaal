@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { KITCHEN_STATES } from './kitchen-states';
+import { ticketStepSchema } from './kitchen-states';
 import { kitchenBoardSchema, kitchenTicketSchema, venueLinkSchema } from './order-schemas';
 import { uuidSchema } from './schemas';
 
@@ -16,24 +16,6 @@ export const HQ_KITCHEN_VALID_MS = 60_000;
 /** After HQ last read the board, for this long the Relay syncs every other second instead of every 15. */
 export const HQ_KITCHEN_WATCH_MS = 20_000;
 
-const HQ_STEPS: readonly (readonly [string, string])[] = [
-  ['sent', 'preparing'],
-  ['preparing', 'ready'],
-  ['sent', 'ready'],
-];
-
-/** One item's step. `from` is what the page showed: when that is no longer so, the item stays as it is. */
-export const hqKitchenStepSchema = z
-  .object({ lineId: uuidSchema, from: z.enum(KITCHEN_STATES), to: z.enum(KITCHEN_STATES) })
-  .refine(
-    ({ from, to }) => HQ_STEPS.some(([a, b]) => a === from && b === to),
-    'The kitchen cannot do that step',
-  );
-export type HqKitchenStep = z.infer<typeof hqKitchenStepSchema>;
-export const hqKitchenStepsSchema = z.object({
-  steps: z.array(hqKitchenStepSchema).min(1).max(200),
-});
-
 export const HQ_KITCHEN_ACTIONS = ['steps', 'bump', 'served', 'recall'] as const;
 export type HqKitchenAction = (typeof HQ_KITCHEN_ACTIONS)[number];
 export const HQ_KITCHEN_STATUSES = ['waiting', 'done', 'refused', 'expired'] as const;
@@ -45,7 +27,7 @@ export const hqKitchenCommandSchema = z.object({
   action: z.enum(HQ_KITCHEN_ACTIONS),
   /** Null for a recall: the Relay knows which ticket was finished last. */
   ticketId: uuidSchema.nullable(),
-  steps: z.array(hqKitchenStepSchema).nullable(),
+  steps: z.array(ticketStepSchema).nullable(),
   by: z.object({ membershipId: uuidSchema, name: z.string() }),
 });
 export type HqKitchenCommand = z.infer<typeof hqKitchenCommandSchema>;
@@ -84,6 +66,8 @@ export const hqKitchenBoardSchema = kitchenBoardSchema.omit({ numbers: true }).e
    * food that became ready after its bill was paid is here too.
    */
   readyTickets: z.array(kitchenTicketSchema),
+  /** Finished and not bumped yet: still on the kitchen screen. Food of a closed bill may be here and not in `readyTickets`. */
+  toBump: z.array(kitchenTicketSchema),
   /** Average ticket time today per station; null for tickets without one. */
   stationPace: z.array(
     z.object({ stationId: uuidSchema.nullable(), averageSeconds: z.number().int().nullable() }),

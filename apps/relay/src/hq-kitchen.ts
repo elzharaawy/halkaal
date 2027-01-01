@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import { RelayError } from './auth';
 import { recallLast, ticketAndOrder } from './kitchen-routes';
-import { saveItems } from './kitchen-states';
+import { bumpTicket, saveItems } from './kitchen-states';
 import type { Store, Tenant, Writer } from './store';
 
 const { commands } = schema;
@@ -88,20 +88,17 @@ export class HqKitchen {
       return;
     }
     const { ticket, order } = await ticketAndOrder(w.db, c.ticketId!);
+    if (c.action === 'bump') {
+      await bumpTicket(w, ticket, order, by, now);
+      return;
+    }
     const changes = hqItems(
       { action: c.action, steps: c.steps },
       order.lines.filter((l) => l.ticketId === ticket.id),
       c.by.name,
       now.toISOString(),
     );
-    await saveItems(
-      w,
-      order,
-      changes,
-      by,
-      now,
-      c.action === 'bump' ? 'ticket.bumped' : 'ticket.items_changed',
-    );
+    await saveItems(w, order, changes, by, now);
   }
 
   /** Somebody has one of HQ's kitchen pages open. */

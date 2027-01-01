@@ -137,6 +137,7 @@ export const ticketStateSchema = z.object({
   status: z.enum(['new', 'done']),
   sentAt: iso,
   doneAt: iso.nullable(),
+  bumpedAt: iso.nullish(),
   splitFromId: uuidSchema.nullish(),
 });
 export type TicketStatePayload = z.infer<typeof ticketStateSchema>;

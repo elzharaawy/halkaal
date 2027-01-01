@@ -38,7 +38,7 @@ async function staffSession(request: APIRequestContext) {
   return { headers, locationId, menuItems };
 }
 
-test('kitchen display: a sent order shows up, is bumped, recalled, and an item is 86ed', async ({
+test('kitchen display: a sent order goes through the three lanes, is bumped, recalled, and an item is 86ed', async ({
   page,
   request,
 }) => {
@@ -79,11 +79,14 @@ test('kitchen display: a sent order shows up, is bumped, recalled, and an item i
   const title = `Takeaway #${order.orderNumber}`;
 
   await page.goto(KDS);
-  await expect(page.getByRole('heading', { name: 'Kitchen', exact: true })).toBeVisible();
   // The start page: this screen has not chosen a station yet.
+  await expect(page.getByRole('heading', { name: 'Choose a station' })).toBeVisible();
   await page.getByRole('button', { name: /^All stations: \d+ new/ }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'All stations' })).toBeVisible();
+  const lane = (name: string) => page.getByRole('region', { name, exact: true });
   const ticket = page.getByRole('article', { name: `Ticket ${title}` });
-  await expect(ticket).toBeVisible();
+  const inLane = (name: string) => lane(name).getByRole('article', { name: `Ticket ${title}` });
+  await expect(inLane('Start cooking')).toBeVisible();
   await expect(ticket).toContainText('2×');
   await expect(ticket).toContainText(bruschetta.name);
   await expect(ticket).toContainText('! Nut allergy');
@@ -94,13 +97,51 @@ test('kitchen display: a sent order shows up, is bumped, recalled, and an item i
     'true',
   );
 
-  // Bump it off, then bring it back with Recall.
-  await page.getByRole('button', { name: `Bump ${title}` }).click();
+  // One button per lane: start, finish, bump. Then Recall brings it back, still finished.
+  await ticket.getByRole('button', { name: `Start cooking: ${title}` }).click();
+  await expect(inLane('Cooking')).toBeVisible();
+  await ticket.getByRole('button', { name: `Finish cooking: ${title}` }).click();
+  await expect(inLane('Finish')).toBeVisible();
+  await expect(ticket.getByLabel(/^Took 0:\d\d$/)).toBeVisible();
+  await ticket.getByRole('button', { name: `Bump ticket: ${title}` }).click();
   await expect(ticket).toHaveCount(0);
   await page.getByRole('button', { name: 'Recall last bumped' }).click();
   await expect(page.getByRole('status').filter({ hasText: `Recalled ${title}` })).toBeVisible();
+  await expect(inLane('Finish')).toBeVisible();
+  // An undo of an item sends it back to the cooks.
+  await ticket.getByRole('button', { name: `Undo ready: ${bruschetta.name}` }).click();
+  await expect(inLane('Cooking')).toBeVisible();
+  await ticket.getByRole('button', { name: `Finish cooking: ${title}` }).click();
+
+  // Below 1024px one lane at a time, with its number on the tab; the two bars stay in view.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  const tabs = page.getByRole('group', { name: 'Lanes' });
+  await expect(ticket).toBeHidden();
+  await tabs.getByRole('button', { name: /^Finish: \d+ tickets?$/ }).click();
   await expect(ticket).toBeVisible();
-  await page.getByRole('button', { name: `Bump ${title}` }).click();
+  await expect(page.getByRole('button', { name: 'Recall last bumped' })).toBeInViewport();
+  await expect(page.getByRole('navigation', { name: 'Stations' })).toBeInViewport();
+  for (const [width, height] of [
+    [768, 1024],
+    [1024, 768],
+    [1440, 1048],
+    [1920, 1080],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+      .toBeLessThanOrEqual(0);
+    // Everything to tap is 48px to the finger.
+    const small = await page.getByRole('button').evaluateAll((all) =>
+      all
+        .map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()])
+        .filter(([, r]) => (r as DOMRect).width > 0 && (r as DOMRect).height < 48)
+        .map(([name]) => name),
+    );
+    expect(small, `at ${width}`).toEqual([]);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await ticket.getByRole('button', { name: `Bump ticket: ${title}` }).click();
   await expect(ticket).toHaveCount(0);
 
   // The screen keeps its kitchen after a reload.

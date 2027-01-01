@@ -14,7 +14,7 @@ import {
   type ShiftReport,
   type VoidsRefundsReport,
 } from '@tably/domain';
-import { asc, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
 import {
@@ -170,6 +170,20 @@ async function cook(o: Order, name: string) {
 }
 const bump = (o: Order, name: string) =>
   ok<KitchenTicket>(device('POST', `/kds/tickets/${lineOf(o, name).ticketId}/bump`));
+/** The big button of each lane: every item of the ticket that `name` is on, from what the screen shows. */
+async function steps(o: Order, name: string, to: 'preparing' | 'ready') {
+  const shown = (await board()).tickets.find((t) => t.id === lineOf(o, name).ticketId)!;
+  return device('POST', `/kds/tickets/${shown.id}/steps`, {
+    steps: shown.lines
+      .filter((l) => l.status === 'sent' && !l.kitchen?.readyAt)
+      .map((l) => ({ lineId: l.id, from: l.kitchen?.preparingAt ? 'preparing' : 'sent', to })),
+  });
+}
+const start = (o: Order, name: string) => ok<KitchenTicket>(steps(o, name, 'preparing'));
+const finish = (o: Order, name: string) => ok<KitchenTicket>(steps(o, name, 'ready'));
+const bumpReady = (o: Order, name: string) =>
+  device('POST', `/kds/tickets/${lineOf(o, name).ticketId}/bump`, { ready: true });
+const recall = () => ok<KitchenTicket>(device('POST', '/kds/recall'));
 const ask = (o: Order, name: string, id = newId(), extra: object = {}) =>
   device('POST', `${url(o, name)}/cant-make`, { id, reason: 'Sold out', ...extra });
 const serve = (o: { id: string }, token: string, body: object = { served: true }) =>
@@ -237,7 +251,7 @@ describe('preparing, ready and served, for each item', () => {
     await fails(step(o, 'Soup', 'served', 'ready'), 400, 'VALIDATION_ERROR');
   });
 
-  it('bumps what is left, and recall brings back what the bump did', async () => {
+  it('bumps what is left, and recall brings the ticket back with its food still ready', async () => {
     const o = await bill(1, [
       [burger, 1],
       [soup, 1],
@@ -250,9 +264,9 @@ describe('preparing, ready and served, for each item', () => {
     // Bumped twice: nothing changes.
     expect((await bump(o, 'Soup')).doneAt).toBe(done.doneAt);
     const back = await ok<KitchenTicket>(device('POST', '/kds/recall'));
-    expect(back.status).toBe('new');
+    expect(back).toMatchObject({ status: 'done', doneAt: done.doneAt, bumpedAt: null });
     const kitchen = Object.fromEntries(back.lines.map((l) => [l.name, l.kitchen!.readyAt]));
-    expect(kitchen).toEqual({ Burger: burgerReady, Soup: null });
+    expect(kitchen).toEqual({ Burger: burgerReady, Soup: done.doneAt });
   });
 
   it('never brings back a ticket whose food was served: the one before it comes', async () => {
@@ -312,6 +326,10 @@ describe('preparing, ready and served, for each item', () => {
     expect([none.status, none.doneAt]).toEqual(['done', null]);
     const b = await board();
     expect([b.tickets.length, b.doneToday]).toEqual([0, 1]);
+    // The cooked one waits for its bump, the other has nothing anybody would fetch.
+    expect(b.toBump!.map((x) => x.orderId)).toEqual([o.id]);
+    await fails(device('POST', '/kds/recall'), 404, 'NOTHING_TO_RECALL');
+    await bump(o, 'Burger');
     expect((await ok<KitchenTicket>(device('POST', '/kds/recall'))).orderId).toBe(o.id);
   });
 
@@ -367,6 +385,198 @@ describe('preparing, ready and served, for each item', () => {
   });
 });
 
+// ─── the three lanes ────────────────────────────────────────────────────────
+
+describe('a finished ticket', () => {
+  const waiting = async () => (await board()).toBump!.map((t) => t.orderId);
+
+  it('waits on the kitchen screen until it is bumped; the waiter is told when it is finished', async () => {
+    const o = await bill(1, [
+      [burger, 1],
+      [soup, 1],
+    ]);
+    let t = await start(o, 'Burger');
+    expect(t.lines.every((l) => l.kitchen!.preparingAt && !l.kitchen!.readyAt)).toBe(true);
+    // Not before it is finished.
+    await fails(bumpReady(o, 'Burger'), 409, 'NOT_READY');
+    expect((await alerts()).bills).toEqual([]);
+    t = await finish(o, 'Burger');
+    expect(t).toMatchObject({ status: 'done', bumpedAt: null });
+    expect(t.doneAt).not.toBeNull();
+    let b = await board();
+    expect([b.tickets, b.toBump!.map((x) => x.id), b.doneToday]).toEqual([[], [t.id], 1]);
+    expect((await alerts()).bills[0]!.ready).toHaveLength(2);
+    const row = b.numbers!.find((n) => n.stationId === grill)!;
+    expect([row.new, row.preparing, row.ready]).toEqual([0, 0, 1]);
+
+    const bumped = await ok<KitchenTicket>(bumpReady(o, 'Burger'));
+    // The bump is only the bump: the ticket was done when its last item was ready.
+    expect(bumped).toMatchObject({ status: 'done', doneAt: t.doneAt });
+    expect(bumped.bumpedAt).not.toBeNull();
+    b = await board();
+    expect([b.tickets, b.toBump, b.doneToday]).toEqual([[], [], 1]);
+    expect(b.averageTicketSeconds).not.toBeNull();
+    expect((await alerts()).bills[0]!.ready).toHaveLength(2);
+  });
+
+  it('is started, finished and bumped once, whoever taps and however often', async () => {
+    const o = await bill(1, [
+      [burger, 1],
+      [soup, 1],
+    ]);
+    const id = lineOf(o, 'Burger').ticketId!;
+    const all = (from: string, to: string) =>
+      device('POST', `/kds/tickets/${id}/steps`, {
+        steps: ['Burger', 'Soup'].map((n) => ({ lineId: lineOf(o, n).id, from, to })),
+      });
+    await Promise.all([1, 2, 3].map(() => ok(all('sent', 'preparing'))));
+    const preparing = lineOf(await read(o), 'Soup').kitchen!.preparingAt;
+    await ok(all('sent', 'preparing'));
+    expect(lineOf(await read(o), 'Soup').kitchen!.preparingAt).toBe(preparing);
+    const ready = await Promise.all([1, 2].map(() => ok<KitchenTicket>(all('preparing', 'ready'))));
+    expect(ready[0]!.doneAt).toBe(ready[1]!.doneAt);
+    const taps = await Promise.all([1, 2, 3].map(() => ok<KitchenTicket>(bumpReady(o, 'Soup'))));
+    expect(new Set(taps.map((t) => t.bumpedAt)).size).toBe(1);
+    // Another screen brought it back meanwhile. A tap meant for the first bump bumps it again; nothing is counted twice.
+    expect((await recall()).id).toBe(id);
+    await ok(bumpReady(o, 'Soup'));
+    expect((await board()).doneToday).toBe(1);
+  });
+
+  it('comes back with Recall as it was, and an undo sends it to the cooks again', async () => {
+    const first = await bill(1, [[burger, 1]]);
+    const second = await bill(2, [[soup, 1]]);
+    await finish(first, 'Burger');
+    await finish(second, 'Soup');
+    // Bumped the other way round than they were finished: the last bump counts.
+    await ok(bumpReady(second, 'Soup'));
+    await ok(bumpReady(first, 'Burger'));
+    const back = await recall();
+    expect(back).toMatchObject({ orderId: first.id, status: 'done', bumpedAt: null });
+    expect(await waiting()).toEqual([first.id]);
+    const again = await ok<KitchenTicket>(step(first, 'Burger', 'ready', 'sent'));
+    expect(again).toMatchObject({ status: 'new', doneAt: null, bumpedAt: null });
+    expect((await board()).tickets.map((t) => t.orderId)).toEqual([first.id]);
+    // An undo after the bump (another screen still showed it) brings it back too.
+    await finish(first, 'Burger');
+    await ok(bumpReady(first, 'Burger'));
+    await ok(step(first, 'Burger', 'ready', 'sent'));
+    expect((await ticket(lineOf(first, 'Burger').ticketId!)).bumpedAt).toBeNull();
+    expect((await recall()).orderId).toBe(second.id);
+  });
+
+  it('leaves by itself when all of it is served, voided or cancelled', async () => {
+    let a = await bill(1, [
+      [burger, 1],
+      [soup, 1],
+    ]);
+    const c = await bill(2, [[burger, 1]]);
+    await finish(a, 'Burger');
+    await finish(c, 'Burger');
+    await ok(serve(a, sam, { served: true, lineIds: [lineOf(a, 'Burger').id] }));
+    expect(await waiting()).toEqual([a.id, c.id]);
+    await ok(serve(a, sam));
+    expect(await waiting()).toEqual([c.id]);
+    // Served completely: Recall leaves it alone, and "not served after all" brings it back to the kitchen.
+    await fails(device('POST', '/kds/recall'), 404, 'NOTHING_TO_RECALL');
+    await ok(serve(a, sam, { served: false, lineIds: [lineOf(a, 'Soup').id] }));
+    expect(await waiting()).toEqual([a.id, c.id]);
+    a = await read(a);
+    for (const name of ['Burger', 'Soup'])
+      a = await ok(
+        api('POST', `/orders/${a.id}/lines/${lineOf(a, name).id}/void`, sam, {
+          version: a.version,
+          reason: 'Cold',
+          approval,
+        }),
+      );
+    expect(await waiting()).toEqual([c.id]);
+    await ok(api('POST', `/orders/${c.id}/cancel`, mia, {}));
+    expect(await waiting()).toEqual([]);
+  });
+
+  it('stays while the bill is paid, and until the waiter answered about an item', async () => {
+    const o = await bill(1, [
+      [burger, 1],
+      [soup, 1],
+    ]);
+    await pay(o);
+    const id = newId();
+    await ok(ask(o, 'Soup', id));
+    const t = await ok<KitchenTicket>(
+      device('POST', `/kds/tickets/${lineOf(o, 'Burger').ticketId}/steps`, {
+        steps: [{ lineId: lineOf(o, 'Burger').id, from: 'sent', to: 'ready' }],
+      }),
+    );
+    expect(t.status).toBe('new');
+    await fails(bumpReady(o, 'Burger'), 409, 'NOT_READY');
+    // An older screen's bump leaves it too.
+    expect(await bump(o, 'Burger')).toMatchObject({ status: 'new', bumpedAt: null });
+    await ok(device('POST', `${url(o, 'Soup')}/cant-make/withdraw`, { id }));
+    await finish(o, 'Soup');
+    expect(await waiting()).toEqual([o.id]);
+  });
+
+  it('is never shown as new by a screen from before, whose bump still takes it away', async () => {
+    const o = await bill(1, [[burger, 1]]);
+    await finish(o, 'Burger');
+    // All such a screen reads.
+    expect((await board()).tickets).toEqual([]);
+    const p = await bill(2, [[soup, 1]]);
+    const gone = await bump(p, 'Soup');
+    expect(gone.status).toBe('done');
+    expect(gone.bumpedAt).not.toBeNull();
+    expect(await waiting()).toEqual([o.id]);
+  });
+
+  it('of before this does not come back, and nobody is asked to fetch yesterday’s food', async () => {
+    const o = await bill(1, [[burger, 1]]);
+    await finish(o, 'Burger');
+    const id = lineOf(o, 'Burger').ticketId!;
+    const migration = readFileSync(
+      new URL('../../../packages/db/migrations/pg/0175_ticket_bumped.sql', import.meta.url),
+      'utf8',
+    );
+    await owners.pool.query(migration.slice(migration.indexOf('UPDATE "kitchen_tickets"')));
+    const row = await ticket(id);
+    expect(row.bumpedAt).toEqual(row.doneAt);
+    expect(await waiting()).toEqual([]);
+    await recall();
+    expect(await waiting()).toEqual([o.id]);
+    await owners.db
+      .update(schema.kitchenTickets)
+      .set({ doneAt: new Date(Date.now() - 25 * 3_600_000) })
+      .where(eq(schema.kitchenTickets.id, id));
+    expect(await waiting()).toEqual([]);
+    await bump(o, 'Burger');
+    await fails(device('POST', '/kds/recall'), 404, 'NOTHING_TO_RECALL');
+  });
+
+  it('is changed by its own location’s kitchen screens only', async () => {
+    const o = await bill(1, [[burger, 1]]);
+    const id = lineOf(o, 'Burger').ticketId!;
+    const body = { steps: [{ lineId: lineOf(o, 'Burger').id, from: 'sent', to: 'preparing' }] };
+    const venue = (await hq('/locations', { businessId: biz, name: 'Second venue' })).id;
+    const there = await pairKds(venue, 'Other pass');
+    await fails(device('POST', `/kds/tickets/${id}/steps`, body, there), 404, 'NOT_FOUND');
+    await fails(
+      device('POST', `/kds/tickets/${id}/bump`, { ready: true }, there),
+      404,
+      'NOT_FOUND',
+    );
+    await fails(
+      device('POST', `/kds/tickets/${id}/steps`, body, ORG_A.deviceToken),
+      403,
+      'NOT_A_KITCHEN_DISPLAY',
+    );
+    const other = await bill(2, [[soup, 1]]);
+    // An item of another ticket.
+    const wrong = { steps: [{ lineId: lineOf(other, 'Soup').id, from: 'sent', to: 'preparing' }] };
+    await fails(device('POST', `/kds/tickets/${id}/steps`, wrong), 409, 'ITEM_MOVED');
+    await fails(device('POST', `/kds/tickets/${id}/steps`, { steps: [] }), 400, 'VALIDATION_ERROR');
+  });
+});
+
 describe('the bill, the books and the stock', () => {
   it('are the same before and after every tap, request, answer and "served"', async () => {
     let o = await bill(1, [
@@ -388,7 +598,9 @@ describe('the bill, the books and the stock', () => {
     await bump(o, 'Burger');
     await ok(device('POST', '/kds/recall'));
     await bump(o, 'Burger');
-    await bump(o, 'Beer');
+    await start(o, 'Beer');
+    await finish(o, 'Beer');
+    await ok(bumpReady(o, 'Beer'));
     await ok(serve(o, sam));
     await ok(serve(o, sam, { served: false, lineIds: [lineOf(o, 'Beer').id] }));
     const now = await read(o);
@@ -817,7 +1029,7 @@ describe('what counts tickets', () => {
 // ─── from before this change ────────────────────────────────────────────────
 
 describe('tickets from before items had a state', () => {
-  it('count as served when they were bumped, and are recalled as whole tickets', async () => {
+  it('count as served when they were bumped, and are not brought back', async () => {
     const a = await bill(1, [
       [burger, 1],
       [soup, 1],
@@ -843,13 +1055,11 @@ describe('tickets from before items had a state', () => {
     ]);
     expect((await read(open)).lines[0]!.kitchen ?? null).toBeNull();
     expect((await alerts()).bills).toEqual([]);
-    const back = await ok<KitchenTicket>(device('POST', '/kds/recall'));
-    expect([back.id, back.status]).toEqual([ticketId, 'new']);
-    const rows = await owners.db
-      .select({ kitchen: schema.orderLines.kitchen })
-      .from(schema.orderLines)
-      .where(eq(schema.orderLines.orderId, a.id))
-      .orderBy(asc(schema.orderLines.id));
-    expect(rows.map((r) => r.kitchen!.readyAt)).toEqual([null, null]);
+    // They count as served, so the kitchen's Recall does not find the ticket.
+    await owners.db
+      .update(schema.kitchenTickets)
+      .set({ bumpedAt: doneAt })
+      .where(eq(schema.kitchenTickets.id, ticketId!));
+    await fails(device('POST', '/kds/recall'), 404, 'NOTHING_TO_RECALL');
   });
 });

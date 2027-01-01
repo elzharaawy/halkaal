@@ -6,6 +6,7 @@ import {
   type KitchenTicket,
   newId,
   type PairedDevice,
+  type TicketStep,
 } from '@tably/domain';
 import { createRelayLink } from '@tably/ui';
 import type { StationFilter } from './board';
@@ -97,7 +98,13 @@ export const api = {
     request<PairedDevice>('/devices/pair', { method: 'POST', body: { code }, device: false }),
   board: () => request<KitchenBoard>('/kds/board'),
   bump: (ticketId: string) =>
-    request<KitchenTicket>(`/kds/tickets/${ticketId}/bump`, { method: 'POST' }),
+    request<KitchenTicket>(`/kds/tickets/${ticketId}/bump`, {
+      method: 'POST',
+      body: { ready: true },
+    }),
+  /** Start cooking, Finish cooking: several items in one tap. */
+  steps: (ticketId: string, steps: TicketStep[]) =>
+    request<KitchenTicket>(`/kds/tickets/${ticketId}/steps`, { method: 'POST', body: { steps } }),
   recall: () => request<KitchenTicket>('/kds/recall', { method: 'POST' }),
   step: (ticketId: string, lineId: string, step: KitchenStep) =>
     request<KitchenTicket>(`/kds/tickets/${ticketId}/lines/${lineId}/state`, {

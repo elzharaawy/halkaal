@@ -379,7 +379,10 @@ export const kitchenTicketSchema = z.object({
   stationId: uuidSchema.nullable(),
   status: z.enum(TICKET_STATUSES),
   sentAt: z.string(),
+  /** When its last item became ready; null while something is left to make. */
   doneAt: z.string().nullable(),
+  /** When the kitchen took it off its screen (missing from an older Relay). */
+  bumpedAt: z.string().nullable().optional(),
   lines: z.array(kitchenLineSchema),
   /** An online order (pay at pickup): the guest's first name and the pickup time at the location ("18:45"). */
   online: z
@@ -395,8 +398,14 @@ export const kitchenBoardSchema = z.object({
   /** Course 1 is courseNames[0]. */
   courseNames: z.array(z.string()),
   stations: z.array(z.object({ id: uuidSchema, name: z.string() })),
+  /** With something left to make. */
   tickets: z.array(kitchenTicketSchema),
-  /** Tickets bumped this trading day, and their average time from send to bump in seconds. */
+  /**
+   * Finished, and not bumped, served or voided yet. Apart from the others, so that a screen from before this shows them
+   * nowhere instead of as new.
+   */
+  toBump: z.array(kitchenTicketSchema).optional(),
+  /** Tickets finished this trading day, and their average time from send to ready in seconds. */
   doneToday: z.number().int(),
   averageTicketSeconds: z.number().int().nullable(),
   /** The start page (missing from an older Relay). */

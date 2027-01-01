@@ -11,8 +11,8 @@ export interface ConnectionStatusProps {
   state: ConnectionState;
   /** Changes waiting to sync, shown as "Syncing 12". */
   pending?: number;
-  /** Touch size for terminal and kitchen top bars. */
-  size?: 'md' | 'lg';
+  /** `bar`: the new top bars of terminal and kitchen (docs/design/15). */
+  size?: 'md' | 'bar' | 'lg';
   className?: string;
 }
 
@@ -47,7 +47,11 @@ export function ConnectionStatus({
       role="status"
       className={cn(
         'inline-flex items-center gap-1 whitespace-nowrap rounded-full font-semibold',
-        size === 'lg' ? 'h-6 px-2 text-title-sm [&_svg]:size-2.5' : 'h-4 px-1.5 text-body-sm',
+        size === 'lg'
+          ? 'h-6 px-2 text-title-sm [&_svg]:size-2.5'
+          : size === 'bar'
+            ? 'h-5 px-2 text-body [&_svg]:size-2.25'
+            : 'h-4 px-1.5 text-body-sm',
         tone,
         className,
       )}

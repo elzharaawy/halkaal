@@ -1,5 +1,7 @@
 import { schema } from '@tably/db/sqlite';
 import {
+  bumpItems,
+  checkReady,
   fillBumped,
   settleTicket,
   withKitchen,
@@ -35,24 +37,25 @@ export async function settleTickets(
     const now = settleTicket(order.lines.filter((l) => l.ticketId === row.id));
     // One that was done keeps the time it had.
     if (now.status === row.status) continue;
-    const set = { status: now.status, doneAt: now.doneAt ? new Date(now.doneAt) : null };
+    // Finished just now it waits for its bump; with something to make again the bump is undone.
+    const set = {
+      status: now.status,
+      doneAt: now.doneAt ? new Date(now.doneAt) : null,
+      bumpedAt: null,
+    };
     await db.update(liveTickets).set(set).where(eq(liveTickets.id, row.id));
     changed.push(ticketState({ ...row, ...set }));
   }
   return changed;
 }
 
-/**
- * Save what changed on an order's items, settle their tickets and tell the cloud, one event per ticket. The order as it then
- * is; `type` for a ticket bumped or recalled as a whole.
- */
+/** Save what changed on an order's items, settle their tickets and tell the cloud, one event per ticket. The order as it then is. */
 export async function saveItems(
   w: Writer,
   order: OrderState,
   changes: KitchenChanges,
   by: EventActor,
   now: Date,
-  type: 'ticket.bumped' | 'ticket.recalled' | 'ticket.items_changed' = 'ticket.items_changed',
 ): Promise<OrderState> {
   if (changes.size === 0) return order;
   const next = { ...order, lines: withKitchen(order.lines, changes) };
@@ -64,7 +67,7 @@ export async function saveItems(
     const [row] = await w.db.select().from(liveTickets).where(eq(liveTickets.id, id));
     if (!row) continue;
     w.emit({
-      type,
+      type: 'ticket.items_changed',
       occurredAt: now.toISOString(),
       by,
       ticket: ticketState(row),
@@ -73,6 +76,44 @@ export async function saveItems(
         .map((l) => ({ id: l.id, kitchen: changes.get(l.id)! })),
     });
   }
+  return next;
+}
+
+/**
+ * Bump: the ticket leaves the kitchen screen, here or in HQ. `onlyReady`: not before it is finished. Otherwise everything left
+ * becomes ready first, and it stays while the waiter has to answer about an item. Bumped twice, it was bumped the first time.
+ */
+export async function bumpTicket(
+  w: Writer,
+  ticket: typeof liveTickets.$inferSelect,
+  order: OrderState,
+  by: EventActor,
+  now: Date,
+  { onlyReady = false } = {},
+): Promise<OrderState> {
+  if (onlyReady) checkReady(ticket);
+  if (ticket.bumpedAt) return order;
+  const changes = bumpItems(
+    order.lines.filter((l) => l.ticketId === ticket.id),
+    now.toISOString(),
+  );
+  const next = changes.size > 0 ? { ...order, lines: withKitchen(order.lines, changes) } : order;
+  if (changes.size > 0) await saveState(w.db, next);
+  const [settled] = await settleTickets(w.db, next, [ticket.id]);
+  const done = (settled ?? ticket).status === 'done';
+  // Only questions to the waiter are left: nothing changes.
+  if (!done && changes.size === 0) return order;
+  if (done)
+    await w.db.update(liveTickets).set({ bumpedAt: now }).where(eq(liveTickets.id, ticket.id));
+  const [row] = await w.db.select().from(liveTickets).where(eq(liveTickets.id, ticket.id));
+  w.emit({
+    type: 'ticket.bumped',
+    occurredAt: now.toISOString(),
+    by,
+    ticket: ticketState(row!),
+    // Always there: without them the cloud takes the event for one of an older Relay.
+    lines: [...changes].map(([id, kitchen]) => ({ id, kitchen })),
+  });
   return next;
 }
 

@@ -6645,6 +6645,7 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
       orderId: t.orderId,
       status: t.status,
       doneAt: t.doneAt?.toISOString() ?? null,
+      bumpedAt: t.bumpedAt?.toISOString() ?? null,
       from: t.splitFromId,
     }));
     const there = (await owners.db.select().from(schema.kitchenTickets)).map((t) => ({
@@ -6652,6 +6653,7 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
       orderId: t.orderId,
       status: t.status,
       doneAt: t.doneAt?.toISOString() ?? null,
+      bumpedAt: t.bumpedAt?.toISOString() ?? null,
       from: t.splitFromId,
     }));
     const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
@@ -6685,11 +6687,12 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
     await ok(s.step(a, 'Steak', 'preparing', 'ready'));
     expect((await s.bump(a, 'Soup')).status).toBe('done');
     const back = await ok<KitchenTicket>(s.kds('POST', '/kds/recall'));
-    expect(back.status).toBe('new');
+    expect(back).toMatchObject({ status: 'done', bumpedAt: null });
     expect(back.lines.map((l) => [l.name, l.kitchen?.readyAt != null])).toEqual([
       ['Steak', true],
-      ['Soup', false],
+      ['Soup', true],
     ]);
+    expect((await ok<KitchenTicket>(s.step(a, 'Soup', 'ready', 'sent'))).status).toBe('new');
     // The last item left tapped ready makes the ticket done, at that moment.
     await ok(s.step(a, 'Soup', 'sent', 'preparing'));
     const done = await ok<KitchenTicket>(s.step(a, 'Soup', 'preparing', 'ready'));
@@ -6724,9 +6727,11 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
       versions: String(Number(before!.versions) + here.version - a.version),
     });
     // Both kitchen screens say the same, start page included.
-    const { tickets, numbers, doneToday, averageTicketSeconds } = await again.board();
+    const { tickets, toBump, numbers, doneToday, averageTicketSeconds } = await again.board();
+    expect(toBump!.map((t) => t.orderId)).toEqual([a.id]);
     expect(await cloudBoard()).toMatchObject({
       tickets,
+      toBump,
       numbers,
       doneToday,
       averageTicketSeconds,
@@ -6983,6 +6988,89 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
     expect(JSON.stringify(await s.board())).not.toMatch(/minor|price|total/i);
   });
 
+  it('a finished ticket waits for its bump, offline too: two screens, a tap sent twice, recall, served, voided', async () => {
+    const line = net();
+    const s = await on(await pairedRelay(line, 2));
+    const a = await s.bill(1, [
+      [steak, 1],
+      [soup, 1],
+    ]);
+    const b = await s.bill(2, [[steak, 1]]);
+    await synced(s.r);
+    const asSent = billOnly(await s.read(a));
+    const before = await books();
+    line.down = true;
+    const id = (o: Order) => lineOf(o, 'Steak').ticketId!;
+    const steps = (o: Order, from: string, to: string) =>
+      s.kds('POST', `/kds/tickets/${id(o)}/steps`, {
+        steps: o.lines.map((l) => ({ lineId: l.id, from, to })),
+      });
+    const bump = (o: Order) => s.kds('POST', `/kds/tickets/${id(o)}/bump`, { ready: true });
+    const waiting = async () => (await s.board()).toBump!.map((t) => t.orderId);
+    const told = async (o: Order) =>
+      (await outbox(s.r)).filter((e) => e.aggregateId === id(o)).map((e) => e.kind);
+
+    await Promise.all([1, 2].map(() => ok(steps(a, 'sent', 'preparing'))));
+    expect(await refusal(bump(a))).toEqual([409, 'NOT_READY']);
+    const ready = await ok<KitchenTicket>(steps(a, 'preparing', 'ready'));
+    expect(ready).toMatchObject({ status: 'done', bumpedAt: null });
+    expect((await s.alerts()).bills[0]!.ready).toHaveLength(2);
+    expect(await waiting()).toEqual([a.id]);
+    // Two screens, and one of them again after it lost the answer.
+    const again = { 'x-command-id': newId(), 'x-device-token': pass };
+    const url = `/api/v1/kds/tickets/${id(a)}/bump`;
+    const send = () =>
+      s.r.app.inject({ method: 'POST', url, headers: again, payload: { ready: true } });
+    const taps = await Promise.all([ok<KitchenTicket>(bump(a)), ok<KitchenTicket>(send())]);
+    expect(taps[0].bumpedAt).toBe(taps[1].bumpedAt);
+    const first = taps[0];
+    expect(first.doneAt).toBe(ready.doneAt);
+    expect(await waiting()).toEqual([]);
+    // Brought back; the lost request arrives once more and bumps nothing.
+    expect((await ok<KitchenTicket>(s.kds('POST', '/kds/recall'))).id).toBe(id(a));
+    await ok(send());
+    expect(await waiting()).toEqual([a.id]);
+    await ok(bump(a));
+    // Four steps of the ticket: started, finished, bumped, brought back, bumped.
+    expect(await told(a)).toEqual([
+      'ticket.items_changed',
+      'ticket.items_changed',
+      'ticket.bumped',
+      'ticket.recalled',
+      'ticket.bumped',
+    ]);
+    expect(billOnly(await s.read(a))).toEqual(asSent);
+
+    // Served, and "not served after all"; then its only item voided.
+    await ok(steps(b, 'sent', 'ready'));
+    await ok(s.serve(b));
+    expect(await waiting()).toEqual([]);
+    await ok(s.serve(b, s.sam, { served: false, lineIds: [lineOf(b, 'Steak').id] }));
+    expect(await waiting()).toEqual([b.id]);
+
+    line.down = false;
+    line.loseAnswerOf = line.batches + 1;
+    await synced(s.r);
+    await sameTickets(s.r);
+    expect(await books()).toEqual(before);
+    const [here, there] = [await s.board(), await cloudBoard()];
+    expect(there.toBump).toEqual(here.toBump);
+    expect([there.numbers, there.doneToday]).toEqual([here.numbers, here.doneToday]);
+    await ok(
+      s.mia('POST', `/orders/${b.id}/lines/${lineOf(b, 'Steak').id}/void`, {
+        version: b.version,
+        reason: 'Cold',
+      }),
+    );
+    expect(await waiting()).toEqual([]);
+    // The bill with the bumped food is cancelled: there is nothing to bring back.
+    await ok(s.mia('POST', `/orders/${a.id}/cancel`, { version: a.version }));
+    expect(await refusal(s.kds('POST', '/kds/recall'))).toEqual([404, 'NOTHING_TO_RECALL']);
+    await synced(s.r);
+    await sameTickets(s.r);
+    expect((await cloudBoard()).toBump).toEqual([]);
+  });
+
   it('an older Relay says only that a ticket was bumped or brought back: its items follow', async () => {
     const line = net();
     const s = await on(await pairedRelay(line));
@@ -6998,10 +7086,16 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
     // What 0.1.10 would have written.
     for (const row of await outbox(s.r)) {
       const p = structuredClone(row.payload) as {
+        type: string;
+        ticket?: { status: string; doneAt: string | null; bumpedAt?: string | null };
+        tickets?: { bumpedAt?: string | null }[];
         lines?: unknown;
         order?: { lines: { kitchen?: unknown; voidAskedByName?: unknown }[] };
       };
       delete p.lines;
+      for (const t of [p.ticket, ...(p.tickets ?? [])]) delete t?.bumpedAt;
+      // There a ticket that came back was one to make again.
+      if (p.type === 'ticket.recalled') Object.assign(p.ticket!, { status: 'new', doneAt: null });
       for (const l of p.order?.lines ?? []) {
         delete l.kitchen;
         delete l.voidAskedByName;
@@ -7013,12 +7107,16 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
     }
     line.down = false;
     await synced(s.r);
-    const [ticket] = (await sameTickets(s.r)).filter((t) => t.orderId === a.id);
-    expect((await inCloud(a)).lines.map((l) => l.kitchen!.readyAt)).toEqual([
-      ticket!.doneAt,
-      ticket!.doneAt,
-    ]);
+    const tickets = await owners.db.select().from(schema.kitchenTickets);
+    const [done, back] = [a, b].map((o) => tickets.find((t) => t.orderId === o.id)!);
+    const at = done!.doneAt!.toISOString();
+    expect((await inCloud(a)).lines.map((l) => l.kitchen!.readyAt)).toEqual([at, at]);
     expect((await inCloud(b)).lines.map((l) => l.kitchen!.readyAt)).toEqual([null]);
+    // It knows one word for finished and off the screen, so its finished ticket is shown nowhere again.
+    expect([done!.status, done!.bumpedAt]).toEqual(['done', done!.doneAt]);
+    expect([back!.status, back!.bumpedAt]).toEqual(['new', null]);
+    const board = await cloudBoard();
+    expect([board.tickets.map((t) => t.orderId), board.toBump]).toEqual([[b.id], []]);
   });
 
   it('a tap waits behind its bill when that was set aside, and never holds the bill back; replay takes all in order', async () => {
@@ -7104,9 +7202,13 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
     const off = await ok<Order>(next.takeOff(await next.read(a), 'Soup', id));
     expect(lineOf(off, 'Soup').voidAskedByName).toBe('Pass');
     await ok(next.step(a, 'Steak', 'preparing', 'ready'));
-    expect((await next.board()).tickets).toEqual([]);
+    // What was bumped on the replaced Relay stays off the screen; what was finished here waits.
+    const shown = await next.board();
+    expect(shown.tickets).toEqual([]);
+    expect(shown.toBump!.map((t) => t.lines[0]!.name)).toEqual(['Steak']);
     await synced(next.r);
     expect(await inCloud(a)).toEqual(await next.read(a));
+    await sameTickets(next.r);
   });
 
   // ─── HQ's kitchen pages ───────────────────────────────────────────────────
@@ -7173,14 +7275,18 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
       expect(now.readyTickets).toHaveLength(2);
       expect((await s.alerts()).bills[0]!.ready).toHaveLength(3);
 
-      // The beer was finished last or the food was: the Relay knows which, and brings back one of them.
+      // "Mark ready" leaves the food on the kitchen screen; the beer was bumped, and comes back.
+      const names = (b: HqKitchenBoard) => b.toBump.map((t) => t.lines[0]!.name).sort();
+      expect(names(now)).toEqual(['Steak']);
       await ok(recall(), 202);
       await s.r.sync.tick();
       now = await hqBoard();
-      expect(now.tickets).toHaveLength(1);
-      const [back] = now.tickets;
-      await ok(cloud('POST', `/locations/${loc}/kitchen-tickets/${back!.id}/bump`), 202);
+      expect(now.tickets).toEqual([]);
+      expect(names(now)).toEqual(['Beer', 'Steak']);
+      await ok(tap(a, 'Beer', 'bump'), 202);
       await s.r.sync.tick();
+      expect(names(await hqBoard())).toEqual(['Steak']);
+      expect((await s.board()).toBump!.map((t) => t.lines[0]!.name)).toEqual(['Steak']);
 
       await ok(tap(a, 'Steak', 'served'), 202);
       await s.r.sync.tick();
@@ -7223,7 +7329,9 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
       line.down = false;
       line.loseAnswerOf = line.batches + 1;
       await synced(s.r);
-      expect((await s.board()).tickets).toHaveLength(2);
+      let shown = await s.board();
+      expect(shown.tickets.map((t) => t.orderId)).toEqual([b.id]);
+      expect(shown.toBump!.map((t) => t.orderId)).toEqual([a.id]);
       expect(await events(s.r, a)).toEqual(['ticket.bumped', 'ticket.recalled']);
       expect((await hqBoard()).asked).toEqual([]);
       expect((await commands()).map((c) => c.status)).toEqual(['done']);
@@ -7233,9 +7341,11 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
       await ok(tap(b, 'Steak', 'bump'), 202);
       line.loseAnswerOf = line.batches + 1;
       await s.r.sync.tick();
-      expect((await s.board()).tickets).toHaveLength(2);
+      shown = await s.board();
+      expect([shown.tickets.length, shown.toBump!.length]).toEqual([1, 1]);
       await synced(s.r);
-      expect((await hqBoard()).readyTickets.map((t) => t.orderId)).toEqual([b.id]);
+      expect((await hqBoard()).readyTickets.map((t) => t.orderId)).toEqual([a.id, b.id]);
+      expect((await hqBoard()).toBump.map((t) => t.orderId)).toEqual([a.id]);
       expect(await events(s.r, b)).toEqual(['ticket.bumped']);
       await sameTickets(s.r);
     });

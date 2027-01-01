@@ -11,6 +11,7 @@ export const ticketState = (t: typeof schema.liveTickets.$inferSelect): KitchenT
   status: t.status,
   sentAt: t.sentAt.toISOString(),
   doneAt: t.doneAt ? t.doneAt.toISOString() : null,
+  bumpedAt: t.bumpedAt ? t.bumpedAt.toISOString() : null,
   splitFromId: t.splitFromId,
 });
 
@@ -40,6 +41,7 @@ export function kitchenTicketOf(
     status: t.status,
     sentAt: t.sentAt,
     doneAt: t.doneAt,
+    bumpedAt: t.bumpedAt ?? null,
     online:
       online && timezone
         ? {

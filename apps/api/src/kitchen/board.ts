@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/pg';
 import {
+  BUMP_WAIT_HOURS,
   kitchenStateOf,
   minuteLabel,
   tradingDay,
@@ -7,18 +8,20 @@ import {
   type StationNumbers,
 } from '@tably/domain';
 import {
+  canRecall,
   isOff,
   localTime,
-  recallItems,
   stationNumbers,
   stillWaits,
+  waitsForBump,
   type CountedTicket,
+  type KitchenTicketTimes,
 } from '@tably/pos-core';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Tx } from '../db';
 import { AppError, notFound } from '../errors';
 import { assertNotRelayOwned } from '../relay/owned';
-import { kitchenLine, linesOfTickets, lockTicket, saveKitchen, type TicketRow } from './states';
+import { kitchenLine, linesOfTickets, lockTicket, type TicketRow } from './states';
 
 const {
   businesses,
@@ -33,7 +36,7 @@ const {
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-/** Recall looks this many finished tickets back for one that was not served yet. */
+/** Recall looks this many bumped tickets back for one that was not served yet. */
 const RECALL_REACH = 50;
 
 /** The API shape of tickets, with their order context and lines, in two queries. */
@@ -105,6 +108,7 @@ export async function loadTickets(tx: Tx, rows: TicketRow[]): Promise<KitchenTic
       status: t.status === 'done' ? 'done' : 'new',
       sentAt: t.sentAt.toISOString(),
       doneAt: iso(t.doneAt),
+      bumpedAt: iso(t.bumpedAt),
       online: online.get(t.orderId) ?? null,
       lines: lineRows
         .filter((l) => l.ticketId === t.id)
@@ -140,6 +144,8 @@ export interface KitchenBoardCore {
   olderTicketIds: string[];
   /** Finished today and not served yet, by `stillWaits`. */
   ready: TicketRow[];
+  /** Finished and still on the kitchen screen, by `waitsForBump`; the oldest first. */
+  toBump: TicketRow[];
   doneToday: number;
   averageTicketSeconds: number | null;
   numbers: StationNumbers[];
@@ -236,10 +242,25 @@ export async function loadKitchenBoardCore(
     )
     .orderBy(asc(kitchenTickets.doneAt), asc(kitchenTickets.id));
 
-  const lines = await linesOfTickets(
-    tx,
-    [...open, ...finished].map((r) => r.ticket.id),
-  );
+  // Finished and not bumped, also on a bill of last night.
+  const unbumped = await tx
+    .select({ ticket: kitchenTickets, order: { status: orders.status } })
+    .from(kitchenTickets)
+    .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
+    .where(
+      and(
+        eq(kitchenTickets.locationId, loc.id),
+        eq(kitchenTickets.status, 'done'),
+        isNull(kitchenTickets.bumpedAt),
+        doneLately(now),
+        ne(orders.status, 'void'),
+      ),
+    )
+    .orderBy(asc(kitchenTickets.sentAt), asc(kitchenTickets.id));
+
+  const lines = await linesOfTickets(tx, [
+    ...new Set([...open, ...finished, ...unbumped].map((r) => r.ticket.id)),
+  ]);
   const linesByTicket = new Map<string, ReturnType<typeof kitchenLine>[]>();
   for (const l of lines) {
     if (!l.ticketId) continue;
@@ -258,6 +279,12 @@ export async function loadKitchenBoardCore(
           stillWaits({ status: order.status, closedAt: iso(order.closedAt) }, at!)
         );
       }),
+    )
+    .map((r) => r.ticket);
+
+  const toBump = unbumped
+    .filter(({ ticket, order }) =>
+      waitsForBump(timesOf(ticket), order, linesByTicket.get(ticket.id) ?? [], now),
     )
     .map((r) => r.ticket);
 
@@ -288,6 +315,7 @@ export async function loadKitchenBoardCore(
     tickets,
     olderTicketIds: open.filter((r) => r.order.tradingDay !== day).map((r) => r.ticket.id),
     ready,
+    toBump,
     doneToday: pace?.done ?? 0,
     averageTicketSeconds: pace?.avg ?? null,
     numbers,
@@ -321,41 +349,53 @@ export async function stationPace(
   });
 }
 
-/** Bring back the ticket finished last at a location without a Relay: what the last tap or bump made ready goes back. */
+const timesOf = (t: TicketRow): KitchenTicketTimes => ({
+  status: t.status as KitchenTicketTimes['status'],
+  doneAt: iso(t.doneAt),
+  bumpedAt: iso(t.bumpedAt),
+});
+/** Finished so lately that it may still stand on the kitchen's table. */
+const doneLately = (now: Date) =>
+  gt(kitchenTickets.doneAt, new Date(now.getTime() - BUMP_WAIT_HOURS * 3_600_000));
+
+/** Bring back the ticket bumped last at a location without a Relay, its items still ready. */
 export async function recallLatestTicket(tx: Tx, locationId: string): Promise<KitchenTicket> {
   await assertNotRelayOwned(tx, locationId);
+  const now = new Date();
   const last = await tx
-    .select({ id: kitchenTickets.id })
+    .select({ id: kitchenTickets.id, status: orders.status })
     .from(kitchenTickets)
     .innerJoin(orders, eq(orders.id, kitchenTickets.orderId))
     .where(
       and(
         eq(kitchenTickets.locationId, locationId),
         eq(kitchenTickets.status, 'done'),
-        isNotNull(kitchenTickets.doneAt),
+        doneLately(now),
+        isNotNull(kitchenTickets.bumpedAt),
         ne(orders.status, 'void'),
       ),
     )
-    .orderBy(desc(kitchenTickets.doneAt), desc(kitchenTickets.id))
+    .orderBy(desc(kitchenTickets.bumpedAt), desc(kitchenTickets.id))
     .limit(RECALL_REACH);
-  for (const { id } of last) {
-    const lines = (await linesOfTickets(tx, [id])).map(kitchenLine);
+  const lines = (
+    await linesOfTickets(
+      tx,
+      last.map((t) => t.id),
+    )
+  ).map(kitchenLine);
+  for (const { id, status } of last) {
     // Served already: the one before it.
-    if (!recallItems({ doneAt: null }, lines)) continue;
+    const made = lines.some((l) => l.ticketId === id && kitchenStateOf(l).state === 'ready');
+    if (!made) continue;
     const ticket = await lockTicket(tx, locationId, id);
-    if (ticket.status !== 'done') continue;
-    const back = recallItems(
-      { doneAt: iso(ticket.doneAt) },
-      (await linesOfTickets(tx, [id])).map(kitchenLine),
-    );
-    if (!back) continue;
-    await saveKitchen(tx, back);
-    const [updated] = await tx
+    const held = (await linesOfTickets(tx, [id])).map(kitchenLine);
+    if (!canRecall(timesOf(ticket), { status }, held, now)) continue;
+    const [back] = await tx
       .update(kitchenTickets)
-      .set({ status: 'new', doneAt: null })
+      .set({ bumpedAt: null })
       .where(eq(kitchenTickets.id, id))
       .returning();
-    return (await loadTickets(tx, [updated!]))[0]!;
+    return (await loadTickets(tx, [back!]))[0]!;
   }
   throw new AppError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
 }

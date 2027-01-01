@@ -1,4 +1,4 @@
-import { hqKitchenStepsSchema, type HqKitchenBoard } from '@tably/domain';
+import { ticketStepsSchema, type HqKitchenBoard } from '@tably/domain';
 import { fail, type ActionResult } from '../components/bits';
 import { apiOrThrow, type Ctx } from './api.server';
 import { send, text } from './bank.server';
@@ -14,7 +14,7 @@ export async function loadKitchenBoard(request: Request, context: Ctx) {
 
 function readSteps(form: FormData) {
   try {
-    return hqKitchenStepsSchema.safeParse({ steps: JSON.parse(text(form, 'steps')) }).data;
+    return ticketStepsSchema.safeParse({ steps: JSON.parse(text(form, 'steps')) }).data;
   } catch {
     return undefined;
   }

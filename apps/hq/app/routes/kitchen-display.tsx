@@ -23,15 +23,15 @@ import { kitchenAction, loadKitchenBoard } from '../lib/hq-kitchen.server';
 import {
   atStation,
   closedBecause,
-  isUrgent,
+  cooked,
+  cookedTone,
+  displayTicketsOf,
   leftToMake,
   pack,
   personOf,
   stationChips,
   stopwatch,
-  ticketsOf,
-  toneOf,
-  waited,
+  waitsForWaiter,
   whereOf,
   type BoardTicket,
 } from '../lib/kitchen';
@@ -45,6 +45,7 @@ export const loader = ({ request, context }: Route.LoaderArgs) =>
   loadKitchenBoard(request, context);
 export const action = ({ request, context }: Route.ActionArgs) => kitchenAction(request, context);
 
+const COLUMN_LABEL = { new: 'New', preparing: 'Preparing', ready: 'Ready' };
 const HEAD = { none: 'bg-success', warning: 'bg-warning', danger: 'bg-danger' };
 
 function BigTicket({
@@ -62,27 +63,25 @@ function BigTicket({
   const clock = useClockOf()(board.location.id);
   const tap = useTap(board, ticket.id, now);
   /** Everything else is made: the waiter has to answer about the rest. */
-  const stuck = leftToMake(ticket).length === 0;
+  const stuck = leftToMake(ticket).length === 0 && waitsForWaiter(ticket);
   const number = <span className="font-bold text-on-primary">#{ticket.orderNumber}</span>;
   return (
     <Card role="listitem" aria-label={`Ticket #${ticket.orderNumber}`} className="overflow-hidden">
       <div
         className={cn(
           'flex h-6.5 items-center justify-between gap-1 px-2 text-title-sm font-bold text-on-primary tabular-nums',
-          HEAD[toneOf(ticket, now)],
+          HEAD[cookedTone(ticket, now)],
         )}
       >
         {plain ? number : <OrderLink id={ticket.orderId}>{number}</OrderLink>}
-        <span>{ticket.older ? clock.day(ticket.sentAt) : stopwatch(waited(ticket, now))}</span>
+        <span>{ticket.older ? clock.day(ticket.sentAt) : stopwatch(cooked(ticket, now))}</span>
       </div>
       <div className="grid grid-cols-1 gap-1.5 px-2 pt-1.5 pb-2">
         <div>
           <p className="text-body-sm font-medium">{whereOf(ticket, clock)}</p>
           <div className="mt-0.5 flex items-center justify-between gap-1 text-body-sm text-muted-foreground">
             <span className="min-w-0 truncate">
-              {[ticket.column === 'new' ? 'New' : 'Preparing', personOf(ticket)]
-                .filter(Boolean)
-                .join(' · ')}
+              {[COLUMN_LABEL[ticket.column], personOf(ticket)].filter(Boolean).join(' · ')}
             </span>
             <span className="inline-flex h-3 max-w-[60%] shrink-0 items-center rounded-sm bg-muted px-1 text-caption font-medium">
               <span className="truncate">{ticket.stationName}</span>
@@ -164,11 +163,11 @@ export default function KitchenDisplayPage({ loaderData }: Route.ComponentProps)
   const recall = useTap(board, null, now);
   const page = useRef<HTMLDivElement>(null);
   const screen = useFullScreen();
-  const all = ticketsOf(board).filter((t) => t.column !== 'ready');
+  const all = displayTicketsOf(board);
   const shown = atStation(all, station);
   const today = shown.filter((t) => !t.older);
   const older = shown.filter((t) => t.older);
-  const urgent = today.filter((t) => isUrgent(t, now)).length;
+  const urgent = today.filter((t) => cookedTone(t, now) === 'danger').length;
   const average =
     station === 'all'
       ? board.averageTicketSeconds

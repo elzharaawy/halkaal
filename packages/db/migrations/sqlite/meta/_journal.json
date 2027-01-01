@@ -127,6 +127,13 @@
       "when": 1798770419716,
       "tag": "0017_kitchen_states_list",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798804073896,
+      "tag": "0018_ticket_bumped",
+      "breakpoints": true
     }
   ]
 }

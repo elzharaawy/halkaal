@@ -9,7 +9,7 @@ import {
   uuidSchema,
   type RelayEventEnvelope,
 } from '@tably/domain';
-import { fillBumped } from '@tably/pos-core';
+import { bumpedAtOf, fillBumped } from '@tably/pos-core';
 import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { setAvailability } from '../availability';
 import { closedByRelay } from '../cash/hq-close';
@@ -342,7 +342,7 @@ async function applyTicket(
   moved = false,
 ) {
   sameLocation(relay, t);
-  const state = { status: t.status, doneAt: at(t.doneAt) };
+  const state = { status: t.status, doneAt: at(t.doneAt), bumpedAt: at(bumpedAtOf(t)) };
   const [saved] = await tx
     .insert(kitchenTickets)
     .values({

@@ -1,6 +1,6 @@
 import { schema } from '@tably/db/sqlite';
 import { relayPrinterInputSchema } from '@tably/domain';
-import { type RelayTakeover } from '@tably/pos-core';
+import { bumpedAtOf, type RelayTakeover } from '@tably/pos-core';
 import { and, eq } from 'drizzle-orm';
 import { saveCheck } from './cash-control';
 import type { RelayDb } from './db';
@@ -99,7 +99,8 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
       continue;
     }
     result.orders += 1;
-    for (const k of tickets)
+    for (const k of tickets) {
+      const bumpedAt = bumpedAtOf(k);
       await db
         .insert(liveTickets)
         .values({
@@ -110,9 +111,11 @@ export async function takeOver(db: RelayDb, t: RelayTakeover): Promise<TakeoverR
           status: k.status,
           sentAt: new Date(k.sentAt),
           doneAt: k.doneAt ? new Date(k.doneAt) : null,
+          bumpedAt: bumpedAt ? new Date(bumpedAt) : null,
           splitFromId: k.splitFromId ?? null,
         })
         .onConflictDoNothing();
+    }
     for (const p of payments)
       await db
         .insert(livePayments)

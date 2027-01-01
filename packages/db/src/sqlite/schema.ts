@@ -120,6 +120,8 @@ export const liveTickets = sqliteTable(
     status: text('status', { enum: ['new', 'done'] }).notNull(),
     sentAt: integer('sent_at', { mode: 'timestamp_ms' }).notNull(),
     doneAt: integer('done_at', { mode: 'timestamp_ms' }),
+    /** When the kitchen took the finished ticket off its screen; null while it waits there. */
+    bumpedAt: integer('bumped_at', { mode: 'timestamp_ms' }),
     /** Cut off this ticket when part of it moved to another bill. */
     splitFromId: text('split_from_id'),
   },

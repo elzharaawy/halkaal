@@ -41,6 +41,8 @@ export interface KitchenTicketState {
   status: 'new' | 'done';
   sentAt: string;
   doneAt: string | null;
+  /** Off the kitchen's screen; missing from a Relay older than 0.1.11, where "done" says so (`bumpedAtOf`). */
+  bumpedAt?: string | null;
   /** Cut off this ticket when part of it moved to another bill; missing from a Relay older than 0.1.11. */
   splitFromId?: string | null;
 }

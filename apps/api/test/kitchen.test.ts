@@ -159,6 +159,7 @@ interface Board {
       status: string;
     }[];
   }[];
+  toBump: { id: string }[];
   doneToday: number;
   averageTicketSeconds: number | null;
 }
@@ -210,10 +211,12 @@ describe('kitchen display', () => {
     expect(board.doneToday).toBe(1);
     expect(board.averageTicketSeconds).toBeGreaterThanOrEqual(0);
 
+    // Back on the screen, still finished: the food was made.
     const recalled = await ok<{ id: string; status: string }>(device('POST', '/kds/recall', kds));
-    expect(recalled).toMatchObject({ id: ticketIds[0], status: 'new' });
+    expect(recalled).toMatchObject({ id: ticketIds[0], status: 'done', bumpedAt: null });
     board = await ok<Board>(device('GET', '/kds/board', kds));
-    expect(board.tickets).toHaveLength(2);
+    expect(board.tickets.map((t) => t.id)).toEqual([ticketIds[1]]);
+    expect(board.toBump.map((t) => t.id)).toEqual([ticketIds[0]]);
     expect((await device('POST', '/kds/recall', kds)).statusCode).toBe(404);
   });
 

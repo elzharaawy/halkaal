@@ -224,7 +224,11 @@ test('without a Relay: every button of the three pages, which follow the kitchen
     await bar.getByRole('button', { name: 'Bump' }).click();
     await expect(bar).toHaveCount(0);
     await page.getByRole('button', { name: 'Recall last bumped' }).click();
+    // It is back with its drinks still ready; there and on the kitchen's own screen it waits for the bump.
     await expect(bar).toBeVisible();
+    await expect(bar).toContainText('Ready');
+    const { toBump } = await call('get', '/kds/board', undefined, v.screen);
+    expect(toBump.map((t: { id: string }) => t.id)).toEqual([v.ticketOf(c, items.espresso)]);
     // The order's number opens the order beside the page.
     await bar.getByRole('link', { name: `#${c.orderNumber}` }).click();
     await expect(page.getByRole('dialog')).toContainText(`#${c.orderNumber}`);
@@ -253,6 +257,13 @@ test('without a Relay: every button of the three pages, which follow the kitchen
     await expect(bar).toBeVisible();
     await leave.click();
     await expect(page.getByRole('button', { name: 'Full screen', exact: true })).toBeVisible();
+    // The kitchen's own undo: the drinks are to be made again.
+    await call(
+      'post',
+      `/kds/tickets/${v.ticketOf(c, items.espresso)}/lines/${c.lines.find((l) => l.name === items.espresso.name)!.id}/state`,
+      { from: 'ready', to: 'sent' },
+      v.screen,
+    );
 
     // ── Kitchen stations ────────────────────────────────────────────────────
     await backdateTicket(v.ticketOf(c, items.espresso), 16, v.started);

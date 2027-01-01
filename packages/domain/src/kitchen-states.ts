@@ -12,6 +12,8 @@ export const KITCHEN_STATES_RELAY_VERSION = '0.1.11';
 /** Ready food nobody served yet turns amber, then red, on the till. */
 export const SERVE_WARN_MINUTES = 5;
 export const SERVE_LATE_MINUTES = 10;
+/** A finished ticket nobody bumped leaves the kitchen screen by itself after this long. */
+export const BUMP_WAIT_HOURS = 24;
 
 export const KITCHEN_STATES = ['sent', 'preparing', 'ready', 'served'] as const;
 export type KitchenState = (typeof KITCHEN_STATES)[number];
@@ -104,6 +106,26 @@ export const undoStep = (line: { kitchen?: LineKitchen | null }): KitchenStep | 
     return { from: 'ready', to: line.kitchen?.preparingAt ? 'preparing' : 'sent' };
   return null;
 };
+
+const TICKET_STEPS: readonly (readonly [KitchenState, KitchenState])[] = [
+  ['sent', 'preparing'],
+  ['preparing', 'ready'],
+  ['sent', 'ready'],
+];
+
+/** One item's step when a button moves a whole ticket. `from` is what was shown: when that is no longer so, the item stays as it is. */
+export const ticketStepSchema = z
+  .object({ lineId: uuidSchema, from: z.enum(KITCHEN_STATES), to: z.enum(KITCHEN_STATES) })
+  .refine(
+    ({ from, to }) => TICKET_STEPS.some(([a, b]) => a === from && b === to),
+    'The kitchen cannot do that step',
+  );
+export type TicketStep = z.infer<typeof ticketStepSchema>;
+/** "Start cooking" and "Finish cooking", on the kitchen screen and in HQ. */
+export const ticketStepsSchema = z.object({ steps: z.array(ticketStepSchema).min(1).max(200) });
+
+/** `ready`: bump only what is finished. Without it, as a screen from before sends it, everything left becomes ready too. */
+export const bumpTicketSchema = z.object({ ready: z.boolean().default(false) });
 
 export const cantMakeSchema = z.object({
   id: uuidSchema,

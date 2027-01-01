@@ -13,10 +13,10 @@ get `bumped_at = done_at`, so they do not come back.
 
 - On the screen: tickets with something to make, and tickets that are done, not bumped, on a bill that is not cancelled, with an item
   that is neither voided nor served (`waitsForBump` in pos-core). Serving, cancelling and voiding write nothing extra: the rule is read.
-- Undoing an item makes the ticket "not done" again and clears the bump (`settleTicket`).
+- Undoing an item makes the ticket "not done" again and clears the bump (`settleTickets`).
 - Recall takes the ticket bumped last that still waits for a waiter, and clears `bumped_at` only. Its items stay ready.
-- `GET /kds/board`: `tickets` stays what it was (something to make), and lane 3 comes in a new field, `ready`. A kitchen screen from
-  before reads `tickets` only, so it shows neither bumped nor waiting tickets.
+- `GET /kds/board`: `tickets` stays what it was (something to make), and lane 3 comes in a new field, `toBump`. A kitchen screen
+  from before reads `tickets` only, so it shows neither bumped nor waiting tickets.
 - `POST /kds/tickets/:id/steps` (new): start cooking and finish cooking, several items in one tap, each with the state the screen showed.
   `POST /kds/tickets/:id/bump` with `{ "ready": true }` bumps only when everything is ready (409 otherwise). Without it, as an older
   screen sends it, everything left becomes ready and the ticket is bumped, as before.
@@ -29,6 +29,11 @@ Choices:
 - "8 over target" counts the cards that say OVER TARGET, in all three lanes.
 - Counts on the station buttons and "open tickets" are all tickets on the screen, lane 3 included.
 - "No tickets bumped yet today" stands while no ticket was finished today; after that the number finished and today's average.
+- A finished ticket that nobody bumps leaves by itself after 24 hours (`BUMP_WAIT_HOURS`). Recall reaches back as far.
+- Start cooking and Finish cooking do all items or none: when one was voided or asked about meanwhile, the tap is refused with the
+  reason and the screen shows the ticket as it is now.
+- In lane 3 the button beside an item is its undo, where the picture has an X: "Can't make this" means nothing for food that is made.
+- Item rows are 48px apart (the picture: 40), so that a finger hits them. Options and notes are 14px (the picture: 12), as today.
 
 ## Part 2. Terminal top bar and floor plan
 

@@ -20,6 +20,8 @@ export const buttonVariants = cva(
         sm: 'h-4 px-1.5 text-body-sm',
         md: 'h-4.5 px-2 text-body',
         lg: 'h-7 px-3 text-title-sm [&_svg]:size-2.5',
+        /** 48px, the smallest a finger hits well: bars and lists of terminal and kitchen. */
+        touch: 'h-6 px-2 text-body [&_svg]:size-2.5',
         icon: 'size-4.5',
       },
     },

@@ -255,7 +255,9 @@ export function registerOnlineRoutes(
         sentAt: at,
         doneAt: null,
       };
-      await w.db.insert(liveTickets).values({ ...ticket, sentAt: now, doneAt: null });
+      await w.db
+        .insert(liveTickets)
+        .values({ ...ticket, sentAt: now, doneAt: null, bumpedAt: null });
       for (const line of state.lines.filter((l) => lineIds.includes(l.id)))
         Object.assign(line, { status: 'sent', sentAt: at, ticketId: ticket.id });
       tickets.push(ticket);

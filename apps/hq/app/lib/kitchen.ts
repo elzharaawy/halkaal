@@ -7,7 +7,7 @@ import {
   SERVE_WARN_MINUTES,
   type HqKitchenAsked,
   type HqKitchenBoard,
-  type HqKitchenStep,
+  type TicketStep,
   type KitchenLine,
   type KitchenTicket,
 } from '@tably/domain';
@@ -41,13 +41,26 @@ function columnOf(t: KitchenTicket): Column {
   return t.lines.some((l) => !isOff(l) && kitchenStateOf(l).state !== 'sent') ? 'preparing' : 'new';
 }
 
-/** Every card of the three pages: open tickets, the oldest first, then what waits to be served, the longest wait first. */
-export function ticketsOf(
-  board: Pick<HqKitchenBoard, 'stations' | 'tickets' | 'readyTickets' | 'olderTicketIds'>,
-): BoardTicket[] {
+type Stations = Pick<HqKitchenBoard, 'stations' | 'olderTicketIds'>;
+
+/** Every card of the board and the stations: open tickets, the oldest first, then what waits to be served, the longest wait first. */
+export const ticketsOf = (
+  board: Stations & Pick<HqKitchenBoard, 'tickets' | 'readyTickets'>,
+): BoardTicket[] => cardsOf(board, [...board.tickets, ...board.readyTickets]);
+
+/** The cards of the kitchen display: what the kitchen screen shows, the oldest first, until somebody bumps it. */
+export const displayTicketsOf = (
+  board: Stations & Pick<HqKitchenBoard, 'tickets' | 'toBump'>,
+): BoardTicket[] =>
+  cardsOf(
+    board,
+    [...board.tickets, ...board.toBump].sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt)),
+  );
+
+function cardsOf(board: Stations, tickets: readonly KitchenTicket[]): BoardTicket[] {
   const names = new Map(board.stations.map((s) => [s.id, s.name]));
   const older = new Set(board.olderTicketIds);
-  return [...board.tickets, ...board.readyTickets].map((t) => {
+  return tickets.map((t) => {
     // A station that was removed: its tickets are found with the ones that never had any.
     const stationName = t.stationId ? names.get(t.stationId) : undefined;
     return {
@@ -110,15 +123,21 @@ export function waited(t: BoardTicket, now: number): number {
   return Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
 }
 
+const toneAt = (seconds: number, warn: number, late: number): Tone =>
+  seconds >= late * 60 ? 'danger' : seconds >= warn * 60 ? 'warning' : 'none';
+
 export function toneOf(t: BoardTicket, now: number): Tone {
   if (t.older) return 'danger';
-  const minutes = waited(t, now) / 60;
-  const [warn, late] =
-    t.column === 'ready'
-      ? [SERVE_WARN_MINUTES, SERVE_LATE_MINUTES]
-      : [KITCHEN_WARN_MINUTES, KITCHEN_LATE_MINUTES];
-  return minutes >= late ? 'danger' : minutes >= warn ? 'warning' : 'none';
+  return t.column === 'ready'
+    ? toneAt(waited(t, now), SERVE_WARN_MINUTES, SERVE_LATE_MINUTES)
+    : toneAt(waited(t, now), KITCHEN_WARN_MINUTES, KITCHEN_LATE_MINUTES);
 }
+
+/** On the kitchen display a finished ticket keeps the time it took, as on the kitchen screen. */
+export const cooked = (t: BoardTicket, now: number): number =>
+  Math.max(0, Math.floor(((t.doneAt ? Date.parse(t.doneAt) : now) - Date.parse(t.sentAt)) / 1000));
+export const cookedTone = (t: BoardTicket, now: number): Tone =>
+  t.older ? 'danger' : toneAt(cooked(t, now), KITCHEN_WARN_MINUTES, KITCHEN_LATE_MINUTES);
 
 /** Too long in the kitchen, of today: "over 15 min". */
 export const isUrgent = (t: BoardTicket, now: number): boolean =>
@@ -183,9 +202,12 @@ const itemsOf = (t: KitchenTicket): string =>
 export const leftToMake = (t: Pick<KitchenTicket, 'lines'>): KitchenLine[] =>
   t.lines.filter((l) => !isOff(l) && !l.kitchen?.readyAt && !openAskOf(l));
 
+export const waitsForWaiter = (t: Pick<KitchenTicket, 'lines'>): boolean =>
+  t.lines.some((l) => !isOff(l) && openAskOf(l));
+
 /** "Start cooking" and "Mark ready": each item's step, from what the card shows. */
-export function stepsOf(t: BoardTicket): HqKitchenStep[] {
-  return leftToMake(t).flatMap((l): HqKitchenStep[] => {
+export function stepsOf(t: BoardTicket): TicketStep[] {
+  return leftToMake(t).flatMap((l): TicketStep[] => {
     const { state } = kitchenStateOf(l);
     if (t.column === 'new') return [{ lineId: l.id, from: 'sent', to: 'preparing' }];
     return state === 'sent' || state === 'preparing'

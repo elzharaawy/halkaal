@@ -251,7 +251,7 @@ footer, with a live preview made of the same `ReceiptPaper` the terminal shows.
   headings with Required / Optional pills, 56px option tiles in three columns with a check and price
   change, "Note to kitchen", a boxed quantity stepper, Cancel and "Add to order · $19.50".
 
-**Kitchen display** (`kitchen-display.png`, built in slice 4)
+**Kitchen display** (`kitchen-display.png`, built in slice 4; **replaced by the three lanes of `15 kitchen and terminal`**, at the end of this file)
 
 - Matches: dark board, header with brand, "Kitchen" and location, station chips with counts, 10/15 min legend,
   Online pill and clock; tickets packed oldest first into columns, coloured by age (blue under 3 min, amber from
@@ -811,3 +811,23 @@ The Figma pictures and their measurements are in `docs/update-design.md`; `built
   rows are grey and new ones have the page's dot, as the latest four may be read already.
 - Without a picture: loading (grey rows), "Nothing has happened yet", "Your notifications did not load" with Try again, "You have read everything", the
   phone, older ones in pages of 25 (Older, Newest). The bell is left out for somebody whose role hears of nothing.
+
+## Kitchen screen and terminal (`docs/design/15 kitchen and terminal/`)
+
+From the Figma page "kitchen and tables"; `figma-layers.xml` has every layer's place and size. `built/` are pictures of what was built, at 1440px
+unless the name says another width. Names, prices and times in the pictures are examples, and "Concept layout" and "Illustrative seating and statuses" are the
+designer's notes: neither is on a screen. The plan and its choices: `docs/kitchen-terminal-plan.md`.
+
+| Image             | App | Route / screen                                                                | Status |
+| ----------------- | --- | ----------------------------------------------------------------------------- | ------ |
+| `kitchen-display` | kds | The board: Start cooking, Cooking, Finish (`built/kitchen-display`, `-start`) | built  |
+
+**Kitchen screen**
+
+- Matches: the 80px bars, stations with their numbers, title, the three lanes and their headings, cards with one 56px button in the lane's colour, the red and amber
+  heading with its words, the line at the bottom with "n over target" only when there are any.
+- Differs on purpose: item rows are 48px apart (40 drawn) so that a finger hits them, and options and notes are 14px (12 drawn), as before. An item that was started has
+  its undo beside the X; in Finish only the undo, as "Can't make this" means nothing for food that is made. "Sent", "Ready" and "Served" stand beside an item
+  that is not as far as its card. After the first ticket of the day the line says how many were finished and the average.
+- Without a picture: the start page, tickets without a station, a question to the waiter ("Waiting for the waiter", the button is off), voided items, online orders,
+  no connection, and the narrow screens: one lane with three tabs below 1024px, the stations in a second row; below 820px height the title gets smaller.

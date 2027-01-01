@@ -96,6 +96,13 @@ describe('a Relay updated in the middle of a day (0016_kitchen_states)', () => {
       ),
     });
     expect(saved('o2')).toEqual(paid);
+    // 0018: what was finished before counts as bumped, so the kitchen screen does not show it again.
+    const bumped = db.prepare('select id, done_at, bumped_at from live_tickets order by id').all();
+    expect(bumped.map((t) => ({ ...t }))).toEqual([
+      { id: 'done', done_at: at, bumped_at: at },
+      { id: 'done2', done_at: at, bumped_at: at },
+      { id: 'new', done_at: null, bumped_at: null },
+    ]);
     db.close();
   });
 });

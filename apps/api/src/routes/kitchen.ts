@@ -1,5 +1,6 @@
 import { schema } from '@tably/db/pg';
 import {
+  bumpTicketSchema,
   cantMakeSchema,
   errorResponseSchema,
   kitchenBoardSchema,
@@ -7,12 +8,13 @@ import {
   kitchenItemSchema,
   kitchenStepSchema,
   kitchenTicketSchema,
+  ticketStepsSchema,
   uuidSchema,
   withdrawAskSchema,
   type KitchenTicket,
   type LineKitchen,
 } from '@tably/domain';
-import { askItem, bumpItems, stepItem, withdrawAsk, type KitchenLineRecord } from '@tably/pos-core';
+import { askItem, stepItem, stepItems, withdrawAsk, type KitchenLineRecord } from '@tably/pos-core';
 import { and, asc, eq } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -24,7 +26,13 @@ import { forbidden, notFound } from '../errors';
 import { DEVICE_TOKEN_HEADER, type DeviceContext } from '../plugins/auth';
 import { type GuestMail } from '../online/guest-mail';
 import { loadKitchenBoardCore, loadTickets, recallLatestTicket } from '../kitchen/board';
-import { changeItems, kitchenLine, linesOfTickets, lockTicket } from '../kitchen/states';
+import {
+  bumpTicket,
+  changeItems,
+  kitchenLine,
+  linesOfTickets,
+  lockTicket,
+} from '../kitchen/states';
 
 const { devices, itemLocationOverrides, menuCategories, menuItems } = schema;
 
@@ -106,6 +114,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
           courseNames: core.courseNames,
           stations: core.stations,
           tickets: core.tickets,
+          toBump: await loadTickets(tx, core.toBump),
           doneToday: core.doneToday,
           averageTicketSeconds: core.averageTicketSeconds,
           numbers: core.numbers,
@@ -121,9 +130,11 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
       schema: {
         tags: ['kitchen'],
         summary:
-          'Make everything left on a ticket ready (another screen may already have bumped it); an item the waiter still has to answer about stays',
+          'Take a finished ticket off the kitchen screen (another screen may already have done so). Without `ready` everything left becomes ready first; an item the waiter still has to answer about stays',
         headers: deviceHeaders,
         params: idParam,
+        // A screen from before the three lanes sends nothing.
+        body: bumpTicketSchema.nullish(),
         response: { 200: kitchenTicketSchema, ...errors },
       },
     },
@@ -132,21 +143,39 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
       const out = await withTenant(db, d.orgId, async (tx) => {
         await assertNotRelayOwned(tx, d.locationId);
         const ticket = await lockTicket(tx, d.locationId, req.params.id);
-        const updated =
-          ticket.status === 'done'
-            ? ticket
-            : await changeItems(
-                tx,
-                ticket,
-                bumpItems(
-                  (await linesOfTickets(tx, [ticket.id])).map(kitchenLine),
-                  new Date().toISOString(),
-                ),
-              );
+        const updated = await bumpTicket(tx, ticket, { onlyReady: req.body?.ready ?? false });
         return (await loadTickets(tx, [updated]))[0]!;
       });
       // After the commit: the last ticket of an online order done = the guest's "ready" e-mail (in the background).
       guestMail?.kick(d.orgId);
+      return out;
+    },
+  );
+
+  app.post(
+    '/kds/tickets/:id/steps',
+    {
+      preValidation: requireKds,
+      schema: {
+        tags: ['kitchen'],
+        summary:
+          'Start or finish cooking a whole ticket: every item’s step carries what the screen showed',
+        headers: deviceHeaders,
+        params: idParam,
+        body: ticketStepsSchema,
+        response: { 200: kitchenTicketSchema, ...errors },
+      },
+    },
+    async (req) => {
+      const d = req.device!;
+      const out = await withTenant(db, d.orgId, async (tx) => {
+        await assertNotRelayOwned(tx, d.locationId);
+        const ticket = await lockTicket(tx, d.locationId, req.params.id);
+        const lines = (await linesOfTickets(tx, [ticket.id])).map(kitchenLine);
+        const changes = stepItems(lines, req.body.steps, new Date().toISOString());
+        return (await loadTickets(tx, [await changeItems(tx, ticket, changes)]))[0]!;
+      });
+      if (out.status === 'done') guestMail?.kick(d.orgId);
       return out;
     },
   );
@@ -158,7 +187,7 @@ export const kitchenRoutes: FastifyPluginAsyncZod<{ db: Db; guestMail?: GuestMai
       schema: {
         tags: ['kitchen'],
         summary:
-          'Bring back the ticket finished last at this location: what the last tap or the bump made ready goes back',
+          'Bring back the ticket bumped last at this location, its items still ready; not one that was served completely',
         headers: deviceHeaders,
         response: { 200: kitchenTicketSchema, ...errors },
       },

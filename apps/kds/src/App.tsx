@@ -23,24 +23,24 @@ import { api, ApiError, chosenStation, deviceToken, relayLink } from './api';
 import {
   arrived,
   filterTickets,
-  packColumns,
+  laneSteps,
+  onScreen,
   stationChips,
   summary,
   ticketTitle,
   unseenWithoutStation,
-  waitsForWaiter,
-  withStep,
+  withoutTicket,
+  withSteps,
   withTicket,
+  type Lane,
   type StationFilter,
 } from './board';
 import { CantMakeDialog } from './cant-make';
+import { Lanes } from './lanes';
 import { StartPage } from './start-page';
-import { TicketCard } from './ticket-card';
 import { useOnline } from './use-online';
 
 const POLL_MS = 5_000;
-/** Target ticket column width in px (design: five 362px columns on a 1920px screen). */
-const COLUMN_PX = 360;
 
 const clock = (now: number) =>
   new Date(now).toLocaleTimeString('en-US', {
@@ -56,23 +56,6 @@ function useNow(everyMs = 1_000) {
     return () => clearInterval(id);
   }, [everyMs]);
   return now;
-}
-
-/** How many columns of tickets fit the board's width. */
-function useColumns() {
-  // The board is on the page only once it has loaded.
-  const [el, ref] = useState<HTMLElement | null>(null);
-  const [columns, setColumns] = useState(5);
-  useEffect(() => {
-    if (!el) return;
-    const observer = new ResizeObserver(([entry]) => {
-      const width = entry?.contentRect.width ?? 0;
-      setColumns(Math.max(1, Math.floor((width + 16) / (COLUMN_PX + 16))));
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [el]);
-  return [ref, columns] as const;
 }
 
 function PairScreen({ onPaired, onRelay }: { onPaired: () => void; onRelay: boolean }) {
@@ -224,13 +207,11 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
     chosenStation.set(station);
     setFilter(station);
   };
-  const [bumping, setBumping] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [eightySix, setEightySix] = useState(false);
   const [cantMake, setCantMake] = useState<{ ticket: KitchenTicket; line: KitchenLine } | null>(
     null,
   );
-  const [boardRef, columns] = useColumns();
   /** Changes go one after another, as they were tapped. `count` goes up with each one sent and answered. */
   const changes = useRef({ last: Promise.resolve() as Promise<unknown>, waiting: 0, count: 0 });
 
@@ -290,27 +271,27 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
     }
   };
 
-  const bump = async (ticket: KitchenTicket) => {
-    setBumping((s) => new Set(s).add(ticket.id));
-    await change(
+  const bump = (ticket: KitchenTicket) =>
+    void change(
       () => api.bump(ticket.id),
       'Could not bump the ticket',
-      // With a question to the waiter on it, it stays on the board.
-      waitsForWaiter(ticket)
-        ? undefined
-        : (b) => ({ ...b, tickets: b.tickets.filter((t) => t.id !== ticket.id) }),
+      (b) => withoutTicket(b, ticket.id),
     );
-    setBumping((s) => {
-      const next = new Set(s);
-      next.delete(ticket.id);
-      return next;
-    });
+  /** The big button of a lane: start all of it, finish what is left, or take it off the screen. */
+  const act = (ticket: KitchenTicket, lane: Lane) => {
+    if (lane === 'finish') return bump(ticket);
+    const steps = laneSteps(ticket, lane === 'start' ? 'preparing' : 'ready');
+    void change(
+      () => api.steps(ticket.id, steps),
+      'Could not save that',
+      (b) => withSteps(b, steps, new Date().toISOString()),
+    );
   };
   const step = (ticket: KitchenTicket, line: KitchenLine, to: KitchenStep) =>
     void change(
       () => api.step(ticket.id, line.id, to),
       'Could not save that',
-      (b) => withStep(b, line.id, to, new Date().toISOString()),
+      (b) => withSteps(b, [{ lineId: line.id, ...to }], new Date().toISOString()),
     );
   const ask = (ticket: KitchenTicket, line: KitchenLine, body: CantMake) =>
     void change(() => api.cantMake(ticket.id, line.id, body), 'Could not tell the waiter');
@@ -360,35 +341,42 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
       ? 'No connection. This is the board as it last was; you can tap again when the connection is back.'
       : null;
   const chips = stationChips(board, filter ?? undefined);
-  const active = filter !== null && chips.some((c) => c.value === filter) ? filter : 'all';
-  const visible = filterTickets(board.tickets, active);
-  const packed = packColumns(visible, columns);
-  const unseen = unseenWithoutStation(board.tickets, active);
+  const chosen = filter !== null ? chips.find((c) => c.value === filter) : undefined;
+  const active = chosen?.value ?? 'all';
+  const all = onScreen(board);
+  const visible = filterTickets(all, active);
+  const unseen = unseenWithoutStation(all, active);
+  const { open, today, over } = summary(board, now);
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b bg-surface px-2">
-        <div className="flex min-w-0 shrink-0 items-center gap-1">
-          <BrandMark />
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b bg-surface px-2 py-1 lg:flex-nowrap lg:px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 lg:flex-none">
+          <BrandMark className="size-5.5 rounded-xl text-title" />
           <div className="min-w-0">
-            <h1 className="text-title font-bold leading-none">Kitchen</h1>
-            <p className="truncate text-body text-muted-foreground">{board.location.name}</p>
+            <p className="truncate text-title-sm font-semibold">Kitchen display</p>
+            <p className="truncate text-caption text-muted-foreground">
+              {board.location.businessName} · {board.location.name}
+            </p>
           </div>
         </div>
         {filter === null ? (
-          <div className="flex-1" />
+          <div className="hidden flex-1 lg:block" />
         ) : (
-          <>
+          <div className="order-last flex w-full min-w-0 items-center gap-1 lg:order-none lg:ml-2 lg:w-auto lg:flex-1">
             <Button
-              variant="outline"
-              size="lg"
+              variant="secondary"
+              size="touch"
               aria-label="Back to the start page"
-              className="ml-2 px-2"
+              className="border"
               onClick={() => setFilter(null)}
             >
               <LayoutGrid aria-hidden /> Stations
             </Button>
-            <nav aria-label="Stations" className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
+            <nav
+              aria-label="Stations"
+              className="flex min-w-0 flex-1 gap-1 overflow-x-auto p-0.5 [scrollbar-width:none]"
+            >
               {chips.map((c) => (
                 <button
                   key={c.value}
@@ -396,45 +384,35 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
                   aria-pressed={active === c.value}
                   onClick={() => choose(c.value)}
                   className={cn(
-                    'flex h-7 shrink-0 items-center gap-0.75 rounded-lg px-2 text-title-sm font-semibold transition-colors',
+                    'flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-body font-medium transition-colors',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground',
                     active === c.value
                       ? 'bg-primary text-on-primary'
-                      : 'bg-muted text-foreground hover:bg-muted/80',
+                      : 'bg-muted text-foreground hover:bg-border',
                   )}
                 >
                   {c.label}
-                  <span className={active === c.value ? 'opacity-80' : 'text-muted-foreground'}>
+                  <span className={active === c.value ? undefined : 'text-muted-foreground'}>
                     {c.count}
                   </span>
                 </button>
               ))}
             </nav>
-          </>
+          </div>
         )}
         <div className="flex shrink-0 items-center gap-2">
-          <ul
-            aria-label="Timer colours"
-            className="flex items-center gap-1.5 text-body-lg text-muted-foreground"
-          >
-            <li className="flex items-center gap-0.5">
-              <span className="size-1.5 rounded-sm bg-warning" aria-hidden /> 10 min
-            </li>
-            <li className="flex items-center gap-0.5">
-              <span className="size-1.5 rounded-sm bg-danger" aria-hidden /> 15 min
-            </li>
-          </ul>
           <ConnectionStatus
             state={relayDown ? 'relay-offline' : online && !error ? 'online' : 'offline'}
-            size="lg"
+            size="bar"
           />
-          <time className="text-amount-lg font-bold tabular-nums">{clock(now)}</time>
+          <time className="text-[28px]/[32px] font-semibold tabular-nums">{clock(now)}</time>
         </div>
       </header>
 
       {cutOff ? (
         <p
           role="alert"
-          className="shrink-0 bg-danger-soft px-2 py-1 text-title-sm font-semibold text-danger"
+          className="shrink-0 bg-danger-soft px-2 py-1 text-body-lg font-semibold text-danger lg:px-4"
         >
           {cutOff}
         </p>
@@ -443,7 +421,7 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
         <button
           type="button"
           onClick={() => choose('none')}
-          className="flex h-7 shrink-0 items-center justify-between gap-2 bg-warning-soft px-2 text-left text-title-sm font-semibold text-warning"
+          className="flex h-6 shrink-0 items-center justify-between gap-2 bg-warning-soft px-2 text-left text-body-lg font-semibold text-warning lg:px-4"
         >
           <span role="status">
             {unseen === 1
@@ -454,62 +432,71 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
         </button>
       ) : null}
 
-      {filter === null ? <StartPage board={board} now={now} onOpen={choose} /> : null}
-      <main ref={boardRef} hidden={filter === null} className="min-h-0 flex-1 overflow-auto p-2">
-        {visible.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
-            <p className="text-title font-semibold">All caught up</p>
-            <p className="text-body-lg text-muted-foreground">
-              New tickets appear here as soon as a terminal sends them.
+      {filter === null ? (
+        <StartPage board={board} now={now} onOpen={choose} />
+      ) : (
+        <main className="flex min-h-0 flex-1 flex-col gap-3 px-2 pt-3 lg:px-4 [@media(max-height:820px)]:gap-1 [@media(max-height:820px)]:pt-1.5">
+          <div className="flex flex-col gap-0.5">
+            <h1 className="truncate text-[32px]/[40px] font-bold [@media(max-height:820px)]:text-display">
+              {active === 'all' ? 'All stations' : chosen?.label}
+            </h1>
+            <p className="text-body text-muted-foreground [@media(max-height:820px)]:hidden">
+              Track open tickets and bump orders when they’re ready.
             </p>
           </div>
-        ) : (
-          <div
-            className="grid items-start gap-2"
-            style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
-          >
-            {packed.map((col, i) => (
-              <div key={i} className="flex flex-col gap-2">
-                {col.map((t) => (
-                  <TicketCard
-                    key={t.id}
-                    ticket={t}
-                    courseNames={board.courseNames}
-                    now={now}
-                    busy={bumping.has(t.id)}
-                    cutOff={cutOff !== null}
-                    onBump={() => void bump(t)}
-                    onStep={(line, to) => step(t, line, to)}
-                    onCantMake={(line) => setCantMake({ ticket: t, line })}
-                    onCanMake={(line, askId) => canMake(t, line, askId)}
-                  />
-                ))}
-              </div>
-            ))}
-          </div>
-        )}
-      </main>
+          <Lanes
+            shown={visible}
+            courseNames={board.courseNames}
+            now={now}
+            cutOff={cutOff !== null}
+            onAction={act}
+            itemActions={(t) => ({
+              onStep: (line, to) => step(t, line, to),
+              onCantMake: (line) => setCantMake({ ticket: t, line }),
+              onCanMake: (line, askId) => canMake(t, line, askId),
+            })}
+          />
+        </main>
+      )}
 
-      <footer className="flex h-9 shrink-0 items-center gap-2 border-t bg-surface px-2">
-        <p className="min-w-0 flex-1 truncate text-body-lg text-muted-foreground" role="status">
-          {notice ?? error ?? summary(board, now)}
+      <footer className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t bg-surface px-2 py-1 lg:px-4">
+        <p
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-body text-muted-foreground"
+          role="status"
+        >
+          {(notice ?? error) ? (
+            <span className="text-body-lg text-foreground">{notice ?? error}</span>
+          ) : (
+            <>
+              <span className="font-semibold text-foreground">{open}</span>
+              <span>{today}</span>
+              {over > 0 ? (
+                <span className="flex h-4 items-center rounded-md bg-danger-soft px-1 text-caption text-danger">
+                  {over} over target
+                </span>
+              ) : null}
+            </>
+          )}
         </p>
-        <Button
-          variant="secondary"
-          size="lg"
-          disabled={cutOff !== null}
-          onClick={() => void recall()}
-        >
-          <RotateCcw className="size-2.5" aria-hidden /> Recall last bumped
-        </Button>
-        <Button
-          size="lg"
-          disabled={cutOff !== null}
-          className="bg-danger-soft text-danger hover:bg-danger-soft/80"
-          onClick={() => setEightySix(true)}
-        >
-          <X className="size-2.5" aria-hidden /> 86 an item
-        </Button>
+        <div className="flex gap-1.5">
+          <Button
+            variant="secondary"
+            size="touch"
+            className="border"
+            disabled={cutOff !== null}
+            onClick={() => void recall()}
+          >
+            <RotateCcw aria-hidden /> Recall last bumped
+          </Button>
+          <Button
+            size="touch"
+            disabled={cutOff !== null}
+            className="bg-danger-soft text-danger hover:bg-danger-soft/80"
+            onClick={() => setEightySix(true)}
+          >
+            <X aria-hidden /> 86 an item
+          </Button>
+        </div>
       </footer>
       <EightySixDialog open={eightySix} onOpenChange={setEightySix} />
       <CantMakeDialog

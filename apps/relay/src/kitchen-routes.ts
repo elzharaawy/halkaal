@@ -1,8 +1,10 @@
 import { schema } from '@tably/db/sqlite';
 import {
+  bumpTicketSchema,
   cantMakeSchema,
   kitchenItemAvailabilitySchema,
   kitchenStepSchema,
+  ticketStepsSchema,
   tradingDay,
   withdrawAskSchema,
   type KitchenBoard,
@@ -12,21 +14,23 @@ import {
 } from '@tably/domain';
 import {
   askItem,
-  bumpItems,
-  recallItems,
+  canRecall,
   stationNumbers,
   stepItem,
+  stepItems,
+  waitsForBump,
   withdrawAsk,
   type EventActor,
+  type KitchenTicketTimes,
   type OrderState,
   type RelayLine,
 } from '@tably/pos-core';
-import { desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { RelayError, type DeviceContext, type RelayAuth } from './auth';
 import type { RelayDb } from './db';
-import { saveItems } from './kitchen-states';
+import { bumpTicket, saveItems } from './kitchen-states';
 import { localAvailability } from './pos-routes';
 import { onlineOf } from './online-routes';
 import { parse } from './parse';
@@ -46,6 +50,12 @@ const actorOf = (d: DeviceContext): EventActor => ({
 });
 
 const stateOf = ticketState;
+const timesOf = (t: TicketRow): KitchenTicketTimes => ({
+  status: t.status,
+  doneAt: t.doneAt?.toISOString() ?? null,
+  bumpedAt: t.bumpedAt?.toISOString() ?? null,
+});
+const linesOn = (t: TicketRow, order: OrderState) => order.lines.filter((l) => l.ticketId === t.id);
 
 async function ordersOf(db: RelayDb, ids: string[]): Promise<Map<string, OrderState>> {
   if (ids.length === 0) return new Map();
@@ -63,27 +73,31 @@ export async function ticketAndOrder(db: RelayDb, id: string) {
   return { ticket, order };
 }
 
-/** Bring back the ticket finished last: on the kitchen screen, or asked for in HQ. */
+/** Bring back the ticket bumped last, its items still ready: on the kitchen screen, or asked for in HQ. */
 export async function recallLast(w: Writer, by: EventActor, now: Date) {
-  const done = await w.db
+  const bumped = await w.db
     .select()
     .from(liveTickets)
-    .where(eq(liveTickets.status, 'done'))
-    .orderBy(desc(liveTickets.doneAt), desc(liveTickets.id));
+    .where(and(eq(liveTickets.status, 'done'), isNotNull(liveTickets.bumpedAt)))
+    .orderBy(desc(liveTickets.bumpedAt), desc(liveTickets.id));
   const orders = await ordersOf(
     w.db,
-    done.map((t) => t.orderId),
+    bumped.map((t) => t.orderId),
   );
-  for (const t of done) {
+  for (const t of bumped) {
     const order = orders.get(t.orderId);
-    if (!t.doneAt || !order || order.status === 'void') continue;
-    const back = recallItems(
-      { doneAt: t.doneAt.toISOString() },
-      order.lines.filter((l) => l.ticketId === t.id),
-    );
     // Served already: the one before it.
-    if (!back) continue;
-    return { id: t.id, order: await saveItems(w, order, back, by, now, 'ticket.recalled') };
+    if (!order || !canRecall(timesOf(t), order, linesOn(t, order), now)) continue;
+    const row = { ...t, bumpedAt: null };
+    await w.db.update(liveTickets).set({ bumpedAt: null }).where(eq(liveTickets.id, t.id));
+    w.emit({
+      type: 'ticket.recalled',
+      occurredAt: now.toISOString(),
+      by,
+      ticket: ticketState(row),
+      lines: [],
+    });
+    return { id: t.id, order };
   }
   throw new RelayError(404, 'NOTHING_TO_RECALL', 'No bumped ticket to bring back');
 }
@@ -127,7 +141,8 @@ export function registerKitchenRoutes(
     await kds(req);
     const { identity, snapshot } = auth.venue();
     const { location } = snapshot;
-    const day = tradingDay(new Date(), location.timezone, location.dayRolloverHour);
+    const now = new Date();
+    const day = tradingDay(now, location.timezone, location.dayRolloverHour);
     return store.read(async (db) => {
       const open = await db
         .select()
@@ -139,9 +154,15 @@ export function registerKitchenRoutes(
         db,
         [...open, ...done].map((t) => t.orderId),
       );
+      const toBump = done
+        .filter((t) => {
+          const order = orders.get(t.orderId);
+          return order && waitsForBump(timesOf(t), order, linesOn(t, order), now);
+        })
+        .sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime() || a.id.localeCompare(b.id));
       const online = await onlineOf(
         db,
-        open.map((t) => t.orderId),
+        [...open, ...toBump].map((t) => t.orderId),
       );
       // Tickets of cancelled orders leave the board; paid orders still need cooking.
       const live = (t: TicketRow) => orders.get(t.orderId)?.status !== 'void';
@@ -166,6 +187,7 @@ export function registerKitchenRoutes(
         tickets: open
           .filter(live)
           .map((t) => ticketDto(t, orders.get(t.orderId), online.get(t.orderId))),
+        toBump: toBump.map((t) => ticketDto(t, orders.get(t.orderId), online.get(t.orderId))),
         doneToday: today.length,
         averageTicketSeconds: seconds.length
           ? Math.round(seconds.reduce((s, x) => s + x, 0) / seconds.length)
@@ -174,12 +196,10 @@ export function registerKitchenRoutes(
           snapshot.menu.stations,
           [...open, ...done].flatMap((t) => {
             const order = orders.get(t.orderId);
-            return order
-              ? [{ ...stateOf(t), order, lines: order.lines.filter((l) => l.ticketId === t.id) }]
-              : [];
+            return order ? [{ ...stateOf(t), order, lines: linesOn(t, order) }] : [];
           }),
           day,
-          new Date(),
+          now,
         ),
       };
     });
@@ -189,22 +209,26 @@ export function registerKitchenRoutes(
     const d = await kds(req);
     const parsed = idParam.safeParse(req.params);
     if (!parsed.success) throw notFound('Ticket not found');
+    // A screen from before the three lanes sends nothing.
+    const { ready } = parse(bumpTicketSchema, req.body ?? {});
     const { identity } = auth.venue();
     return store.write(identity, async (w) => {
       const { ticket, order } = await ticketAndOrder(w.db, parsed.data.id);
-      // Another screen may already have bumped it: answer with it as it is.
-      if (ticket.status === 'done') return ticketDto(ticket, order);
-      const now = new Date();
-      const lines = order.lines.filter((l) => l.ticketId === ticket.id);
-      const next = await saveItems(
-        w,
-        order,
-        bumpItems(lines, now.toISOString()),
-        actorOf(d),
-        now,
-        'ticket.bumped',
-      );
+      const by = actorOf(d);
+      const next = await bumpTicket(w, ticket, order, by, new Date(), { onlyReady: ready });
       return show(w, ticket.id, next);
+    });
+  });
+
+  app.post('/api/v1/kds/tickets/:id/steps', async (req) => {
+    const d = await kds(req);
+    const { id } = parse(idParam, req.params);
+    const { steps } = parse(ticketStepsSchema, req.body);
+    return store.write(auth.venue().identity, async (w) => {
+      const { ticket, order } = await ticketAndOrder(w.db, id);
+      const now = new Date();
+      const changes = stepItems(linesOn(ticket, order), steps, now.toISOString());
+      return show(w, ticket.id, await saveItems(w, order, changes, actorOf(d), now));
     });
   });
 

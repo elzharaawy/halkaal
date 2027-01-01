@@ -1,10 +1,11 @@
 import {
+  BUMP_WAIT_HOURS,
   KITCHEN_LATE_MINUTES,
   kitchenStateOf,
   openAskOf,
   type CantMake,
   type HqKitchenCommand,
-  type HqKitchenStep,
+  type TicketStep,
   type KitchenAlertBill,
   type KitchenAsk,
   type KitchenState,
@@ -104,7 +105,7 @@ export function stepItem(
   return step.from === 'ready' ? { ...k, readyAt: null } : { ...k, preparingAt: null };
 }
 
-/** Bump: everything left on the ticket is ready, but for what the waiter still has to answer. */
+/** "Finish cooking" and HQ's Bump: everything left on the ticket is ready, but for what the waiter still has to answer. */
 export function bumpItems(lines: readonly KitchenLineRecord[], now: string): KitchenChanges {
   return new Map(
     lines
@@ -113,27 +114,58 @@ export function bumpItems(lines: readonly KitchenLineRecord[], now: string): Kit
   );
 }
 
-/**
- * Recall: what the last tap or the bump made ready goes back to what it was. Null when everything was served, or
- * cancelled: that ticket is not brought back.
- */
-export function recallItems(
-  ticket: Pick<TicketTimes, 'doneAt'>,
-  lines: readonly KitchenLineRecord[],
-): KitchenChanges | null {
-  // An item served by nobody was bumped before items had a state.
-  const here = lines.filter(
-    (l) => !isOff(l) && !(kitchenOf(l).servedAt && kitchenOf(l).servedByName),
-  );
-  if (here.length === 0) return null;
-  const last = here.filter((l) => kitchenOf(l).readyAt === ticket.doneAt);
-  return new Map(
-    (last.length > 0 ? last : here).map((l) => [
-      l.id,
-      { ...kitchenOf(l), readyAt: null, servedAt: null, servedByName: null },
-    ]),
-  );
+/** A ticket, and whether the kitchen took it off its screen. The bump says nothing about the food: "done" does. */
+export interface KitchenTicketTimes extends TicketTimes {
+  bumpedAt: string | null;
 }
+
+/** Food is on the kitchen's table and somebody still has to fetch it, for a day at most. */
+const waitsToBeFetched = (
+  ticket: TicketTimes,
+  order: { status: string },
+  lines: readonly Pick<KitchenLineRecord, 'status' | 'kitchen'>[],
+  now: Date,
+): boolean =>
+  ticket.status === 'done' &&
+  ticket.doneAt !== null &&
+  now.getTime() - Date.parse(ticket.doneAt) < BUMP_WAIT_HOURS * 3_600_000 &&
+  order.status !== 'void' &&
+  lines.some((l) => !isOff(l) && kitchenStateOf(l).state === 'ready');
+
+/**
+ * Everything is ready and nobody bumped it: it stays on the kitchen screen. It leaves by itself when all of it was served,
+ * voided or its bill cancelled; nothing is written for that, so a waiter's "not served after all" brings it back.
+ */
+export const waitsForBump = (
+  ticket: KitchenTicketTimes,
+  ...rest: [
+    order: { status: string },
+    lines: readonly Pick<KitchenLineRecord, 'status' | 'kitchen'>[],
+    now: Date,
+  ]
+): boolean => ticket.bumpedAt === null && waitsToBeFetched(ticket, ...rest);
+
+/** Recall clears the bump and nothing else. A ticket that was served completely is not brought back. */
+export const canRecall = (
+  ticket: KitchenTicketTimes,
+  ...rest: [
+    order: { status: string },
+    lines: readonly Pick<KitchenLineRecord, 'status' | 'kitchen'>[],
+    now: Date,
+  ]
+): boolean => ticket.bumpedAt !== null && waitsToBeFetched(ticket, ...rest);
+
+/** "Bump ticket" on the kitchen screen: what is not finished stays. */
+export function checkReady(ticket: { status: string }): void {
+  if (ticket.status !== 'done')
+    throw conflict('NOT_READY', 'Something on this ticket is not ready yet');
+}
+
+/** The bump of a ticket a Relay sent. An older one has no word for it: there a ticket that is done is off the screen. */
+export const bumpedAtOf = (
+  ticket: TicketTimes & { bumpedAt?: string | null | undefined },
+): string | null =>
+  ticket.status === 'new' ? null : ticket.bumpedAt === undefined ? ticket.doneAt : ticket.bumpedAt;
 
 /** Items of a ticket bumped by a Relay that knows no states, or bumped before they existed. */
 export function fillBumped(
@@ -283,7 +315,7 @@ export function serveItems(
 /** The steps of one button on a ticket, all of them or none. An item that is no longer as the page showed it stays as it is. */
 export function stepItems(
   lines: readonly KitchenLineRecord[],
-  steps: readonly HqKitchenStep[],
+  steps: readonly TicketStep[],
   now: string,
 ): KitchenChanges {
   const changes: KitchenChanges = new Map();
@@ -301,9 +333,9 @@ export function stepItems(
   return changes;
 }
 
-/** What a tap in HQ does to one ticket's items, in the cloud and on the Relay. A recall finds its ticket first. */
+/** What a tap in HQ does to one ticket's items, in the cloud and on the Relay. A bump and a recall are about the ticket. */
 export function hqItems(
-  command: { action: Exclude<HqKitchenCommand['action'], 'recall'> } & Pick<
+  command: { action: Exclude<HqKitchenCommand['action'], 'recall' | 'bump'> } & Pick<
     HqKitchenCommand,
     'steps'
   >,
@@ -312,7 +344,6 @@ export function hqItems(
   now: string,
 ): KitchenChanges {
   if (command.action === 'steps') return stepItems(lines, command.steps ?? [], now);
-  if (command.action === 'bump') return bumpItems(lines, now);
   return serveItems(lines, { served: true }, by, now);
 }
 

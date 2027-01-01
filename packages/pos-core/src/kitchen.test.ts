@@ -5,13 +5,14 @@ import { type PosError } from './errors';
 import {
   askForVoid,
   askItem,
+  bumpedAtOf,
   bumpItems,
+  canRecall,
   fillBumped,
   hqItems,
   keepItem,
   kitchenAlertsOf,
   kitchenOf,
-  recallItems,
   refundedAsks,
   serveItems,
   settleTicket,
@@ -20,11 +21,13 @@ import {
   stepItems,
   stillWaits,
   voidedKitchen,
+  waitsForBump,
   withdrawAsk,
   withKitchen,
   type AlertOrder,
   type CountedTicket,
   type KitchenLineRecord,
+  type KitchenTicketTimes,
 } from './kitchen';
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 31, 18, minute)).toISOString();
@@ -108,25 +111,50 @@ describe('a ticket', () => {
     expect(settleTicket(withKitchen(lines, changes)).status).toBe('new');
   });
 
-  it('comes back with what the last tap or the bump made ready', () => {
-    const lines = [
-      line('a', { preparingAt: at(1), readyAt: at(2) }),
-      line('b', { readyAt: at(5) }),
-      line('c', { readyAt: at(5), servedAt: at(6), servedByName: 'Sam' }),
-    ];
-    const back = recallItems({ doneAt: at(5) }, lines)!;
-    expect([...back.keys()]).toEqual(['b']);
-    // The item of the last tap was served: the others come back.
-    const others = recallItems({ doneAt: at(5) }, [lines[0]!, lines[2]!])!;
-    expect([...others.keys()]).toEqual(['a']);
-    expect(others.get('a')!.preparingAt).toBe(at(1));
-    expect(recallItems({ doneAt: at(5) }, [lines[2]!])).toBeNull();
-    // Bumped before items had a state: served by nobody, and it can still come back.
-    const old = line('d', { readyAt: at(5), servedAt: at(5) });
-    expect(recallItems({ doneAt: at(5) }, [old])!.get('d')).toMatchObject({
-      readyAt: null,
-      servedAt: null,
-    });
+  it('waits on the kitchen screen until it is bumped, and only for food somebody still has to fetch', () => {
+    const now = new Date(at(30));
+    const done: KitchenTicketTimes = { status: 'done', doneAt: at(9), bumpedAt: null };
+    const open = { status: 'open' };
+    const ready = line('a', { readyAt: at(9) });
+    const served = line('b', { readyAt: at(9), servedAt: at(10), servedByName: 'Sam' });
+    expect(waitsForBump(done, open, [ready, served], now)).toBe(true);
+    // Paid before it was fetched: the food still stands there.
+    expect(waitsForBump(done, { status: 'paid' }, [ready], now)).toBe(true);
+    expect(waitsForBump({ ...done, bumpedAt: at(10) }, open, [ready], now)).toBe(false);
+    expect(waitsForBump({ status: 'new', doneAt: null, bumpedAt: null }, open, [], now)).toBe(
+      false,
+    );
+    expect(waitsForBump(done, { status: 'void' }, [ready], now)).toBe(false);
+    expect(waitsForBump(done, open, [served], now)).toBe(false);
+    expect(waitsForBump(done, open, [voided(ready), served], now)).toBe(false);
+    // Nobody fetches yesterday's food.
+    const tomorrow = new Date(now.getTime() + 24 * 3_600_000);
+    expect(waitsForBump(done, open, [ready], tomorrow)).toBe(false);
+  });
+
+  it('comes back after a bump as it was, unless it was served completely', () => {
+    const now = new Date(at(30));
+    const bumped: KitchenTicketTimes = { status: 'done', doneAt: at(9), bumpedAt: at(10) };
+    const open = { status: 'open' };
+    const ready = line('a', { readyAt: at(9) });
+    const served = line('b', { readyAt: at(9), servedAt: at(10), servedByName: 'Sam' });
+    expect(canRecall(bumped, open, [ready, served], now)).toBe(true);
+    expect(canRecall(bumped, open, [served], now)).toBe(false);
+    // It was never bumped: it is on the screen.
+    expect(canRecall({ ...bumped, bumpedAt: null }, open, [ready], now)).toBe(false);
+    // Bumped before items had a state.
+    expect(canRecall(bumped, open, [line('c', { readyAt: at(9), servedAt: at(9) })], now)).toBe(
+      false,
+    );
+  });
+
+  it('of a Relay that knows no bump beside "done" counts as bumped', () => {
+    expect(bumpedAtOf({ status: 'done', doneAt: at(9) })).toBe(at(9));
+    expect(bumpedAtOf({ status: 'done', doneAt: at(9), bumpedAt: null })).toBeNull();
+    expect(bumpedAtOf({ status: 'done', doneAt: at(9), bumpedAt: at(11) })).toBe(at(11));
+    expect(bumpedAtOf({ status: 'new', doneAt: null })).toBeNull();
+    // Everything on it was voided: it has no time, and nothing waits.
+    expect(bumpedAtOf({ status: 'done', doneAt: null })).toBeNull();
   });
 
   it('follows a Relay that knows only whole tickets', () => {
@@ -151,17 +179,16 @@ describe('a ticket', () => {
           const l = line(`l${n}`, i.ready ? { readyAt: at(i.ready) } : null);
           return i.off ? voided(l) : l;
         });
-        const { status, doneAt } = settleTicket(lines);
+        const { status } = settleTicket(lines);
         const left = items.filter((i) => !i.off && !i.ready);
         expect(status).toBe(left.length ? 'new' : 'done');
         const bumped = withKitchen(lines, bumpItems(lines, at(59)));
         expect(settleTicket(bumped).status).toBe('done');
-        // A recall after a bump leaves exactly what the bump did to do again.
-        if (left.length && doneAt === null) {
-          const settled = settleTicket(bumped);
-          const back = recallItems(settled, bumped)!;
-          expect(back.size).toBe(left.length);
-        }
+        // One button or the other: every ticket is somewhere, and nothing waits twice.
+        const ticket = { ...settleTicket(bumped), bumpedAt: null };
+        expect(waitsForBump(ticket, { status: 'open' }, bumped, new Date(at(59)))).toBe(
+          items.some((i) => !i.off),
+        );
       }),
     );
   });
@@ -275,11 +302,8 @@ describe('a button on a ticket in HQ', () => {
     expect(code(() => stepItems([line('a')], steps('gone'), at(5)))).toBe('ITEM_MOVED');
   });
 
-  it('bumps and serves by the same rules as the kitchen screen and the till', () => {
+  it('serves by the same rules as the till', () => {
     const lines = [line('a'), asked('b'), line('c', { readyAt: at(2) })];
-    expect(hqItems({ action: 'bump', steps: null }, lines, 'Olivia', at(5))).toEqual(
-      bumpItems(lines, at(5)),
-    );
     expect([...hqItems({ action: 'served', steps: null }, lines, 'Olivia', at(5))]).toEqual([
       ['c', expect.objectContaining({ servedAt: at(5), servedByName: 'Olivia' })],
     ]);

@@ -490,9 +490,15 @@ describe('relay terminal API', () => {
       tickets: [],
       doneToday: 1,
     });
+    // Back on the screen with its food still ready.
     expect((await call('POST', '/api/v1/kds/recall', { device: KDS })).json()).toMatchObject({
       id: ticketId,
-      status: 'new',
+      status: 'done',
+      bumpedAt: null,
+    });
+    expect((await call('GET', '/api/v1/kds/board', { device: KDS })).json()).toMatchObject({
+      tickets: [],
+      toBump: [{ id: ticketId }],
     });
 
     // 86 the burger: it leaves the POS menu at once, and cannot be added.
