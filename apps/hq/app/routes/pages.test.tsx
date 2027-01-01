@@ -142,6 +142,7 @@ describe('times', () => {
             online: { guestName: 'Lucia', pickupAt: '2026-12-24T18:30:00Z', pickupLabel: '10:30' },
           },
         ],
+        toBump: [],
         olderTicketIds: [],
         readyTickets: [],
         doneToday: 0,
