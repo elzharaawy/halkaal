@@ -93,6 +93,5 @@ first try.
 
 ## Seen on the way, not changed
 
-- **A tablet or kitchen screen that was paired on a Relay keeps working there after HQ revoked it.** HQ's copy no longer names it, but the Relay also accepts
-  its own record (`tablets`, `findDevice` in `apps/relay/src/auth.ts`). `docs/relay-plan.md` §6 says that a revoked tablet simply disappears. Older than this work.
+- ~~A tablet or kitchen screen that was paired on a Relay keeps working there after HQ revoked it.~~ Fixed right after, 2027-01-02: `docs/relay-plan.md` §4.
 - HQ cannot take a revocation back: the device is paired again instead.

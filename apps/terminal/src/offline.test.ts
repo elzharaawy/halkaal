@@ -6,9 +6,10 @@ vi.hoisted(() => localStorage.setItem('tably.onRelay', '1'));
 import { newId } from '@tably/domain';
 import type { Shift } from '@tably/domain';
 import { fixtures } from './fixtures';
-import { relayLink, session } from './api';
+import { api, deviceToken, relayLink, session } from './api';
 import { localDb } from './local-db';
 import {
+  clockOps,
   drawer,
   flush,
   queue,
@@ -17,6 +18,7 @@ import {
   pos,
   setActor,
   dismissFailed,
+  setAside,
   sweepOrders,
 } from './offline';
 import type { PosItem } from './selection';
@@ -25,6 +27,7 @@ import {
   draftKey,
   drafts,
   emptyDraft,
+  isEmpty,
   setDetails,
   setType,
   type DraftDiscount,
@@ -823,5 +826,131 @@ describe('the terminal’s offline queue', () => {
       expect(queue.get().failed.map((x) => x.id)).toEqual([later!.id]);
       await dismissFailed(later!.id);
     });
+  });
+});
+
+describe('a tablet that is not paired any more', () => {
+  /** The Relay after HQ revoked this tablet: whatever it asks, it is refused. */
+  const refuses = (code = 'DEVICE_REVOKED') => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init: RequestInit = {}) => {
+        sent.push(`${init.method ?? 'GET'} ${String(input).replace('/api/v1', '')}`);
+        return new Response(JSON.stringify({ error: { code, message: 'Revoked in HQ' } }), {
+          status: 401,
+        });
+      }),
+    );
+    return sent;
+  };
+  /** An order of two items and a clock-in, made while the Relay was out of reach. */
+  async function offlineWork() {
+    const f = fixtures();
+    const relay = fakeRelay(f);
+    await pos.menu(f.locationId);
+    await pos.floor(f.locationId);
+    relay.mode = 'down';
+    const order = await pos.openOrder({
+      locationId: f.locationId,
+      type: 'dine_in',
+      tableId: f.tables.one,
+      covers: 2,
+    });
+    await pos.addLine(order.id, lineBody(f.water.id));
+    await vi.waitFor(() => expect(relayLink.get().reachable).toBe(false), 3_000);
+    // Nora clocks in, as the tablet last saw her clock.
+    const clock = {
+      membershipId: 'nora',
+      jobRoles: [],
+      open: null,
+      today: [],
+      tradingDay: '2027-01-02',
+      week: [],
+    };
+    const asOf = new Date().toISOString();
+    await localDb.meta.put({ key: 'clock:nora', value: JSON.stringify({ state: clock, asOf }) });
+    await clockOps.clockIn({ membershipId: 'nora' }, null);
+    return { f, order };
+  }
+
+  it('hears it once, whoever asked, and is not told that only the session ended', async () => {
+    deviceToken.set('bar-tablet');
+    const lost = vi.fn();
+    const signedOut = vi.fn();
+    deviceToken.onLost(lost);
+    session.onUnauthorised(signedOut);
+    refuses();
+    await expect(api.staff()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+    expect(lost).toHaveBeenLastCalledWith('revoked');
+    await expect(api.order(newId())).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+    expect(signedOut).not.toHaveBeenCalled();
+    // The cloud, and a Relay from before this, do not say why.
+    refuses('DEVICE_UNAUTHORIZED');
+    await expect(api.staff()).rejects.toMatchObject({ status: 401 });
+    expect(lost).toHaveBeenLastCalledWith('unknown');
+    // A session that ended is still just that.
+    lost.mockClear();
+    refuses('UNAUTHORIZED');
+    await expect(api.order(newId())).rejects.toMatchObject({ status: 401 });
+    expect(signedOut).toHaveBeenCalledOnce();
+    expect(lost).not.toHaveBeenCalled();
+    // An answer to the pairing it had before says nothing about the one it has now.
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', () => promise);
+    const late = api.staff();
+    deviceToken.set('bar-tablet-again');
+    resolve(new Response(JSON.stringify({ error: { code: 'DEVICE_REVOKED' } }), { status: 401 }));
+    await expect(late).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+    expect(lost).not.toHaveBeenCalled();
+    // What still asks once the pairing is gone is refused too: that does not change why it went.
+    deviceToken.clear('revoked');
+    vi.stubEnv('DEV', false);
+    refuses('DEVICE_UNAUTHORIZED');
+    await expect(api.staff()).rejects.toMatchObject({ status: 401 });
+    vi.unstubAllEnvs();
+    expect(lost).not.toHaveBeenCalled();
+    expect(deviceToken.unpaired()).toBe('revoked');
+  });
+
+  it('sends nothing it still had, now or after it is paired again; each change is listed until it is read', async () => {
+    const { f, order } = await offlineWork();
+    expect(queue.get().pending).toBe(3);
+    const key = draftKey(f.locationId, newId());
+    await drafts.save(
+      addItem(emptyDraft(key), f.menu, f.water as unknown as PosItem, [], {
+        quantity: 1,
+        seat: null,
+        course: 1,
+        note: null,
+      }),
+    );
+
+    refuses();
+    relayLink.report(200);
+    await flush();
+    await setAside();
+    expect(queue.get()).toMatchObject({ pending: 0, orderIds: [] });
+    expect(queue.get().failed.map((c) => c.label)).toEqual([
+      'Open table 1',
+      '1× Water',
+      'Clock in',
+    ]);
+    expect(queue.get().failed[0]!.error).toMatch(/not sent/);
+
+    // Its own copies with those changes in them go: what is true is on the Relay.
+    expect(await localDb.orders.count()).toBe(0);
+    expect(await localDb.meta.get('clock:nora')).toBeUndefined();
+
+    // Paired again, and somebody else signs in: nothing goes out in their name.
+    const relay = fakeRelay(f);
+    session.set('another-persons-token');
+    await flush();
+    expect(relay.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+    expect(relay.orders.has(order.id)).toBe(false);
+    // The order that was being taken is still on the tablet.
+    expect(isEmpty(await drafts.load(key))).toBe(false);
+    for (const c of queue.get().failed) await dismissFailed(c.id);
+    expect(queue.get().failed).toEqual([]);
   });
 });

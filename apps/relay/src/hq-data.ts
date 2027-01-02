@@ -80,10 +80,9 @@ export class HqData {
     const asked = new URLSearchParams();
     if (this.held) asked.set('since', this.held.version);
     if (this.customers.version) asked.set('customers', this.customers.version);
+    asked.set('revoked', '1');
     const res = relaySnapshotResponseSchema.parse(
-      await cloud.request('GET', `/relay/snapshot${asked.size ? `?${asked}` : ''}`, {
-        signedBy,
-      }),
+      await cloud.request('GET', `/relay/snapshot?${asked}`, { signedBy }),
     );
     // First answer: take over the cloud's live data before keeping the copy, so a failure asks again.
     if (res.changed && res.takeover && this.onTakeover)

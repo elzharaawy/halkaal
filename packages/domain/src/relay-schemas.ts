@@ -412,6 +412,11 @@ export const relaySnapshotSchema = z.object({
       tokenHash: z.string(),
     }),
   ),
+  /**
+   * Tablets and kitchen screens HQ has revoked, anywhere in the organisation (hashes of their tokens): the Relay refuses
+   * them, also one it paired itself. Sent to a Relay that asks for it (`revoked=1`).
+   */
+  revokedTokenHashes: z.array(z.string()).optional(),
 });
 export type RelaySnapshot = z.infer<typeof relaySnapshotSchema>;
 
@@ -419,6 +424,8 @@ export const relaySnapshotQuerySchema = z.object({
   since: z.string().max(64).optional(),
   /** The version of the customers it holds (`relayCustomersSchema`); left out by a Relay older than 0.1.6. */
   customers: z.string().max(64).optional(),
+  /** It refuses what `revokedTokenHashes` names; left out by a Relay older than 0.1.11, which gets its copy without it. */
+  revoked: z.literal('1').optional(),
 });
 
 // ─── HTTPS on the venue network (plan §12) ───────────────────────────────────

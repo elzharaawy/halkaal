@@ -1054,6 +1054,26 @@ async function run() {
   }
 }
 
+const NOT_SENT =
+  'It was not sent before this tablet lost its pairing. Check that nobody entered it on another device, then enter it again.';
+
+/**
+ * This tablet lost its pairing, or gets a new one: nothing it made before goes out under the new one. Whoever had to go on
+ * without it has most likely entered it elsewhere, and the sign-ins it was made under ended with the pairing, so it would
+ * count for whoever signs in next. Each change is listed until somebody has read it; an order being taken stays a draft.
+ */
+export async function setAside() {
+  await refreshQueue();
+  if (state.pending > 0) {
+    const mine = [...state.orderIds];
+    for (const item of await changes()) if (item.status === 'pending') await fail(item, NOT_SENT);
+    await localDb.meta.bulkDelete(mine);
+  }
+  // Its copies of bills: with changes in them that nobody else has, and the details of guests.
+  await localDb.orders.clear();
+  await refreshQueue();
+}
+
 /** Refused changes are read and dismissed by the staff; the order is shown as the Relay has it. */
 export async function dismissFailed(id: string) {
   await localDb.outbox.delete(id);

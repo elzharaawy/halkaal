@@ -6,8 +6,11 @@ import {
   pairDeviceRequestSchema,
   pairedDeviceSchema,
   pairingCodeSchema,
+  RELAY_OFFLINE_AFTER_MS,
+  REVOKED_DEVICES_RELAY_VERSION,
   uuidSchema,
   type Device,
+  type DeviceStops,
 } from '@tably/domain';
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
@@ -18,8 +21,9 @@ import { randomToken, sha256 } from '../auth/crypto';
 import { withTenant, type Db } from '../db';
 import { assertVenue } from '../head-office';
 import { AppError, notFound } from '../errors';
+import { isAtLeast } from '../relay/older';
 
-const { devices, devicePairingCodes, locations } = schema;
+const { devices, devicePairingCodes, locations, relayStreams } = schema;
 const errors = {
   400: errorResponseSchema,
   401: errorResponseSchema,
@@ -28,6 +32,15 @@ const errors = {
 };
 const bearer = [{ bearerAuth: [] }];
 const PAIRING_CODE_TTL_MINUTES = 10;
+
+/** When a device at a location with this Relay stops once it is revoked (`DEVICE_STOPS`). */
+function stopsAt(relay: { seenAt: Date | null; version: string | null }): DeviceStops {
+  const offline = !relay.seenAt || Date.now() - relay.seenAt.getTime() > RELAY_OFFLINE_AFTER_MS;
+  // One that has not said its version yet, and is not heard either, is offline first of all.
+  if (relay.version || !offline)
+    if (!isAtLeast(relay.version, REVOKED_DEVICES_RELAY_VERSION)) return 'update';
+  return offline ? 'offline' : 'soon';
+}
 
 export const deviceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
   const manage = app.requirePermission('devices:manage');
@@ -54,21 +67,31 @@ export const deviceRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db 
             locationName: locations.name,
             lastSeenAt: devices.lastSeenAt,
             revokedAt: devices.revokedAt,
+            relayToldAt: devices.relayToldAt,
             createdAt: devices.createdAt,
+            version: relayStreams.softwareVersion,
           })
           .from(devices)
           .innerJoin(locations, eq(locations.id, devices.locationId))
+          .leftJoin(relayStreams, eq(relayStreams.deviceId, devices.id))
           .where(and2(locationScope(req.user)))
           .orderBy(desc(devices.createdAt)),
       );
       // Tablets and screens at a location with a Relay talk to it, not to the cloud.
-      const withRelay = new Set(
-        rows.filter((r) => r.kind === 'relay' && !r.revokedAt).map((r) => r.locationId),
+      const relayAt = new Map(
+        rows
+          .filter((r) => r.kind === 'relay' && !r.revokedAt)
+          .map((r) => [r.locationId, { seenAt: r.lastSeenAt, version: r.version }]),
       );
+      const stopsOf = (r: (typeof rows)[number]): DeviceStops => {
+        const relay = r.kind === 'relay' ? undefined : relayAt.get(r.locationId);
+        return !relay || (r.revokedAt && r.relayToldAt) ? 'now' : stopsAt(relay);
+      };
       return {
-        devices: rows.map((r) => ({
+        devices: rows.map(({ version: _version, relayToldAt: _toldAt, ...r }, i) => ({
           ...r,
-          behindRelay: r.kind !== 'relay' && !r.revokedAt && withRelay.has(r.locationId),
+          behindRelay: r.kind !== 'relay' && !r.revokedAt && relayAt.has(r.locationId),
+          stops: stopsOf(rows[i]!),
           kind: r.kind as Device['kind'],
           lastSeenAt: r.lastSeenAt?.toISOString() ?? null,
           revokedAt: r.revokedAt?.toISOString() ?? null,

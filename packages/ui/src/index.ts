@@ -26,4 +26,6 @@ export * from './components/stat-tile';
 export * from './components/amount-pad';
 export * from './components/qr-code';
 export * from './components/receipt-paper';
+export * from './components/unpaired-notice';
 export * from './relay-link';
+export * from './unpaired';

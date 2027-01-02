@@ -4,7 +4,17 @@ import {
   type PairedDevice,
   type StaffListItem,
 } from '@tably/domain';
-import { Avatar, Button, Card, cn, PinPad, StatusPill, useRelayLink } from '@tably/ui';
+import {
+  Avatar,
+  Button,
+  Card,
+  cn,
+  PinPad,
+  StatusPill,
+  unpairedBy,
+  UnpairedNotice,
+  useRelayLink,
+} from '@tably/ui';
 import { ServerOff } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, deviceToken, relayLink, session, tokenClaims } from './api';
@@ -18,7 +28,7 @@ import { FloorScreen } from './floor';
 import { KitchenScreen } from './kitchen-alerts';
 import { KitchenContext, useKitchenFeed, type BillAlert } from './kitchen-feed';
 import { NewOrderScreen } from './new-order';
-import { drawer, setActor, startReplay, sweepOrders, useQueue } from './offline';
+import { drawer, setActor, setAside, startReplay, sweepOrders, useQueue } from './offline';
 import { AlertsContext, useApprovalAlerts } from './approval-alerts';
 import { OnlineOrdersScreen } from './online';
 import { OnlineContext, TableContext, useOnlineFeed, useTableFeed } from './online-feed';
@@ -66,12 +76,32 @@ function RelayOffline() {
   );
 }
 
+/** A code becomes this tablet's pairing. What it still had from the one before is not sent under it. */
+async function pairWith(code: string) {
+  const paired = await api.pair(code);
+  await setAside().catch(() => undefined);
+  deviceToken.set(paired.deviceToken);
+}
+
 function PairScreen({ onPaired, onRelay }: { onPaired: () => void; onRelay: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const why = deviceToken.unpaired();
+  const unsaved = useQueue().failed.length;
   return (
     <main className="flex min-h-0 flex-1 overflow-auto p-3">
       <Card className="m-auto flex w-full max-w-60 flex-col items-center gap-3 p-4">
+        {why ? (
+          <UnpairedNotice why={why} device="tablet">
+            {unsaved > 0 ? (
+              <p>
+                {unsaved === 1 ? '1 change' : `${unsaved} changes`} on this tablet{' '}
+                {unsaved === 1 ? 'was' : 'were'} not saved. Pair it again and sign in to see what{' '}
+                {unsaved === 1 ? 'it is' : 'they are'}.
+              </p>
+            ) : null}
+          </UnpairedNotice>
+        ) : null}
         <div className="grid gap-1 text-center">
           <h1 className="text-display font-semibold">Pair this terminal</h1>
           <p className="text-body-lg text-muted-foreground">
@@ -89,8 +119,7 @@ function PairScreen({ onPaired, onRelay }: { onPaired: () => void; onRelay: bool
             setBusy(true);
             setError(null);
             try {
-              const paired = await api.pair(code);
-              deviceToken.set(paired.deviceToken);
+              await pairWith(code);
               onPaired();
             } catch (e) {
               setError(e instanceof ApiError ? e.message : 'Could not pair');
@@ -279,13 +308,9 @@ export function App() {
       setStaffList(s.staff);
       setPhase('ready');
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) {
-        deviceToken.clear(); // revoked in HQ
-        setPhase('unpaired');
-      } else {
-        setLoadError(e instanceof ApiError ? e.message : 'Something went wrong');
-        setPhase('error');
-      }
+      if (e instanceof ApiError && unpairedBy(e.status, e.code)) return; // `onLost`, below
+      setLoadError(e instanceof ApiError ? e.message : 'Something went wrong');
+      setPhase('error');
     }
   }, []);
 
@@ -301,7 +326,7 @@ export function App() {
           window.history.replaceState(null, '', url);
           if (/^\d{6}$/.test(code)) {
             try {
-              deviceToken.set((await api.pair(code)).deviceToken);
+              await pairWith(code);
             } catch {
               // A used or expired code: the pairing screen lets them type a new one.
             }
@@ -347,6 +372,14 @@ export function App() {
 
   useEffect(() => {
     session.onUnauthorised(() => signOut('Your session ended. Please sign in again.'));
+    // Revoked in HQ, perhaps in the middle of an order: whoever is signed in is not any more.
+    deviceToken.onLost((why) => {
+      deviceToken.clear(why);
+      signOut();
+      setDevice(null);
+      setPhase('unpaired');
+      void setAside().catch(() => undefined);
+    });
   }, [signOut]);
 
   const feed = useOnlineFeed(device?.locationId ?? null, !!me && !!device && !relayDown);

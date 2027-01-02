@@ -322,6 +322,8 @@ export const devices = pgTable(
     publicKey: text('public_key'),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    /** When the location's Relay was seen to hold a copy of HQ that names it as revoked: it has stopped there too. */
+    relayToldAt: timestamp('relay_told_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

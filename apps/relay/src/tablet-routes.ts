@@ -57,13 +57,15 @@ export function registerTabletRoutes(
           pairedOn: 'hq' as const,
           lastSeenAt: null,
         })),
-        ...local.map((t) => ({
-          id: t.id,
-          name: t.name,
-          kind: t.kind,
-          pairedOn: 'relay' as const,
-          lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
-        })),
+        ...local
+          .filter((t) => !auth.isRevoked(t.tokenHash))
+          .map((t) => ({
+            id: t.id,
+            name: t.name,
+            kind: t.kind,
+            pairedOn: 'relay' as const,
+            lastSeenAt: t.lastSeenAt ? t.lastSeenAt.toISOString() : null,
+          })),
       ],
     };
   });

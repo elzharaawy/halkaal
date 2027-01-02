@@ -82,6 +82,22 @@ copied token alone is not enough.
   queue"): changes are applied locally with the pos-core rules, kept in the Dexie outbox under their command ids and
   sent when the Relay answers. Money (payments, refunds, voids, the drawer, closed bills, receipts) waits for the
   Relay. There is no fallback to the cloud in this phase (§11).
+- **A device revoked in HQ stops here too.** HQ's copy names every tablet and kitchen screen that was revoked, anywhere in the organisation
+  (`revokedTokenHashes`; the hash of a token, never the token), and the Relay looks there before anything else: 401 `DEVICE_REVOKED`, also for one it paired
+  itself (its own `tablets` row stays, for the names in the sync log). It counts from the Relay's next contact with the cloud (within 15 s), after a restart and
+  without internet too, and for devices revoked before this was built. Every other device, and the Relay, go on.
+  - **Nothing saved is lost**: bills, payments, kitchen tickets and the drawer are the Relay's, not the tablet's; another tablet goes on with them.
+  - **The device** signs out, says "This tablet was revoked in HQ" and shows its pairing screen, also after a reload. A new code pairs it again; the old token
+    stays refused. A cloud or a Relay that does not say why (`DEVICE_UNAUTHORIZED`) makes it say "is not paired any more".
+  - **What a tablet had not sent is never sent by itself** (`setAside`, `apps/terminal/src/offline.ts`), also not after it is paired again: the sign-ins it was made
+    under are bound to the old pairing, so it would count for whoever signs in next, and by then somebody has most likely entered it on another tablet. Each
+    change is listed on that tablet as not saved until somebody has read it. An order still being taken is a draft: it stays on the tablet for its 24 hours and
+    goes out only when a waiter sends it.
+  - **HQ says when it stops** (`GET /devices`, `stops`): at once without a Relay, within a minute, when the Relay is back online, or when the Relay has its update.
+    It says that a device has stopped only once the Relay has named the copy it holds (`devices.relay_told_at`), so a lost answer never looks like a stop. What a
+    device does before that is real work and is taken like any other.
+  - **Older versions**: a Relay asks for the list (`revoked=1`, from 0.1.11). One that does not gets exactly the copy it always got and keeps letting in the tablets
+    it paired itself; HQ says that it needs an update. With an older cloud there is no list and nobody is refused for it.
 
 ## 5. One copy of the business rules: `packages/pos-core`
 
@@ -128,7 +144,7 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   staff who can sign in here with PIN hashes and permissions, tablet and kitchen-screen token hashes). The
   version is the SHA-256 of the snapshot, so `since` = the current version answers `{ changed: false }` and
   nothing is sent. It replaces the per-row change feed: one location's HQ data is small, a whole copy can never
-  drift, and a revoked tablet or removed staff member simply disappears from the next copy. The Relay stores it
+  drift, and a removed staff member simply disappears from the next copy (a revoked tablet is named in it, §4). The Relay stores it
   in `hq_snapshot` (kept across restarts, so it starts offline with the last copy) and pulls it every 15 s
   (`RELAY_SYNC_INTERVAL_MS`); that signed pull is also its cloud check. A push hint can come later.
 - **Console** (`relay-console-overview.png`): Cloud connection (Online / Offline since, retry interval),
@@ -356,8 +372,9 @@ Every change on the Relay is one SQLite transaction that writes both the new sta
   database, then the new API and HQ, then Relay 0.1.11 (not released): with an older cloud the old bills stay shut, which is safe. A PC that was paired again
   with an older Relay version took its old bills up as live ones before the update; they are not looked through again. No venue runs one; such a PC is
   paired once more, or started with an empty data folder.
-- **Revoked tablets** (open, found 2027-01-02): a tablet or kitchen screen paired on the Relay keeps working there after HQ revoked it. It is gone from the next
-  copy of HQ (§6), but `findDevice` (`apps/relay/src/auth.ts`) also accepts the Relay's own `tablets` row, which nothing removes.
+- ~~Revoked tablets~~ (done 2027-01-02, §4): a tablet or kitchen screen paired on the Relay kept working there after HQ revoked it. It was gone from the next
+  copy of HQ, but the Relay also accepts its own `tablets` row, which nothing removed. Needs the new database, then the new API and HQ, then Relay 0.1.11 (not
+  released).
 - ~~Auto-start~~ (done): the Relay runs as the Windows service `TablyRelay` (`apps/relay/service/`: a small C#
   wrapper compiled at install time by the `csc.exe` that ships with Windows, so nothing is downloaded). It starts on
   boot, runs as the virtual account `NT SERVICE\TablyRelay` with its data in `C:\ProgramData\Tably\Relay` (only the

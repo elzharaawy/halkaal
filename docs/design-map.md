@@ -177,6 +177,9 @@ What differed, and what was done. "Kept" items are deliberate; "Later" items wai
   "Last seen". The API now records when a device last called in, so "Online" is real.
 - Printers have their tile, filter and rows as in the image. **Printers** (`/devices/printers`, no image of its own; picture
   `08 sidebar/printers.png`, `printer-add.png`): what each prints, paper, status, Test print, Edit, Remove, Add a printer.
+- **Revoke** asks first and says when the device stops; under "Revoked" the row says so until it has (`lib/devices.ts`): "Stops within a minute", "Keeps working
+  until the Relay is back online", "May keep working: the Relay needs an update". The device itself says "This tablet was revoked in HQ" above its pairing
+  screen (`UnpairedNotice`, `@tably/ui`; terminal and kitchen screen). No image of either.
 - Later: the "Detail" column (signed-in staff, stations).
 
 **HQ Order panel** (`Orders – Detail sheet.png`; built pictures `08 sidebar/order-panel*.png`)

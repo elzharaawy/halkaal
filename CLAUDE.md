@@ -1067,6 +1067,10 @@ activate|extend|cancel --by --reason [--plan] [--until] [--yes]` (`billing/manua
   that takes a sealed PIN goes through `authoriseQueued`. **No payments, refunds,
   voids of sent items, drawer count / close, closed bills or printing offline.** A new order change must go through `pos.*` and
   `local-order.ts` to work offline.
+- **Revoked devices** (`docs/relay-plan.md` §4): HQ's copy names every revoked tablet and kitchen screen of the organisation (`revokedTokenHashes`, sent to a Relay that asks with `revoked=1`), and
+  `findDevice` looks there first: 401 `DEVICE_REVOKED`, also for one the Relay paired itself. `GET /devices` answers `stops` (`now` / `soon` / `offline` / `update`; `devices.relay_told_at` = the Relay named a copy with it in), which HQ
+  puts in words (`lib/devices.ts`). Terminal and kitchen screen know it by `unpairedBy` (`@tably/ui`), sign out and show `UnpairedNotice` with the pairing screen. **What a tablet had not sent never goes out under another
+  pairing** (`setAside`: listed as not saved). Relay 0.1.11 (`REVOKED_DEVICES_RELAY_VERSION`).
 - **Down-sync** (slice 3): once paired, the Relay's cloud check is a signed `GET /relay/snapshot?since=<version>` (HQ shows
   it online): the location's whole HQ copy (menu, revenue accounts, tables, staff with PIN hashes, device token hashes),
   version = SHA-256 of it, `{ changed: false }` when unchanged. Stored in SQLite `hq_snapshot` (`HqData` in

@@ -128,6 +128,16 @@ export type UpdateStaff = z.infer<typeof updateStaffSchema>;
 
 export const resetPinSchema = z.object({ pin: pinSchema });
 
+/** The first Relay that refuses a tablet or kitchen screen it paired itself once HQ has revoked it. */
+export const REVOKED_DEVICES_RELAY_VERSION = '0.1.11';
+
+/**
+ * When a revoked device stops: `now` (also: has stopped), or once the location's Relay has heard of it: within a minute
+ * (`soon`), when it is back online (`offline`), or when it has its update (`update`).
+ */
+export const DEVICE_STOPS = ['now', 'soon', 'offline', 'update'] as const;
+export type DeviceStops = (typeof DEVICE_STOPS)[number];
+
 export const deviceSchema = z.object({
   id: uuidSchema,
   name: z.string(),
@@ -139,6 +149,8 @@ export const deviceSchema = z.object({
   createdAt: z.string(),
   /** A tablet or kitchen screen at a location with a Relay: it talks to the Relay, so the cloud cannot tell if it is on. */
   behindRelay: z.boolean(),
+  /** For a device in use: when it would stop if it were revoked now. */
+  stops: z.enum(DEVICE_STOPS),
 });
 export type Device = z.infer<typeof deviceSchema>;
 

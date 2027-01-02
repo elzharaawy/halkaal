@@ -5,7 +5,7 @@ import {
   type KitchenTicket,
   type PairedDevice,
 } from '@tably/domain';
-import { createRelayLink } from '@tably/ui';
+import { createRelayLink, type Unpaired } from '@tably/ui';
 import type { KitchenServer, StationFilter } from '@tably/ui/kitchen';
 
 /**
@@ -14,6 +14,7 @@ import type { KitchenServer, StationFilter } from '@tably/ui/kitchen';
  */
 const BASE = `${import.meta.env.VITE_API_URL ?? ''}/api/v1`;
 const DEVICE_KEY = 'tably.kdsDeviceToken';
+const UNPAIRED_KEY = 'tably.kdsUnpaired';
 
 /** Served by a venue Relay, and can it be reached? */
 export const relayLink = createRelayLink(BASE, 'tably.kdsOnRelay');
@@ -36,8 +37,16 @@ export const deviceToken = {
     // Development convenience: the seeded demo kitchen display. Never in production builds.
     return import.meta.env.DEV ? 'dev-kds-token' : null;
   },
-  set: (token: string) => localStorage.setItem(DEVICE_KEY, token),
-  clear: () => localStorage.setItem(DEVICE_KEY, ''),
+  set: (token: string) => {
+    localStorage.setItem(DEVICE_KEY, token);
+    localStorage.removeItem(UNPAIRED_KEY);
+  },
+  clear: (why?: Unpaired) => {
+    localStorage.setItem(DEVICE_KEY, '');
+    if (why) localStorage.setItem(UNPAIRED_KEY, why);
+  },
+  /** Why it has no pairing any more: the pairing screen says it until it has a new one, also after a reload. */
+  unpaired: () => localStorage.getItem(UNPAIRED_KEY) as Unpaired | null,
 };
 
 const STATION_KEY = 'tably.kdsStation';

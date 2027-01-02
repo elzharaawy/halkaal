@@ -555,7 +555,11 @@ export const relayRoutes: FastifyPluginAsyncZod<{
   );
 
   /** The HQ data the Relay runs its location on (see relaySnapshotSchema). Deterministic order. */
-  async function snapshotOf(relay: RelayContext): Promise<RelaySnapshot> {
+  async function snapshotOf(
+    relay: RelayContext,
+    /** It refuses the devices HQ revoked, when told which. */
+    withRevoked: boolean,
+  ): Promise<{ snapshot: RelaySnapshot; untold: string[] }> {
     return withTenant(db, relay.orgId, async (tx) => {
       const [place] = await tx
         .select({ location: locations, business: businesses })
@@ -630,6 +634,19 @@ export const relayRoutes: FastifyPluginAsyncZod<{
           and(eq(devices.locationId, loc.id), isNull(devices.revokedAt), ne(devices.kind, 'relay')),
         )
         .orderBy(asc(devices.id));
+      // Of the whole organisation: a PC that moved to another location still has the tablets it paired before.
+      const revoked = withRevoked
+        ? await tx
+            .select({
+              id: devices.id,
+              tokenHash: devices.tokenHash,
+              locationId: devices.locationId,
+              toldAt: devices.relayToldAt,
+            })
+            .from(devices)
+            .where(and(isNotNull(devices.revokedAt), ne(devices.kind, 'relay')))
+            .orderBy(asc(devices.id))
+        : null;
       // Job roles each person may clock in as today (phase 6 slice 3): names only, never pay.
       const today = tradingDay(new Date(), loc.timezone, loc.dayRolloverHour);
       const jobRolesOf = new Map<string, Awaited<ReturnType<typeof rolesOf>>>();
@@ -647,7 +664,7 @@ export const relayRoutes: FastifyPluginAsyncZod<{
         addDays(weekStart, 13),
       ))
         rotaOf.set(membershipId, [...(rotaOf.get(membershipId) ?? []), s]);
-      return {
+      const snapshot: RelaySnapshot = {
         location: {
           id: loc.id,
           name: loc.name,
@@ -695,7 +712,10 @@ export const relayRoutes: FastifyPluginAsyncZod<{
         workweekStart,
         expenseCategories: await drawerExpenseCategories(tx, loc.businessId),
         devices: tablets.map((d) => ({ ...d, kind: d.kind as 'terminal' | 'kds' })),
+        ...(revoked && { revokedTokenHashes: revoked.map((d) => d.tokenHash) }),
       };
+      const untold = (revoked ?? []).filter((d) => d.locationId === loc.id && !d.toldAt);
+      return { snapshot, untold: untold.map((d) => d.id) };
     });
   }
 
@@ -713,8 +733,13 @@ export const relayRoutes: FastifyPluginAsyncZod<{
     },
     async (req) => {
       const relay = req.relay!;
-      const snapshot = await snapshotOf(relay);
+      const { snapshot, untold } = await snapshotOf(relay, req.query.revoked === '1');
       const version = sha256(JSON.stringify(snapshot));
+      // It names the copy it holds: only now is it sure that it refuses these (the answer with that copy may be lost).
+      if (req.query.since === version && untold.length > 0)
+        await withTenant(db, relay.orgId, (tx) =>
+          tx.update(devices).set({ relayToldAt: new Date() }).where(inArray(devices.id, untold)),
+        );
       // The latest two trading days cover a Relay asking just after the day rolled over.
       const counters = await withTenant(db, relay.orgId, (tx) =>
         tx

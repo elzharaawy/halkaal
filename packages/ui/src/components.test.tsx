@@ -9,9 +9,11 @@ import {
   ReceiptPaper,
   SegmentedControl,
   StatusPill,
+  UnpairedNotice,
   cn,
   initials,
   pressAmountKey,
+  unpairedBy,
   type AmountKey,
 } from './index';
 
@@ -33,6 +35,27 @@ describe('Button', () => {
     );
     const link = screen.getByRole('link', { name: 'Go' });
     expect(link.className).toContain('border-border');
+  });
+});
+
+describe('a tablet or screen that is not let in any more', () => {
+  it('tells a revoked one from a session that ended', () => {
+    expect(unpairedBy(401, 'DEVICE_REVOKED')).toBe('revoked');
+    expect(unpairedBy(401, 'DEVICE_UNAUTHORIZED')).toBe('unknown');
+    expect(unpairedBy(401, 'UNAUTHORIZED')).toBeNull();
+    expect(unpairedBy(403, 'NOT_A_KITCHEN_DISPLAY')).toBeNull();
+    expect(unpairedBy(503, undefined)).toBeNull();
+  });
+
+  it('says what happened, that nothing saved is lost, and what to do', () => {
+    render(<UnpairedNotice why="revoked" device="tablet" />);
+    const said = screen.getByRole('alert').textContent;
+    expect(said).toContain('This tablet was revoked in HQ.');
+    expect(said).toContain('go on with another tablet');
+    expect(said).toContain('pair it with a new code');
+    cleanup();
+    render(<UnpairedNotice why="unknown" device="screen" />);
+    expect(screen.getByRole('alert').textContent).toContain('This screen is not paired any more.');
   });
 });
 

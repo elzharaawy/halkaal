@@ -1,4 +1,13 @@
-import { BrandMark, Button, Card, ConnectionStatus, PinPad, useRelayLink } from '@tably/ui';
+import {
+  BrandMark,
+  Button,
+  Card,
+  ConnectionStatus,
+  PinPad,
+  unpairedBy,
+  UnpairedNotice,
+  useRelayLink,
+} from '@tably/ui';
 import {
   KitchenView,
   StationChips,
@@ -21,9 +30,11 @@ const items: KitchenItems = {
 function PairScreen({ onPaired, onRelay }: { onPaired: () => void; onRelay: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const why = deviceToken.unpaired();
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-background p-3 text-foreground">
       <Card className="flex w-full max-w-52 flex-col items-center gap-3 p-4">
+        {why ? <UnpairedNotice why={why} device="screen" /> : null}
         <div className="flex items-center gap-1.5">
           <BrandMark />
           <div>
@@ -68,12 +79,12 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
   const relayDown = link.onRelay && !link.reachable;
   const kitchen = useKitchen(api);
   const { board, error } = kitchen;
-  const revoked = error instanceof ApiError && error.status === 401;
+  const lost = error instanceof ApiError ? unpairedBy(error.status, error.code) : null;
   useEffect(() => {
-    if (!revoked) return;
-    deviceToken.clear(); // revoked in HQ
+    if (!lost) return;
+    deviceToken.clear(lost); // revoked in HQ
     onUnpaired();
-  }, [revoked, onUnpaired]);
+  }, [lost, onUnpaired]);
   /** Null: the start page. A screen that chose a station before opens on it. */
   const [station, setStation] = useState<StationFilter | null>(chosenStation.get);
   const choose = (to: StationFilter) => {
@@ -113,10 +124,10 @@ function BoardScreen({ onUnpaired }: { onUnpaired: () => void }) {
     );
   }
 
-  const lost = error instanceof ApiError && error.status === 0;
+  const noAnswer = error instanceof ApiError && error.status === 0;
   const cutOff = relayDown
     ? 'This screen can’t reach the Relay on the venue PC. This is the board as it last was; you can tap again when the Relay is back.'
-    : !online || lost
+    : !online || noAnswer
       ? 'No connection. This is the board as it last was; you can tap again when the connection is back.'
       : null;
   const chips = stationChips(board, station ?? undefined);

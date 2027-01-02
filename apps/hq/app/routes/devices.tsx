@@ -34,6 +34,7 @@ import {
 } from '../components/bits';
 import { useClock, useClockOf } from '../components/location-clock';
 import type { Clock } from '../lib/clock';
+import { revokeQuestion, stillWorks } from '../lib/devices';
 import { api, apiOrThrow } from '../lib/api.server';
 import { needsLook, printerStatus, printsOf } from '../lib/printers';
 import { readLocationId } from '../lib/session.server';
@@ -213,8 +214,7 @@ function RevokeButton({ device }: { device: Device }) {
         aria-label={`Revoke ${device.name}`}
         disabled={fetcher.state !== 'idle'}
         onClick={(e) => {
-          if (!window.confirm(`Revoke ${device.name}? It will be signed out immediately.`))
-            e.preventDefault();
+          if (!window.confirm(revokeQuestion(device))) e.preventDefault();
         }}
       >
         Revoke
@@ -241,7 +241,15 @@ function ago(iso: string, now: number, clock: Clock) {
 }
 
 function DeviceStatus({ device, now }: { device: Device; now: number }) {
-  if (device.revokedAt) return <StatusPill tone="danger">Revoked</StatusPill>;
+  if (device.revokedAt) {
+    const still = stillWorks(device);
+    return (
+      <div className="grid justify-items-start gap-0.5">
+        <StatusPill tone="danger">Revoked</StatusPill>
+        {still ? <span className="text-body-sm text-warning">{still}</span> : null}
+      </div>
+    );
+  }
   const seen = device.lastSeenAt ? now - new Date(device.lastSeenAt).getTime() : null;
   // It talks to the Relay, so silence here says nothing: the Relay's own row tells whether the venue is connected.
   if (device.behindRelay && (seen === null || seen >= ONLINE_MS))

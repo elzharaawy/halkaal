@@ -126,14 +126,15 @@ export function registerConsoleRoutes(
       printers: await printing.views(db),
     }));
 
-    const known = [
-      ...snapshot.devices.map((d) => ({ id: d.id, name: d.name, kind: d.kind })),
-      ...local.map((t) => ({ id: t.id, name: t.name, kind: t.kind })),
-    ];
+    // What a revoked tablet did still carries its name; it is no device of this network any more.
+    const named = new Map([...snapshot.devices, ...local].map((d) => [d.id, d.name]));
+    const known = [...snapshot.devices, ...local.filter((t) => !auth.isRevoked(t.tokenHash))].map(
+      (d) => ({ id: d.id, name: d.name, kind: d.kind }),
+    );
     const queue = [...pending, ...sent]
       .filter((r) => r.seq !== null)
       .slice(0, QUEUE_ROWS)
-      .map(queueItem(new Map(known.map((d) => [d.id, d.name]))));
+      .map(queueItem(named));
 
     const now = Date.now();
     const seen = auth.presence();

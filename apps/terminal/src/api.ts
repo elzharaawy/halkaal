@@ -50,7 +50,7 @@ import type {
   OnlineOrdersList,
 } from '@tably/domain';
 import { newId } from '@tably/domain';
-import { createRelayLink } from '@tably/ui';
+import { createRelayLink, unpairedBy, type Unpaired } from '@tably/ui';
 
 /**
  * Relative URLs: served by a venue Relay, the POS talks to the Relay (which keeps working without
@@ -61,6 +61,7 @@ const BASE = `${import.meta.env.VITE_API_URL ?? ''}/api/v1`;
 /** On a Relay, and can it be reached? (A tablet that cannot reach its Relay stops taking changes.) */
 export const relayLink = createRelayLink(BASE, 'tably.onRelay');
 const DEVICE_KEY = 'tably.deviceToken';
+const UNPAIRED_KEY = 'tably.unpaired';
 
 export class ApiError extends Error {
   constructor(
@@ -73,13 +74,24 @@ export class ApiError extends Error {
   }
 }
 
+let onLost: (why: Unpaired) => void = () => {};
 export const deviceToken = {
   get: (): string | null =>
     localStorage.getItem(DEVICE_KEY) ??
     // Development convenience: the seeded demo terminal. Never compiled into production builds.
     (import.meta.env.DEV ? 'dev-terminal-token' : null),
-  set: (token: string) => localStorage.setItem(DEVICE_KEY, token),
-  clear: () => localStorage.removeItem(DEVICE_KEY),
+  set: (token: string) => {
+    localStorage.setItem(DEVICE_KEY, token);
+    localStorage.removeItem(UNPAIRED_KEY);
+  },
+  clear: (why?: Unpaired) => {
+    localStorage.removeItem(DEVICE_KEY);
+    if (why) localStorage.setItem(UNPAIRED_KEY, why);
+  },
+  /** Why it has no pairing any more: the pairing screen says it until it has a new one, also after a reload. */
+  unpaired: () => localStorage.getItem(UNPAIRED_KEY) as Unpaired | null,
+  /** Called when the Relay or the cloud does not let this tablet in any more, whatever it asked. */
+  onLost: (fn: (why: Unpaired) => void) => (onLost = fn),
 };
 
 let staffToken: string | null = null;
@@ -161,7 +173,12 @@ export async function request<T>(
   if (!res.ok) {
     const e = (json as { error?: { code?: string; message?: string; details?: unknown } } | null)
       ?.error;
-    if (res.status === 401 && as === 'staff' && !quiet) onUnauthorised();
+    const lost = as === 'none' ? null : unpairedBy(res.status, e?.code);
+    // Only about the pairing it has now: not a late answer to the one before, nor to a request sent with none.
+    if (lost) {
+      const asked = headers['x-device-token'];
+      if (asked && asked === deviceToken.get()) onLost(lost);
+    } else if (res.status === 401 && as === 'staff' && !quiet) onUnauthorised();
     throw new ApiError(res.status, e?.code ?? 'ERROR', e?.message ?? res.statusText, e?.details);
   }
   return json as T;

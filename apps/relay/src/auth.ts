@@ -164,13 +164,21 @@ export class RelayAuth {
   }
 
   /**
-   * A tablet or kitchen screen of this location: paired in HQ (from the copy) or on this Relay. Checked once per
-   * request by the device hook (`requireDevice`), then read from the request.
+   * A tablet or kitchen screen of this location: paired in HQ (from the copy) or on this Relay, and not revoked in HQ
+   * since. Checked once per request by the device hook (`requireDevice`), then read from the request.
    */
   async device(req: FastifyRequest): Promise<DeviceContext> {
     if (req.relayDevice) return req.relayDevice;
     req.relayDevice = await this.findDevice(req);
     return req.relayDevice;
+  }
+
+  /**
+   * HQ revoked it: refused here as well, also one paired on this Relay, whose own record of it stays (`tablets`). Known
+   * from the copy, so offline and after a restart too. An older cloud does not say which: nobody is refused for that.
+   */
+  isRevoked(tokenHash: string): boolean {
+    return this.venue().snapshot.revokedTokenHashes?.includes(tokenHash) ?? false;
   }
 
   private async findDevice(req: FastifyRequest): Promise<DeviceContext> {
@@ -179,6 +187,8 @@ export class RelayAuth {
     if (typeof token !== 'string' || !token)
       throw new RelayError(401, 'DEVICE_UNAUTHORIZED', 'Device token required');
     const hash = sha256(token);
+    if (this.isRevoked(hash))
+      throw new RelayError(401, 'DEVICE_REVOKED', 'This device was revoked in HQ');
     const fromHq = snapshot.devices.find((d) => d.tokenHash === hash);
     if (fromHq) {
       this.touch(fromHq.id);

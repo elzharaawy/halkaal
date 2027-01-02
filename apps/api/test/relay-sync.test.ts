@@ -8918,3 +8918,390 @@ describe('kitchen and waiter at a Relay location (phase 10 part 4)', () => {
     });
   });
 });
+
+describe('a tablet or kitchen screen revoked in HQ (docs/relay-plan.md §4)', () => {
+  const net = (): Net => ({ down: false, loseAnswerOf: null, failBeforeSend: 0, batches: 0 });
+  const SAM = { membershipId: ORG_A.ids.staffMembership, pin: STAFF_PIN };
+  const ANA = { membershipId: ORG_A.manager!.membershipId, pin: MANAGER_PIN };
+  interface Paired {
+    id: string;
+    token: string;
+  }
+
+  /** Paired on the venue PC: a code from the Relay's console, exchanged by the tablet. */
+  async function pairOn(r: Relay, name: string, kind = 'terminal'): Promise<Paired> {
+    const signedIn = await r.app.inject({
+      method: 'POST',
+      url: '/relay/console/sign-in',
+      payload: ANA,
+    });
+    const cookie = String(signedIn.headers['set-cookie']).split(';')[0]!;
+    const { code } = await ok<{ code: string }>(
+      r.app.inject({
+        method: 'POST',
+        url: '/relay/tablet-codes',
+        headers: { cookie },
+        payload: { name, kind },
+      }),
+      201,
+    );
+    const paired = await ok<{ deviceToken: string; device: { id: string } }>(
+      r.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } }),
+    );
+    return { id: paired.device.id, token: paired.deviceToken };
+  }
+  /** What the console lists under Terminals, and what it counts on its first page. */
+  async function listedOn(r: Relay) {
+    const signedIn = await r.app.inject({
+      method: 'POST',
+      url: '/relay/console/sign-in',
+      payload: ANA,
+    });
+    const headers = { cookie: String(signedIn.headers['set-cookie']).split(';')[0]! };
+    const [list, overview] = [
+      await ok<{ tablets: { name: string }[] }>(
+        r.app.inject({ method: 'GET', url: '/relay/tablets', headers }),
+      ),
+      await ok<{ devices: { name: string }[] }>(
+        r.app.inject({ method: 'GET', url: '/relay/overview', headers }),
+      ),
+    ];
+    const names = list.tablets.map((t) => t.name);
+    expect(overview.devices.map((d) => d.name)).toEqual(names);
+    return names;
+  }
+  const ask = (r: Relay, token: string, url = '/terminal/device') =>
+    r.app.inject({ method: 'GET', url: `/api/v1${url}`, headers: { 'x-device-token': token } });
+  const answer = async (r: Relay, token: string, url?: string) => {
+    const res = await ask(r, token, url);
+    return [res.statusCode, (res.json() as { error?: { code: string } }).error?.code ?? null];
+  };
+  const OK = [200, null];
+  const REVOKED = [401, 'DEVICE_REVOKED'];
+  const revoke = async (d: { id: string }) => {
+    const res = await cloud('DELETE', `/devices/${d.id}`);
+    expect(res.statusCode, res.body).toBe(204);
+  };
+  /** What HQ says about when it stops. */
+  const stops = async (d: { id: string }) =>
+    (await ok<{ devices: { id: string; stops: string }[] }>(cloud('GET', '/devices'))).devices.find(
+      (x) => x.id === d.id,
+    )?.stops;
+  const allSent = async (r: Relay) => {
+    await r.sync.tick();
+    expect(await pendingSeqs(r)).toEqual([]);
+  };
+  const restart = async (r: Relay, line: Net) => {
+    const dir = relayDirs.get(r)!;
+    await r.app.close();
+    relays.splice(relays.indexOf(r), 1);
+    const back = await startRelay(dir, line);
+    await vi.waitFor(() => expect(back.sync.upload).not.toBeNull());
+    return back;
+  };
+  /** Somebody signed in on that tablet. */
+  async function on(r: Relay, token: string, who = SAM) {
+    const { accessToken } = await ok<{ accessToken: string }>(
+      r.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/pin-login',
+        headers: { 'x-device-token': token },
+        payload: who,
+      }),
+    );
+    return (method: 'GET' | 'POST', url: string, payload?: unknown) =>
+      r.app.inject({
+        method,
+        url: `/api/v1${url}`,
+        headers: { ...bearer(accessToken), 'x-device-token': token },
+        payload: payload as never,
+      });
+  }
+  /** The Relay as a device in HQ. */
+  const itself = async (r: Relay) => ({ id: (await loadPairing(r.db))!.identity.deviceId });
+  /** The cloud last heard from it that long ago. */
+  const silent = async (r: Relay, minutes: number) =>
+    owners.db
+      .update(schema.devices)
+      .set({ lastSeenAt: new Date(Date.now() - minutes * 60_000) })
+      .where(eq(schema.devices.id, (await itself(r)).id));
+  /** Asks for the HQ copy as a Relay from before this did, with this Relay's own credential. */
+  async function asOlder(r: Relay) {
+    const { credential } = (await loadPairing(r.db))!;
+    const client = new CloudClient('http://cloud.test', internet(net()));
+    return (since: string) =>
+      client.request<{ changed: boolean; version: string; snapshot: Record<string, unknown> }>(
+        'GET',
+        `/relay/snapshot?since=${since}`,
+        { signedBy: { keys: r.keys, credential } },
+      );
+  }
+
+  it('is refused from the next contact with the cloud on, and after a restart without internet; no other device is', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const [bar, garden] = [await pairOn(r, 'Bar tablet'), await pairOn(r, 'Garden tablet')];
+    const [grill, pass] = [await pairOn(r, 'Grill', 'kds'), await pairOn(r, 'Pass', 'kds')];
+    await allSent(r);
+    const signedIn = await on(r, bar.token);
+    expect((await signedIn('GET', `/locations/${loc}/menu`)).statusCode).toBe(200);
+
+    await revoke(bar);
+    await revoke(grill);
+    expect(await answer(r, bar.token)).toEqual(OK);
+    await r.sync.tick();
+    const check = async (relay: Relay) => {
+      expect(await answer(relay, bar.token)).toEqual(REVOKED);
+      expect(await answer(relay, bar.token, '/terminal/staff')).toEqual(REVOKED);
+      expect(await answer(relay, grill.token, '/kds/board')).toEqual(REVOKED);
+      expect(await answer(relay, garden.token)).toEqual(OK);
+      expect(await answer(relay, pass.token, '/kds/board')).toEqual(OK);
+      expect(await answer(relay, ORG_A.deviceToken)).toEqual(OK);
+      expect((await listedOn(relay)).sort()).toEqual(
+        expect.arrayContaining(['Garden tablet', 'Pass']),
+      );
+      expect(await listedOn(relay)).not.toEqual(expect.arrayContaining(['Bar tablet']));
+      expect(await listedOn(relay)).not.toEqual(expect.arrayContaining(['Grill']));
+    };
+    await check(r);
+    // Who was signed in on it is not any more.
+    expect((await signedIn('GET', `/locations/${loc}/menu`)).json()).toMatchObject({
+      error: { code: 'DEVICE_REVOKED' },
+    });
+
+    line.down = true;
+    const back = await restart(r, line);
+    await back.sync.tick();
+    await check(back);
+    // The Relay itself is as it was.
+    expect(back.pairing.state.status).toBe('paired');
+    line.down = false;
+    expect((await back.sync.tick()).cloud).toBe('ok');
+  });
+
+  it('one paired in HQ is refused by the same name', async () => {
+    const r = await pairedRelay(net());
+    const { code } = await ok<{ code: string }>(
+      cloud('POST', '/devices/pairing-codes', {
+        locationId: loc,
+        kind: 'terminal',
+        name: 'Till 2',
+      }),
+      201,
+    );
+    const paired = await ok<{ deviceToken: string; device: { id: string } }>(
+      ctx.app.inject({ method: 'POST', url: '/api/v1/devices/pair', payload: { code } }),
+    );
+    await r.sync.tick();
+    expect(await answer(r, paired.deviceToken)).toEqual(OK);
+    await revoke(paired.device);
+    await r.sync.tick();
+    expect(await answer(r, paired.deviceToken)).toEqual(REVOKED);
+    // Nobody paired this one at all.
+    expect(await answer(r, 'never-paired-anywhere')).toEqual([401, 'DEVICE_UNAUTHORIZED']);
+  });
+
+  it('works on while its Relay is offline, and HQ says so until the Relay has heard of it', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const bar = await pairOn(r, 'Bar tablet');
+    await allSent(r);
+    // Before it is revoked HQ already knows how soon that would work.
+    expect(await stops(bar)).toBe('soon');
+    line.down = true;
+    await silent(r, 3);
+    expect(await stops(bar)).toBe('offline');
+
+    await revoke(bar);
+    await r.sync.tick();
+    expect(await answer(r, bar.token)).toEqual(OK);
+    expect(await stops(bar)).toBe('offline');
+
+    line.down = false;
+    await r.sync.tick();
+    expect(await answer(r, bar.token)).toEqual(REVOKED);
+    // The cloud knows that the Relay has it once the Relay names that copy itself.
+    await r.sync.tick();
+    expect(await stops(bar)).toBe('now');
+    // Gone again: what it has heard it does not forget.
+    line.down = true;
+    await silent(r, 3);
+    expect(await stops(bar)).toBe('now');
+  });
+
+  it('a lost answer never makes HQ say that it has stopped when it has not', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const bar = await pairOn(r, 'Bar tablet');
+    await allSent(r);
+    await revoke(bar);
+    line.loseAnswerFor = /\/relay\/snapshot$/;
+    await r.sync.tick();
+    expect(await answer(r, bar.token)).toEqual(OK);
+    expect(await stops(bar)).toBe('soon');
+    line.loseAnswerFor = undefined;
+    await r.sync.tick();
+    await r.sync.tick();
+    expect(await answer(r, bar.token)).toEqual(REVOKED);
+    expect(await stops(bar)).toBe('now');
+  });
+
+  it('without a Relay a device stops at once, and a Relay paired later knows of it from its first copy', async () => {
+    const line = net();
+    const first = await pairedRelay(line);
+    const bar = await pairOn(first, 'Bar tablet');
+    await allSent(first);
+    // The PC is taken out of use; the tablet is revoked while the location has no Relay.
+    await revoke(await itself(first));
+    await revoke(bar);
+    expect(await stops(bar)).toBe('now');
+
+    await pairedAgain(first, line);
+    expect(await answer(first, bar.token)).toEqual(REVOKED);
+  });
+
+  it('the PC moves to another location: what was revoked at the old one stays refused on it', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const [bar, garden] = [await pairOn(r, 'Bar tablet'), await pairOn(r, 'Garden tablet')];
+    await allSent(r);
+    const second = await ok<{ id: string }>(
+      cloud('POST', '/locations', { businessId: biz, name: 'Second', timezone: 'Etc/UTC' }),
+      201,
+    );
+    await revoke(bar);
+    await revoke(await itself(r));
+    await pairedAgain(r, line, second.id);
+    expect(await answer(r, bar.token)).toEqual(REVOKED);
+    // One that was not revoked is as it was.
+    expect(await answer(r, garden.token)).toEqual(OK);
+  });
+
+  it('one revoked before Relays were told is refused too, once the Relay runs this version', async () => {
+    const r = await pairedRelay(net());
+    const bar = await pairOn(r, 'Bar tablet');
+    await allSent(r);
+    await revoke(bar);
+    // What a Relay from before holds: the newest copy, and nothing about the revoked tablet.
+    const old = await (await asOlder(r))('none');
+    expect(old.snapshot).not.toHaveProperty('revokedTokenHashes');
+    await r.db.update(sqlite.hqSnapshot).set({ version: old.version, data: old.snapshot as never });
+    const back = await restart(r, net());
+    expect(await answer(back, bar.token)).toEqual(OK);
+    await back.sync.tick();
+    expect(await answer(back, bar.token)).toEqual(REVOKED);
+  });
+
+  it('an older Relay gets what it always got, and HQ says that it needs an update', async () => {
+    const r = await pairedRelay(net());
+    const bar = await pairOn(r, 'Bar tablet');
+    await allSent(r);
+    const pull = await asOlder(r);
+    await owners.db.update(schema.relayStreams).set({ softwareVersion: '0.1.10' });
+    expect(await stops(bar)).toBe('update');
+    await revoke(bar);
+    const first = await pull('none');
+    expect(first.changed).toBe(true);
+    // Nothing it does not know makes it download its copy again and again.
+    expect((await pull(first.version)).changed).toBe(false);
+    expect(await stops(bar)).toBe('update');
+    await owners.db.update(schema.relayStreams).set({ softwareVersion: RELAY_VERSION });
+    expect(await stops(bar)).toBe('soon');
+  });
+
+  it('is paired again with a new code; its old token stays refused', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const before = await pairOn(r, 'Bar tablet');
+    await allSent(r);
+    await revoke(before);
+    await r.sync.tick();
+    const after = await pairOn(r, 'Bar tablet');
+    expect(await answer(r, after.token)).toEqual(OK);
+    expect(await answer(r, before.token)).toEqual(REVOKED);
+    await allSent(r);
+    await r.sync.tick();
+    expect(await answer(r, after.token)).toEqual(OK);
+    expect(await listedOn(r)).toEqual(expect.arrayContaining(['Bar tablet']));
+    expect(await stops(after)).toBe('soon');
+    const listed = await ok<{ devices: { name: string; revokedAt: string | null }[] }>(
+      cloud('GET', '/devices'),
+    );
+    expect(
+      listed.devices
+        .filter((d) => d.name === 'Bar tablet')
+        .map((d) => d.revokedAt === null)
+        .sort(),
+    ).toEqual([false, true]);
+  });
+
+  it('what it saved stays on the Relay: another tablet sends, splits, pays and counts; the kitchen cooks on', async () => {
+    const line = net();
+    const r = await pairedRelay(line);
+    const [bar, garden] = [await pairOn(r, 'Bar tablet'), await pairOn(r, 'Garden tablet')];
+    const pass = await pairOn(r, 'Pass', 'kds');
+    await allSent(r);
+    const first = await on(r, bar.token, ANA);
+    const shift = await ok<{ id: string }>(
+      first('POST', `/locations/${loc}/shifts`, { openingFloatMinor: 10_000 }),
+      201,
+    );
+    const order = await ok<Order>(
+      first('POST', '/orders', { locationId: loc, type: 'takeaway', covers: 1 }),
+      201,
+    );
+    const lines = `/orders/${order.id}/lines`;
+    await ok(first('POST', lines, { menuItemId: burger, quantity: 2 }), 201);
+    await ok(first('POST', `/orders/${order.id}/send`, {}));
+    await ok(
+      first('POST', `/orders/${order.id}/payments`, {
+        method: 'cash',
+        amountMinor: 1_000,
+        tenderedMinor: 1_000,
+      }),
+      201,
+    );
+    await revoke(bar);
+    await r.sync.tick();
+    expect((await first('GET', `/orders/${order.id}`)).statusCode).toBe(401);
+
+    const second = await on(r, garden.token, ANA);
+    const taken = await ok<Order>(second('GET', `/orders/${order.id}`));
+    expect(taken).toMatchObject({ status: 'open', paidMinor: 1_000, totalMinor: 2_613 });
+    const kds = (method: 'GET' | 'POST', url: string, payload?: unknown) =>
+      r.app.inject({
+        method,
+        url: `/api/v1${url}`,
+        headers: { 'x-device-token': pass.token },
+        payload: payload as never,
+      });
+    const board = await ok<KitchenBoard>(kds('GET', '/kds/board'));
+    expect(board.tickets.map((t) => t.orderNumber)).toEqual([order.orderNumber]);
+    await ok(kds('POST', `/kds/tickets/${board.tickets[0]!.id}/bump`));
+    await ok(
+      second('POST', `/orders/${order.id}/payments`, {
+        method: 'cash',
+        amountMinor: taken.balanceMinor,
+        tenderedMinor: taken.balanceMinor,
+      }),
+      201,
+    );
+    expect(await ok<Order>(second('GET', `/orders/${order.id}`))).toMatchObject({
+      status: 'paid',
+      balanceMinor: 0,
+    });
+    expect(
+      await ok(second('POST', `/shifts/${shift.id}/count`, { count: { '1': 12_613 } })),
+    ).toMatchObject({ expectedMinor: 12_613, differenceMinor: 0 });
+    await ok(second('POST', `/shifts/${shift.id}/close`, {}));
+    await allSent(r);
+    // One sale in the books, with both payments.
+    expect(await ok<Order>(cloud('GET', `/orders/${order.id}`))).toMatchObject({
+      status: 'paid',
+      paidMinor: 2_613,
+    });
+    expect(await ok<{ events: unknown[] }>(cloud('GET', '/sync-quarantine'))).toMatchObject({
+      events: [],
+    });
+  });
+});
