@@ -5,7 +5,9 @@ import {
   errorResponseSchema,
   permissionLabel,
   resetPinSchema,
+  staffDetailsSchema,
   staffMemberSchema,
+  staffOverviewSchema,
   updateStaffSchema,
   uuidSchema,
 } from '@tably/domain';
@@ -24,6 +26,7 @@ import type { AccessClaims } from '../auth/claims';
 import { hashSecret } from '../auth/crypto';
 import { withTenant, type Db, type Tx } from '../db';
 import { AppError, forbidden, notFound } from '../errors';
+import { loadStaffDetails, loadStaffOverview } from '../labour/staff-pages';
 
 const { memberships, users, roles, locations } = schema;
 const errors = {
@@ -160,6 +163,42 @@ export const staffRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }
       );
       return { staff: rows.map(toDto) };
     },
+  );
+
+  app.get(
+    '/staff/overview',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['staff'],
+        summary: 'Staff directory with status, shifts, leave and job roles for /staff',
+        security: bearer,
+        querystring: z.object({ locationId: uuidSchema.optional() }),
+        response: { 200: staffOverviewSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, (tx) => loadStaffOverview(tx, req.user, req.query.locationId)),
+  );
+
+  app.get(
+    '/staff/:membershipId',
+    {
+      preHandler: manage,
+      schema: {
+        tags: ['staff'],
+        summary:
+          'One staff member: profile, pay/leave (when permitted), this week and recent activity',
+        security: bearer,
+        params,
+        querystring: z.object({ locationId: uuidSchema.optional() }),
+        response: { 200: staffDetailsSchema, ...errors },
+      },
+    },
+    async (req) =>
+      withTenant(db, req.user.org, (tx) =>
+        loadStaffDetails(tx, req.user, req.params.membershipId, req.query.locationId),
+      ),
   );
 
   app.post(

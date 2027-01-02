@@ -905,3 +905,26 @@ designer's notes: neither is on a screen. The plan and its choices: `docs/kitche
   it (`built/order-taking-delivery`). On an open order they are a row under Customer with "Change" (`built/order-open-delivery`). My tables has a group "Delivery".
 - Kitchen: "Delivery #99" and "For Lucia · Marco R." (`built/kitchen-delivery`). Receipt: "Deliver to", phone and address (`built/receipt-delivery`).
 - With a Relay that is too old the button is off and a line under it says so (`built/order-taking-delivery-off`).
+
+## Staff pages (`docs/design/staff/`)
+
+Approved designs for HQ's staff directory and one person's details page, built 2026-12-31.
+
+| Image           | App | Route / screen         | Status |
+| --------------- | --- | ---------------------- | ------ |
+| `staff-list`    | hq  | `/staff`               | built  |
+| `staff-details` | hq  | `/staff/:membershipId` | built  |
+
+**Staff list (`/staff`, `staff-list.png`)**
+
+- Matches: four headline tiles (`Total staff`, `On shift now`, `On leave today`, `Open shifts this week`), status filter tabs with counts (`All`, `On shift`, `Not in yet`, `Off duty`, `On leave`), search box, job role select, table with avatar, role badge, job role & pay, today's shift/clock, status pill, and eye button opening `/staff/:membershipId`.
+- Differs on purpose: inactive people live in an `Inactive` filter tab when any exist (excluded from `Total staff`, rather than mixed into `All`), PIN lockouts and `checks` from time entries remain visible in the Status cell, and a `Location` column appears when `All locations` is selected. Without `payroll:run` (business-wide), pay figures are omitted; without `staff:schedule | time:approve | payroll:run`, rota shift times, `Not in yet`, late minutes, and `Open shifts this week` are omitted. At a location whose Relay is behind (`relaysBehind`), nobody is marked `Not in yet` or late for a missing clock-in, and a banner says since when the clock is out of date.
+
+**Staff details (`/staff/:membershipId`, `staff-details.png`)**
+
+- Matches: profile card, `Job roles & pay` card (`Change` → `/staff/:membershipId/pay`), `Leave` card (`Open leave` → `/leave`), `This week` (`Orders`, `Tips`, `Attendance`, `Hours`), 7-day `Shifts` table (`Open timesheet`), `Recent activity`, `Back to staff`, and `Manage` (opens the existing Manage drawer, hidden when the person's role can do more than the reader's).
+- Differs on purpose:
+  - **Recent activity** reads only from existing records that keep the person's `membershipId` (clock-ins/outs, breaks, orders opened, payments and refunds taken, bills moved or handed over, cash drawers opened). `"Sent to the kitchen"`, voids, and discounts are left out because those records store only a display name, not a `membershipId`, and names are never matched across people. Amounts require `payments:take` or `reports:read` (or `shifts:manage` for drawer floats), and guest names/phones/emails are never shown.
+  - **Orders & Tips** count by `orders.opened_by_membership_id` and `payments.taken_by_membership_id` (same days and rules as `salesByStaff`, without mixing same-named staff).
+  - **Leave balances** follow `GET /locations/:id/leave` (`staff:manage`, `time:approve`, or `payroll:run`); employment type, start date, payroll id, and pay rates require `payroll:run` business-wide; `Orders`/`Tips` require `reports:read`; `Attendance`/rota times require `staff:schedule | time:approve | payroll:run`.
+  - When an all-locations member is opened with `All locations` selected and has no `homeLocationId`, the reader chooses a location to view their week and activity.
