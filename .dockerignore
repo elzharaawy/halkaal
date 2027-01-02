@@ -1,0 +1,22 @@
+# What never goes into an image: secrets, history, builds made on this machine and data.
+.git
+.github
+.claude
+.turbo
+**/.env
+**/.env.*
+!.env.example
+**/node_modules
+**/dist
+**/build
+**/.react-router
+**/.turbo
+**/coverage
+**/playwright-report
+**/test-results
+**/*.sqlite*
+**/*.tsbuildinfo
+apps/relay/data
+apps/relay/release
+docs
+infra/staging/backups

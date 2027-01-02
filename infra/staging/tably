@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# Runs the private test copy on its server. Every command and when to use it: docs/runbooks/staging.md.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+usage() {
+  cat <<'TEXT'
+./tably settings              make the settings file with new passwords and keys (once)
+./tably set NAME              add or change one setting (asks for the value, hidden)
+./tably setup [--build]       first start: database, demo data, everything on
+./tably check                 is everything working, and is the sign-in page in front of it?
+./tably logins                show the demo logins and PINs
+./tably backup                make a backup now (one is made every night by itself)
+./tably backups               list the backups on this server
+./tably restore-test [name]   restore a backup next to the test copy, check it, throw it away
+./tably restore [name]        go back to a backup (default: the newest)
+./tably update [--build]      move to the version of Tably in this folder (after git pull)
+./tably wipe                  delete all data and start again with fresh demo data
+./tably relay-ca              make the keys a venue PC (Relay) needs
+./tably logs [service]        show what the programs wrote
+./tably stop | start          switch everything off or on
+TEXT
+}
+
+env_file=${TABLY_ENV_FILE:-.env}
+say() { printf '\n== %s\n' "$*"; }
+die() { printf 'tably: %s\n' "$*" >&2; exit 1; }
+
+get() { sed -n "s/^$1=//p" "$env_file" | tail -1 | sed -e 's/^"\(.*\)"$/\1/'; }
+
+compose() {
+  local args=(--env-file "$env_file" -f compose.yml)
+  # Tests add their own file; a server never sets this.
+  [ -z "${TABLY_COMPOSE_EXTRA:-}" ] || args+=(-f "$TABLY_COMPOSE_EXTRA")
+  if [ -n "$(get TUNNEL_TOKEN)" ]; then args+=(--profile tunnel); fi
+  TABLY_RELEASE=$(release) docker compose "${args[@]}" "$@"
+}
+release() { if [ -n "${TABLY_RELEASE:-}" ]; then echo "$TABLY_RELEASE"; else cat "$env_file.release" 2>/dev/null || echo local; fi; }
+need_settings() { [ -f "$env_file" ] || die 'there are no settings yet: run ./tably settings'; }
+sql() { compose exec -T postgres psql -qAtX -v ON_ERROR_STOP=1 -U tably_owner -d postgres "$@"; }
+tool() { compose run --rm -T --no-deps tools node "dist/tools/$1.js" "${@:2}"; }
+confirm() {
+  [ -z "${TABLY_YES:-}" ] || return 0
+  local typed
+  read -r -p "$1 Type $2 to go on: " typed
+  [ "$typed" = "$2" ] || die 'stopped, nothing was changed'
+}
+
+# The images for the code in this folder: made by GitHub, or here with --build.
+fetch_images() {
+  local commit
+  if [ "${1:-}" = --build ]; then
+    [ -z "${TABLY_RELEASE:-}" ] || die 'TABLY_RELEASE and --build do not go together'
+    echo local >"$env_file.release"
+    compose build api hq storefront web backup
+  else
+    commit=$(git rev-parse HEAD)
+    [ -n "${TABLY_IMAGES:-$(get TABLY_IMAGES)}" ] || die 'TABLY_IMAGES is not set: use --build to build here'
+    TABLY_RELEASE=$commit compose pull --quiet api hq storefront web backup ||
+      die "GitHub has no images for $commit yet (or they are private): see docs/runbooks/staging.md, or use --build"
+    echo "$commit" >"$env_file.release"
+  fi
+}
+
+random() { openssl rand -hex "$1"; }
+new_pin() {
+  local n
+  while :; do
+    n=$(printf '%04d' $((0x$(openssl rand -hex 4) % 10000)))
+    # Nothing a tester would guess first.
+    case "$n" in 1234 | 4321 | 0000 | 1111 | 2222 | 3333 | 4444 | 5555 | 6666 | 7777 | 8888 | 9999 | "${1:-none}") continue ;; esac
+    echo "$n"
+    return
+  done
+}
+
+cmd_settings() {
+  [ ! -e "$env_file" ] || die "the settings exist already ($env_file): change one with ./tably set NAME"
+  local domain=${TABLY_DOMAIN:-} keys public pin
+  [ -n "$domain" ] || read -r -p 'Your domain at Cloudflare (for example example.com): ' domain
+  [[ $domain =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || die "$domain is not a domain name"
+  say 'Preparing (about a minute)'
+  docker build --quiet --file Dockerfile --target backup --tag tably-staging:keygen ../.. >/dev/null
+  keys=$(docker run --rm --network none tably-staging:keygen age-keygen 2>/dev/null)
+  public=$(sed -n 's/^# public key: //p' <<<"$keys")
+  [ -n "$public" ] || die 'could not make the backup key'
+  pin=$(new_pin)
+  (
+    umask 077
+    cat >"$env_file" <<TEXT
+# Made by ./tably settings on $(date -u +%Y-%m-%d). Secret: never in git, a chat or an e-mail.
+HQ_HOST=hq-staging.$domain
+SHOP_HOST=shop-staging.$domain
+POS_HOST=pos-staging.$domain
+TABLY_IMAGES=${TABLY_IMAGES:-ghcr.io/elzharaawy/tably-staging}
+OWNER_DB_PASSWORD=$(random 24)
+APP_DB_PASSWORD=$(random 24)
+JWT_SECRET=$(random 32)
+STATUS_LINK_KEYS=$(random 32)
+SESSION_SECRET=$(random 32)
+SEED_OWNER_PASSWORD=$(random 10)
+SEED_STAFF_PIN=$pin
+SEED_MANAGER_PIN=$(new_pin "$pin")
+SEED_DEVICE_TOKEN=$(random 24)
+SEED_KDS_TOKEN=$(random 24)
+BACKUP_PUBLIC_KEY=$public
+TEXT
+  )
+  chmod 600 "$env_file"
+  if [ -n "${TABLY_BACKUP_KEY_OUT:-}" ]; then
+    (umask 077 && grep '^AGE-SECRET-KEY' <<<"$keys" >"$TABLY_BACKUP_KEY_OUT")
+  else
+    say 'BACKUP KEY: copy both lines into your password manager now'
+    grep '^AGE-SECRET-KEY' <<<"$keys"
+    echo "(its public half, needed only for a new server: $public)"
+    echo
+    echo 'It is shown once and is not kept on this server. Without it no backup can be opened.'
+    confirm 'Is it saved?' saved
+    clear 2>/dev/null || true
+  fi
+  echo "Settings made in $env_file (only you can read it)."
+}
+
+cmd_set() {
+  need_settings
+  local name=${1:-} value rest
+  [[ $name =~ ^(TUNNEL_TOKEN|R2_[A-Z_]+|TURNSTILE_[A-Z_]+|RELAY_DOMAIN|BACKUP_AT|BACKUP_KEEP_DAYS|BACKUP_PUBLIC_KEY|TABLY_IMAGES)$ ]] ||
+    die 'give one of: TUNNEL_TOKEN R2_BUCKET R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY TURNSTILE_SITE_KEY TURNSTILE_SECRET_KEY RELAY_DOMAIN BACKUP_AT BACKUP_KEEP_DAYS BACKUP_PUBLIC_KEY TABLY_IMAGES'
+  if [ -t 0 ]; then read -r -s -p "$name (paste it, it stays hidden, then Enter): " value && echo; else read -r value; fi
+  [ -n "$value" ] || die 'nothing was typed, nothing was changed'
+  [[ $value =~ ^[A-Za-z0-9_./:=+-]+$ ]] || die 'that has a space or a sign that does not belong there: copy it again'
+  rest=$(grep -v "^$name=" "$env_file")
+  (umask 077 && printf '%s\n%s=%s\n' "$rest" "$name" "$value" >"$env_file.new")
+  mv "$env_file.new" "$env_file"
+  echo "$name is set. It is used after ./tably start"
+}
+
+start_data() { compose up -d --wait postgres redis; }
+start_all() { compose up -d --wait --remove-orphans; }
+
+cmd_setup() {
+  need_settings
+  say 'Getting the programs'
+  fetch_images "${1:-}"
+  say 'Starting the database'
+  start_data
+  say 'Making the tables'
+  tool migrate
+  say 'Adding the demo data'
+  tool seed
+  say 'Starting Tably'
+  start_all
+  say 'First backup'
+  compose exec -T backup /opt/backup/backup.sh
+  cmd_check
+}
+
+# Must stop at Cloudflare's sign-in page, seen from outside like a stranger.
+check_private() {
+  local host code place bad=0
+  for host in "$(get HQ_HOST)" "$(get SHOP_HOST)" "$(get POS_HOST)"; do
+    for path in / /api/v1/health /terminal/; do
+      code=$(curl -s -o /dev/null -m 15 --retry 5 --retry-delay 5 --retry-all-errors -w '%{http_code} %{redirect_url}' "https://$host$path" || true)
+      place=${code#* }
+      case "$code" in
+      30[1237]\ https://*.cloudflareaccess.com/*) ;;
+      401\ * | 403\ *) ;;
+      000*) echo "  $host does not answer yet: is the tunnel's address made in Cloudflare?"; bad=1; break ;;
+      *) echo "  NOT PRIVATE: https://$host$path answered $code. Run ./tably stop and check Cloudflare Access."; bad=1 ;;
+      esac
+    done
+  done
+  [ "$bad" = 0 ] || return 1
+  echo '  A stranger is stopped at the sign-in page on all three addresses.'
+}
+
+cmd_check() {
+  need_settings
+  say 'Programs'
+  compose ps --format 'table {{.Service}}\t{{.Status}}'
+  local bad
+  bad=$(compose ps --all --format '{{.Service}} {{.State}} {{.Health}}' | grep -vE ' running (healthy)?$' || true)
+  [ -z "$bad" ] || die "not working: $bad (see ./tably logs)"
+  say 'A sale from order to receipt'
+  # Runs inside, straight at the web server, so it needs no sign-in at Cloudflare.
+  compose exec -T \
+    -e HQ_HOST="$(get HQ_HOST)" -e SHOP_HOST="$(get SHOP_HOST)" -e POS_HOST="$(get POS_HOST)" \
+    -e OWNER_PASSWORD="$(get SEED_OWNER_PASSWORD)" -e STAFF_PIN="$(get SEED_STAFF_PIN)" -e DEVICE_TOKEN="$(get SEED_DEVICE_TOKEN)" \
+    api node --input-type=module - <smoke.mjs
+  say 'Private'
+  if [ -n "$(get TUNNEL_TOKEN)" ]; then check_private; else echo '  Not online yet (no TUNNEL_TOKEN): nobody can reach it.'; fi
+  say 'Everything works'
+}
+
+cmd_logins() {
+  need_settings
+  cat <<TEXT
+HQ             https://$(get HQ_HOST)   owner@harbour.test / $(get SEED_OWNER_PASSWORD)
+Till           https://$(get POS_HOST)/terminal/   Marco Rossi, PIN $(get SEED_STAFF_PIN); manager Ana Costa, PIN $(get SEED_MANAGER_PIN)
+Kitchen        https://$(get POS_HOST)/kds/
+(A password or PIN changed in HQ since is not shown here.)
+TEXT
+}
+
+read_key() {
+  if [ -n "${TABLY_BACKUP_KEY_FILE:-}" ]; then
+    key=$(cat "$TABLY_BACKUP_KEY_FILE")
+  else
+    read -r -s -p 'Backup key from your password manager (stays hidden): ' key && echo
+  fi
+  [[ $key == AGE-SECRET-KEY-* ]] || die 'that is not the backup key: it starts with AGE-SECRET-KEY-'
+}
+# Also right after a crash, or on a new server where nothing but the database runs yet.
+restore_into() { compose run --rm -T --no-deps backup /opt/backup/restore.sh "$1" "$2" <<<"$key"; }
+
+cmd_restore_test() {
+  need_settings
+  local key
+  read_key
+  sql -c 'drop database if exists tably_restore_test with (force)'
+  restore_into "${1:-latest}" tably_restore_test
+  sql -c 'drop database tably_restore_test with (force)'
+  echo 'The backup restores. The test copy itself was not touched.'
+}
+
+cmd_restore() {
+  need_settings
+  local key stamp
+  read_key
+  stamp=$(date -u +%Y%m%d%H%M%S)
+  confirm 'This goes back to the backup: changes made since are set aside.' restore
+  start_data
+  say 'Restoring next to the current data'
+  restore_into "${1:-latest}" "tably_restore_$stamp"
+  say 'Changing over'
+  compose stop api hq storefront backup
+  sql -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'tably'" >/dev/null
+  # One transaction: either both names change or neither.
+  sql -1 -c "alter database tably rename to tably_before_$stamp" -c "alter database tably_restore_$stamp rename to tably"
+  tool migrate
+  start_all
+  cmd_check
+  echo "The data from before is kept as tably_before_$stamp until the next ./tably wipe."
+}
+
+cmd_update() {
+  need_settings
+  say 'Backup first'
+  compose exec -T backup /opt/backup/backup.sh
+  say 'Getting the new version'
+  fetch_images "${1:-}"
+  say 'Changing over'
+  compose stop api hq storefront
+  tool migrate
+  start_all
+  cmd_check
+}
+
+cmd_wipe() {
+  need_settings
+  confirm 'This deletes everything typed into the test copy. Backups stay.' wipe
+  compose stop api hq storefront backup
+  start_data
+  local old
+  for old in $(sql -c "select datname from pg_database where datname ~ '^tably(_before_[0-9]+|_restore_[0-9]+)?$'"); do
+    sql -c "drop database $old with (force)"
+  done
+  sql -c 'create database tably owner tably_owner'
+  tool migrate
+  tool seed
+  start_all
+  cmd_check
+}
+
+cmd_relay_ca() {
+  need_settings
+  local domain made pem
+  pem=$(dirname "$env_file")/tably-relay-ca.pem
+  domain=$(get RELAY_DOMAIN)
+  [ -n "$domain" ] || die 'first ./tably set RELAY_DOMAIN (for example venue-staging.example.com)'
+  [ -z "$(get RELAY_CA_KEY)" ] || die 'the keys exist already'
+  made=$(tool relay-ca "$domain" | grep -E '^RELAY_CA_(CERT|KEY)=')
+  (umask 077 && printf '%s\n%s\n' "$(cat "$env_file")" "$made" >"$env_file.new")
+  mv "$env_file.new" "$env_file"
+  (umask 022 && sed -n 's/^RELAY_CA_CERT="\(.*\)"$/\1/p' "$env_file" | sed 's/\\n/\n/g' >"$pem")
+  echo "Made. The certificate for the tablets is $pem (not secret). Run ./tably start"
+}
+
+command=${1:-help}
+shift || true
+case "$command" in
+settings) cmd_settings ;;
+set) cmd_set "$@" ;;
+setup) cmd_setup "$@" ;;
+check) cmd_check ;;
+logins) cmd_logins ;;
+backup) need_settings; compose exec -T backup /opt/backup/backup.sh ;;
+backups) need_settings; compose exec -T backup sh -c 'ls -lh /backups | grep age || echo none' ;;
+restore-test) cmd_restore_test "$@" ;;
+restore) cmd_restore "$@" ;;
+update) cmd_update "$@" ;;
+wipe) cmd_wipe ;;
+relay-ca) cmd_relay_ca ;;
+logs) need_settings; compose logs --tail 200 "$@" ;;
+start) need_settings; start_all ;;
+stop) need_settings; compose stop ;;
+help | --help | -h) usage ;;
+*) usage; exit 2 ;;
+esac

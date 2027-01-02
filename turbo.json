@@ -6,7 +6,14 @@
     "DATABASE_OWNER_URL",
     "TEST_DATABASE_URL",
     "TEST_DATABASE_OWNER_URL",
-    "REDIS_URL"
+    "REDIS_URL",
+    "JWT_SECRET",
+    "STATUS_LINK_KEYS",
+    "HUMAN_CHECK",
+    "TURNSTILE_SECRET_KEY",
+    "TURNSTILE_SITE_KEY",
+    "SEED_OWNER_PASSWORD",
+    "SEED_DEVICE_TOKEN"
   ],
   "tasks": {
     "build": {

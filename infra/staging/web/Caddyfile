@@ -1,0 +1,93 @@
+# The one way into the test copy: the Cloudflare tunnel hands every address to this server, which passes it on.
+{
+	admin off
+	auto_https off
+	servers {
+		# cloudflared sits on this private network; the visitor's address is in Cloudflare's own header.
+		trusted_proxies static private_ranges
+		client_ip_headers Cf-Connecting-Ip
+	}
+}
+
+(private) {
+	header X-Robots-Tag "noindex, nofollow, noarchive"
+	# Cloudflare Access adds this header to every request it let through. Without it, Access is switched off or was never
+	# put in front of this address, so nothing is shown: a mistake there closes the test copy instead of opening it.
+	# (Whether the header is genuine is checked before this, by the tunnel's "Protect with Access".)
+	@unchecked not header Cf-Access-Jwt-Assertion *
+	respond @unchecked "This is a private test copy. Cloudflare Access is not in front of it, so it stays closed." 403
+}
+
+(guest) {
+	header_up X-Forwarded-For {client_ip}
+	# Visitors only ever come over HTTPS: Cloudflare ends it, and this server has no open port.
+	header_up X-Forwarded-Proto https
+	header_up -Cf-Access-Jwt-Assertion
+	header_up -Cf-Access-Client-Id
+	header_up -Cf-Access-Client-Secret
+}
+
+# A page and its service worker are asked for again each time; the files they name carry a hash.
+(app) {
+	root * /srv
+	@hashed path /{args[0]}/assets/*
+	@page not path /{args[0]}/assets/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	header @page Cache-Control "no-cache"
+	header X-Content-Type-Options nosniff
+	try_files {path} /{args[0]}/index.html
+	file_server
+}
+
+http://{$HQ_HOST}:8080 {
+	route {
+		import private
+		reverse_proxy hq:3000 {
+			import guest
+		}
+	}
+}
+
+http://{$SHOP_HOST}:8080 {
+	route {
+		import private
+		reverse_proxy storefront:3000 {
+			import guest
+		}
+	}
+}
+
+http://{$POS_HOST}:8080 {
+	route {
+		import private
+		handle /api/* {
+			reverse_proxy api:4000 {
+				import guest
+			}
+		}
+		redir /terminal /terminal/
+		redir /kds /kds/
+		handle /terminal/* {
+			import app terminal
+		}
+		handle /kds/* {
+			import app kds
+		}
+		handle {
+			root * /srv/start
+			header Cache-Control "no-store"
+			try_files {path} /index.html
+			file_server
+		}
+	}
+}
+
+# Any other name: closed.
+http://:8080 {
+	respond 404
+}
+
+# For the health check inside the container only (never reached through the tunnel).
+http://127.0.0.1:8081 {
+	respond /up 200
+}

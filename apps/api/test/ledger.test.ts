@@ -30,7 +30,7 @@ const cardSale = (): JournalEntryDraft => ({
   locationId: ORG_A.ids.location,
   entryDate: '2026-12-18',
   description: 'Card sale, table 4',
-  currency: 'GBP',
+  currency: 'USD',
   sourceType: 'test',
   sourceId: 'sale-1',
   lines: [
@@ -164,5 +164,118 @@ describe('database ledger guarantees', () => {
       ),
       /permission denied/,
     );
+  });
+});
+
+describe('account guards (phase 5 slice 4)', () => {
+  const update = (code: string, set: Partial<typeof schema.accounts.$inferInsert>) =>
+    withTenant(db, ORG_A.ids.org, (tx) =>
+      tx.update(schema.accounts).set(set).where(eq(schema.accounts.id, acct[code]!)),
+    );
+
+  it('keeps codes and types, and system accounts as they are', async () => {
+    await expectPgError(update('4000', { code: '4999' }), /cannot change its code/);
+    await expectPgError(update('6300', { type: 'asset' }), /cannot change its code/);
+    await expectPgError(update('2200', { name: 'Gratuities' }), /system account/);
+    await expectPgError(update('1200', { isActive: false }), /system account/);
+    await expectPgError(update('1010', { isSystem: false }), /system account/);
+    await update('4000', { name: 'Kitchen sales', reportGroup: 'Sales' });
+  });
+
+  it('never deletes an account', async () => {
+    await expectPgError(
+      withTenant(db, ORG_A.ids.org, (tx) =>
+        tx.delete(schema.accounts).where(eq(schema.accounts.id, acct['6300']!)),
+      ),
+      /permission denied/,
+    );
+  });
+});
+
+describe('journal entry numbers', () => {
+  const numbers = (org: string) =>
+    withTenant(db, org, (tx) =>
+      tx
+        .select({ no: schema.journalEntries.entryNo, d: schema.journalEntries.description })
+        .from(schema.journalEntries)
+        .orderBy(schema.journalEntries.entryNo),
+    );
+
+  it('numbers each business from 1, without gaps, whatever the insert says', async () => {
+    await ledger.postEntry(ORG_A.ids.org, cardSale());
+    // A posting that rolls back gives its number back.
+    await expect(
+      withTenant(db, ORG_A.ids.org, async (tx) => {
+        await ledger.postInTx(tx, { ...cardSale(), sourceId: 'sale-2' });
+        throw new Error('rolled back');
+      }),
+    ).rejects.toThrow('rolled back');
+    await ledger.postEntry(ORG_A.ids.org, { ...cardSale(), sourceId: 'sale-3' });
+    await withTenant(db, ORG_A.ids.org, async (tx) => {
+      const [e] = await tx
+        .insert(schema.journalEntries)
+        .values({
+          orgId: ORG_A.ids.org,
+          businessId: ORG_A.ids.business,
+          entryDate: '2026-12-18',
+          description: 'typed number',
+          entryNo: 999,
+        })
+        .returning();
+      await tx.insert(schema.journalLines).values([
+        {
+          orgId: ORG_A.ids.org,
+          entryId: e!.id,
+          lineNo: 1,
+          accountId: acct['1000']!,
+          debitMinor: 5,
+        },
+        {
+          orgId: ORG_A.ids.org,
+          entryId: e!.id,
+          lineNo: 2,
+          accountId: acct['4000']!,
+          creditMinor: 5,
+        },
+      ]);
+    });
+    expect((await numbers(ORG_A.ids.org)).map((r) => r.no)).toEqual([1, 2, 3]);
+
+    const b = await withTenant(db, ORG_B.ids.org, (tx) => tx.select().from(schema.accounts));
+    const code = (c: string) => b.find((a) => a.code === c)!.id;
+    await ledger.postEntry(ORG_B.ids.org, {
+      ...cardSale(),
+      orgId: ORG_B.ids.org,
+      businessId: ORG_B.ids.business,
+      locationId: ORG_B.ids.location,
+      lines: [
+        { accountId: code('1010'), debitMinor: 3600 },
+        { accountId: code('4000'), creditMinor: 3600 },
+      ],
+    });
+    expect((await numbers(ORG_B.ids.org)).map((r) => r.no)).toEqual([1]);
+  });
+
+  it('numbers at commit, in the order a transaction posted', async () => {
+    const posted = await withTenant(db, ORG_A.ids.org, async (tx) => {
+      const one = await ledger.postInTx(tx, { ...cardSale(), sourceId: 'a', description: 'first' });
+      const two = await ledger.postInTx(tx, {
+        ...cardSale(),
+        sourceId: 'b',
+        description: 'second',
+      });
+      // Not numbered until the transaction commits.
+      const [row] = await tx
+        .select({ no: schema.journalEntries.entryNo })
+        .from(schema.journalEntries)
+        .where(eq(schema.journalEntries.id, one.id));
+      expect(row!.no).toBeNull();
+      return [one.id, two.id];
+    });
+    expect(posted).toHaveLength(2);
+    expect(await numbers(ORG_A.ids.org)).toEqual([
+      { no: 1, d: 'first' },
+      { no: 2, d: 'second' },
+    ]);
   });
 });

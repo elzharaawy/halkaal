@@ -4,6 +4,7 @@ import {
   loginRequestSchema,
   pinLoginRequestSchema,
   refreshRequestSchema,
+  switchOrgRequestSchema,
   staffListItemSchema,
   staffTokenSchema,
 } from '@tably/domain';
@@ -44,6 +45,21 @@ export const authRoutes: FastifyPluginAsyncZod<{ auth: AuthService }> = async (a
       },
     },
     async (req) => auth.refresh(req.body.refreshToken, req.headers['user-agent']),
+  );
+
+  app.post(
+    '/auth/switch-org',
+    {
+      preHandler: app.requireUser,
+      schema: {
+        tags: ['auth'],
+        summary: 'Switch the signed-in HQ user to another organisation',
+        security: [{ bearerAuth: [] }],
+        body: switchOrgRequestSchema,
+        response: { 200: authTokensSchema, ...errors },
+      },
+    },
+    async (req) => auth.switchOrg(req.user.sub, req.body.orgId, req.headers['user-agent']),
   );
 
   app.post(

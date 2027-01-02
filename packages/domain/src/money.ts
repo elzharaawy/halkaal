@@ -1,13 +1,16 @@
 /**
- * Money is always an integer number of minor units (pence for GBP). Never use floats for money.
- * Amounts are JS numbers checked with Number.isSafeInteger (±9 quadrillion pence), stored as BIGINT.
+ * Money is always an integer number of minor units (cents for USD).
+ * Never use floats for money. Amounts are JS numbers checked with Number.isSafeInteger, stored as BIGINT.
+ * Every business is in US dollars for now; the currency column exists so more can be added later.
  */
 export const CURRENCIES = {
-  GBP: { code: 'GBP', minorUnits: 2, locale: 'en-GB' },
+  USD: { code: 'USD', minorUnits: 2 },
 } as const;
 
 export type CurrencyCode = keyof typeof CURRENCIES;
-export const DEFAULT_CURRENCY: CurrencyCode = 'GBP';
+export const DEFAULT_CURRENCY: CurrencyCode = 'USD';
+/** Money is formatted for en-US everywhere: $1,234.56. */
+export const MONEY_LOCALE = 'en-US';
 
 export interface Money {
   readonly amountMinor: number;
@@ -113,9 +116,43 @@ export function allocate(a: Money, ratios: readonly number[]): Money[] {
   return shares.map((s) => money(s === 0 ? 0 : sign * s, a.currency));
 }
 
-export function format(a: Money): string {
-  const { minorUnits, locale } = CURRENCIES[a.currency];
-  return new Intl.NumberFormat(locale, { style: 'currency', currency: a.currency }).format(
-    a.amountMinor / 10 ** minorUnits,
+/** US-dollar formatting: formatMinor(123456) = $1,234.56. */
+export function formatMinor(amountMinor: number, currency: string = DEFAULT_CURRENCY): string {
+  const minorUnits = isCurrencyCode(currency) ? CURRENCIES[currency].minorUnits : 2;
+  const value = amountMinor / 10 ** minorUnits;
+  return new Intl.NumberFormat(MONEY_LOCALE, { style: 'currency', currency }).format(
+    value === 0 ? 0 : value,
   );
+}
+
+export function format(a: Money): string {
+  return formatMinor(a.amountMinor, a.currency);
+}
+
+/**
+ * Read an amount typed by a person ("12", "12.5", "$1,234.50") into minor units, or null when it is not a
+ * valid amount for the currency. Input uses a dot as the decimal separator.
+ */
+export function parseMajor(
+  input: string,
+  currency: string = DEFAULT_CURRENCY,
+  { allowNegative = false }: { allowNegative?: boolean } = {},
+): number | null {
+  const digits = isCurrencyCode(currency) ? CURRENCIES[currency].minorUnits : 2;
+  const cleaned = input
+    .trim()
+    .replace(/[\s,]/g, '')
+    .replace(/^(-?)[^\d.-]+/, '$1');
+  const m = /^(-)?(\d{1,9})(?:\.(\d+))?$/.exec(cleaned);
+  if (!m || (m[1] && !allowNegative)) return null;
+  const fraction = m[3] ?? '';
+  if (fraction.length > digits) return null;
+  const minor = Number(m[2]) * 10 ** digits + Number(fraction.padEnd(digits, '0') || '0');
+  return m[1] ? -minor : minor;
+}
+
+/** Minor units to a plain decimal string for form fields: 1250 -> "12.50" (no symbol, no grouping). */
+export function toMajor(amountMinor: number, currency: string = DEFAULT_CURRENCY): string {
+  const digits = isCurrencyCode(currency) ? CURRENCIES[currency].minorUnits : 2;
+  return (amountMinor / 10 ** digits).toFixed(digits);
 }

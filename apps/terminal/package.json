@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@tably/domain": "workspace:*",
+    "@tably/pos-core": "workspace:*",
     "@tably/ui": "workspace:*",
     "dexie": "^4.4.7",
     "lucide-react": "^1.94.0",

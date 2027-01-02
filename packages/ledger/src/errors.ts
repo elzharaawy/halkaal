@@ -10,6 +10,9 @@ export const LEDGER_ERROR_CODES = [
   'BUSINESS_MISMATCH',
   'INVALID_DATE',
   'MISSING_DESCRIPTION',
+  'SYSTEM_ACCOUNT',
+  'NOTHING_TO_MOVE',
+  'MORE_THAN_BALANCE',
 ] as const;
 export type LedgerErrorCode = (typeof LEDGER_ERROR_CODES)[number];
 

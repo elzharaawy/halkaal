@@ -6,3 +6,6 @@ build
 coverage
 playwright-report
 packages/db/migrations/**/meta
+
+# Design exports are kept exactly as exported.
+docs/design/

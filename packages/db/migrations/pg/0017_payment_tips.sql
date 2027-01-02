@@ -1,0 +1,4 @@
+ALTER TABLE "payments" DROP CONSTRAINT "payments_cash_change";--> statement-breakpoint
+ALTER TABLE "payments" ADD COLUMN "tip_minor" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "payments" ADD CONSTRAINT "payments_tip_non_negative" CHECK ("payments"."tip_minor" >= 0);--> statement-breakpoint
+ALTER TABLE "payments" ADD CONSTRAINT "payments_cash_change" CHECK (("payments"."method" = 'cash' and "payments"."tendered_minor" is not null and "payments"."tendered_minor" = "payments"."amount_minor" + "payments"."tip_minor" + "payments"."change_minor" and "payments"."change_minor" >= 0) or ("payments"."method" = 'card' and "payments"."tendered_minor" is null and "payments"."change_minor" = 0));

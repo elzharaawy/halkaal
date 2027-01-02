@@ -15,29 +15,29 @@ function account(
   type: Account['type'],
   extra: Partial<Account> = {},
 ): Account {
-  return { id, businessId: BIZ, code, name: code, type, currency: 'GBP', isActive: true, ...extra };
+  return { id, businessId: BIZ, code, name: code, type, currency: 'USD', isActive: true, ...extra };
 }
 
 const cash = account('acc-cash', '1000', 'asset');
 const card = account('acc-card', '1010', 'asset');
-const vatOut = account('acc-vat', '2100', 'liability');
+const taxPayable = account('acc-tax', '2100', 'liability');
 const sales = account('acc-sales', '4000', 'revenue');
 const closed = account('acc-closed', '1999', 'asset', { isActive: false });
 const foreign = account('acc-foreign', '1000', 'asset', { businessId: OTHER_BIZ });
-const chart = [cash, card, vatOut, sales, closed, foreign];
+const chart = [cash, card, taxPayable, sales, closed, foreign];
 
-/** A £12.00 food sale paid by card: £10.00 net + £2.00 VAT. */
+/** A $12.00 food sale paid by card: $10.00 net + $2.00 tax. */
 function saleDraft(overrides: Partial<JournalEntryDraft> = {}): JournalEntryDraft {
   return {
     orgId: ORG,
     businessId: BIZ,
     entryDate: '2026-12-18',
     description: 'Card sale',
-    currency: 'GBP',
+    currency: 'USD',
     lines: [
       { accountId: card.id, debitMinor: 1200 },
       { accountId: sales.id, creditMinor: 1000 },
-      { accountId: vatOut.id, creditMinor: 200 },
+      { accountId: taxPayable.id, creditMinor: 200 },
     ],
     ...overrides,
   };
@@ -81,7 +81,7 @@ describe('post()', () => {
             lines: [
               { accountId: card.id, debitMinor: 1200 },
               { accountId: sales.id, creditMinor: 1000 },
-              { accountId: vatOut.id, creditMinor: 199 },
+              { accountId: taxPayable.id, creditMinor: 199 },
             ],
           }),
           chart,
@@ -197,7 +197,7 @@ describe('reverse()', () => {
     const reversal = reverse(original, chart, '2026-12-19');
     expect(reversal.reversesEntryId).toBe(original.id);
     expect(reversal.totalMinor).toBe(original.totalMinor);
-    for (const a of [card, sales, vatOut]) {
+    for (const a of [card, sales, taxPayable]) {
       expect(accountBalance(a, [original, reversal])).toBe(0);
     }
   });
@@ -213,7 +213,7 @@ describe('trialBalance()', () => {
           lines: [
             { accountId: cash.id, debitMinor: 600 },
             { accountId: sales.id, creditMinor: 500 },
-            { accountId: vatOut.id, creditMinor: 100 },
+            { accountId: taxPayable.id, creditMinor: 100 },
           ],
         }),
         chart,
@@ -228,7 +228,7 @@ describe('trialBalance()', () => {
 });
 
 describe('properties', () => {
-  const activeAccounts = [cash, card, vatOut, sales];
+  const activeAccounts = [cash, card, taxPayable, sales];
   const accountIdArb = fc.constantFrom(...activeAccounts.map((a) => a.id));
   const amountArb = fc.integer({ min: 1, max: 10_000_000 });
 

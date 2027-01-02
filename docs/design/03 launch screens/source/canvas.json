@@ -1,0 +1,172 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-17T18:38:35Z"
+ },
+ "title": "Tably launch screens",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1194,
+   "h": 834,
+   "title": "Terminal \u00b7 PIN login",
+   "is_interactive": true
+  },
+  "Floor.dc.html": {
+   "x": 1274,
+   "y": 0,
+   "w": 1194,
+   "h": 834,
+   "title": "Terminal \u00b7 Floor plan (offline)",
+   "is_interactive": true
+  },
+  "Order.dc.html": {
+   "x": 2548,
+   "y": 0,
+   "w": 1194,
+   "h": 834,
+   "title": "Terminal \u00b7 Order",
+   "is_interactive": true
+  },
+  "Modifier.dc.html": {
+   "x": 3822,
+   "y": 0,
+   "w": 1194,
+   "h": 834,
+   "title": "Terminal \u00b7 Modifier picker",
+   "is_interactive": true
+  },
+  "Split.dc.html": {
+   "x": 0,
+   "y": 954,
+   "w": 1194,
+   "h": 834,
+   "title": "Terminal \u00b7 Split bill",
+   "is_interactive": true
+  },
+  "Payment.dc.html": {
+   "x": 1274,
+   "y": 954,
+   "w": 1194,
+   "h": 834,
+   "title": "Terminal \u00b7 Payment",
+   "is_interactive": true
+  },
+  "Override.dc.html": {
+   "x": 2548,
+   "y": 954,
+   "w": 1194,
+   "h": 834,
+   "title": "Terminal \u00b7 Manager override",
+   "is_interactive": true
+  },
+  "Shift.dc.html": {
+   "x": 3822,
+   "y": 954,
+   "w": 1194,
+   "h": 834,
+   "title": "Terminal \u00b7 Close shift",
+   "is_interactive": true
+  },
+  "Kitchen.dc.html": {
+   "x": 0,
+   "y": 2208,
+   "w": 1920,
+   "h": 1080,
+   "title": "Kitchen display"
+  },
+  "Relay.dc.html": {
+   "x": 2000,
+   "y": 2208,
+   "w": 1280,
+   "h": 800,
+   "title": "Relay console \u00b7 Overview"
+  },
+  "Devices.dc.html": {
+   "x": 0,
+   "y": 3708,
+   "w": 1440,
+   "h": 900,
+   "title": "HQ \u00b7 Devices",
+   "is_interactive": true
+  },
+  "Pairing.dc.html": {
+   "x": 1520,
+   "y": 3708,
+   "w": 1440,
+   "h": 900,
+   "title": "HQ \u00b7 Pair a Relay",
+   "is_interactive": true
+  },
+  "Taxes.dc.html": {
+   "x": 3040,
+   "y": 3708,
+   "w": 1440,
+   "h": 900,
+   "title": "HQ \u00b7 Settings: taxes & currency",
+   "is_interactive": true
+  },
+  "Roles.dc.html": {
+   "x": 4560,
+   "y": 3708,
+   "w": 1440,
+   "h": 1000,
+   "title": "HQ \u00b7 Settings: roles & permissions",
+   "is_interactive": true
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Floor.dc.html",
+  "Order.dc.html",
+  "Modifier.dc.html",
+  "Split.dc.html",
+  "Payment.dc.html",
+  "Override.dc.html",
+  "Shift.dc.html",
+  "Kitchen.dc.html",
+  "Relay.dc.html",
+  "Devices.dc.html",
+  "Pairing.dc.html",
+  "Taxes.dc.html",
+  "Roles.dc.html"
+ ],
+ "notes": {
+  "t1": {
+   "x": 0,
+   "y": -300,
+   "text": "Staff Terminal \u00b7 tablet 1194\u00d7834",
+   "kind": "title1",
+   "maxW": 4990,
+   "color": "red"
+  },
+  "t2": {
+   "x": 0,
+   "y": 1908,
+   "text": "Kitchen display and Relay console",
+   "kind": "title1",
+   "maxW": 3280
+  },
+  "t3": {
+   "x": 0,
+   "y": 3408,
+   "text": "HQ Portal \u00b7 Devices and Settings",
+   "kind": "title1",
+   "maxW": 5990
+  },
+  "s1": {
+   "x": 5100,
+   "y": 0,
+   "text": "Press Play on the PIN screen and tap 1 to walk the flow: floor \u2192 table \u2192 Diavola \u2192 split \u2192 payment \u2192 back to floor. Design system and other HQ screens live in the Figma file.",
+   "w": 360,
+   "fill": "teal"
+  }
+ },
+ "designSystems": []
+}

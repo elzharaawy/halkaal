@@ -1,0 +1,28 @@
+{
+  "name": "@tably/report-files",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@expo-google-fonts/inter": "^0.4.3",
+    "@tably/domain": "workspace:*",
+    "fflate": "^0.8.4",
+    "pdfkit": "^0.21.0"
+  },
+  "devDependencies": {
+    "@tably/config": "workspace:*",
+    "@types/node": "^26.6.12",
+    "@types/pdfkit": "^0.17.7",
+    "eslint": "^10.17.0",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

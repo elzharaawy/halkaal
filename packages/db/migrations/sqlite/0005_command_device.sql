@@ -1,0 +1,1 @@
+ALTER TABLE `commands` ADD `device_id` text;

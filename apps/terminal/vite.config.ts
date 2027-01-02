@@ -7,11 +7,15 @@ import { VitePWA } from 'vite-plugin-pwa';
 // Served by the venue Relay at /terminal/ on the LAN; installable and offline-first.
 export default defineConfig({
   base: '/terminal/',
+  // Its own for each part of the browser tests that run at the same time (apps/hq/e2e/fresh.mjs).
+  ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}),
   plugins: [
     react(),
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      // Behind a sign-in page (Cloudflare Access on a private copy) the manifest needs the page's cookies too.
+      useCredentials: true,
       includeAssets: ['icon.svg'],
       manifest: {
         name: 'Tably Terminal',
@@ -31,7 +35,12 @@ export default defineConfig({
       },
     }),
   ],
-  server: { port: 5175, strictPort: true },
+  server: {
+    port: 5175,
+    strictPort: true,
+    // Phase 1: the terminal calls the cloud API directly; phase 2 goes through the Relay.
+    proxy: { '/api': process.env.VITE_API_PROXY ?? 'http://127.0.0.1:4000' },
+  },
   test: {
     environment: 'happy-dom',
     setupFiles: ['fake-indexeddb/auto'],

@@ -1,0 +1,20 @@
+# Only for infra/staging/test.sh, never on a server: the web server on this machine's own address so a browser can look at
+# it, and an S3 server standing in for Cloudflare R2. Everything else is exactly what the server runs.
+services:
+  web:
+    ports: ['127.0.0.1:${TEST_PORT:-18080}:8080']
+
+  fake-r2:
+    image: ${TABLY_IMAGES:-tably-staging}:backup-${TABLY_RELEASE:-local}
+    command:
+      - sh
+      - -c
+      - mkdir -p /tmp/r2/test-backups && exec rclone serve s3 --auth-key "$$KEY,$$SECRET" --addr :9000 /tmp/r2
+    environment:
+      KEY: ${R2_ACCESS_KEY_ID:-unset}
+      SECRET: ${R2_SECRET_ACCESS_KEY:-unset}
+    networks: [web]
+
+  backup:
+    environment:
+      RCLONE_CONFIG_R2_PROVIDER: Rclone

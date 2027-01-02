@@ -1,0 +1,10 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Messages">
+<path d="M8 0.5H28C32.1421 0.5 35.5 3.85786 35.5 8V28C35.5 32.1421 32.1421 35.5 28 35.5H8C3.85786 35.5 0.5 32.1421 0.5 28V8C0.5 3.85786 3.85786 0.5 8 0.5Z" stroke="#E2E8F0"/>
+<g id="Icon/mail">
+<path id="Vector" d="M12 12H24C24.8284 12 25.5 12.6716 25.5 13.5V22.5C25.5 23.3284 24.8284 24 24 24H12C11.1716 24 10.5 23.3284 10.5 22.5V13.5C10.5 12.6716 11.1716 12 12 12Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#0F172A"/>
+<path id="Vector_2" d="M25.5 14.25L18.7725 18.525C18.541 18.6701 18.2732 18.747 18 18.747C17.7268 18.747 17.459 18.6701 17.2275 18.525L10.5 14.25" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#0F172A"/>
+</g>
+<circle id="Unread indicator" cx="27" cy="10" r="3.25" fill="#DC2626" stroke-width="1.5" stroke="white"/>
+</g>
+</svg>

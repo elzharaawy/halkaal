@@ -1,6 +1,6 @@
 import { is } from 'drizzle-orm';
 import { getTableConfig, PgTable } from 'drizzle-orm/pg-core';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { schema } from './pg';
 import { TENANT_TABLES } from './pg/schema';
@@ -8,24 +8,21 @@ import { TENANT_TABLES } from './pg/schema';
 const tables = (Object.values(schema) as unknown[]).filter((v): v is PgTable => is(v, PgTable));
 const byName = new Map(tables.map((t) => [getTableConfig(t).name, getTableConfig(t)]));
 
-// Global identity tables hold no tenant data and have no org_id.
-const GLOBAL_TABLES = new Set(['users', 'sessions', 'organisations']);
+// Global identity tables hold no tenant data and have no org_id (relay_pairing_requests: a Relay before
+// it belongs to anyone; plans: what Tably sells, the same for everyone;
+// processor_events: the payment processor's webhooks, before the organisation is known).
+const GLOBAL_TABLES = new Set([
+  'users',
+  'sessions',
+  'organisations',
+  'relay_pairing_requests',
+  'plans',
+  'processor_events',
+]);
 
 describe('tenancy conventions', () => {
-  it('finds the expected tables', () => {
-    expect([...byName.keys()].sort()).toEqual([
-      'accounts',
-      'businesses',
-      'devices',
-      'journal_entries',
-      'journal_lines',
-      'locations',
-      'memberships',
-      'organisations',
-      'roles',
-      'sessions',
-      'users',
-    ]);
+  it('every table is either global or listed in TENANT_TABLES', () => {
+    expect([...byName.keys()].sort()).toEqual([...GLOBAL_TABLES, ...TENANT_TABLES].sort());
   });
 
   it('every tenant-owned table has a NOT NULL org_id', () => {
@@ -43,12 +40,17 @@ describe('tenancy conventions', () => {
   });
 
   it('the RLS migration enables, forces and polices every tenant table', () => {
-    const sql = readFileSync(
-      new URL('../migrations/pg/0001_rls_and_ledger_guards.sql', import.meta.url),
-      'utf8',
-    );
+    const dir = new URL('../migrations/pg/', import.meta.url);
+    const sql = readdirSync(dir)
+      .filter((f) => f.endsWith('.sql'))
+      .map((f) => readFileSync(new URL(f, dir), 'utf8'))
+      .join('\n');
     for (const table of TENANT_TABLES) {
-      expect(sql, `${table} listed in the RLS loop`).toContain(`'${table}'`);
+      const covered =
+        sql.includes(`'${table}'`) ||
+        sql.includes(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`) ||
+        sql.includes(`ALTER TABLE "${table}" FORCE ROW LEVEL SECURITY`);
+      expect(covered, `${table} has RLS enabled and forced`).toBe(true);
     }
     expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
     expect(sql).toContain('FORCE ROW LEVEL SECURITY');

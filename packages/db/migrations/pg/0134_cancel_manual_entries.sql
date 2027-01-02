@@ -1,0 +1,6 @@
+ALTER TABLE "manual_entry_requests" ADD COLUMN "cancels" text;--> statement-breakpoint
+ALTER TABLE "manual_entry_requests" ADD COLUMN "corrects_entry_id" uuid;--> statement-breakpoint
+ALTER TABLE "manual_entry_requests" ADD CONSTRAINT "manual_entry_requests_corrects_fk" FOREIGN KEY ("corrects_entry_id","org_id") REFERENCES "public"."journal_entries"("id","org_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "manual_entry_requests_one_correction" ON "manual_entry_requests" USING btree ("corrects_entry_id") WHERE "manual_entry_requests"."corrects_entry_id" IS NOT NULL;--> statement-breakpoint
+ALTER TABLE "manual_entry_requests" ADD CONSTRAINT "manual_entry_requests_cancels" CHECK ("manual_entry_requests"."cancels" IS NULL OR ("manual_entry_requests"."kind" = 'reversal' AND "manual_entry_requests"."cancels" IN ('change', 'delete')));--> statement-breakpoint
+ALTER TABLE "manual_entry_requests" ADD CONSTRAINT "manual_entry_requests_corrects" CHECK ("manual_entry_requests"."corrects_entry_id" IS NULL OR "manual_entry_requests"."kind" = 'entry');

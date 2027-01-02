@@ -1,0 +1,2 @@
+ALTER TABLE "labour_settings" ADD COLUMN "labour_target_ppm" integer DEFAULT 300000 NOT NULL;--> statement-breakpoint
+ALTER TABLE "labour_settings" ADD CONSTRAINT "labour_settings_target_check" CHECK ("labour_settings"."labour_target_ppm" between 10000 and 1000000);

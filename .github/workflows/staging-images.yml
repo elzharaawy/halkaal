@@ -1,0 +1,39 @@
+# Builds the images of the private test copy (docs/staging-steps.md) and puts them in GitHub's registry; the server only
+# downloads them. It deploys nothing and it never runs by itself: only when somebody pushes a tag `staging-...`, which
+# works from any branch, so `phase-1` does not have to be merged. The images hold the code of this public repository and
+# no setting or secret.
+name: Staging images
+
+on:
+  push:
+    tags: ['staging-*']
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: staging-images
+  cancel-in-progress: false
+
+jobs:
+  images:
+    name: Build and push
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign in to GitHub's registry
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build, then push once every image built
+        run: |
+          images="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tably-staging"
+          for target in api hq storefront web backup; do
+            docker build --file infra/staging/Dockerfile --target "$target" --tag "$images:$target-$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" .
+          done
+          for target in api hq storefront web backup; do
+            docker push "$images:$target-$GITHUB_SHA"
+          done

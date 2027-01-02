@@ -4,6 +4,9 @@ import {
   add,
   allocate,
   format,
+  formatMinor,
+  parseMajor,
+  toMajor,
   money,
   MoneyError,
   multiply,
@@ -36,7 +39,7 @@ describe('money', () => {
     expect(roundHalfEven(2.6)).toBe(3);
   });
 
-  it('multiplies with rounding (VAT at 20%)', () => {
+  it('multiplies with rounding (tax at 20%)', () => {
     expect(multiply(money(1999), 0.2).amountMinor).toBe(400);
     expect(multiply(money(250), 3).amountMinor).toBe(750);
   });
@@ -62,8 +65,30 @@ describe('money', () => {
     );
   });
 
-  it('formats GBP', () => {
-    expect(format(money(123456))).toBe('£1,234.56');
-    expect(format(money(-5))).toBe('-£0.05');
+  it('defaults to US dollars', () => {
+    expect(format(money(123456))).toBe('$1,234.56');
+    expect(format(money(-5))).toBe('-$0.05');
+  });
+
+  it('formats US dollars', () => {
+    expect(formatMinor(123456)).toBe('$1,234.56');
+    expect(formatMinor(0)).toBe('$0.00');
+    expect(formatMinor(-1050)).toBe('-$10.50');
+    expect(formatMinor(100_000_000)).toBe('$1,000,000.00');
+  });
+
+  it('reads amounts people type', () => {
+    expect(parseMajor('12', 'USD')).toBe(1200);
+    expect(parseMajor('12.5', 'USD')).toBe(1250);
+    expect(parseMajor('$1,234.56', 'USD')).toBe(123456);
+    expect(parseMajor('12.345', 'USD')).toBeNull();
+    expect(parseMajor('abc', 'USD')).toBeNull();
+    expect(parseMajor('-1', 'USD')).toBeNull();
+    expect(parseMajor('-1.50', 'USD', { allowNegative: true })).toBe(-150);
+  });
+
+  it('writes amounts for form fields', () => {
+    expect(toMajor(1250, 'USD')).toBe('12.50');
+    expect(parseMajor(toMajor(98765, 'USD'), 'USD')).toBe(98765);
   });
 });

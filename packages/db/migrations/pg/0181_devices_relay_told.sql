@@ -1,0 +1,1 @@
+ALTER TABLE "devices" ADD COLUMN "relay_told_at" timestamp with time zone;
