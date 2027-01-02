@@ -1,54 +1,45 @@
 import {
-  durationLabel,
   hourlyLabel,
   type Location,
-  type OnNow,
-  type Role,
   type RolesPage,
-  type StaffMember,
-  type StaffPayRow,
+  type StaffOverview,
+  type StaffOverviewRow,
 } from '@tably/domain';
 import {
+  Avatar,
   Badge,
   Button,
-  Modal,
-  ModalClose,
-  ModalContent,
-  ModalFooter,
-  ModalTrigger,
+  Card,
+  Input,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Sheet,
-  SheetContent,
-  SheetTrigger,
-  StatusPill,
-  Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
+  cn,
 } from '@tably/ui';
-import { KeyRound, Plus, Settings2, Unlock } from 'lucide-react';
-import { useState } from 'react';
-import { Link, useFetcher } from 'react-router';
 import {
-  Field,
-  FormError,
-  PageHeader,
-  StaffTabs,
-  TextField,
-  fail,
-  useDialogState,
-  useOwnAccess,
-  usePermissions,
-  type ActionResult,
-} from '../components/bits';
+  AlertTriangle,
+  CalendarPlus,
+  CalendarX2,
+  Eye,
+  Search,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Link, useNavigation } from 'react-router';
+import { PageHeader, StaffTabs, usePermissions, type ActionResult } from '../components/bits';
 import { useClock, useClockOf } from '../components/location-clock';
-import { api, apiOrThrow } from '../lib/api.server';
+import { StaffPill, StaffStatusPill, salaryLabel } from '../components/staff-bits';
+import { AddStaffModal } from '../components/staff-manage';
+import { apiOrThrow } from '../lib/api.server';
+import { handleStaffAction } from '../lib/staff-manage.server';
 import { readLocationId } from '../lib/session.server';
 import type { PageHandle } from './app-layout';
 import type { Route } from './+types/staff';
@@ -66,517 +57,495 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       : locs.locations.some((l) => l.id === saved)
         ? saved
         : null;
-  const [staff, { roles }] = await Promise.all([
-    apiOrThrow<{ staff: StaffMember[] }>(context, '/staff', {
+  const [overview, { roles }] = await Promise.all([
+    apiOrThrow<StaffOverview>(context, '/staff/overview', {
       query: { locationId: currentLocationId },
     }),
     apiOrThrow<RolesPage>(context, '/roles'),
   ]);
-  // Pay is for payroll only (plan §13 answer 12): the API refuses the rest.
-  const anchor =
-    locs.locations.find((l) => l.id === (currentLocationId ?? saved)) ?? locs.locations[0];
-  const pay = anchor
-    ? await api<{ staff: StaffPayRow[] }>(context, `/businesses/${anchor.businessId}/staff-pay`)
-    : null;
   return {
-    staff: staff.staff,
+    overview,
     roles,
     locations: locs.locations,
     currentLocationId,
-    pay: pay?.ok ? pay.data.staff : null,
-    onNow: currentLocationId
-      ? await api<OnNow>(context, `/locations/${currentLocationId}/on-now`).then((r) =>
-          r.ok ? r.data : null,
-        )
-      : null,
   };
 }
 
-/** The choice "All locations" in the form (a select has no empty value). */
-const ALL = 'all';
-const place = (v: string) => (v === ALL ? null : v);
-
-const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
-
 export async function action({ request, context }: Route.ActionArgs): Promise<ActionResult> {
-  const form = await request.formData();
-  const intent = text(form, 'intent');
-  const id = text(form, 'id');
-  let result;
-  switch (intent) {
-    case 'create':
-      result = await api(context, '/staff', {
-        method: 'POST',
-        body: {
-          displayName: text(form, 'displayName'),
-          roleKey: text(form, 'roleKey'),
-          locationId: place(text(form, 'locationId')),
-          pin: text(form, 'pin') || undefined,
-          email: text(form, 'email') || undefined,
-          password: text(form, 'password') || undefined,
-        },
-      });
-      break;
-    case 'update':
-      result = await api(context, `/staff/${id}`, {
-        method: 'PATCH',
-        body: {
-          displayName: text(form, 'displayName'),
-          roleKey: text(form, 'roleKey'),
-          ...(form.has('locationId') ? { locationId: place(text(form, 'locationId')) } : {}),
-          isActive: form.get('isActive') === 'on',
-        },
-      });
-      break;
-    case 'reset-pin':
-      result = await api(context, `/staff/${id}/reset-pin`, {
-        method: 'POST',
-        body: { pin: text(form, 'pin') },
-      });
-      break;
-    case 'unlock':
-      result = await api(context, `/staff/${id}/unlock`, { method: 'POST' });
-      break;
-    default:
-      return fail('Unknown action');
-  }
-  return result.ok ? { ok: true } : fail(result.error?.message ?? 'Something went wrong');
+  return handleStaffAction(request, context);
 }
 
-/** The roles this person may give: none that may do more than they may themselves. */
-function RoleSelect({
-  id,
-  defaultValue,
-  roles,
-}: {
-  id: string;
-  defaultValue: string;
-  roles: readonly Role[];
-}) {
-  return (
-    <Field label="Role" htmlFor={id}>
-      <Select name="roleKey" defaultValue={defaultValue}>
-        <SelectTrigger id={id}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {roles
-            .filter((r) => r.canGive)
-            .map((r) => (
-              <SelectItem key={r.key} value={r.key}>
-                {r.name}
-              </SelectItem>
-            ))}
-        </SelectContent>
-      </Select>
-    </Field>
-  );
-}
+type StatusFilter = 'all' | 'on_shift' | 'not_in_yet' | 'off_duty' | 'on_leave' | 'inactive';
 
-/** One location, or all of them: `all` only for somebody who has all locations themselves (the API refuses it too). */
-function LocationSelect({
-  id,
+const formatUtcDay = (ymd: string) =>
+  new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${ymd}T12:00:00Z`));
+
+function SummaryTile({
+  icon,
+  label,
   value,
-  onChange,
-  locations,
-  all,
-  hint,
+  detail,
 }: {
-  id: string;
-  value: string;
-  onChange: (value: string) => void;
-  locations: readonly Location[];
-  all: boolean;
-  hint?: string;
+  icon: ReactNode;
+  label: string;
+  value: number;
+  detail: string;
 }) {
   return (
-    <Field label="Location" htmlFor={id} hint={hint}>
-      <Select name="locationId" value={value} onValueChange={onChange}>
-        <SelectTrigger id={id}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {all ? <SelectItem value={ALL}>All locations</SelectItem> : null}
-          {locations.map((l) => (
-            <SelectItem key={l.id} value={l.id}>
-              {l.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </Field>
-  );
-}
-
-function AddStaff({
-  locations,
-  currentLocationId,
-  roles,
-}: {
-  locations: Location[];
-  roles: readonly Role[];
-  currentLocationId: string | null;
-}) {
-  const fetcher = useFetcher<typeof action>({ key: 'add-staff' });
-  const [open, setOpen] = useDialogState(fetcher.data);
-  const busy = fetcher.state !== 'idle';
-  const { allLocations: all } = useOwnAccess();
-  const start = currentLocationId ?? locations[0]?.id ?? '';
-  const [where, setWhere] = useState(start);
-  return (
-    <Modal
-      open={open}
-      onOpenChange={(o) => {
-        if (o) setWhere(start);
-        setOpen(o);
-      }}
-    >
-      <ModalTrigger asChild>
-        <Button>
-          <Plus aria-hidden /> Add staff
-        </Button>
-      </ModalTrigger>
-      <ModalContent
-        title="Add staff member"
-        description="Give them a PIN for the terminal, an email and password for HQ, or both."
+    <Card className="flex items-center gap-2 p-2.5">
+      <span
+        aria-hidden
+        className="flex size-5.5 shrink-0 items-center justify-center rounded-md bg-primary-soft text-primary [&_svg]:size-2.5"
       >
-        <fetcher.Form method="post" className="grid gap-2">
-          <input type="hidden" name="intent" value="create" />
-          <TextField id="add-name" name="displayName" label="Name" required />
-          <div className="grid grid-cols-2 gap-2">
-            <RoleSelect
-              id="add-role"
-              defaultValue={roles.find((r) => r.key === 'staff' && r.canGive)?.key ?? ''}
-              roles={roles}
-            />
-            <LocationSelect
-              id="add-location"
-              value={where}
-              onChange={setWhere}
-              locations={locations}
-              all={all}
-            />
-          </div>
-          {all ? (
-            <p className="text-body text-muted-foreground">
-              Finance and Payroll open only for people with all locations.
-            </p>
-          ) : null}
-          <TextField
-            id="add-pin"
-            name="pin"
-            label="Terminal PIN"
-            hint={where === ALL ? 'A PIN works at one location only.' : '4 to 6 digits'}
-            disabled={where === ALL}
-            inputMode="numeric"
-            pattern="\d{4,6}"
-            autoComplete="off"
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <TextField
-              id="add-email"
-              name="email"
-              type="email"
-              label={where === ALL ? 'HQ email' : 'HQ email (optional)'}
-              required={where === ALL}
-              autoComplete="off"
-            />
-            <TextField
-              id="add-password"
-              name="password"
-              type="password"
-              label="HQ password"
-              required={where === ALL}
-              hint="At least 10 characters"
-              autoComplete="new-password"
-            />
-          </div>
-          <FormError message={fetcher.data && !fetcher.data.ok ? fetcher.data.error : null} />
-          <ModalFooter>
-            <ModalClose asChild>
-              <Button variant="outline" type="button">
-                Cancel
-              </Button>
-            </ModalClose>
-            <Button type="submit" disabled={busy}>
-              {busy ? 'Adding…' : 'Add staff'}
-            </Button>
-          </ModalFooter>
-        </fetcher.Form>
-      </ModalContent>
-    </Modal>
+        {icon}
+      </span>
+      <div className="min-w-0">
+        <div className="text-body text-muted-foreground">{label}</div>
+        <div className="text-display font-semibold tabular-nums">{value}</div>
+        <div className="truncate text-body-sm text-muted-foreground">{detail}</div>
+      </div>
+    </Card>
   );
 }
 
-function ManageStaff({
-  member,
-  roles,
-  locations,
+function StaffRow({
+  m,
+  canSeePay,
+  canSeeRota,
+  showLocation,
+  fallbackLocationId,
 }: {
-  member: StaffMember;
-  roles: readonly Role[];
-  locations: readonly Location[];
+  m: StaffOverviewRow;
+  canSeePay: boolean;
+  canSeeRota: boolean;
+  showLocation: boolean;
+  fallbackLocationId: string | undefined;
 }) {
-  const clock = useClock();
-  const { membershipId: mine, allLocations: all } = useOwnAccess();
-  const [where, setWhere] = useState(member.locationId ?? ALL);
-  const details = useFetcher<typeof action>();
-  const pin = useFetcher<typeof action>();
-  const unlock = useFetcher<typeof action>();
-  if (!roles.some((r) => r.key === member.roleKey && r.canGive))
-    return (
-      <p className="text-body text-muted-foreground">
-        {member.roleName} may do things you may not, so only somebody with that access can change{' '}
-        {member.displayName}.
-      </p>
+  const clockOf = useClockOf();
+  const clock = clockOf(m.clockLocationId ?? fallbackLocationId);
+  const subLogin = m.email ?? (m.hasPin ? 'Terminal PIN' : 'No login');
+  const roleNames = m.jobRoles.map((r) => r.name).join(' · ');
+  const payRates = m.jobRoles
+    .filter((r) => r.rateMinor !== null)
+    .map((r) => hourlyLabel(r.rateMinor!))
+    .join(' · ');
+
+  let todayTop = '—';
+  if (m.status === 'on_leave' && m.leave) todayTop = m.leave.policyName;
+  else if (canSeeRota && m.todayShift)
+    todayTop = clock.range(m.todayShift.startsAt, m.todayShift.endsAt);
+  else if (canSeeRota) todayTop = 'No shift today';
+
+  let todaySub: ReactNode = null;
+  if (m.status === 'on_leave' && m.leave) {
+    todaySub = (
+      <span className="text-body-sm text-muted-foreground">
+        Back {formatUtcDay(m.leave.backOn)}
+      </span>
     );
-  return (
-    <div className="grid gap-3">
-      <details.Form method="post" className="grid gap-2">
-        <input type="hidden" name="intent" value="update" />
-        <input type="hidden" name="id" value={member.membershipId} />
-        <TextField
-          id={`n-${member.membershipId}`}
-          name="displayName"
-          label="Name"
-          defaultValue={member.displayName}
-          required
-        />
-        <RoleSelect id={`r-${member.membershipId}`} defaultValue={member.roleKey} roles={roles} />
-        {/* Nobody changes their own. Somebody without all locations sees it only when there is a choice. */}
-        {member.membershipId !== mine && (all || (member.locationId && locations.length > 1)) ? (
-          <LocationSelect
-            id={`l-${member.membershipId}`}
-            value={where}
-            onChange={setWhere}
-            locations={locations}
-            all={all}
-            hint={
-              where === ALL && member.hasPin
-                ? 'Their terminal PIN stops working: a PIN works at one location only.'
-                : undefined
-            }
-          />
+  } else if (m.clocked?.onBreakSince) {
+    todaySub = (
+      <span className="text-body-sm text-muted-foreground">
+        Break since {clock.time(m.clocked.onBreakSince)}
+      </span>
+    );
+  } else if (m.clocked && !m.clocked.clockedOutAt) {
+    todaySub = (
+      <span className="text-body-sm text-muted-foreground">
+        In at {clock.time(m.clocked.clockedInAt)}
+        {m.lateMinutes ? (
+          <span className="font-medium text-warning"> · {m.lateMinutes} min late</span>
         ) : null}
-        <label className="flex items-center gap-1 text-sm">
-          <input
-            type="checkbox"
-            name="isActive"
-            defaultChecked={member.isActive}
-            className="size-2 accent-primary"
-          />{' '}
-          Active (can sign in)
-        </label>
-        <FormError message={details.data && !details.data.ok ? details.data.error : null} />
-        {details.data?.ok && details.state === 'idle' ? (
-          <p className="text-sm text-success">Saved.</p>
+      </span>
+    );
+  } else if (m.clocked?.clockedOutAt) {
+    todaySub = (
+      <span className="text-body-sm text-muted-foreground">
+        Out at {clock.time(m.clocked.clockedOutAt)}
+        {m.lateMinutes ? (
+          <span className="font-medium text-warning"> · {m.lateMinutes} min late</span>
         ) : null}
-        <Button type="submit" disabled={details.state !== 'idle'}>
-          Save changes
-        </Button>
-      </details.Form>
+      </span>
+    );
+  } else if (m.status === 'not_in_yet' && m.lateMinutes) {
+    todaySub = (
+      <span className="text-body-sm font-medium text-warning">{m.lateMinutes} min late</span>
+    );
+  }
 
-      {member.locationId ? (
-        <pin.Form method="post" className="grid gap-2 border-t pt-2">
-          <input type="hidden" name="intent" value="reset-pin" />
-          <input type="hidden" name="id" value={member.membershipId} />
-          <TextField
-            id={`p-${member.membershipId}`}
-            name="pin"
-            label="New terminal PIN"
-            hint="4 to 6 digits. Also clears any lockout."
-            inputMode="numeric"
-            pattern="\d{4,6}"
-            autoComplete="off"
-            required
-          />
-          <FormError message={pin.data && !pin.data.ok ? pin.data.error : null} />
-          {pin.data?.ok && pin.state === 'idle' ? (
-            <p className="text-sm text-success">PIN changed.</p>
+  return (
+    <TableRow className={cn('[&>td]:h-7.5 [&>td]:py-1', !m.isActive && 'opacity-70')}>
+      <TableCell>
+        <div className="flex items-center gap-1.5">
+          <Avatar name={m.displayName} tone="soft" size="md" />
+          <div className="min-w-0">
+            {/* On a phone the eye is off to the right: the name opens the person too. */}
+            <Link to={`/staff/${m.membershipId}`} className="block truncate font-medium">
+              {m.displayName}
+            </Link>
+            <div className="truncate text-body-sm text-muted-foreground">{subLogin}</div>
+          </div>
+        </div>
+      </TableCell>
+      <TableCell>
+        <Badge tone={m.roleKey === 'owner' ? 'primary' : 'neutral'}>{m.roleName}</Badge>
+      </TableCell>
+      {showLocation ? (
+        <TableCell className="whitespace-nowrap">{m.locationName ?? 'All locations'}</TableCell>
+      ) : null}
+      <TableCell className="whitespace-nowrap">
+        {canSeePay ? (
+          m.employmentType === 'salaried' && m.salaryMinor !== null ? (
+            <div>
+              <div>{roleNames || m.roleName}</div>
+              <div className="text-body-sm text-muted-foreground tabular-nums">
+                {salaryLabel(m.salaryMinor)}
+              </div>
+            </div>
+          ) : m.jobRoles.length > 0 ? (
+            <div>
+              <div>{roleNames}</div>
+              <div className="text-body-sm text-muted-foreground tabular-nums">
+                {payRates || 'Set up pay'}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <div>No job role</div>
+              <div className="text-body-sm text-muted-foreground">Set up pay</div>
+            </div>
+          )
+        ) : (
+          <div>{roleNames || 'No job role'}</div>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap tabular-nums">
+        <div>{todayTop}</div>
+        {todaySub}
+      </TableCell>
+      <TableCell>
+        <div className="flex flex-col items-start gap-0.5">
+          <StaffStatusPill status={m.status} isActive={m.isActive} />
+          {m.pinLockedUntil ? (
+            <span className="text-body-sm font-medium text-warning">
+              PIN locked until {clock.time(m.pinLockedUntil)}
+            </span>
           ) : null}
-          <Button type="submit" variant="outline" disabled={pin.state !== 'idle'}>
-            <KeyRound aria-hidden /> Set PIN
-          </Button>
-        </pin.Form>
-      ) : null}
-
-      {member.pinLockedUntil ? (
-        <unlock.Form method="post" className="grid gap-1 border-t pt-2">
-          <input type="hidden" name="intent" value="unlock" />
-          <input type="hidden" name="id" value={member.membershipId} />
-          <p className="text-sm text-warning">
-            Locked after too many wrong PINs until {clock.time(member.pinLockedUntil)}.
-          </p>
-          <Button type="submit" variant="outline" disabled={unlock.state !== 'idle'}>
-            <Unlock aria-hidden /> Unlock PIN
-          </Button>
-        </unlock.Form>
-      ) : null}
-    </div>
-  );
-}
-
-/** Who is clocked in now and who worked today at the selected location (phase 6 slice 2). */
-function OnNowCard({ onNow }: { onNow: OnNow }) {
-  const clock = useClockOf()(onNow.locationId);
-  const on = onNow.people.filter((p) => !p.clockedOutAt);
-  return (
-    <Table aria-label="On now">
-      <TableHeader>
-        <TableRow>
-          <TableHead>On now ({on.length})</TableHead>
-          <TableHead>Job role</TableHead>
-          <TableHead>Clocked</TableHead>
-          <TableHead className="text-right">Worked</TableHead>
-          <TableHead>To look at</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {onNow.people.length === 0 ? (
-          <TableRow>
-            <TableCell colSpan={5} className="text-center text-muted-foreground">
-              Nobody has clocked in this trading day.
-            </TableCell>
-          </TableRow>
-        ) : null}
-        {onNow.people.map((p) => (
-          <TableRow key={p.entryId}>
-            <TableCell className="font-medium">{p.name}</TableCell>
-            <TableCell>{p.jobRoleName ?? 'No job role'}</TableCell>
-            <TableCell className="whitespace-nowrap tabular-nums">
-              {clock.time(p.clockedInAt)} – {p.clockedOutAt ? clock.time(p.clockedOutAt) : 'now'}
-              {p.onBreakSince ? (
-                <StatusPill tone="info" className="ml-1">
-                  On a break
-                </StatusPill>
-              ) : null}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">
-              {durationLabel(p.workedSeconds)}
-            </TableCell>
-            <TableCell>
-              {p.checks.map((c) => (
-                <StatusPill key={c} tone="warning" className="mr-0.5">
+          {m.clocked?.checks.length ? (
+            <div className="flex flex-wrap gap-0.5">
+              {m.clocked.checks.map((c) => (
+                <StaffPill key={c} tone="warning">
                   {c}
-                </StatusPill>
+                </StaffPill>
               ))}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+            </div>
+          ) : null}
+        </div>
+      </TableCell>
+      <TableCell className="text-right">
+        <Button asChild variant="outline" size="icon" aria-label={`View ${m.displayName}`}>
+          <Link to={`/staff/${m.membershipId}`}>
+            <Eye aria-hidden />
+          </Link>
+        </Button>
+      </TableCell>
+    </TableRow>
   );
 }
 
-/** "Server $12.50 / h · Bartender $14.00 / h", a salary, or a prompt. */
-function payLabel(p: StaffPayRow | undefined): string {
-  if (!p) return 'Set up pay';
-  if (p.employmentType === 'salaried' && p.salaryMinor)
-    return `${(p.salaryMinor / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })} / yr`;
-  return (
-    p.jobRoles.map((j) => `${j.name} ${hourlyLabel(j.rateMinor)}`).join(' · ') || 'No job role'
-  );
-}
+const ALL_ROLES = '__all__';
 
 export default function Staff({ loaderData }: Route.ComponentProps) {
-  const { staff, roles, locations, currentLocationId, pay, onNow } = loaderData;
+  const { overview, roles, locations, currentLocationId } = loaderData;
   const perms = usePermissions();
-  const payOf = new Map((pay ?? []).map((p) => [p.membershipId, p]));
+  const clock = useClock();
+  const clockOf = useClockOf();
+  const nav = useNavigation();
+
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState(ALL_ROLES);
+
   const current = locations.find((l) => l.id === currentLocationId);
+  const showLocationCol = currentLocationId === null;
+  const activePeople = overview.staff.filter((m) => m.isActive);
+  const inactiveCount = overview.staff.length - activePeople.length;
+  const { tiles } = overview;
+
+  const counts = {
+    all: activePeople.length,
+    on_shift: tiles.onShiftNow,
+    not_in_yet: tiles.notInYet ?? 0,
+    off_duty: activePeople.filter((m) => m.status === 'off_duty').length,
+    on_leave: tiles.onLeaveToday,
+    inactive: inactiveCount,
+  };
+
+  const query = search.trim().toLowerCase();
+  const filtered = overview.staff.filter((m) => {
+    if (statusFilter === 'inactive') {
+      if (m.isActive) return false;
+    } else {
+      if (!m.isActive) return false;
+      if (statusFilter === 'on_shift') {
+        if (m.status !== 'on_shift' && m.status !== 'on_break') return false;
+      } else if (statusFilter !== 'all' && m.status !== statusFilter) {
+        return false;
+      }
+    }
+    if (roleFilter !== ALL_ROLES && !m.jobRoles.some((r) => r.id === roleFilter)) return false;
+    if (query) {
+      const hay =
+        `${m.displayName} ${m.email ?? ''} ${m.roleName} ${m.jobRoles.map((r) => r.name).join(' ')}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  const roleDetail =
+    tiles.roleBreakdown.length > 0
+      ? tiles.roleBreakdown.map((r) => `${r.count} ${r.roleName}`).join(' · ')
+      : `${tiles.totalStaff} active`;
+
+  const onShiftParts = [`${tiles.onBreak} on a break`];
+  if (overview.canSeeRota && tiles.notInYet !== null)
+    onShiftParts.push(`${tiles.notInYet} not in yet`);
+
+  const leaveDetail =
+    tiles.leaveBreakdown.length > 0
+      ? tiles.leaveBreakdown.map((l) => `${l.count} ${l.label}`).join(' · ')
+      : 'None today';
+
+  const openShiftsDetail =
+    tiles.openShiftRoles.length > 0 ? tiles.openShiftRoles.join(' · ') : 'All covered';
+
+  const filterTabs: { key: StatusFilter; label: string; count: number }[] = [
+    { key: 'all', label: 'All', count: counts.all },
+    { key: 'on_shift', label: 'On shift', count: counts.on_shift },
+    ...(overview.canSeeRota
+      ? [{ key: 'not_in_yet' as const, label: 'Not in yet', count: counts.not_in_yet }]
+      : []),
+    { key: 'off_duty', label: 'Off duty', count: counts.off_duty },
+    { key: 'on_leave', label: 'On leave', count: counts.on_leave },
+    ...(inactiveCount > 0
+      ? [{ key: 'inactive' as const, label: 'Inactive', count: counts.inactive }]
+      : []),
+  ];
+
+  const colCount = 5 + (showLocationCol ? 1 : 0);
+
   return (
-    <>
+    <div
+      className={cn('grid gap-3', nav.state === 'loading' && 'opacity-70')}
+      aria-busy={nav.state === 'loading'}
+    >
       <PageHeader
+        title="Staff"
         description={
           current
-            ? `People at ${current.name}, and those with all locations.`
+            ? `Your team at ${current.name}: who is working, their shifts and their access.`
             : 'Everyone you manage, across all locations.'
         }
         actions={
           <>
-            {perms.includes('payroll:run') || perms.includes('location:manage') ? (
+            {perms.includes('payroll:run') ||
+            perms.includes('location:manage') ||
+            perms.includes('staff:manage') ? (
               <Button asChild variant="outline">
                 <Link to="/staff/job-roles">Job roles</Link>
               </Button>
             ) : null}
-            <AddStaff locations={locations} currentLocationId={currentLocationId} roles={roles} />
+            <AddStaffModal
+              locations={locations}
+              currentLocationId={currentLocationId}
+              roles={roles}
+            />
           </>
         }
       />
       <StaffTabs />
-      {onNow ? <OnNowCard onNow={onNow} /> : null}
-      <Table aria-label="Staff">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Role</TableHead>
-            <TableHead>Location</TableHead>
-            {pay ? <TableHead>Job roles & pay</TableHead> : null}
-            <TableHead>Sign-in</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>
-              <span className="sr-only">Actions</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {staff.length === 0 ? (
-            <TableRow>
-              <TableCell colSpan={pay ? 7 : 6} className="text-center text-muted-foreground">
-                No staff here yet.
-              </TableCell>
-            </TableRow>
-          ) : null}
-          {staff.map((m) => (
-            <TableRow key={m.membershipId}>
-              <TableCell className="font-medium">
-                {m.displayName}
-                {m.email ? (
-                  <div className="text-xs font-normal text-muted-foreground">{m.email}</div>
-                ) : null}
-              </TableCell>
-              <TableCell>
-                <Badge tone={m.roleKey === 'owner' ? 'primary' : 'neutral'}>{m.roleName}</Badge>
-              </TableCell>
-              <TableCell>{m.locationName ?? 'All locations'}</TableCell>
-              {pay ? (
-                <TableCell>
-                  <Link to={`/staff/${m.membershipId}/pay`} className="hover:underline">
-                    {payLabel(payOf.get(m.membershipId))}
-                  </Link>
-                </TableCell>
-              ) : null}
-              <TableCell className="flex h-6 items-center gap-0.5">
-                {m.hasPin ? <Badge>PIN</Badge> : null}
-                {m.hasPassword ? <Badge>HQ login</Badge> : null}
-              </TableCell>
-              <TableCell>
-                {!m.isActive ? (
-                  <StatusPill>Inactive</StatusPill>
-                ) : m.pinLockedUntil ? (
-                  <StatusPill tone="warning">Locked</StatusPill>
-                ) : (
-                  <StatusPill tone="success">Active</StatusPill>
-                )}
-              </TableCell>
-              <TableCell className="text-right">
-                <Sheet>
-                  <SheetTrigger asChild>
-                    <Button variant="ghost" size="sm" aria-label={`Manage ${m.displayName}`}>
-                      <Settings2 aria-hidden /> Manage
-                    </Button>
-                  </SheetTrigger>
-                  <SheetContent
-                    title={m.displayName}
-                    description={`${m.roleName} · ${m.locationName ?? 'All locations'}`}
+
+      {overview.behindRelays.length > 0 ? (
+        <div
+          role="status"
+          className="flex items-start gap-1.5 rounded-lg border bg-warning-soft/50 px-2 py-1.5 text-body-sm text-foreground"
+        >
+          <AlertTriangle className="mt-0.25 size-2 shrink-0 text-warning" aria-hidden />
+          <div className="grid gap-0.25">
+            {overview.behindRelays.map((r) => {
+              const rClock = clockOf(r.locationId);
+              return (
+                <p key={r.locationId}>
+                  {r.locationName}’s Relay{' '}
+                  {r.since
+                    ? `has not synced since ${rClock.dayTime(r.since)}`
+                    : 'has not synced yet'}
+                  , so clock-ins may be out of date.
+                </p>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <div
+        className={cn(
+          'grid gap-2 md:grid-cols-2',
+          overview.canSeeRota ? 'xl:grid-cols-4' : 'xl:grid-cols-3',
+        )}
+      >
+        <SummaryTile
+          icon={<Users aria-hidden />}
+          label="Total staff"
+          value={tiles.totalStaff}
+          detail={roleDetail}
+        />
+        <SummaryTile
+          icon={<UserCheck aria-hidden />}
+          label="On shift now"
+          value={tiles.onShiftNow}
+          detail={onShiftParts.join(' · ')}
+        />
+        <SummaryTile
+          icon={<CalendarX2 aria-hidden />}
+          label="On leave today"
+          value={tiles.onLeaveToday}
+          detail={leaveDetail}
+        />
+        {overview.canSeeRota && tiles.openShiftsThisWeek !== null ? (
+          <SummaryTile
+            icon={<CalendarPlus aria-hidden />}
+            label="Open shifts this week"
+            value={tiles.openShiftsThisWeek}
+            detail={openShiftsDetail}
+          />
+        ) : null}
+      </div>
+
+      <Card className="overflow-hidden p-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-2 py-1.5">
+          <div
+            role="tablist"
+            aria-label="Filter by status"
+            className="inline-flex flex-wrap gap-0.5 rounded-lg bg-muted p-0.5"
+          >
+            {filterTabs.map((t) => {
+              const selected = statusFilter === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setStatusFilter(t.key)}
+                  className={cn(
+                    'inline-flex h-4 items-center gap-0.75 rounded-md px-1.5 text-body-sm whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                    selected
+                      ? 'bg-surface font-medium text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <span>{t.label}</span>
+                  <span className="tabular-nums opacity-75">{t.count}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 max-sm:w-full">
+            <div className="relative w-25 max-sm:flex-1">
+              <Search
+                aria-hidden
+                className="pointer-events-none absolute left-1.5 top-1/2 size-2 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                type="search"
+                aria-label="Search staff"
+                placeholder="Search staff"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="h-4.5 pl-4.5"
+              />
+            </div>
+            <Select value={roleFilter} onValueChange={setRoleFilter}>
+              <SelectTrigger aria-label="Filter by job role" className="h-4.5 w-auto gap-1">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_ROLES}>All job roles</SelectItem>
+                {overview.jobRoles.map((r) => (
+                  <SelectItem key={r.id} value={r.id}>
+                    {r.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        {/* `relative`: the hidden word in the last heading stays inside, or a phone could scroll the whole page sideways. */}
+        <div className="relative overflow-x-auto">
+          <table aria-label="Staff" className="w-full caption-bottom border-collapse text-body">
+            <TableHeader>
+              <TableRow className="[&>th]:h-5.5 [&>th]:whitespace-nowrap">
+                <TableHead>Name</TableHead>
+                <TableHead>Role</TableHead>
+                {showLocationCol ? <TableHead>Location</TableHead> : null}
+                <TableHead>{overview.canSeePay ? 'Job role & pay' : 'Job role'}</TableHead>
+                <TableHead>Today</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>
+                  <span className="sr-only">Open</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.length === 0 ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={colCount + 1}
+                    className="py-4 text-center text-muted-foreground"
                   >
-                    <ManageStaff member={m} roles={roles} locations={locations} />
-                  </SheetContent>
-                </Sheet>
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </>
+                    {overview.staff.length === 0
+                      ? 'No staff here yet.'
+                      : 'No staff match the current filters.'}
+                  </TableCell>
+                </TableRow>
+              ) : (
+                filtered.map((m) => (
+                  <StaffRow
+                    key={m.membershipId}
+                    m={m}
+                    canSeePay={overview.canSeePay}
+                    canSeeRota={overview.canSeeRota}
+                    showLocation={showLocationCol}
+                    fallbackLocationId={locations[0]?.id}
+                  />
+                ))
+              )}
+            </TableBody>
+          </table>
+        </div>
+
+        <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 border-t px-2 py-1 text-body-sm text-muted-foreground">
+          <span>
+            {statusFilter === 'all' && !query && roleFilter === ALL_ROLES
+              ? inactiveCount > 0
+                ? `Showing ${activePeople.length} active people (${inactiveCount} inactive in tab)`
+                : `Showing all ${activePeople.length} people`
+              : statusFilter === 'inactive'
+                ? `Showing ${filtered.length} inactive people`
+                : `Showing ${filtered.length} of ${activePeople.length} active people`}
+          </span>
+          <span className="tabular-nums">
+            {clock.weekday(overview.now)} · updated {clock.time(overview.now)}
+          </span>
+        </div>
+      </Card>
+    </div>
   );
 }

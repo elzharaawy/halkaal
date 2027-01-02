@@ -83,11 +83,13 @@ test('add and edit a location, then switch to it', async ({ page }) => {
     page.getByRole('option', { name, exact: true }).click(),
   ]);
   await page.goto('/staff');
-  await expect(page.getByText(`People at ${name}, and those with all locations.`)).toBeVisible();
-  // Nobody of its own yet: only people who have all locations.
+  await expect(
+    page.getByText(`Your team at ${name}: who is working, their shifts and their access.`),
+  ).toBeVisible();
+  // Nobody of its own yet: only people who have all locations (not Marco Rossi from Camden High St).
   const people = page.getByRole('table', { name: 'Staff' }).locator('tbody').getByRole('row');
   await expect(people.first()).toBeVisible();
-  await expect(people.filter({ hasNotText: 'All locations' })).toHaveCount(0);
+  await expect(people.filter({ hasText: 'Marco Rossi' })).toHaveCount(0);
 
   await page.getByRole('combobox', { name: 'Location' }).click();
   await Promise.all([
@@ -95,6 +97,7 @@ test('add and edit a location, then switch to it', async ({ page }) => {
     page.getByRole('option', { name: 'All locations' }).click(),
   ]);
   await expect(page.getByText('Everyone you manage, across all locations.')).toBeVisible();
+  await expect(people.filter({ hasText: 'Marco Rossi' })).toHaveCount(1);
 });
 
 test('add a staff member, reset their PIN', async ({ page }) => {
@@ -106,9 +109,11 @@ test('add a staff member, reset their PIN', async ({ page }) => {
   await page.getByLabel('Name').fill(name);
   await page.getByLabel('Terminal PIN').fill('4821');
   await page.getByRole('button', { name: 'Add staff' }).last().click();
-  await expect(page.getByRole('cell', { name, exact: true })).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: name })).toBeVisible();
 
-  await page.getByRole('button', { name: `Manage ${name}` }).click();
+  await page.getByRole('link', { name: `View ${name}` }).click();
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  await page.getByRole('button', { name: 'Manage' }).click();
   await page.getByLabel('New terminal PIN').fill('9137');
   await page.getByRole('button', { name: 'Set PIN' }).click();
   await expect(page.getByText('PIN changed.')).toBeVisible();

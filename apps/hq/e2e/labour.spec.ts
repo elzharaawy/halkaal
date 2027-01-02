@@ -30,7 +30,8 @@ test('staff: job roles, pay rates and labour rules', async ({ page }) => {
       .getByRole('table', { name: 'Staff' })
       .getByRole('row')
       .filter({ hasText: 'Marco Rossi' });
-    await expect(marco).toContainText('Server $12.50 / h');
+    await expect(marco).toContainText('Server');
+    await expect(marco).toContainText('$12.50 / h');
     await page.getByRole('main').getByRole('link', { name: 'Job roles' }).click();
     await expect(page.getByRole('heading', { name: 'Job roles' })).toBeVisible();
     await page.getByRole('button', { name: 'Add job role' }).click();
@@ -42,7 +43,9 @@ test('staff: job roles, pay rates and labour rules', async ({ page }) => {
     await expect(page.getByRole('row').filter({ hasText: ROLE })).toContainText('$13.25 / h');
 
     await page.goto('/staff');
-    await marco.getByRole('link').click();
+    await marco.getByRole('link', { name: 'View Marco Rossi' }).click();
+    await expect(page.getByRole('heading', { name: 'Marco Rossi' })).toBeVisible();
+    await page.getByRole('link', { name: 'Change' }).click();
     await expect(page.getByRole('heading', { name: 'Marco Rossi' })).toBeVisible();
     await page.getByRole('button', { name: 'Add job role' }).click();
     const rate = page.getByRole('dialog', { name: /^Add a job role for/ });
