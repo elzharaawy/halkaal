@@ -18,6 +18,7 @@ import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
 import {
+  afternoonAt,
   bearer,
   createTestApp,
   loginAs,
@@ -976,6 +977,8 @@ describe('what counts tickets', () => {
   });
 
   it('keeps the kitchen times and HQ’s live floor right, per item', async () => {
+    // The ticket is sent ten minutes back below: just after the day starts at 04:00 that would be the day before.
+    await afternoonAt(owners.db, loc);
     const o = await bill(1, [
       [burger, 1],
       [soup, 1],
