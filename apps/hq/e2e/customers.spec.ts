@@ -13,6 +13,10 @@ const OWNER = {
   password: process.env.SEED_OWNER_PASSWORD ?? 'tably-dev-password',
 };
 
+/** A word of its own for each run, letters only: the search would take three digits in it for part of a phone number. */
+const newTag = () =>
+  Array.from(Date.now().toString(26), (c) => String.fromCharCode(97 + parseInt(c, 26))).join('');
+
 /** Pictures to look at: only when SIDEBAR_SHOTS names a folder. */
 const shot = async (page: Page, name: string) => {
   const dir = process.env.SIDEBAR_SHOTS;
@@ -31,7 +35,7 @@ test('put bills on a customer account, take a payment, write off the rest and de
     await request.get(`${API}/terminal/device`, { headers: { 'x-device-token': TERMINAL_TOKEN } })
   ).json();
   const items = await e2eMenu(request, API, owner, locationId);
-  const tag = Date.now().toString(36);
+  const tag = newTag();
   const name = `Casey ${tag}`;
   const phone = `212555${String(Date.now()).slice(-4)}`;
 
@@ -306,7 +310,7 @@ test('add a customer at the till, refund a bill paid two ways and take a debt in
       headers: owner,
       data: { openingFloatMinor: 15_000 },
     });
-  const tag = Date.now().toString(36);
+  const tag = newTag();
   const name = `Noor ${tag}`;
   const phone = `(917) 555-${String(Date.now()).slice(-4)}`;
   const post = async (url: string, data: object) =>
@@ -451,7 +455,7 @@ test('merge two copies of a customer and pay their credit back', async ({ page, 
   };
   const { locations } = await (await request.get(`${API}/locations`, { headers: owner })).json();
   const { businessId } = locations.find((l: { id: string }) => l.id === locationId);
-  const tag = Date.now().toString(36);
+  const tag = newTag();
   const [name, copyName] = [`Robin Vale ${tag}`, `Robin V ${tag}`];
   const add = async (who: object) => {
     const { id } = await send('post', `/businesses/${businessId}/customers`, {

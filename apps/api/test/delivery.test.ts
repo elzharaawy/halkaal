@@ -55,6 +55,12 @@ const TO: Delivery = {
 };
 /** What must not be read anywhere but on the open order and its receipt. */
 const PRIVATE = /212|555|0100|Bank Street|2nd floor/;
+/** A record's text without its ids and times: their digits are random and sometimes hold "212" or "555". */
+const withoutIds = (text: string) =>
+  text.replace(
+    /"[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}"|"\d{4}-\d\d-\d\dT[\d:.]+Z"/g,
+    '"(left out)"',
+  );
 
 let owner: string;
 let staff: string;
@@ -255,7 +261,7 @@ describe('who sees where it goes', () => {
       { orderType: 'delivery', tableName: null, deliveryName: 'Lucia' },
     ]);
     expect(raw).not.toMatch(/Rossi/);
-    expect(raw).not.toMatch(/Bank Street|2nd floor|555/);
+    expect(withoutIds(raw)).not.toMatch(/Bank Street|2nd floor|555/);
 
     const hq = [
       `/locations/${loc}/kitchen-board`,
@@ -419,7 +425,7 @@ describe('after 90 days', () => {
       )[0]!.payload as Record<'order' | 'other', Order>;
     for (const o of [(await held(due)).order, (await held(both)).order, (await held(both)).other]) {
       expect(o).toMatchObject({ delivery: null, note: null, lines: [{ note: null, quantity: 3 }] });
-      expect(JSON.stringify(o)).not.toMatch(PRIVATE);
+      expect(withoutIds(JSON.stringify(o))).not.toMatch(PRIVATE);
     }
     expect((await held(fresh)).order.delivery).toEqual(TO);
   });

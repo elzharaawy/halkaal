@@ -71,7 +71,8 @@ describe('a drawer from an earlier trading day', () => {
       ),
       { numRuns: 2_000 },
     );
-  });
+    // Thousands of date formats: a busy GitHub machine went past Vitest's 5 seconds.
+  }, 30_000);
 
   it('stops new orders with the day in words, and nothing else', () => {
     const drawer = drawerDay('2026-12-31T00:02:00.000Z', NEW_YORK);
