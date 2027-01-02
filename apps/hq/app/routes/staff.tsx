@@ -4,7 +4,6 @@ import {
   type RolesPage,
   type StaffOverview,
   type StaffOverviewRow,
-  type StaffStatus,
 } from '@tably/domain';
 import {
   Avatar,
@@ -17,7 +16,6 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  StatusPill,
   TableBody,
   TableCell,
   TableHead,
@@ -38,6 +36,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, useNavigation } from 'react-router';
 import { PageHeader, StaffTabs, usePermissions, type ActionResult } from '../components/bits';
 import { useClock, useClockOf } from '../components/location-clock';
+import { StaffPill, StaffStatusPill, salaryLabel } from '../components/staff-bits';
 import { AddStaffModal } from '../components/staff-manage';
 import { apiOrThrow } from '../lib/api.server';
 import { handleStaffAction } from '../lib/staff-manage.server';
@@ -84,30 +83,6 @@ const formatUtcDay = (ymd: string) =>
     day: 'numeric',
     timeZone: 'UTC',
   }).format(new Date(`${ymd}T12:00:00Z`));
-
-function formatSalary(minor: number): string {
-  return `${(minor / 100).toLocaleString('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  })} / yr`;
-}
-
-function StatusBadge({ status, isActive }: { status: StaffStatus; isActive: boolean }) {
-  if (!isActive) return <StatusPill>Inactive</StatusPill>;
-  switch (status) {
-    case 'on_shift':
-      return <StatusPill tone="success">On shift</StatusPill>;
-    case 'on_break':
-      return <StatusPill tone="info">On a break</StatusPill>;
-    case 'not_in_yet':
-      return <StatusPill tone="warning">Not in yet</StatusPill>;
-    case 'on_leave':
-      return <StatusPill>On leave</StatusPill>;
-    case 'off_duty':
-      return <StatusPill>Off duty</StatusPill>;
-  }
-}
 
 function SummaryTile({
   icon,
@@ -162,7 +137,7 @@ function StaffRow({
   let todayTop = '—';
   if (m.status === 'on_leave' && m.leave) todayTop = m.leave.policyName;
   else if (canSeeRota && m.todayShift)
-    todayTop = `${clock.time(m.todayShift.startsAt)} – ${clock.time(m.todayShift.endsAt)}`;
+    todayTop = clock.range(m.todayShift.startsAt, m.todayShift.endsAt);
   else if (canSeeRota) todayTop = 'No shift today';
 
   let todaySub: ReactNode = null;
@@ -203,12 +178,15 @@ function StaffRow({
   }
 
   return (
-    <TableRow className={!m.isActive ? 'opacity-70' : undefined}>
+    <TableRow className={cn('[&>td]:h-7.5 [&>td]:py-1', !m.isActive && 'opacity-70')}>
       <TableCell>
         <div className="flex items-center gap-1.5">
           <Avatar name={m.displayName} tone="soft" size="md" />
           <div className="min-w-0">
-            <div className="truncate font-medium">{m.displayName}</div>
+            {/* On a phone the eye is off to the right: the name opens the person too. */}
+            <Link to={`/staff/${m.membershipId}`} className="block truncate font-medium">
+              {m.displayName}
+            </Link>
             <div className="truncate text-body-sm text-muted-foreground">{subLogin}</div>
           </div>
         </div>
@@ -216,14 +194,16 @@ function StaffRow({
       <TableCell>
         <Badge tone={m.roleKey === 'owner' ? 'primary' : 'neutral'}>{m.roleName}</Badge>
       </TableCell>
-      {showLocation ? <TableCell>{m.locationName ?? 'All locations'}</TableCell> : null}
-      <TableCell>
+      {showLocation ? (
+        <TableCell className="whitespace-nowrap">{m.locationName ?? 'All locations'}</TableCell>
+      ) : null}
+      <TableCell className="whitespace-nowrap">
         {canSeePay ? (
           m.employmentType === 'salaried' && m.salaryMinor !== null ? (
             <div>
               <div>{roleNames || m.roleName}</div>
               <div className="text-body-sm text-muted-foreground tabular-nums">
-                {formatSalary(m.salaryMinor)}
+                {salaryLabel(m.salaryMinor)}
               </div>
             </div>
           ) : m.jobRoles.length > 0 ? (
@@ -249,7 +229,7 @@ function StaffRow({
       </TableCell>
       <TableCell>
         <div className="flex flex-col items-start gap-0.5">
-          <StatusBadge status={m.status} isActive={m.isActive} />
+          <StaffStatusPill status={m.status} isActive={m.isActive} />
           {m.pinLockedUntil ? (
             <span className="text-body-sm font-medium text-warning">
               PIN locked until {clock.time(m.pinLockedUntil)}
@@ -258,9 +238,9 @@ function StaffRow({
           {m.clocked?.checks.length ? (
             <div className="flex flex-wrap gap-0.5">
               {m.clocked.checks.map((c) => (
-                <StatusPill key={c} tone="warning">
+                <StaffPill key={c} tone="warning">
                   {c}
-                </StatusPill>
+                </StaffPill>
               ))}
             </div>
           ) : null}
@@ -364,6 +344,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
       aria-busy={nav.state === 'loading'}
     >
       <PageHeader
+        title="Staff"
         description={
           current
             ? `Your team at ${current.name}: who is working, their shifts and their access.`
@@ -487,11 +468,11 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
                 placeholder="Search staff"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="h-4.5 pl-4"
+                className="h-4.5 pl-4.5"
               />
             </div>
             <Select value={roleFilter} onValueChange={setRoleFilter}>
-              <SelectTrigger aria-label="Filter by job role" className="h-4.5 w-auto min-w-20">
+              <SelectTrigger aria-label="Filter by job role" className="h-4.5 w-auto gap-1">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -506,10 +487,11 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* `relative`: the hidden word in the last heading stays inside, or a phone could scroll the whole page sideways. */}
+        <div className="relative overflow-x-auto">
           <table aria-label="Staff" className="w-full caption-bottom border-collapse text-body">
             <TableHeader>
-              <TableRow>
+              <TableRow className="[&>th]:h-5.5 [&>th]:whitespace-nowrap">
                 <TableHead>Name</TableHead>
                 <TableHead>Role</TableHead>
                 {showLocationCol ? <TableHead>Location</TableHead> : null}
@@ -549,7 +531,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
           </table>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t px-2 py-1.5 text-body-sm text-muted-foreground">
+        <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 border-t px-2 py-1 text-body-sm text-muted-foreground">
           <span>
             {statusFilter === 'all' && !query && roleFilter === ALL_ROLES
               ? inactiveCount > 0
@@ -560,7 +542,7 @@ export default function Staff({ loaderData }: Route.ComponentProps) {
                 : `Showing ${filtered.length} of ${activePeople.length} active people`}
           </span>
           <span className="tabular-nums">
-            {clock.day(overview.now)} · updated {clock.time(overview.now)}
+            {clock.weekday(overview.now)} · updated {clock.time(overview.now)}
           </span>
         </div>
       </Card>

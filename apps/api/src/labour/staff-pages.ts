@@ -3,6 +3,7 @@ import {
   STAFF_LATE_GRACE_MINUTES,
   beyondAccess,
   formatMinor,
+  orderPlace,
   ratesOn,
   tradingDay,
   type StaffActivityKind,
@@ -72,6 +73,12 @@ const lateMinutesOf = (shiftStartsAt: Date, at: Date): number | null => {
     ? Math.max(STAFF_LATE_GRACE_MINUTES + 1, Math.floor(diffMs / 60_000))
     : null;
 };
+
+/** The job somebody does by default, then the others by name. */
+const defaultJobFirst =
+  (defaultId: string | null | undefined) =>
+  (a: { id: string; name: string }, b: { id: string; name: string }): number =>
+    Number(b.id === defaultId) - Number(a.id === defaultId) || a.name.localeCompare(b.name);
 
 const toBreakList = (bs: BreakRow[]) =>
   bs.map((b) => ({
@@ -177,6 +184,8 @@ export async function loadStaffOverview(
     .orderBy(asc(users.displayName));
 
   const memberIds = staffRows.map((r) => r.membershipId);
+  // The chosen location, else every one the reader has: somebody who came from another one keeps what is theirs there.
+  const placeIds = selectedLoc ? [selectedLoc.id] : visibleLocs.map((l) => l.id);
   const businessIds = [
     ...new Set(
       (selectedLoc ? [selectedLoc] : visibleLocs)
@@ -270,7 +279,7 @@ export async function loadStaffOverview(
         .where(
           and(
             inArray(timeEntries.membershipId, memberIds),
-            selectedLoc ? eq(timeEntries.locationId, selectedLoc.id) : undefined,
+            inArray(timeEntries.locationId, placeIds),
             or(
               isNull(timeEntries.clockedOutAt),
               and(gte(timeEntries.tradingDay, minDay), lte(timeEntries.tradingDay, maxDay)),
@@ -343,7 +352,7 @@ export async function loadStaffOverview(
         .where(
           and(
             inArray(leaveRequests.membershipId, memberIds),
-            selectedLoc ? eq(leaveRequests.locationId, selectedLoc.id) : undefined,
+            inArray(leaveRequests.locationId, placeIds),
             eq(leaveRequests.status, 'approved'),
             lte(leaveRequests.startsOn, maxDay),
             gte(leaveRequests.endsOn, minDay),
@@ -360,7 +369,7 @@ export async function loadStaffOverview(
           .where(
             and(
               inArray(rotaShifts.membershipId, memberIds),
-              selectedLoc ? eq(rotaShifts.locationId, selectedLoc.id) : undefined,
+              inArray(rotaShifts.locationId, placeIds),
               sql`${rotaShifts.publishedAt} is not null`,
               gte(rotaShifts.tradingDay, minDay),
               lte(rotaShifts.tradingDay, maxDay),
@@ -429,7 +438,7 @@ export async function loadStaffOverview(
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort(defaultJobFirst(profile?.defaultJobRoleId));
 
     const myEntries = entryRows.filter(
       (e) => e.membershipId === r.membershipId && (!e.clockedOutAt || e.tradingDay === today),
@@ -725,16 +734,12 @@ export async function loadStaffDetails(
           )
       ).map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }))
     : [];
-  const currentRates = ratesOn(rateVersions, today).sort((a, b) => {
-    const defA = a.jobRoleId === profile?.defaultJobRoleId ? 1 : 0;
-    const defB = b.jobRoleId === profile?.defaultJobRoleId ? 1 : 0;
-    return (
-      defB - defA ||
-      (jobRoleById.get(a.jobRoleId)?.name ?? '').localeCompare(
-        jobRoleById.get(b.jobRoleId)?.name ?? '',
-      )
-    );
+  const byDefault = defaultJobFirst(profile?.defaultJobRoleId);
+  const jobOf = (r: { jobRoleId: string }) => ({
+    id: r.jobRoleId,
+    name: jobRoleById.get(r.jobRoleId)?.name ?? '',
   });
+  const currentRates = ratesOn(rateVersions, today).sort((a, b) => byDefault(jobOf(a), jobOf(b)));
 
   const jobRoleNames = currentRates
     .map((r) => jobRoleById.get(r.jobRoleId)?.name)
@@ -1277,12 +1282,11 @@ async function loadRecentActivity(
       .orderBy(desc(orders.openedAt))
       .limit(limitEach);
     for (const o of opened) {
-      const where = o.tableName ? ` · ${o.tableName}` : o.type === 'takeaway' ? ' · Takeaway' : '';
       items.push({
         id: `order-${o.id}`,
         kind: 'order_opened',
         at: o.openedAt,
-        text: `Opened #${o.orderNumber}${where}`,
+        text: `Opened #${o.orderNumber} · ${orderPlace(o)}`,
         orderId: o.id,
       });
     }
@@ -1299,6 +1303,7 @@ async function loadRecentActivity(
         amountMinor: payments.amountMinor,
         createdAt: payments.createdAt,
         orderNumber: orders.orderNumber,
+        type: orders.type,
         tableName: diningTables.name,
       })
       .from(payments)
@@ -1313,7 +1318,7 @@ async function loadRecentActivity(
       .orderBy(desc(payments.createdAt))
       .limit(limitEach);
     for (const p of payRows) {
-      const where = p.tableName ? ` · ${p.tableName}` : '';
+      const where = ` · ${orderPlace(p)}`;
       const method =
         p.method === 'card' ? 'by card' : p.method === 'cash' ? 'in cash' : 'on account';
       if (p.kind === 'refund') {
@@ -1356,7 +1361,7 @@ async function loadRecentActivity(
     for (const m of moves) {
       let text = `Updated #${m.orderNumber}`;
       if (m.kind === 'table')
-        text = `Moved #${m.orderNumber} from ${m.fromTableName ?? 'table'} to ${m.toTableName ?? 'table'}`;
+        text = `Moved #${m.orderNumber} ${m.fromTableName ? `from Table ${m.fromTableName} ` : ''}to ${m.toTableName ? `Table ${m.toTableName}` : 'a table'}`;
       else if (m.kind === 'merge') text = `Joined #${m.orderNumber} into #${m.toOrderNumber}`;
       else if (m.kind === 'items')
         text = `Moved items from #${m.orderNumber} to #${m.toOrderNumber}`;

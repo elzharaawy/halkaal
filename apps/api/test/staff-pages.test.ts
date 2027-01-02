@@ -4,7 +4,16 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb } from '../src/db';
 import { addDays } from '../src/routes/rota';
-import { bearer, createTestApp, loginAs, ORG_A, ORG_B, resetDatabase, STAFF_PIN } from './helpers';
+import {
+  afternoonAt,
+  bearer,
+  createTestApp,
+  loginAs,
+  ORG_A,
+  ORG_B,
+  resetDatabase,
+  STAFF_PIN,
+} from './helpers';
 
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
 let owner: string;
@@ -21,6 +30,8 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await resetDatabase();
+  // These tests go minutes and hours back from now, and must stay in one trading day whenever they run.
+  await afternoonAt(owners.db, loc);
   owner = await loginAs(ctx.app, ORG_A.ownerEmail);
 });
 
@@ -274,6 +285,52 @@ describe('staff pages (Part A)', () => {
     expect(lolaDetails.relayBehind).toEqual({ since: staleAt.toISOString() });
     expect(lolaDetails.member.status).toBe('off_duty');
     expect(lolaDetails.member.lateMinutes).toBeNull();
+  });
+
+  it('the job somebody does by default comes first, here and on their page', async () => {
+    const names = ['Bartender', 'Server'];
+    const ids: string[] = [];
+    for (const name of names)
+      ids.push(
+        (
+          await ok(
+            api('POST', `/businesses/${biz}/job-roles`, owner, { name, defaultRateMinor: 1_400 }),
+            201,
+          )
+        ).id,
+      );
+    for (const jobRoleId of ids)
+      await ok(
+        api('POST', `/businesses/${biz}/staff/${sam}/rates`, owner, {
+          jobRoleId,
+          rateMinor: 1_400,
+          validFrom: '2026-01-01',
+        }),
+        201,
+      );
+    const jobsOf = async (defaultJobRoleId: string | null) => {
+      await ok(
+        api('PUT', `/businesses/${biz}/staff/${sam}/profile`, owner, {
+          employmentType: 'hourly',
+          exempt: false,
+          salaryMinor: null,
+          homeLocationId: loc,
+          defaultJobRoleId,
+          startedOn: null,
+          endedOn: null,
+          payrollId: null,
+        }),
+      );
+      const list = await ok(api('GET', `/staff/overview?locationId=${loc}`, owner));
+      const row = list.staff.find((s: { membershipId: string }) => s.membershipId === sam);
+      const page = await ok(api('GET', `/staff/${sam}`, owner));
+      return [row.jobRoles.map((r: { name: string }) => r.name), page.jobRoleNames];
+    };
+    expect(await jobsOf(ids[1]!)).toEqual([
+      ['Server', 'Bartender'],
+      ['Server', 'Bartender'],
+    ]);
+    expect(await jobsOf(null)).toEqual([names, names]);
   });
 
   it('matches salesByStaff when names are unique, separates same-named people, and matches timesheet hours', async () => {

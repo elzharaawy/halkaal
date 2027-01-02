@@ -7,7 +7,6 @@ import {
   type StaffActivityKind,
   type StaffDayStatus,
   type StaffDetails,
-  type StaffStatus,
 } from '@tably/domain';
 import {
   Avatar,
@@ -21,7 +20,6 @@ import {
   Sheet,
   SheetContent,
   SheetTrigger,
-  StatusPill,
   TableBody,
   TableCell,
   TableHead,
@@ -50,6 +48,7 @@ import { Link, useNavigate, useNavigation } from 'react-router';
 import { PageHeader, type ActionResult } from '../components/bits';
 import { useClockOf } from '../components/location-clock';
 import { OrderLink } from '../components/order-panel';
+import { leaveLeftLabel, salaryLabel, StaffPill, StaffStatusPill } from '../components/staff-bits';
 import { ManageStaff } from '../components/staff-manage';
 import { apiOrThrow } from '../lib/api.server';
 import { handleStaffAction } from '../lib/staff-manage.server';
@@ -112,30 +111,6 @@ const formatLeaveDates = (startsOn: string, endsOn: string) => {
   })}`;
 };
 
-function formatSalary(minor: number): string {
-  return `${(minor / 100).toLocaleString('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  })} / yr`;
-}
-
-function MemberStatusPill({ status, isActive }: { status: StaffStatus; isActive: boolean }) {
-  if (!isActive) return <StatusPill>Inactive</StatusPill>;
-  switch (status) {
-    case 'on_shift':
-      return <StatusPill tone="success">On shift</StatusPill>;
-    case 'on_break':
-      return <StatusPill tone="info">On a break</StatusPill>;
-    case 'not_in_yet':
-      return <StatusPill tone="warning">Not in yet</StatusPill>;
-    case 'on_leave':
-      return <StatusPill>On leave</StatusPill>;
-    case 'off_duty':
-      return <StatusPill>Off duty</StatusPill>;
-  }
-}
-
 function DayStatusPill({
   status,
   lateMinutes,
@@ -145,23 +120,23 @@ function DayStatusPill({
 }) {
   switch (status) {
     case 'worked':
-      return <StatusPill tone="success">Worked</StatusPill>;
+      return <StaffPill tone="success">Worked</StaffPill>;
     case 'late':
-      return <StatusPill tone="warning">{lateMinutes ?? 6} min late</StatusPill>;
+      return <StaffPill tone="warning">{lateMinutes ?? 6} min late</StaffPill>;
     case 'on_shift':
-      return <StatusPill tone="success">On shift</StatusPill>;
+      return <StaffPill tone="success">On shift</StaffPill>;
     case 'on_break':
-      return <StatusPill tone="info">On a break</StatusPill>;
+      return <StaffPill tone="info">On a break</StaffPill>;
     case 'not_in_yet':
-      return <StatusPill tone="warning">Not in yet</StatusPill>;
+      return <StaffPill tone="warning">Not in yet</StaffPill>;
     case 'missed':
-      return <StatusPill tone="warning">Missed</StatusPill>;
+      return <StaffPill tone="warning">Missed</StaffPill>;
     case 'planned':
-      return <StatusPill tone="info">Planned</StatusPill>;
+      return <StaffPill tone="info">Planned</StaffPill>;
     case 'on_leave':
-      return <StatusPill>On leave</StatusPill>;
+      return <StaffPill>On leave</StaffPill>;
     case 'day_off':
-      return <StatusPill>Day off</StatusPill>;
+      return <StaffPill>Day off</StaffPill>;
   }
 }
 
@@ -330,6 +305,7 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
       aria-busy={nav.state === 'loading'}
     >
       <PageHeader
+        title="Staff details"
         description="Profile, this week’s shifts and recent activity."
         actions={
           <>
@@ -411,7 +387,7 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                 <p className="text-body text-muted-foreground">{jobRoleNames.join(' · ')}</p>
               ) : null}
               <div className="mt-1 flex flex-col items-center gap-0.5">
-                <MemberStatusPill status={member.status} isActive={member.isActive} />
+                <StaffStatusPill status={member.status} isActive={member.isActive} />
                 {member.pinLockedUntil ? (
                   <span className="text-body-sm font-medium text-warning">
                     PIN locked until {clock.time(member.pinLockedUntil)}
@@ -420,9 +396,9 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                 {member.checks.length > 0 ? (
                   <div className="mt-0.5 flex flex-wrap justify-center gap-0.5">
                     {member.checks.map((c) => (
-                      <StatusPill key={c} tone="warning">
+                      <StaffPill key={c} tone="warning">
                         {c}
-                      </StatusPill>
+                      </StaffPill>
                     ))}
                   </div>
                 ) : null}
@@ -430,11 +406,11 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
             </div>
 
             <dl className="divide-y border-t text-body">
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+              <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                 <dt className="text-muted-foreground">Role</dt>
                 <dd className="font-medium">{member.roleName}</dd>
               </div>
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+              <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                 <dt className="text-muted-foreground">Location</dt>
                 <dd className="text-right font-medium">
                   {location ? (
@@ -469,23 +445,23 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                   )}
                 </dd>
               </div>
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+              <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                 <dt className="text-muted-foreground">Sign-in</dt>
                 <dd className="font-medium">{signInLabel}</dd>
               </div>
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+              <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                 <dt className="text-muted-foreground">HQ email</dt>
                 <dd className="truncate font-medium">{member.email ?? 'None'}</dd>
               </div>
               {profile ? (
                 <Fragment>
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+                  <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                     <dt className="text-muted-foreground">Employment</dt>
                     <dd className="font-medium">
                       {profile.employmentType === 'salaried' ? 'Salaried' : 'Hourly'}
                     </dd>
                   </div>
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+                  <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                     <dt className="text-muted-foreground">Started</dt>
                     <dd className="font-medium tabular-nums">
                       {profile.startedOn
@@ -497,18 +473,18 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                         : '—'}
                     </dd>
                   </div>
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+                  <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                     <dt className="text-muted-foreground">Payroll id</dt>
                     <dd className="font-medium tabular-nums">{profile.payrollId ?? '—'}</dd>
                   </div>
                 </Fragment>
               ) : null}
               {week?.canSeeRota ? (
-                <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+                <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                   <dt className="text-muted-foreground">Today’s shift</dt>
                   <dd className="font-medium tabular-nums">
                     {todayRow?.shift
-                      ? `${clock.time(todayRow.shift.startsAt)} – ${clock.time(todayRow.shift.endsAt)}`
+                      ? clock.range(todayRow.shift.startsAt, todayRow.shift.endsAt)
                       : 'No shift today'}
                   </dd>
                 </div>
@@ -529,13 +505,13 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
               </div>
               <dl className="divide-y border-t text-body">
                 {pay.employmentType === 'salaried' ? (
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+                  <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                     <dt>
                       <span className="block font-medium">Salary</span>
                       <span className="block text-body-sm text-muted-foreground">Salaried</span>
                     </dt>
                     <dd className="font-medium tabular-nums">
-                      {pay.salaryMinor !== null ? formatSalary(pay.salaryMinor) : 'Not set'}
+                      {pay.salaryMinor !== null ? salaryLabel(pay.salaryMinor) : 'Not set'}
                     </dd>
                   </div>
                 ) : null}
@@ -552,7 +528,7 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                     return (
                       <div
                         key={r.jobRoleId}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1"
+                        className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1"
                       >
                         <dt>
                           <span className="block font-medium">{r.jobRoleName}</span>
@@ -587,9 +563,9 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                   .map((b) => (
                     <div
                       key={b.policyId}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1"
+                      className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1"
                     >
-                      <dt className="text-muted-foreground">{b.name} left</dt>
+                      <dt className="text-muted-foreground">{leaveLeftLabel(b.name)}</dt>
                       <dd className="font-medium tabular-nums">
                         {b.availableSeconds !== null
                           ? durationLabel(b.availableSeconds)
@@ -598,7 +574,7 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                     </div>
                   ))
               )}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+              <div className="flex min-h-5 items-center justify-between gap-2 px-2.5 py-1">
                 <dt className="text-muted-foreground">Next leave</dt>
                 <dd className="font-medium tabular-nums">
                   {leave.nextLeave
@@ -652,24 +628,32 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                   className="w-full caption-bottom border-collapse text-body"
                 >
                   <TableHeader>
-                    <TableRow>
-                      <TableHead className="pl-2.5">Day</TableHead>
+                    <TableRow className="[&>th]:h-5 [&>th]:px-1.5 [&>th]:first:pl-2.5 [&>th]:last:pr-2.5">
+                      <TableHead>Day</TableHead>
                       {week.canSeeRota ? <TableHead>Shift</TableHead> : null}
                       <TableHead>Job role</TableHead>
                       <TableHead>Clocked</TableHead>
                       <TableHead className="text-right">Worked</TableHead>
-                      <TableHead className="pr-2.5">Status</TableHead>
+                      <TableHead>Status</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {week.days.map((d) => {
                       const roleName = d.clocked?.jobRoleName ?? d.shift?.jobRoleName ?? null;
                       const clockedLabel = d.clocked
-                        ? `${clock.time(d.clocked.clockedInAt)} – ${d.clocked.clockedOutAt ? clock.time(d.clocked.clockedOutAt) : 'now'}`
+                        ? d.clocked.clockedOutAt
+                          ? clock.range(d.clocked.clockedInAt, d.clocked.clockedOutAt)
+                          : `${clock.time(d.clocked.clockedInAt)} – now`
                         : null;
                       return (
-                        <TableRow key={d.day} className={d.isToday ? 'bg-background' : undefined}>
-                          <TableCell className="h-5.5 whitespace-nowrap pl-2.5 font-medium">
+                        <TableRow
+                          key={d.day}
+                          className={cn(
+                            '[&>td]:h-5.5 [&>td]:px-1.5 [&>td]:first:pl-2.5 [&>td]:last:pr-2.5',
+                            d.isToday && 'bg-background',
+                          )}
+                        >
+                          <TableCell className="whitespace-nowrap font-medium">
                             {formatUtc(d.day, {
                               weekday: 'short',
                               month: 'short',
@@ -677,34 +661,34 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                             })}
                           </TableCell>
                           {week.canSeeRota ? (
-                            <TableCell className="h-5.5 whitespace-nowrap tabular-nums">
+                            <TableCell className="whitespace-nowrap tabular-nums">
                               {d.shift ? (
-                                `${clock.time(d.shift.startsAt)} – ${clock.time(d.shift.endsAt)}`
+                                clock.range(d.shift.startsAt, d.shift.endsAt)
                               ) : (
                                 <span className="text-muted-foreground">—</span>
                               )}
                             </TableCell>
                           ) : null}
-                          <TableCell className="h-5.5 whitespace-nowrap">
+                          <TableCell className="whitespace-nowrap">
                             {roleName ?? <span className="text-muted-foreground">—</span>}
                           </TableCell>
-                          <TableCell className="h-5.5 whitespace-nowrap tabular-nums">
+                          <TableCell className="whitespace-nowrap tabular-nums">
                             {clockedLabel ?? <span className="text-muted-foreground">—</span>}
                           </TableCell>
-                          <TableCell className="h-5.5 whitespace-nowrap text-right tabular-nums">
+                          <TableCell className="whitespace-nowrap text-right tabular-nums">
                             {d.workedSeconds !== null ? (
                               durationLabel(d.workedSeconds)
                             ) : (
                               <span className="text-muted-foreground">—</span>
                             )}
                           </TableCell>
-                          <TableCell className="h-5.5 pr-2.5">
+                          <TableCell className="whitespace-nowrap">
                             <div className="flex flex-wrap items-center gap-0.5">
                               <DayStatusPill status={d.status} lateMinutes={d.lateMinutes} />
                               {d.clocked?.checks.map((c) => (
-                                <StatusPill key={c} tone="warning">
+                                <StaffPill key={c} tone="warning">
                                   {c}
-                                </StatusPill>
+                                </StaffPill>
                               ))}
                             </div>
                           </TableCell>
@@ -742,7 +726,7 @@ export default function StaffDetailsPage({ loaderData }: Route.ComponentProps) {
                       dateTime={item.at}
                       className="shrink-0 whitespace-nowrap text-body-sm text-muted-foreground tabular-nums"
                     >
-                      {clock.recent(item.at, new Date(details.now))}
+                      {clock.ago(item.at, details.now)}
                     </time>
                   </li>
                 ))}

@@ -5,18 +5,32 @@ import { NavLink, useRouteLoaderData } from 'react-router';
 
 /**
  * The line under the top bar: a muted description on the left, page actions on the right. The
- * page title itself is in the top bar (each route exports a `handle` with section and title).
+ * page title itself is in the top bar (each route exports a `handle` with section and title);
+ * `title` is for a page whose design draws it here as well.
  */
 export function PageHeader({
+  title,
   description,
   actions,
 }: {
+  title?: string;
   description?: string;
   actions?: ReactNode;
 }) {
   return (
     <div className="flex min-h-4.5 flex-wrap items-center justify-between gap-2">
-      {description ? <p className="text-body-lg text-muted-foreground">{description}</p> : <span />}
+      {title ? (
+        <div className="min-w-0">
+          <h2 className="text-display font-bold">{title}</h2>
+          {description ? (
+            <p className="mt-0.5 text-body text-muted-foreground">{description}</p>
+          ) : null}
+        </div>
+      ) : description ? (
+        <p className="text-body-lg text-muted-foreground">{description}</p>
+      ) : (
+        <span />
+      )}
       {actions ? <div className="flex items-center gap-1">{actions}</div> : null}
     </div>
   );

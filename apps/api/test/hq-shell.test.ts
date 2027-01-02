@@ -162,7 +162,7 @@ const DATA: Record<HqPageKey, string[] | null> = {
   'sales-tax': [`/businesses/${biz}/sales-tax?month=2026-11`],
   tips: [`/locations/${loc}/tips`],
   'month-end': [`/businesses/${biz}/month-end?month=2026-11`],
-  staff: ['/staff'],
+  staff: ['/staff', '/staff/overview', `/staff/${ORG_A.ids.staffMembership}`],
   'job-roles': [`/businesses/${biz}/job-roles`],
   rota: [`/locations/${loc}/rota`],
   timesheets: [`/locations/${loc}/timesheets`],

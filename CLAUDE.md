@@ -809,7 +809,8 @@ general-ledger|trial-balance`, `PATCH /accounts/:id`, `GET /journal-entries/:id`
   (`STATES_WITH_OTHER_PAY_RULES`, `payRuleWarning`: New York's spread of hours). Pay is `payroll:run`, business-wide. HQ `/staff` (`GET /staff/overview`,
   live status/rota/leave/clock checks, role & status filters), `/staff/:membershipId` (`GET /staff/:membershipId`, profile, pay/leave when
   permitted, workweek orders/tips by `membershipId`, attendance, hours and 7-day shifts, recent activity from id-bearing records without
-  `"Sent to the kitchen"`/voids/discounts; out-of-scope memberships answer 404, `Manage` hidden when `beyondAccess`),
+  `"Sent to the kitchen"`/voids/discounts; out-of-scope memberships answer 404, `Manage` hidden when `beyondAccess`; **a new part of these pages needs its rule in
+  `test/staff-pages-access.test.ts`**),
   `/staff/job-roles`, `/staff/:membershipId/pay`, `/locations/:id/labour`.
 - Slice 2 (`routes/clock.ts`, maths in `@tably/labour`): `time_entries` / `time_breaks` (only ever clocked out / ended, one
   open per person / entry). Terminal `/terminal/clock*` for a PIN sign-in on a terminal; HQ `GET /locations/:id/on-now`.

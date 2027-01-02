@@ -76,7 +76,8 @@ test('staff list & details: tiles, filters, navigation, Manage, Change, dark & n
   }
 
   await page.goto('/staff');
-  await expect(page.getByRole('heading', { name: 'Staff' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Staff', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Staff', level: 2 })).toBeVisible();
   await expect(page.getByText('Total staff', { exact: true })).toBeVisible();
   await expect(page.getByText('On shift now', { exact: true })).toBeVisible();
   await expect(page.getByText('On leave today', { exact: true })).toBeVisible();
@@ -142,7 +143,14 @@ test('staff list & details: tiles, filters, navigation, Manage, Change, dark & n
   await wear(page, { mode: 'light' });
   await page.goto('/staff');
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole('heading', { name: 'Staff' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Staff', level: 2 })).toBeVisible();
+  // The table scrolls in its card, never the page; the name opens the person without scrolling to the eye.
+  const hasOverflowList = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(hasOverflowList).toBe(false);
+  await table.getByRole('link', { name: 'Marco Rossi', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Marco Rossi' })).toBeVisible();
 });
 
 test('Relay behind: shows notice and avoids false Not in yet or late', async ({
